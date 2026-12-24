@@ -1363,6 +1363,16 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentScheduleAction::Read,
         }),
+        "issue.monitor.schedule.assign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::issue_monitor::AgentScheduleAction::Assign {
+                issue_number: required_u64(params, "issue_number")?,
+                member_id: required_string(params, "agent_member_id")?,
+                expected_roster_revision: required_u64(params, "expected_roster_revision")?,
+                expected_queue_revision: required_string(params, "expected_queue_revision")?,
+                expected_schedule_revision: required_u64(params, "expected_schedule_revision")?,
+            },
+        }),
         "issue.monitor.schedule.reassign" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentScheduleAction::Reassign {
@@ -1387,6 +1397,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             issue_numbers: required_u64_vec(params, "numbers")?,
             position: optional_usize(params, "position")?,
             force: optional_bool(params, "force")?.unwrap_or(false),
+            agent_member_id: optional_string(params, "agent_member_id")?,
         }),
         "issue.monitor.queue.remove" => CliCommand::Issue(IssueCommand::MonitorQueueRemove {
             project_root: optional_path(params, "project_root")?,
@@ -7995,6 +8006,31 @@ mod tests {
                 action: crate::issue_monitor::AgentScheduleAction::Read,
             })
         );
+        let assignment = json!({
+            "issue_number": 42,
+            "agent_member_id": "member-b",
+            "expected_roster_revision": 3,
+            "expected_queue_revision": "observed-queue",
+            "expected_schedule_revision": 2,
+        });
+        assert_eq!(
+            ok("issue.monitor.schedule.assign", assignment.clone()),
+            CliCommand::Issue(IssueCommand::MonitorSchedule {
+                project_root: None,
+                action: crate::issue_monitor::AgentScheduleAction::Assign {
+                    issue_number: 42,
+                    member_id: "member-b".into(),
+                    expected_roster_revision: 3,
+                    expected_queue_revision: "observed-queue".into(),
+                    expected_schedule_revision: 2,
+                },
+            })
+        );
+        for required in assignment.as_object().unwrap().keys() {
+            let mut incomplete = assignment.clone();
+            incomplete.as_object_mut().unwrap().remove(required);
+            let _ = err("issue.monitor.schedule.assign", incomplete);
+        }
         let reassignment = json!({
             "project_root": "/tmp/project",
             "issue_number": 42,
@@ -10604,6 +10640,7 @@ mod tests {
             projects: Vec::new(),
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
         })
         .unwrap();
         assert!(

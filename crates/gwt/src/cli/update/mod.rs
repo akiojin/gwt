@@ -164,7 +164,7 @@ fn run_with(ops: &mut impl UpdateCliOps, cmd: UpdateRunMode) -> RunOutcome {
                         return RunOutcome::Code(1);
                     }
                 };
-            if update::load_update_resume_marker().is_some() {
+            if update::update_awaits_restart(UtcTimestamp::now()) {
                 ops.write_stderr(UPDATE_AWAITING_RESTART);
                 return RunOutcome::Code(1);
             }
@@ -196,6 +196,7 @@ fn run_with(ops: &mut impl UpdateCliOps, cmd: UpdateRunMode) -> RunOutcome {
                 projects: Vec::new(),
                 attempt: 1,
                 helper_pid: Some(old_pid),
+                target_exe: update::update_resume_target(),
             };
             if let Err(error) = update::persist_update_resume_marker(&marker) {
                 ops.write_stderr(&format!("Failed to apply update: {error}\n"));
@@ -265,7 +266,7 @@ pub fn run(cmd: UpdateRunMode) -> i32 {
                 }
             };
         }
-        if update::load_update_resume_marker().is_some() {
+        if update::update_awaits_restart(UtcTimestamp::now()) {
             ops.write_stderr(UPDATE_AWAITING_RESTART);
             return 1;
         }

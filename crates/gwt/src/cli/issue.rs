@@ -319,12 +319,14 @@ pub(super) fn run_with_data<E: CliEnv>(
             issue_numbers,
             position,
             force,
+            agent_member_id,
         } => run_monitor_queue_push(
             env,
             project_root.as_deref(),
             &issue_numbers,
             position,
             force,
+            agent_member_id.as_deref(),
             out,
         )?,
         IssueCommand::MonitorQueueRemove {
@@ -1840,6 +1842,15 @@ fn run_monitor_schedule<E: CliEnv>(
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let root = issue_monitor_project_root(env, project_root)?;
+    match &action {
+        crate::issue_monitor::AgentScheduleAction::Read => {}
+        crate::issue_monitor::AgentScheduleAction::Assign { .. } => {
+            guard_assignment_authority(&root, "issue.monitor.schedule.assign")?;
+        }
+        crate::issue_monitor::AgentScheduleAction::Reassign { .. } => {
+            guard_assignment_authority(&root, "issue.monitor.schedule.reassign")?;
+        }
+    }
     let schedule = crate::issue_monitor::mutate_project_agent_schedule(
         &root,
         &gwt_core::paths::gwt_sessions_dir(),
@@ -2098,17 +2109,36 @@ fn monitor_queue_reply(
     projection
 }
 
-fn guard_autonomous_pm_queue_membership(root: &Path, operation: &str) -> Result<(), SpecOpsError> {
+/// Issue #8526: the PM fills the queue and orders it, so plain membership
+/// changes are its own operations. What it still may not do in autonomous mode
+/// is take another owner's claim, or remove rows it has not just read.
+fn guard_autonomous_pm_queue_membership(
+    root: &Path,
+    operation: &str,
+    refused: Option<&str>,
+) -> Result<(), SpecOpsError> {
+    let Some(refused) = refused else {
+        return Ok(());
+    };
     if super::pm::caller_is_registered_pm(root)
         && crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
             .map_err(io_as_api_error)?
             .autonomous_mode
     {
         return Err(SpecOpsError::Validation(format!(
-            "{operation} is refused for the registered PM in autonomous mode: the Monitor owns \
-             queue admission; use issue.monitor.priority.move with number, position and reason \
-             to set the next launch order, including before an inbox row exists. \
-             Queue membership changes and force takeovers require the GUI owner or autonomous mode OFF"
+            "{operation} is refused for the registered PM in autonomous mode: {refused}"
+        )));
+    }
+    Ok(())
+}
+
+/// Issue #8526: an assignment is a decision of the PM or of a person. An agent
+/// Session that is not this project's PM may read plans, not decide them.
+fn guard_assignment_authority(root: &Path, operation: &str) -> Result<(), SpecOpsError> {
+    if super::pm::ambient_session_id().is_some() && !super::pm::caller_is_registered_pm(root) {
+        return Err(SpecOpsError::Validation(format!(
+            "{operation} is refused: only the registered project PM or a person assigns \
+             members to Issues; ask the PM"
         )));
     }
     Ok(())
@@ -2139,12 +2169,28 @@ fn run_monitor_queue_push<E: CliEnv>(
     numbers: &[u64],
     position: Option<usize>,
     force: bool,
+    agent_member_id: Option<&str>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let root = issue_monitor_project_root(env, project_root)?;
     // Refuse before fetching or publishing any advisory GitHub claim.
-    guard_autonomous_pm_queue_membership(&root, "issue.monitor.queue.push")?;
+    guard_autonomous_pm_queue_membership(
+        &root,
+        "issue.monitor.queue.push with force:true",
+        force.then_some("only a person takes over another owner's claim; push without force"),
+    )?;
     let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+    if let Some(member) = agent_member_id {
+        guard_assignment_authority(&root, "issue.monitor.queue.push with agent_member_id")?;
+        crate::load_issue_monitor_prefs(&path)
+            .and_then(|prefs| prefs.check_assignable_member(member))
+            .map_err(io_as_api_error)?;
+    }
+    let decided_by = if super::pm::caller_is_registered_pm(&root) {
+        crate::issue_monitor::AgentAssignmentDecider::Pm
+    } else {
+        crate::issue_monitor::AgentAssignmentDecider::User
+    };
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let queued_expires_at =
         (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(15)).to_rfc3339();
@@ -2381,6 +2427,14 @@ fn run_monitor_queue_push<E: CliEnv>(
             monitor.set_priority_order(priority);
         }
         *prefs = monitor.prefs();
+        // Issue #8526: queueing and assigning are one decision, saved together
+        // or not at all.
+        if let Some(member) = agent_member_id {
+            let host = crate::process::current_hostname();
+            for number in &accepted_numbers {
+                prefs.assign_queued_issue(&host, *number, member, decided_by)?;
+            }
+        }
         Ok(())
     })
     .map_err(io_as_api_error)?;
@@ -2614,7 +2668,17 @@ fn run_monitor_queue_remove<E: CliEnv>(
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let root = issue_monitor_project_root(env, project_root)?;
-    guard_autonomous_pm_queue_membership(&root, "issue.monitor.queue.remove")?;
+    guard_autonomous_pm_queue_membership(
+        &root,
+        "issue.monitor.queue.remove",
+        if all_terminals {
+            Some("other terminals' queues stay with their owners; omit all_terminals")
+        } else if expected_queue_order.is_none() {
+            Some("pass expected_queue_order from a fresh issue.monitor.queue.list")
+        } else {
+            None
+        },
+    )?;
     let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let (prefs, _) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
@@ -4717,6 +4781,7 @@ fn run_monitor_requeue<E: CliEnv>(
     // Issue #3992 AC-5: the same projection is the only place a stranded
     // `launched` row is visible from here, so one read answers both.
     let projection = monitor_status_projection(&project_root);
+    let by_pm = super::pm::caller_is_registered_pm(&project_root);
     let blocked_by_claim = projection
         .as_ref()
         .and_then(|status| agent_status_blocked_by_claim(status, number));
@@ -4750,7 +4815,14 @@ fn run_monitor_requeue<E: CliEnv>(
                     completed_stop_reason,
                 ));
             }
-            let outcome = monitor.requeue_failed_issue(number, reason, &now);
+            let outcome = if by_pm {
+                if let Some(refusal) = monitor.pm_resume_refusal(number) {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
+                }
+                monitor.requeue_failed_issue_by_pm(number, reason, &now)
+            } else {
+                monitor.requeue_failed_issue(number, reason, &now)
+            };
             let not_held = matches!(outcome, crate::IssueMonitorRequeueOutcome::NotHeld);
             // Issue #4918 AC-3: a retry floor holds the row without a failure
             // hold, so it reaches here as `NotHeld`. Tried before the holds
@@ -8274,7 +8346,7 @@ fn finish_issue_create(
 /// that Issue instead of inviting the caller to create it again (#4819).
 fn enqueue_urgent_after_mutation<E: CliEnv>(env: &E, number: u64) -> (i32, serde_json::Value) {
     let mut queue_out = String::new();
-    match run_monitor_queue_push(env, None, &[number], None, false, &mut queue_out) {
+    match run_monitor_queue_push(env, None, &[number], None, false, None, &mut queue_out) {
         Ok(code) => (
             code,
             serde_json::from_str(&queue_out).expect("queue push emits JSON"),
@@ -10993,6 +11065,7 @@ mod tests {
                     issue_numbers: vec![7],
                     position: None,
                     force: false,
+                    agent_member_id: None,
                 },
                 &mut out
             )
@@ -13347,6 +13420,7 @@ mod tests {
                     issue_numbers: vec![4],
                     position: Some(3),
                     force: false,
+                    agent_member_id: None,
                 },
                 &mut out
             )
@@ -13523,6 +13597,7 @@ mod tests {
                 issue_numbers: numbers,
                 position: None,
                 force,
+                agent_member_id: None,
             },
             &mut out,
         )
@@ -13549,7 +13624,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_7508_autonomous_pm_orders_instead_of_mutating_queue_membership() {
+    fn issue_8526_autonomous_pm_fills_the_queue_but_takes_nothing_over() {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -13584,49 +13659,49 @@ mod tests {
         crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
         let before = std::fs::read(&path).unwrap();
         let calls_before = env.client.call_log();
-        for command in [
-            IssueCommand::MonitorQueuePush {
-                project_root: None,
-                issue_numbers: vec![42],
-                position: None,
-                force: false,
-            },
-            IssueCommand::MonitorQueuePush {
-                project_root: None,
-                issue_numbers: vec![42],
-                position: None,
-                force: true,
-            },
-            IssueCommand::MonitorQueueRemove {
-                project_root: None,
-                expected_queue_order: None,
-                issue_numbers: vec![42],
-                all_terminals: false,
-            },
+        for (command, needle) in [
+            (
+                IssueCommand::MonitorQueuePush {
+                    project_root: None,
+                    issue_numbers: vec![42],
+                    position: None,
+                    force: true,
+                    agent_member_id: None,
+                },
+                "push without force",
+            ),
+            (
+                IssueCommand::MonitorQueueRemove {
+                    project_root: None,
+                    expected_queue_order: None,
+                    issue_numbers: vec![42],
+                    all_terminals: false,
+                },
+                "expected_queue_order",
+            ),
+            (
+                IssueCommand::MonitorQueueRemove {
+                    project_root: None,
+                    expected_queue_order: Some(vec![]),
+                    issue_numbers: vec![42],
+                    all_terminals: true,
+                },
+                "other terminals",
+            ),
         ] {
-            let error = run(&mut env, command, &mut String::new())
-                .expect_err("autonomous PM must use priority.move");
-            let message = error.to_string();
+            let message = run(&mut env, command, &mut String::new())
+                .expect_err("these stay with a person")
+                .to_string();
             assert!(message.contains("autonomous"), "{message}");
-            assert!(message.contains("issue.monitor.priority.move"), "{message}");
+            assert!(message.contains(needle), "{message}");
             assert_eq!(std::fs::read(&path).unwrap(), before);
         }
         assert_eq!(env.client.call_log(), calls_before);
-        let mut priority = String::new();
-        run_monitor_priority_move(
-            &env,
-            None,
-            Some(&[]),
-            Some("next eligible Issue"),
-            42,
-            IssueMonitorPriorityPosition::Head,
-            &mut priority,
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&priority).unwrap()["priority_order"],
-            serde_json::json!([42])
-        );
+        // Issue #8526: the PM registers the order itself.
+        assert_eq!(run_queue_push(&mut env, vec![42], false).0, 0);
+        assert_eq!(queued_numbers(&repo), vec![42]);
+        run_monitor_queue_remove(&env, None, Some(&[42]), &[42], false, &mut String::new())
+            .unwrap();
         assert!(queued_numbers(&repo).is_empty());
         // The same registered PM retains manual admission with autonomous OFF.
         crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
@@ -13641,6 +13716,105 @@ mod tests {
         assert_eq!(queued_numbers(&repo), vec![42]);
         run_monitor_queue_remove(&env, None, None, &[42], false, &mut String::new()).unwrap();
         assert!(queued_numbers(&repo).is_empty());
+    }
+
+    /// Issue #8526: the PM queues an Issue and names its member in one call. An
+    /// agent Session that is not the PM may read plans, not decide them.
+    #[test]
+    fn issue_8526_only_the_pm_or_a_person_assigns_members() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 42, None);
+        let roster = crate::agent_names::mutate_project_roster(
+            &repo,
+            &gwt_core::paths::gwt_sessions_dir(),
+            crate::agent_names::AgentRosterAction::Resize { size: 1 },
+            None,
+        )
+        .unwrap();
+        let member = roster.members[0].agent_member_id.clone();
+        crate::pm_registry::try_register_pm(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(&repo),
+            crate::pm_registry::PmRegistration {
+                session_id: "queue-pm".into(),
+                agent_id: "codex".into(),
+                worktree_path: repo.to_string_lossy().into_owned(),
+                created_at: None,
+                consecutive_crashes: 0,
+                next_not_before: None,
+            },
+            |_| false,
+        )
+        .unwrap();
+        let push = |agent_member_id: &str| IssueCommand::MonitorQueuePush {
+            project_root: None,
+            issue_numbers: vec![42],
+            position: None,
+            force: false,
+            agent_member_id: Some(agent_member_id.into()),
+        };
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        {
+            let _worker = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "worker-session",
+            );
+            let error = run(&mut env, push(&member), &mut String::new()).unwrap_err();
+            assert!(error.to_string().contains("only the registered project PM"));
+            let error = run(
+                &mut env,
+                IssueCommand::MonitorSchedule {
+                    project_root: None,
+                    action: crate::issue_monitor::AgentScheduleAction::Assign {
+                        issue_number: 42,
+                        member_id: member.clone(),
+                        expected_roster_revision: 0,
+                        expected_queue_revision: String::new(),
+                        expected_schedule_revision: 0,
+                    },
+                },
+                &mut String::new(),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("only the registered project PM"));
+        }
+        assert!(queued_numbers(&repo).is_empty());
+        let _pm = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            "queue-pm",
+        );
+        let calls = env.client.call_log();
+        assert!(run(&mut env, push("nobody"), &mut String::new()).is_err());
+        assert_eq!(
+            env.client.call_log(),
+            calls,
+            "an unknown member is refused before a claim is published"
+        );
+        assert_eq!(run(&mut env, push(&member), &mut String::new()).unwrap(), 0);
+        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert_eq!(
+            saved
+                .agent_issue_schedule
+                .decisions
+                .iter()
+                .map(|decision| (
+                    decision.issue_number,
+                    decision.agent_member_id.as_str(),
+                    decision.decided_by
+                ))
+                .collect::<Vec<_>>(),
+            vec![(
+                42,
+                member.as_str(),
+                crate::issue_monitor::AgentAssignmentDecider::Pm
+            )]
+        );
     }
 
     #[test]
@@ -13716,6 +13890,7 @@ mod tests {
                     &[481003],
                     Some(0),
                     true,
+                    None,
                     &mut queue_out
                 )
                 .unwrap(),
@@ -15098,6 +15273,7 @@ mod tests {
             .expect("write closed cache entry");
 
         let mut published = crate::IssueMonitorAgentStatus {
+            assignment_waits: Vec::new(),
             verification_capacity: None,
             event_history: Vec::new(),
             max_active_agents_scope: "machine".to_string(),
@@ -15169,6 +15345,7 @@ mod tests {
         assert_eq!(published.last_error, None);
 
         let mut live_open = crate::IssueMonitorAgentStatus {
+            assignment_waits: Vec::new(),
             verification_capacity: None,
             event_history: Vec::new(),
             max_active_agents_scope: "machine".to_string(),
@@ -15331,6 +15508,7 @@ mod tests {
 
         for issue_updated_at in [None, Some("not-a-timestamp".to_string())] {
             let mut status = crate::IssueMonitorAgentStatus {
+                assignment_waits: Vec::new(),
                 verification_capacity: None,
                 event_history: Vec::new(),
                 max_active_agents_scope: "machine".to_string(),
@@ -15467,6 +15645,7 @@ mod tests {
         let escalation_path = gwt_core::coordination::coordination_escalations_path(&repo);
         std::fs::create_dir_all(&escalation_path).expect("make escalation index unreadable");
         let mut published = crate::IssueMonitorAgentStatus {
+            assignment_waits: Vec::new(),
             verification_capacity: None,
             event_history: Vec::new(),
             max_active_agents_scope: "machine".to_string(),
@@ -20356,6 +20535,7 @@ command = "my-agent-cli"
     #[test]
     fn a_live_foreign_claim_is_reported_instead_of_a_queue_position() {
         let status = crate::IssueMonitorAgentStatus {
+            assignment_waits: Vec::new(),
             verification_capacity: None,
             event_history: Vec::new(),
             max_active_agents_scope: "machine".to_string(),

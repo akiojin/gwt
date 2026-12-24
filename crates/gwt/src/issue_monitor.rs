@@ -35,12 +35,13 @@ pub use launch_reservation::{
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
 mod schedule;
-pub(crate) use schedule::history::Reader as ScheduleHistoryReader;
 mod switch;
 mod switch_checkpoint;
 pub use schedule::{
-    mutate_project_agent_schedule, AgentIssueReservation, AgentIssueSchedule, AgentMemberSchedule,
-    AgentScheduleAction, AgentScheduleReason, AgentScheduleSnapshot, AgentScheduledIssue,
+    mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
+    AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
+    AgentMemberSchedule, AgentScheduleAction, AgentScheduleReason, AgentScheduleSnapshot,
+    AgentScheduledIssue, ASSIGNMENT_REQUIRED,
 };
 pub use switch::{
     mutate_project_agent_switch, AgentSwitchAction, AgentSwitchCheckpoint, AgentSwitchDisposition,
@@ -4673,6 +4674,9 @@ pub struct IssueMonitorAgentStatus {
     #[serde(default)]
     pub source: IssueMonitorStatusSource,
     pub queue: Vec<u64>,
+    /// Issue #8526: queued Issues that wait for the PM's assignment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignment_waits: Vec<AgentAssignmentWait>,
     /// Physical implementation count with pending launch reservations retained;
     /// repeated Issue numbers represent distinct observed processes.
     pub active_launches: Vec<u64>,
@@ -5227,9 +5231,8 @@ pub struct IssueMonitorLaunchFailures {
     /// `stall_reason: retry_backoff` and `held: 0` the queue is paced, with
     /// `held: 4` four launches failed.
     pub held: usize,
-    /// Rows whose persisted attempt counter reached `max_attempts`. They retry
-    /// on the cap-length floor and never escalate again, so they are the rows
-    /// an operator has to decide about.
+    /// Rows whose persisted attempt counter reached `max_attempts`: the rows an
+    /// operator has to decide about.
     pub exhausted: usize,
     /// The held rows counted by [`MonitorFailureKind::slug`], so one read
     /// answers "is one mechanism holding the fleet, or are these unrelated?".
@@ -5929,8 +5932,6 @@ pub struct IssueMonitorState {
     offered_launch_reservations: BTreeSet<String>,
     // Automatic scan proposals are valid only against this exact source snapshot.
     #[serde(skip)]
-    agent_history_source: Option<(std::path::PathBuf, u64)>,
-    #[serde(skip)]
     agent_schedule_source: Option<(AgentIssueSchedule, String, u64)>,
     /// Issue #7027: idle members the last scan could not plan, with reasons.
     #[serde(skip)]
@@ -6581,9 +6582,9 @@ pub enum AutonomousPhase {
 
 /// Human actions that can park an autonomous Issue in `needs_human`, plus
 /// the externally recoverable stranded-generation exception. Other stop causes
-/// (stuck/idle, attempts exhausted, launch failure, readiness, CI, review,
-/// branch protection) use automatic
-/// recovery: a steering request to the PM, a requeue, or `not_ready`.
+/// (stuck/idle, launch failure, readiness, CI, review, branch protection) use
+/// automatic recovery: a steering request to the PM, a requeue, or
+/// `not_ready`. A failure that spends its attempts parks too (Issue #8526).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsHumanKind {
@@ -6761,6 +6762,18 @@ pub struct AutonomousIssueRecord {
     /// longer. Any other failure starts the count over.
     #[serde(default, skip_serializing_if = "attempt_count_is_zero")]
     pub transient_retry_streak: u32,
+    /// Issue #8526: the last attempt failed in its own work. Its assignment
+    /// ended with it: the PM decides who retries, and no backoff does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_failure: Option<AutonomousWorkFailure>,
+    /// Issue #8526: queued Issues this launch overtook, in queue order. Their
+    /// members were busy or they still waited, so the order was not kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub started_ahead_of: Vec<u64>,
+    /// Issue #8526: how often the PM resumed this Issue after its attempts
+    /// were spent, without a merge since. At the limit only a person resumes.
+    #[serde(default, skip_serializing_if = "attempt_count_is_zero")]
+    pub pm_resumes: u32,
     /// Issue #4726 (FR-018 merge-watch): RFC3339 of the first scan that
     /// watched this record in `Delivering` — the anchor for
     /// `merge_watch_timeout_secs`. Cleared whenever the phase leaves
@@ -6784,6 +6797,14 @@ pub struct AutonomousIssueRecord {
     /// review binds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_hold: Option<AutonomousGateHold>,
+}
+
+/// Issue #8526: an attempt that failed because of the work itself, not of the
+/// host, the network or a vanished window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutonomousWorkFailure {
+    pub failed_at: String,
+    pub message: String,
 }
 
 /// Issue #7810 AC-2: consecutive gate evaluations that kept a reviewed PR
@@ -7401,21 +7422,24 @@ pub const ISSUE_MONITOR_EVENT_HISTORY_CAP: usize = 100;
 /// Bound for [`IssueMonitorState::pending_autonomous_notices`]: unattended
 /// operation with no GUI connected must not grow the queue without limit.
 const AUTONOMOUS_NOTICE_CAP: usize = 100;
+/// Resumes the PM may give an Issue that keeps spending its attempts.
+const PM_RESUME_LIMIT: u32 = 2;
 
 /// SPEC #3200 T-042 / Issue #3944 AC-2: the routing outcome of dispatching an
 /// autonomous failure or stall. Neither outcome parks the Issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutonomousFailureOutcome {
-    /// Re-queued for another attempt; carries the new attempt count. At or
-    /// past `max_attempts` the ladder continues at its capped backoff and the
-    /// record carries a steering request for the PM.
+    /// Re-queued for another attempt after a backoff; carries the new attempt
+    /// count. A host, network or window fault returns to the same member.
     Retry { attempt: u32 },
+    /// Issue #8526: the work itself failed. The Issue stays queued, but the PM
+    /// decides whether the same or another member retries.
+    AssignmentRequired { attempt: u32 },
     /// The launch is alive and stays in place: no slot reclaimed, no attempt
     /// consumed; the PM is asked to steer it (`count` requests so far).
     SteeringRequested { count: u32 },
-    /// Issue #8121: the attempts are spent and the failure is unchanged, so
-    /// the row is parked for a human instead of re-queued. Carries the final
-    /// attempt count.
+    /// The attempts are spent, so the row is parked instead of re-queued.
+    /// Carries the final attempt count.
     NeedsHuman { attempt: u32 },
 }
 
@@ -7556,6 +7580,9 @@ impl AutonomousIssueRecord {
             review_dispatch_hold: None,
             last_failure_message: None,
             transient_retry_streak: 0,
+            work_failure: None,
+            started_ahead_of: Vec::new(),
+            pm_resumes: 0,
             delivering_since: None,
             deliver_fix_loops: 0,
             review_attempts: None,
@@ -9572,7 +9599,6 @@ impl IssueMonitorState {
             agent_switch_intents: BTreeMap::new(),
             launch_reservations: Vec::new(),
             offered_launch_reservations: BTreeSet::new(),
-            agent_history_source: None,
             agent_schedule_source: None,
             agent_schedule_ineligible: BTreeMap::new(),
             roster_machine_policy: None,
@@ -10914,23 +10940,6 @@ impl IssueMonitorState {
         attempt
     }
 
-    /// Issue #4161 AC-6: whether an autonomous launch failure has spent its
-    /// attempts and says exactly what the previous one said.
-    ///
-    /// The previous message is read from the autonomous record, the only place
-    /// that survives the relaunch which clears the inbox row. An unchanging
-    /// message after the attempt cap means the refusal is deterministic — a
-    /// fenced execution generation, a missing profile — and no later scan can
-    /// resolve it on its own.
-    fn autonomous_launch_failure_is_unchanging(&self, issue_number: u64, message: &str) -> bool {
-        if self.attempt_count(issue_number) < self.autonomous_tuning.max_attempts {
-            return false;
-        }
-        self.autonomous_record(issue_number)
-            .and_then(|record| record.last_failure_message.as_deref())
-            .is_some_and(|previous| autonomous_failure_messages_match(previous, message))
-    }
-
     /// SPEC #3200 T-022: set the lifecycle phase of an issue's current attempt.
     pub fn set_autonomous_phase(&mut self, issue_number: u64, phase: AutonomousPhase) {
         let record = self.autonomous_record_mut(issue_number);
@@ -11098,40 +11107,32 @@ impl IssueMonitorState {
         now: &str,
     ) -> AutonomousFailureOutcome {
         let message = message.into();
-        // Issue #8121: capture the previous failure before this attempt
-        // overwrites it; the park decision below compares against it.
-        let previous_failure = self
-            .autonomous_record(issue_number)
-            .and_then(|record| record.last_failure_message.clone());
         let attempt = self.record_classified_attempt(issue_number, classification);
         let max = self.autonomous_tuning.max_attempts;
-        // Issue #8121: an unchanging failure recorded past the attempt cap
-        // is deterministic — no later scan can resolve it on its own — so
-        // park the row for a human instead of requeueing it forever. The
-        // #4161 AC-6 check reaches only failures routed through the
-        // in-flight funnel; failures recorded straight into this ladder
-        // (the daemon's launch-binding path) bypassed it, and the fleet
-        // retried `attempts exhausted (59/3)` until the host ran out of
-        // PTYs. The boundary matches AC-6: the ladder still owns the row
-        // at the cap itself, and the first failure past it parks. A
-        // failure that keeps changing stays in the ladder (#3944 AC-2).
-        let park_for_human = attempt > max
-            && previous_failure
-                .as_deref()
-                .is_some_and(|previous| autonomous_failure_messages_match(previous, &message));
+        // Issue #8526: a host, network or window fault retries by itself
+        // inside the budget. A failure of the work goes to the PM, who decides
+        // the next member. Without registered members there is no assignment
+        // to decide, so that setup keeps the backed-off retry. Either way the
+        // spent budget parks the Issue: no later scan may relaunch it.
+        let work_failed = classification == IssueMonitorFailureClass::Agent;
+        let awaits_assignment = work_failed && self.agent_roster.is_some();
+        let spent = attempt >= max;
         let backoff = autonomous_retry_backoff_secs(
             attempt,
             self.autonomous_tuning.retry_backoff_base_secs,
             self.autonomous_tuning.retry_backoff_cap_secs,
         );
-        // FR-034: surface the transient retry (attempt + reason) so an
-        // unattended failure loop is visible to the operator.
+        // FR-034: surface the attempt + reason so an unattended failure loop
+        // is visible to the operator.
+        let next = match (spent, awaits_assignment) {
+            (true, _) => "attempts spent",
+            (false, true) => "waiting for the PM's assignment",
+            (false, false) => "retry scheduled",
+        };
         self.push_autonomous_notice(
             "warn",
             issue_number,
-            format!(
-                "Issue #{issue_number} attempt {attempt}/{max} failed (retry scheduled): {message}"
-            ),
+            format!("Issue #{issue_number} attempt {attempt}/{max} failed ({next}): {message}"),
         );
         self.revoke_launch_binding(issue_number);
         self.clear_active_tracking(issue_number);
@@ -11139,7 +11140,15 @@ impl IssueMonitorState {
         self.set_autonomous_phase(issue_number, AutonomousPhase::Idle);
         self.set_active_launch_id(issue_number, None);
         let record = self.autonomous_record_mut(issue_number);
-        record.retry_not_before = rfc3339_plus_secs(now, backoff);
+        record.work_failure = work_failed.then(|| AutonomousWorkFailure {
+            failed_at: now.to_string(),
+            message: message.clone(),
+        });
+        record.retry_not_before = if awaits_assignment {
+            None
+        } else {
+            rfc3339_plus_secs(now, backoff)
+        };
         // Issue #3616: this backoff is the retry ladder, not a provider
         // hold. Leaving a stale quota reason attached would tell the PM to
         // wait out a reset that no longer gates anything.
@@ -11149,15 +11158,6 @@ impl IssueMonitorState {
         // retry launches, so the ladder's own record is the only place that
         // can say whether the next failure is new information.
         record.last_failure_message = Some(message.clone());
-        if attempt >= max {
-            self.request_autonomous_steering(
-                issue_number,
-                format!(
-                    "autonomous attempts exhausted ({attempt}/{max}): {message}; retrying after backoff"
-                ),
-                now,
-            );
-        }
         self.set_inbox_state(issue_number, MonitorInboxState::Queued);
         // Issue #3967 AC-4: keep the reason on the row the PM reads. A launch
         // that aborted because gwt could not pre-trust the Codex hooks releases
@@ -11189,19 +11189,20 @@ impl IssueMonitorState {
         self.released_failures.insert(issue_number, release.clone());
         self.merge_requeue_audit(std::iter::once(release));
         self.apply_failure_release(issue_number, true);
-        if park_for_human {
-            let reason_message = self
+        if spent {
+            let reason = self
                 .autonomous_record(issue_number)
                 .and_then(|record| record.last_failure_message.clone())
                 .unwrap_or_default();
             self.escalate_to_needs_human(
                 issue_number,
                 NeedsHumanKind::UserChoiceRequired,
-                format!(
-                    "autonomous attempts exhausted ({attempt}/{max}) with an unchanging failure: {reason_message}"
-                ),
+                format!("autonomous attempts exhausted ({attempt}/{max}): {reason}"),
             );
             return AutonomousFailureOutcome::NeedsHuman { attempt };
+        }
+        if awaits_assignment {
+            return AutonomousFailureOutcome::AssignmentRequired { attempt };
         }
         AutonomousFailureOutcome::Retry { attempt }
     }
@@ -16585,6 +16586,11 @@ impl IssueMonitorState {
             .cloned()
             .map(|mut item| {
                 self.project_dependency_status(&mut item);
+                if item.state == MonitorInboxState::Queued && item.exclusion_reason.is_none() {
+                    item.exclusion_reason = self
+                        .assignment_wait(item.issue.number)
+                        .map(|wait| wait.describe());
+                }
                 item.error_message = item
                     .error_message
                     .or_else(|| self.pending_session_start_diagnosis_at(item.issue.number, now));
@@ -17647,6 +17653,7 @@ impl IssueMonitorState {
             active_launches: self.active_issue_numbers(),
             occupied_slot_count: Some(self.occupied_slot_count()),
             pending_claim_issues: Some(self.pending_claim_issue_numbers().into_iter().collect()),
+            assignment_waits: self.assignment_waits(),
             active_launches_incomplete: false,
             max_active: self.effective_max_active_agents(),
             max_active_agents_override: status.max_active_agents_override,
@@ -18087,6 +18094,7 @@ impl IssueMonitorState {
             .filter(|issue_number| !self.open_pr_launch_held(**issue_number))
             .filter(|issue_number| self.scan_dependency_exclusion(**issue_number).is_none())
             .filter(|issue_number| self.retry_ready_for_saved_profile(**issue_number, now))
+            .filter(|issue_number| self.assignment_wait(**issue_number).is_none())
             .count();
         let held = self
             .failed_issues
@@ -20146,11 +20154,33 @@ impl IssueMonitorState {
         let free = self
             .effective_max_active_agents()
             .saturating_sub(self.occupied_slot_count());
-        let head = queue
+        // Issue #8526: an Issue without a member, or whose member is busy,
+        // cannot start. It must not keep one behind it out of the head.
+        let waiting: Vec<u64> = queue
             .iter()
             .filter(|number| !active.contains(number))
-            .take(free + 1)
             .copied()
+            .collect();
+        let shared = SharedPrefs::new();
+        let startable: BTreeSet<u64> = waiting
+            .iter()
+            .copied()
+            .filter(|number| {
+                self.agent_schedule_launch_exclusion_in(&shared, *number)
+                    .is_none()
+            })
+            .take(free + 1)
+            .collect();
+        let spare = (free + 1).saturating_sub(startable.len());
+        let fill: BTreeSet<u64> = waiting
+            .iter()
+            .copied()
+            .filter(|number| !startable.contains(number))
+            .take(spare)
+            .collect();
+        let head = waiting
+            .into_iter()
+            .filter(|number| startable.contains(number) || fill.contains(number))
             .collect();
         crate::issue_cache::MonitorWorkingSetTargets {
             queue,
@@ -22415,6 +22445,14 @@ impl IssueMonitorState {
         if let Some(excluded) = self.terminal_queue_exclusions.get_mut(&host) {
             excluded.retain(|number| !movable.contains(number));
         }
+        // Issue #8526: the member was already decided; moving the queue to
+        // this host does not ask the PM again.
+        self.agent_issue_schedule.keep_reservations_as_decisions();
+        for decision in &mut self.agent_issue_schedule.decisions {
+            if decision.host_id == terminal && movable.contains(&decision.issue_number) {
+                decision.host_id.clone_from(&host);
+            }
+        }
         let mut orphan = self
             .terminal_queues
             .remove(terminal)
@@ -24100,6 +24138,7 @@ impl IssueMonitorState {
             },
         );
         self.record_claimed(issue, claim_id.clone());
+        self.record_overtaken_issues(issue_number);
         self.queue.retain(|queued| *queued != issue_number);
         if !self.active_launches.contains(&issue_number) {
             self.active_launches.push(issue_number);
@@ -24141,6 +24180,36 @@ impl IssueMonitorState {
                 });
         }
         true
+    }
+
+    /// Issue #8526: a member that is free may start before an earlier Issue
+    /// whose member is busy. Leave a record that the order was not kept.
+    fn record_overtaken_issues(&mut self, issue_number: u64) {
+        let overtaken: Vec<u64> = self
+            .queue
+            .iter()
+            .copied()
+            .take_while(|queued| *queued != issue_number)
+            .filter(|queued| {
+                self.inbox_item(*queued)
+                    .is_some_and(|item| item.state == MonitorInboxState::Queued)
+            })
+            .collect();
+        if !overtaken.is_empty() {
+            let numbers = overtaken
+                .iter()
+                .map(|number| format!("#{number}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.push_autonomous_notice(
+                "info",
+                issue_number,
+                format!("Issue #{issue_number} started ahead of {numbers}, which still wait"),
+            );
+        }
+        if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
+            record.started_ahead_of = overtaken;
+        }
     }
 
     pub fn complete_active_launch_delivery(
@@ -27240,11 +27309,51 @@ impl IssueMonitorState {
 
         self.terminal_queue_push(&[issue_number], "operator", now);
         let outcome = self.release_held_failure(issue_number, reason, now, true);
+        // A person resumed it, so the PM's own count starts over.
+        if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
+            record.pm_resumes = 0;
+        }
         self.push_autonomous_notice(
             "info",
             issue_number,
             format!("Issue #{issue_number} requeued by operator: {reason}"),
         );
+        outcome
+    }
+
+    /// Why the PM may not resume this Issue again, or `None` when it may. An
+    /// Issue that keeps spending its attempts needs a person, not one more try.
+    pub fn pm_resume_refusal(&self, issue_number: u64) -> Option<String> {
+        let resumes = self
+            .autonomous_record(issue_number)
+            .filter(|record| record.phase == AutonomousPhase::NeedsHuman)?
+            .pm_resumes;
+        (resumes >= PM_RESUME_LIMIT).then(|| {
+            format!(
+                "Issue #{issue_number} spent its attempts again after {resumes} resumes by the PM \
+                 without a merge; a person must resume it from the GUI. Report it to the user with \
+                 the last failure"
+            )
+        })
+    }
+
+    /// [`Self::requeue_failed_issue`] for the registered PM: a resume of spent
+    /// attempts counts toward the limit that hands the Issue to a person.
+    pub fn requeue_failed_issue_by_pm(
+        &mut self,
+        issue_number: u64,
+        reason: &str,
+        now: &str,
+    ) -> IssueMonitorRequeueOutcome {
+        let resumes = self.autonomous_record(issue_number).map(|record| {
+            let spent = record.phase == AutonomousPhase::NeedsHuman
+                && record.attempts >= self.autonomous_tuning.max_attempts;
+            record.pm_resumes.saturating_add(u32::from(spent))
+        });
+        let outcome = self.requeue_failed_issue(issue_number, reason, now);
+        if let (IssueMonitorRequeueOutcome::Requeued { .. }, Some(resumes)) = (&outcome, resumes) {
+            self.autonomous_record_mut(issue_number).pm_resumes = resumes;
+        }
         outcome
     }
 
@@ -27902,6 +28011,9 @@ impl IssueMonitorState {
             record.needs_human_kind = None;
             record.steering = None;
             record.review_dispatch_hold = None;
+            // An explicit requeue is the decision to retry, so the Issue
+            // returns to its member unless the PM assigns another.
+            record.work_failure = None;
         }
         self.review_windows.remove(&issue_number);
         // Releasing an old launch does not waive the current candidate gate,
@@ -28273,7 +28385,7 @@ impl IssueMonitorState {
     /// the stale close becomes an inert CAS miss instead of revoking that
     /// successor.
     pub fn requeue_exact_window(&mut self, target: &IssueMonitorStopTarget) -> Option<u64> {
-        self.requeue_exact_window_classified(target, IssueMonitorFailureClass::Agent)
+        self.requeue_exact_window_classified(target, IssueMonitorFailureClass::Unknown)
     }
 
     pub fn requeue_exact_window_classified(
@@ -30014,7 +30126,8 @@ impl IssueMonitorState {
     /// definition ("closed without the work completing"), so it shares that
     /// budget rather than introducing a second one that could disagree.
     pub fn requeue_window_at(&mut self, window_id: &str, now: &str) -> Option<u64> {
-        self.requeue_window_classified_at(window_id, IssueMonitorFailureClass::Agent, now)
+        // A window that is gone says nothing about the work.
+        self.requeue_window_classified_at(window_id, IssueMonitorFailureClass::Unknown, now)
     }
 
     fn requeue_window_classified_at(
@@ -30033,15 +30146,28 @@ impl IssueMonitorState {
         {
             return None;
         }
+        // Issue #8526: its process ended with a verified exit of the work, so
+        // the PM decides the retry like any other work failure.
+        if classification == IssueMonitorFailureClass::Agent
+            && self.autonomous_mode
+            && self.agent_roster.is_some()
+        {
+            self.record_classified_autonomous_failure(
+                issue_number,
+                "closed without completing",
+                classification,
+                now,
+            );
+            return Some(issue_number);
+        }
         // Retire this closed window before clearing the identity used by revoke.
         // Other live windows retain their ledger entries for verified readoption.
         self.revoke_launch_binding(issue_number);
         let attempt = self.record_classified_attempt(issue_number, classification);
         let max = self.autonomous_tuning.max_attempts;
-        // Issue #3944 AC-6: the human-gated flow keeps its cap-park unchanged.
-        // AC-2: under autonomous mode a closed window is a dead launch — it is
-        // requeued at the capped backoff with a steering request, never parked.
-        if attempt >= max && !self.autonomous_mode {
+        // The budget is one per Issue, so a window that keeps closing parks in
+        // every mode (Issue #8526).
+        if attempt >= max {
             self.clear_active_tracking(issue_number);
             self.escalate_to_needs_human(
                 issue_number,
@@ -30060,15 +30186,6 @@ impl IssueMonitorState {
         record.retry_not_before = rfc3339_plus_secs(now, backoff);
         record.retry_hold_reason = None;
         record.retry_hold_provider = None;
-        if attempt >= max {
-            self.request_autonomous_steering(
-                issue_number,
-                format!(
-                    "closed without completing ({attempt}/{max} attempts used); retrying after backoff"
-                ),
-                now,
-            );
-        }
         self.set_inbox_state(issue_number, MonitorInboxState::Queued);
         if !self.queue.contains(&issue_number) {
             self.queue.push_back(issue_number);
@@ -30084,13 +30201,14 @@ impl IssueMonitorState {
         state: MonitorInboxState,
         now: &str,
     ) {
-        self.record_failed_issue_classified_at(
-            issue_number,
-            message,
-            state,
-            IssueMonitorFailureClass::Agent,
-            now,
-        );
+        // Issue #8526: a launch that never started says nothing about the work,
+        // and a report without a classification proves nothing about it.
+        let classification = if state == MonitorInboxState::LaunchFailed {
+            IssueMonitorFailureClass::Infrastructure
+        } else {
+            IssueMonitorFailureClass::Unknown
+        };
+        self.record_failed_issue_classified_at(issue_number, message, state, classification, now);
     }
 
     /// Issue #4862: hand a revoked launch's slot to another window of the same
@@ -30370,27 +30488,6 @@ impl IssueMonitorState {
         if self.autonomous_mode
             && (self.is_autonomous_in_flight(issue_number) || bound_idle_implementation)
         {
-            // Issue #4161 AC-6: the retry ladder keeps retrying past its own
-            // attempt cap, so a launch that is refused deterministically —
-            // every attempt failing with the identical message — is retried on
-            // every scan forever and writes the same row into the error ledger
-            // each time. Once the attempts are spent and nothing about the
-            // failure has changed, no further scan can discover anything new:
-            // hand it to a human instead of looping. Deliberately scoped to
-            // launch failures, so the gate remediation paths that must never
-            // park (Issue #3944 AC-3) keep their ladder.
-            if self.autonomous_launch_failure_is_unchanging(issue_number, &message) {
-                let attempt = self.attempt_count(issue_number);
-                let max = self.autonomous_tuning.max_attempts;
-                self.escalate_to_needs_human(
-                    issue_number,
-                    NeedsHumanKind::UserChoiceRequired,
-                    format!(
-                        "autonomous launch attempts exhausted ({attempt}/{max}) with an unchanging failure: {message}"
-                    ),
-                );
-                return;
-            }
             self.record_classified_autonomous_failure(issue_number, message, classification, now);
             return;
         }
@@ -32468,6 +32565,7 @@ mod tests {
             monitor.agent_status_without_scan_at("2026-08-03T00:00:00Z"),
             IssueMonitorAgentStatus {
                 verification_capacity: None,
+                assignment_waits: Vec::new(),
                 max_active_agents_scope: machine_max_active_scope(),
                 allowed_labels: Vec::new(),
                 label_excluded_count: 0,
@@ -34637,6 +34735,9 @@ mod tests {
             review_dispatch_hold: None,
             last_failure_message: None,
             transient_retry_streak: 0,
+            work_failure: None,
+            started_ahead_of: Vec::new(),
+            pm_resumes: 0,
             delivering_since: None,
             deliver_fix_loops: 0,
             review_attempts: None,
@@ -34769,6 +34870,9 @@ mod tests {
             review_dispatch_hold: None,
             last_failure_message: None,
             transient_retry_streak: 0,
+            work_failure: None,
+            started_ahead_of: Vec::new(),
+            pm_resumes: 0,
             delivering_since: None,
             deliver_fix_loops: 0,
             review_attempts: None,
@@ -34847,6 +34951,9 @@ mod tests {
                 review_dispatch_hold: None,
                 last_failure_message: None,
                 transient_retry_streak: 0,
+                work_failure: None,
+                started_ahead_of: Vec::new(),
+                pm_resumes: 0,
                 delivering_since: None,
                 deliver_fix_loops: 0,
                 review_attempts: None,
@@ -34925,6 +35032,9 @@ mod tests {
             review_dispatch_hold: None,
             last_failure_message: None,
             transient_retry_streak: 0,
+            work_failure: None,
+            started_ahead_of: Vec::new(),
+            pm_resumes: 0,
             delivering_since: None,
             deliver_fix_loops: 0,
             review_attempts: None,
@@ -34992,6 +35102,9 @@ mod tests {
             review_dispatch_hold: None,
             last_failure_message: None,
             transient_retry_streak: 0,
+            work_failure: None,
+            started_ahead_of: Vec::new(),
+            pm_resumes: 0,
             delivering_since: None,
             deliver_fix_loops: 0,
             review_attempts: None,
@@ -36238,6 +36351,7 @@ mod tests {
         prefs.launch_auto = true;
         prefs.autonomous_mode = true;
         monitor.rebase_daemon_driver_prefs(&prefs);
+        monitor.autonomous_tuning.max_attempts = 4;
         for (classification, expected_tier) in [
             (IssueMonitorFailureClass::Infrastructure, 0),
             (IssueMonitorFailureClass::Unknown, 0),
@@ -36264,10 +36378,6 @@ mod tests {
         assert_eq!(
             record.retry_not_before.as_deref(),
             Some("2026-09-29T00:04:00Z")
-        );
-        assert!(
-            record.steering.is_some(),
-            "the total attempt cap is unchanged"
         );
         let status = monitor.status_view();
         let summary = &status.autonomous_issues[0];
@@ -43321,11 +43431,10 @@ mod tests {
         );
     }
 
+    /// Issue #8526: spent attempts park the Issue. A requeue is the decision to
+    /// go on, and it starts a fresh budget with a fresh launch.
     #[test]
-    fn attempt_cap_never_derives_needs_human_on_the_next_scan() {
-        // Issue #3944 AC-1/AC-2: an exhausted counter is a throttled retry with a
-        // steering request, not a park. The next scan launches it again once the
-        // backoff elapses, and the launch clears the steering request.
+    fn issue_8526_spent_attempts_park_and_a_requeue_starts_a_fresh_budget() {
         let mut monitor = launched_monitor(42, "tab-1::agent-1");
         monitor.set_autonomous_mode(true);
         monitor.autonomous_tuning.max_attempts = 2;
@@ -43336,21 +43445,17 @@ mod tests {
         monitor.complete_active_launch(42, "tab-1::agent-2");
         assert_eq!(
             monitor.record_autonomous_failure(42, "second failure", "2026-08-17T15:30:00Z"),
-            AutonomousFailureOutcome::Retry { attempt: 2 }
+            AutonomousFailureOutcome::NeedsHuman { attempt: 2 }
         );
-        assert_eq!(monitor.attempt_count(42), 2);
-        assert_eq!(
-            monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::Queued)
-        );
-        assert!(monitor
-            .autonomous_record(42)
-            .is_some_and(|record| record.steering.is_some()));
-        assert_eq!(
+        assert!(!monitor.queue.contains(&42));
+        assert!(matches!(
             monitor.requeue_failed_issue(42, "operator recovery", "2026-08-17T16:00:00Z"),
-            IssueMonitorRequeueOutcome::NotHeld,
-            "a throttled retry is not a held failure"
-        );
+            IssueMonitorRequeueOutcome::Requeued {
+                attempts_before: 2,
+                attempts_after: 0,
+                ..
+            }
+        ));
 
         let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
             required_checks: vec!["ci".to_string()],
@@ -43361,24 +43466,97 @@ mod tests {
                 &protection,
                 "2026-08-17T17:00:01Z",
             ),
-            EligibilityDecision::Eligible,
-            "the next scan must not derive NeedsHuman from the exhausted count"
-        );
-        assert!(
-            monitor
-                .autonomous_record(42)
-                .is_some_and(|record| record.steering.is_none()),
-            "a fresh launch supersedes the steering request"
+            EligibilityDecision::Eligible
         );
         monitor.set_gui_connected(true);
         let launch = monitor
             .next_launch_request("2026-08-17T17:00:02Z")
-            .expect("the throttled issue is launchable on the next request pass");
+            .expect("the requeued issue is launchable on the next request pass");
         assert_eq!(launch.issue_number, 42);
         assert_eq!(
             launch.launch_session_strategy,
             IssueMonitorLaunchSessionStrategy::FreshRequired
         );
+    }
+
+    /// Issue #8526: the PM may resume an Issue that spent its attempts twice.
+    /// After that only a person may, and their resume starts the count over.
+    #[test]
+    fn issue_8526_the_third_resume_without_a_merge_is_a_persons() {
+        let mut monitor = launched_monitor(42, "tab-1::agent-1");
+        monitor.set_autonomous_mode(true);
+        monitor.autonomous_tuning.max_attempts = 1;
+        let now = "2026-12-24T00:00:00Z";
+        let spend = |monitor: &mut IssueMonitorState| {
+            assert_eq!(
+                monitor.record_autonomous_failure(42, "still failing", now),
+                AutonomousFailureOutcome::NeedsHuman { attempt: 1 }
+            );
+        };
+        for _ in 0..PM_RESUME_LIMIT {
+            spend(&mut monitor);
+            assert_eq!(monitor.pm_resume_refusal(42), None);
+            assert!(matches!(
+                monitor.requeue_failed_issue_by_pm(42, "try again", now),
+                IssueMonitorRequeueOutcome::Requeued { .. }
+            ));
+            // The count is saved, so a restart does not reset it.
+            monitor = test_monitor_with_prefs(
+                IssueMonitorConfig::default(),
+                serde_json::from_value(serde_json::to_value(monitor.prefs()).unwrap()).unwrap(),
+            );
+            monitor.autonomous_tuning.max_attempts = 1;
+        }
+        spend(&mut monitor);
+        let refusal = monitor.pm_resume_refusal(42).unwrap();
+        assert!(refusal.contains("a person must resume it"), "{refusal}");
+        monitor.requeue_failed_issue(42, "the owner looked at it", now);
+        spend(&mut monitor);
+        assert_eq!(monitor.pm_resume_refusal(42), None);
+    }
+
+    /// Issue #8526: with registered members, a failure of the work ends the
+    /// assignment, and a fault of the host keeps it.
+    #[test]
+    fn issue_8526_only_a_work_failure_waits_for_the_pm() {
+        let now = "2026-12-24T00:00:00Z";
+        let roster: crate::agent_names::AgentRoster = serde_json::from_value(
+            serde_json::json!({"schema_version": 1, "revision": 1, "members": []}),
+        )
+        .unwrap();
+        for (class, outcome, backoff) in [
+            (
+                IssueMonitorFailureClass::Agent,
+                AutonomousFailureOutcome::AssignmentRequired { attempt: 1 },
+                false,
+            ),
+            (
+                IssueMonitorFailureClass::Infrastructure,
+                AutonomousFailureOutcome::Retry { attempt: 1 },
+                true,
+            ),
+            (
+                IssueMonitorFailureClass::Unknown,
+                AutonomousFailureOutcome::Retry { attempt: 1 },
+                true,
+            ),
+        ] {
+            let mut monitor = launched_monitor(42, "tab-1::agent-1");
+            monitor.set_autonomous_mode(true);
+            monitor.agent_roster = Some(roster.clone());
+            assert_eq!(
+                monitor.record_classified_autonomous_failure(42, "it failed", class, now),
+                outcome
+            );
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(record.work_failure.is_some(), !backoff);
+            assert_eq!(record.retry_not_before.is_some(), backoff);
+            assert_eq!(monitor.active_count(), 0, "either way the slot is free");
+            assert_eq!(
+                monitor.inbox_item(42).map(|item| item.state),
+                Some(MonitorInboxState::Queued)
+            );
+        }
     }
 
     /// Issue #3628 AC-6: the recovery exists for rows no launch can reach.
@@ -50417,8 +50595,9 @@ mod tests {
 
     /// Issue #3944 AC-7: the regression table. For every reason code that can
     /// end an autonomous attempt, the resulting row state is fixed here: only
-    /// the two human-answerable kinds produce `NeedsHuman`; everything else is
-    /// an automatic recovery (steering request, requeue, or `NotReady`).
+    /// the two human-answerable kinds and spent attempts (Issue #8526) produce
+    /// `NeedsHuman`; everything else is an automatic recovery (steering
+    /// request, requeue, or `NotReady`).
     #[test]
     fn autonomous_needs_human_reason_table() {
         use crate::autonomous_handoff::{
@@ -50494,9 +50673,9 @@ mod tests {
                     monitor.record_autonomous_failure(42, "agent exited", NOW);
                     monitor
                 }),
-                expected_state: MonitorInboxState::Queued,
-                expected_kind: None,
-                steering_requested: true,
+                expected_state: MonitorInboxState::NeedsHuman,
+                expected_kind: Some(NeedsHumanKind::UserChoiceRequired),
+                steering_requested: false,
             },
             Row {
                 reason_code: "launch failed (mechanical)",
@@ -52467,78 +52646,52 @@ mod tests {
         );
     }
 
-    /// Issue #4161 AC-6: a launch that is refused deterministically — every
-    /// attempt returning the identical message — is retried on every scan
-    /// forever and writes the same row into the error ledger each time. Once
-    /// the attempts are spent and nothing about the failure has changed, the
-    /// row goes to a human instead of back into the ladder.
+    /// Issue #4161 AC-6, Issue #8526: once the attempts are spent the row goes
+    /// to a person instead of back into the ladder, whether the launch was
+    /// refused with the same message each time or with a new one.
     #[test]
-    fn unchanging_launch_failure_past_the_attempt_cap_needs_a_human() {
+    fn launch_failures_park_when_the_attempts_are_spent() {
         let fence = "manual successor refuses while a Prepared successor or takeover targets the current generation";
-        let mut monitor = launched_monitor(42, "tab-1::agent-1");
-        monitor.set_autonomous_mode(true);
-        monitor.autonomous_tuning.max_attempts = 2;
-        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+        for messages in [
+            [fence, fence],
+            ["worktree materialization failed", "provider returned 503"],
+        ] {
+            let mut monitor = launched_monitor(42, "tab-1::agent-1");
+            monitor.set_autonomous_mode(true);
+            monitor.autonomous_tuning.max_attempts = 2;
+            monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
 
-        monitor.record_agent_issue_failed(42, fence);
-        assert_eq!(monitor.attempt_count(42), 1);
-        monitor.complete_active_launch(42, "tab-1::agent-1b");
-        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
-        monitor.record_agent_issue_failed(42, fence);
-        assert_eq!(monitor.attempt_count(42), 2);
-        assert_eq!(
-            monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::Queued),
-            "the ladder still owns the row while attempts remain"
-        );
+            monitor.record_agent_issue_failed(42, messages[0]);
+            assert_eq!(monitor.attempt_count(42), 1);
+            assert_eq!(
+                monitor.inbox_item(42).map(|item| item.state),
+                Some(MonitorInboxState::Queued),
+                "the ladder still owns the row while attempts remain"
+            );
+            monitor.complete_active_launch(42, "tab-1::agent-1b");
+            monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+            monitor.record_agent_issue_failed(42, messages[1]);
 
-        monitor.complete_active_launch(42, "tab-1::agent-1c");
-        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
-        monitor.record_agent_issue_failed(42, fence);
-
-        assert_eq!(
-            monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::NeedsHuman)
-        );
-        assert_eq!(
-            monitor.autonomous_record(42).map(|record| record.phase),
-            Some(AutonomousPhase::NeedsHuman)
-        );
-        assert!(
-            !monitor.queue.contains(&42),
-            "an escalated row must not be retried by the next scan"
-        );
-        assert!(
-            monitor
-                .failed_issues
-                .get(&42)
-                .is_some_and(|reason| reason.contains("unchanging") && reason.contains(fence)),
-            "the hold names why no further scan can help: {:?}",
-            monitor.failed_issues.get(&42)
-        );
-    }
-
-    /// A failure that keeps changing is still the retry ladder's business: the
-    /// attempt cap alone is not a human decision (Issue #3944 AC-2).
-    #[test]
-    fn changing_launch_failure_past_the_attempt_cap_stays_in_the_ladder() {
-        let mut monitor = launched_monitor(42, "tab-1::agent-1");
-        monitor.set_autonomous_mode(true);
-        monitor.autonomous_tuning.max_attempts = 2;
-        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
-
-        monitor.record_agent_issue_failed(42, "profile probe failed");
-        monitor.complete_active_launch(42, "tab-1::agent-1b");
-        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
-        monitor.record_agent_issue_failed(42, "worktree materialization failed");
-        monitor.complete_active_launch(42, "tab-1::agent-1c");
-        monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
-        monitor.record_agent_issue_failed(42, "provider returned 503");
-
-        assert_eq!(
-            monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::Queued)
-        );
+            assert_eq!(
+                monitor.inbox_item(42).map(|item| item.state),
+                Some(MonitorInboxState::NeedsHuman)
+            );
+            assert_eq!(
+                monitor.autonomous_record(42).map(|record| record.phase),
+                Some(AutonomousPhase::NeedsHuman)
+            );
+            assert!(
+                !monitor.queue.contains(&42),
+                "a parked row must not be retried by the next scan"
+            );
+            assert!(
+                monitor.failed_issues.get(&42).is_some_and(
+                    |reason| reason.contains("exhausted") && reason.contains(messages[1])
+                ),
+                "the hold names why it stopped: {:?}",
+                monitor.failed_issues.get(&42)
+            );
+        }
     }
 
     /// Issue #8121: while a descriptor leak drains the host, every launch
@@ -52570,17 +52723,8 @@ mod tests {
         );
         assert_eq!(
             monitor.record_autonomous_failure(42, failure(512), "2026-11-30T00:02:00Z"),
-            AutonomousFailureOutcome::Retry { attempt: 3 },
-            "the ladder still owns the row at the cap itself (#4161 AC-6)"
-        );
-        assert_eq!(
-            monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::Queued)
-        );
-        assert_eq!(
-            monitor.record_autonomous_failure(42, failure(512), "2026-11-30T00:03:00Z"),
-            AutonomousFailureOutcome::NeedsHuman { attempt: 4 },
-            "the same refusal past the cap parks the row instead of requeueing it"
+            AutonomousFailureOutcome::NeedsHuman { attempt: 3 },
+            "the spent budget parks the row instead of requeueing it"
         );
         assert_eq!(
             monitor.autonomous_record(42).map(|record| record.phase),
@@ -52691,50 +52835,40 @@ mod tests {
     }
 
     #[test]
-    fn transient_failure_at_cap_requeues_and_requests_steering() {
-        // Issue #3944 AC-2: reaching max_attempts is not a human decision. The
-        // retry ladder continues at its capped backoff and the PM is asked to
-        // steer; the row is Queued, not NeedsHuman.
+    fn issue_8526_an_infrastructure_failure_at_the_cap_parks_and_frees_its_slot() {
         let mut monitor = launched_monitor(42, "tab-1::agent-1");
         monitor.set_autonomous_mode(true);
         monitor.autonomous_tuning.max_attempts = 2;
+        let fail = |monitor: &mut IssueMonitorState, message: &str, now: &str| {
+            monitor.record_classified_autonomous_failure(
+                42,
+                message,
+                IssueMonitorFailureClass::Infrastructure,
+                now,
+            )
+        };
         assert_eq!(
-            monitor.record_autonomous_failure(42, "fail 1", "2026-06-29T00:00:00Z"),
+            fail(&mut monitor, "fail 1", "2026-06-29T00:00:00Z"),
             AutonomousFailureOutcome::Retry { attempt: 1 }
         );
         assert!(
-            monitor
-                .autonomous_record(42)
-                .is_some_and(|record| record.steering.is_none()),
-            "under the cap the plain retry ladder needs no steering"
+            !monitor.retry_ready(42, "2026-06-29T00:00:01Z"),
+            "the backoff throttles the automatic retry"
         );
-        // Re-launch the retried attempt, then fail again at the cap.
         monitor.complete_active_launch(42, "tab-1::agent-1b");
         assert_eq!(
-            monitor.record_autonomous_failure(42, "fail 2", "2026-06-29T00:30:00Z"),
-            AutonomousFailureOutcome::Retry { attempt: 2 }
+            fail(&mut monitor, "fail 2", "2026-06-29T00:30:00Z"),
+            AutonomousFailureOutcome::NeedsHuman { attempt: 2 }
         );
         assert_eq!(
             monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::Queued)
+            Some(MonitorInboxState::NeedsHuman)
         );
-        assert_eq!(
-            monitor.autonomous_record(42).map(|r| r.phase),
-            Some(AutonomousPhase::Idle)
-        );
-        assert_eq!(monitor.active_count(), 0, "slot freed for the retry");
-        let steering = monitor
-            .autonomous_record(42)
-            .and_then(|record| record.steering.clone())
-            .expect("exhaustion asks the PM to steer");
-        assert!(
-            steering.reason.contains("exhausted") && steering.reason.contains("fail 2"),
-            "the request names exhaustion and the last failure: {steering:?}"
-        );
-        assert!(
-            !monitor.retry_ready(42, "2026-06-29T00:30:01Z"),
-            "the capped backoff still throttles the next launch"
-        );
+        assert_eq!(monitor.active_count(), 0, "a parked row holds no slot");
+        assert!(monitor
+            .failed_issues
+            .get(&42)
+            .is_some_and(|reason| reason.contains("exhausted") && reason.contains("fail 2")));
     }
 
     #[test]
@@ -53504,22 +53638,31 @@ mod tests {
     }
 
     #[test]
-    fn recover_stuck_without_a_window_requeues_even_past_the_attempt_cap() {
-        // Issue #3944 AC-2: no live window ⇒ the stall is a lost launch; it is
-        // requeued (fresh launch) — never NeedsHuman, even at the attempt cap.
-        let mut monitor = stuck_monitor(42, "2026-06-29T00:00:00Z");
-        monitor.launched_windows.remove(&42);
-        monitor.autonomous_tuning.max_attempts = 1;
-        let recovered = monitor.recover_stuck_autonomous("2026-06-29T01:00:00Z");
-        assert!(matches!(
-            recovered.as_slice(),
-            [(42, AutonomousFailureOutcome::Retry { attempt: 1 })]
-        ));
-        assert_eq!(
-            monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::Queued)
-        );
-        assert_eq!(monitor.active_count(), 0, "the lost launch frees its slot");
+    fn recover_stuck_without_a_window_requeues_until_the_attempts_are_spent() {
+        // No live window ⇒ the stall is a lost launch. It is requeued by itself
+        // inside the budget and parks when the budget is spent (Issue #8526).
+        for (max_attempts, outcome, state) in [
+            (
+                2,
+                AutonomousFailureOutcome::Retry { attempt: 1 },
+                MonitorInboxState::Queued,
+            ),
+            (
+                1,
+                AutonomousFailureOutcome::NeedsHuman { attempt: 1 },
+                MonitorInboxState::NeedsHuman,
+            ),
+        ] {
+            let mut monitor = stuck_monitor(42, "2026-06-29T00:00:00Z");
+            monitor.launched_windows.remove(&42);
+            monitor.autonomous_tuning.max_attempts = max_attempts;
+            assert_eq!(
+                monitor.recover_stuck_autonomous("2026-06-29T01:00:00Z"),
+                vec![(42, outcome)]
+            );
+            assert_eq!(monitor.inbox_item(42).map(|item| item.state), Some(state));
+            assert_eq!(monitor.active_count(), 0, "the lost launch frees its slot");
+        }
     }
 
     #[test]
@@ -57143,22 +57286,21 @@ mod tests {
         replay.with_control_event_context("control-7", now, apply);
         replay.rebase_gui_observer_prefs(&committed.prefs());
         let history = committed.prefs().event_history;
-        assert_eq!(history.len(), 3);
+        assert_eq!(history.len(), 2);
         assert_eq!(replay.prefs().event_history, history);
         assert!(history[0].notice.message.contains("attempt 3/3 failed"));
-        assert!(history[1].notice.message.contains("steering requested"));
-        assert!(history[2].notice.message.contains("needs human"));
+        assert!(history[1].notice.message.contains("needs human"));
         assert!(history
             .iter()
             .all(|event| event.recorded_at == "2000-01-01T00:00:00.000000000Z"));
         assert_eq!(
-            history[2].notice.notification_transition_id.as_deref(),
-            Some(history[2].id.as_str())
+            history[1].notice.notification_transition_id.as_deref(),
+            Some(history[1].id.as_str())
         );
         replay.with_control_event_context("another-control", now, |monitor| {
             monitor.push_unconditional_notice("warn", 7, "another admission".to_string());
         });
-        assert_eq!(replay.prefs().event_history.len(), 4);
+        assert_eq!(replay.prefs().event_history.len(), 3);
         assert_eq!(
             replay.prefs().event_history.last().unwrap().notice.message,
             "another admission"
@@ -57174,10 +57316,10 @@ mod tests {
         };
         replay.with_control_event_context("latest-control", now, latest);
         stale.with_control_event_context("latest-control", now, latest);
-        assert_eq!(stale.prefs().event_history.last().unwrap().sequence, 5);
+        assert_eq!(stale.prefs().event_history.last().unwrap().sequence, 4);
         stale.rebase_gui_observer_prefs(&replay.prefs());
         assert_eq!(stale.prefs().event_history, replay.prefs().event_history);
-        assert_eq!(stale.prefs().event_history.last().unwrap().sequence, 6);
+        assert_eq!(stale.prefs().event_history.last().unwrap().sequence, 5);
         stale.with_control_event_context("latest-control", now, latest);
         assert_eq!(stale.prefs().event_history, replay.prefs().event_history);
     }
