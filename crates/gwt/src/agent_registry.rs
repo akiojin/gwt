@@ -2642,29 +2642,121 @@ fn pm_bound_assignment_is_dead(
         && !crate::agent_names::assignment_is_busy(root, assignment, sessions)
 }
 
-/// Issue #7542: whether a Session-bound PM assignment may be quarantined
-/// so a NEW launch can proceed even though the assignment is not provably
-/// dead. The bar is deliberately narrower than "unknown": the reserving
-/// host incarnation must be provably gone and the bound Session must load
-/// with an exact identity, so the displaced conversation stays restorable
-/// from the quarantine record. A missing or corrupt Session file, another
-/// host's reservation, and any doubt about the incarnation keep blocking
-/// (fail-closed); the unbound case never reaches here because the
-/// reconciliation above already owns it.
-fn pm_assignment_is_quarantinable(
+/// Issue #7543 FR-001/FR-002: whether anything of a PM assignment still runs.
+/// This is the one question a NEW launch asks about an assignment it cannot
+/// prove dead. "Unknown" is not an answer that lasts: a holder that shows no
+/// life is set aside (the quarantine record keeps it restorable), however the
+/// assignment came to be left behind.
+///
+/// Signs of life are the agent process of the bound conversation, and the
+/// reserving gwt process itself. The latter still holds a reservation without
+/// a conversation, one being launched, and one it cannot observe. It no longer
+/// holds a conversation whose agent has exited.
+fn pm_holder_shows_life(
+    root: &Path,
     sessions: &Path,
     assignment: &crate::agent_names::AgentMemberAssignment,
 ) -> bool {
-    if assignment.role != AgentAssignmentRole::Pm || pm_host_matches(assignment) {
+    if assignment.role != AgentAssignmentRole::Pm {
+        return true;
+    }
+    if assignment
+        .session_id
+        .as_deref()
+        .is_some_and(|id| pm_conversation_is_running(sessions, id))
+    {
+        return true;
+    }
+    if !pm_reserving_host_is_alive(assignment) {
         return false;
     }
-    let Some(session_id) = assignment.session_id.as_deref() else {
+    let Some(id) = assignment.session_id.as_deref() else {
+        return true;
+    };
+    let launching = !matches!(
+        std::fs::symlink_metadata(gwt_agent::active_launch_handshake_path(sessions, id)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    );
+    launching
+        || !pm_session_is_lost(sessions, id)
+            && crate::agent_names::assignment_is_busy(root, assignment, sessions)
+}
+
+/// Whether a Session file is gone or is not a Session: a conversation nobody
+/// can come back to. A file that cannot be read just now is not lost.
+fn pm_session_is_lost(sessions: &Path, id: &str) -> bool {
+    gwt_agent::validate_session_id_path_component(id).is_err()
+        || gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).is_err_and(|error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            )
+        })
+}
+
+/// Whether the process that made the reservation still runs on this machine.
+/// The recorded pid and start time identify it even if the machine was renamed
+/// since. Without a start time, a process that took over the pid cannot be told
+/// apart, so only this machine's own record counts.
+fn pm_reserving_host_is_alive(assignment: &crate::agent_names::AgentMemberAssignment) -> bool {
+    if assignment.host_pid == 0 {
+        return false;
+    }
+    let recorded = assignment.host_started_at.filter(|started| *started > 0);
+    match (
+        recorded,
+        crate::process::host_process_start_time(assignment.host_pid),
+    ) {
+        (Some(recorded), Some(current)) => recorded == current,
+        _ => {
+            assignment.host_id == crate::process::current_hostname()
+                && crate::process::is_host_process_alive(assignment.host_pid)
+        }
+    }
+}
+
+/// Whether the agent process of a conversation runs under any gwt process.
+/// It is read from what each launch recorded, so it does not need a readable
+/// Session file.
+fn pm_conversation_is_running(sessions: &Path, session_id: &str) -> bool {
+    if gwt_agent::validate_session_id_path_component(session_id).is_err() {
+        return false;
+    }
+    let Ok(hosts) = std::fs::read_dir(sessions.join("runtime")) else {
         return false;
     };
-    let Ok(session) = gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))) else {
-        return false;
+    hosts.flatten().any(|host| {
+        gwt_agent::SessionRuntimeState::load(&host.path().join(format!("{session_id}.json")))
+            .is_ok_and(|runtime| {
+                runtime
+                    .child_pid
+                    .filter(|pid| *pid > 0)
+                    .zip(runtime.child_started_at.filter(|started| *started > 0))
+                    .is_some_and(|(pid, started)| {
+                        crate::process::exact_pty_process_tree_is_alive(pid, started)
+                    })
+            })
+    })
+}
+
+/// Issue #7543 AC-001: a registration whose conversation can never be resumed
+/// — its Session file is gone or is not a Session — must not keep the project
+/// without a PM. The one that can still be resumed is left to Resume.
+fn release_lost_pm_registration(sessions: &Path, pm_path: &Path) -> io::Result<()> {
+    let Some(registration) = crate::pm_registry::load_pm_prefs(pm_path)?.registration else {
+        return Ok(());
     };
-    session.id == session_id && pm_reserving_incarnation_is_gone(assignment)
+    let id = &registration.session_id;
+    if !pm_session_is_lost(sessions, id) || pm_conversation_is_running(sessions, id) {
+        return Ok(());
+    }
+    tracing::warn!(session_id = %id, "the registered PM conversation is lost; releasing it");
+    crate::pm_registry::mutate_pm_prefs(pm_path, |prefs| {
+        if prefs.registration.as_ref() == Some(&registration) {
+            prefs.registration = None;
+        }
+    })?;
+    Ok(())
 }
 
 /// Issue #7542: a stored PM registration fences NEW launches so a live
@@ -2672,7 +2764,8 @@ fn pm_assignment_is_quarantinable(
 /// registration names the very Session the configured PM's assignment is
 /// bound to and that assignment is itself reconcilable — provably dead or
 /// quarantinable — so both durable records describe the same wedged
-/// launch. A registration naming any other Session keeps fencing.
+/// launch. A registration naming any other Session that can still be resumed
+/// keeps fencing.
 fn pm_registration_is_reconcilable(
     root: &Path,
     sessions: &Path,
@@ -2701,7 +2794,7 @@ fn pm_registration_is_reconcilable(
             &registry,
             &member.agent_member_id,
             assignment,
-        ) || pm_assignment_is_quarantinable(sessions, assignment))
+        ) || !pm_holder_shows_life(root, sessions, assignment))
 }
 
 /// Issue #7475: whether a Session-bound assignment is exactly the legacy
@@ -2846,6 +2939,8 @@ fn reserve_new_pm_member_inner(
             "PM launch requires this project's canonical PM worktree",
         ));
     }
+    let pm_path = crate::pm_registry::pm_prefs_path_for_repo_path(root);
+    release_lost_pm_registration(sessions, &pm_path)?;
     ensure_current_pm_identity(root, sessions)?;
     ensure_active_for_owner(root)?;
     let started = crate::process::host_process_start_time(std::process::id())
@@ -2853,7 +2948,6 @@ fn reserve_new_pm_member_inner(
         .ok_or_else(|| {
             invalid("PM reserving host identity is unknown; retry from its project owner")
         })?;
-    let pm_path = crate::pm_registry::pm_prefs_path_for_repo_path(root);
     // Issue #7542: a stored registration normally fences NEW launches so a
     // live conversation is resumed, not displaced. When the registration
     // names the very Session the configured PM's wedged assignment is bound
@@ -3064,35 +3158,36 @@ fn reserve_new_pm_member_inner(
                 &owner.agent_member_id,
                 assignment,
             ) {
-                if !pm_assignment_is_quarantinable(sessions, assignment) {
+                if pm_holder_shows_life(root, sessions, assignment) {
                     return Err(invalid(format!("PM {} retains a live or unknown reservation; resume its conversation or stop it first", owner.name)));
                 }
-                // Issue #7542 quarantine fallback: the reserving host
-                // incarnation is provably gone and the bound Session loads
-                // exactly, but the Session is not provably finished, so the
-                // assignment must not be deleted. Park it verbatim in the
-                // project's quarantine record — the Session file stays
+                // Issue #7542 quarantine fallback: nothing of the holder
+                // runs, but its conversation is not provably finished, so
+                // the assignment must not be deleted. Park it verbatim in
+                // the project's quarantine record — the Session file stays
                 // untouched and `restore_quarantined_pm_assignment` can
                 // bring the assignment back exactly — and fall through to
                 // the fresh reservation below, so no durable state can
                 // wedge every future PM launch behind a dead generation.
-                let record = PmQuarantinedAssignment {
-                    assignment: assignment.clone(),
-                    reason: format!(
-                        "reserving host incarnation is gone; bound Session {} was not provably finished, so the assignment was quarantined instead of deleted",
-                        assignment.session_id.as_deref().unwrap_or_default()
-                    ),
-                    quarantined_at_unix: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|elapsed| elapsed.as_secs())
-                        .unwrap_or_default(),
-                };
-                registry
-                    .pm_projects
-                    .entry(key.to_string())
-                    .or_default()
-                    .quarantined_assignments
-                    .insert(owner.agent_member_id.clone(), record);
+                // Without a conversation there is nothing to bring back.
+                if let Some(session_id) = &assignment.session_id {
+                    let record = PmQuarantinedAssignment {
+                        assignment: assignment.clone(),
+                        reason: format!(
+                            "nothing of its holder runs; bound Session {session_id} was not provably finished, so the assignment was quarantined instead of deleted"
+                        ),
+                        quarantined_at_unix: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|elapsed| elapsed.as_secs())
+                            .unwrap_or_default(),
+                    };
+                    registry
+                        .pm_projects
+                        .entry(key.to_string())
+                        .or_default()
+                        .quarantined_assignments
+                        .insert(owner.agent_member_id.clone(), record);
+                }
             }
             // Issue #7472: the reserving gwtd incarnation is gone and no
             // Session was ever bound, so no owner remains that could cancel
@@ -3437,6 +3532,7 @@ pub(crate) fn reserve_resume_pm_member(
                     || assignment.session_id.as_deref() != Some(source.id.as_str())
                     || !assignment.host_id.is_empty()
                         && assignment.host_id != crate::process::current_hostname()
+                        && pm_reserving_host_is_alive(assignment)
                 {
                     return Err(invalid(
                         "Original PM member retains a foreign or conflicting assignment",
@@ -9871,11 +9967,11 @@ mod tests {
         assert!(reserve_new_pm_member(&root, &sessions, &worktree, "after-cancel").is_ok());
     }
 
-    /// Issue #7472: the reconciliation above must never weaken the guard.
-    /// A live reservation, a Session-bound assignment, and another host's
-    /// reservation all keep blocking a new PM launch.
+    /// Issue #7472: the reconciliation above must never weaken the guard. A
+    /// reservation whose process runs keeps blocking a new PM launch, even
+    /// after the machine got another name.
     #[test]
-    fn reserve_new_pm_member_retains_live_or_unprovable_reservations() {
+    fn reserve_new_pm_member_retains_live_reservations() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let (root, session, _) = pm_only_fixture();
@@ -9887,48 +9983,175 @@ mod tests {
 
         let first = reserve_new_pm_member(&root, &sessions, &worktree, "live-attempt").unwrap();
         let member_id = first.member.agent_member_id.clone();
+        for host in [crate::process::current_hostname(), "old-name".to_string()] {
+            rewrite_pm_assignment(&root, &member_id, |assignment| assignment.host_id = host);
+            let error = reserve_new_pm_member(&root, &sessions, &worktree, "second-attempt")
+                .err()
+                .expect("a live PM reservation must block a new launch");
+            assert!(
+                error
+                    .to_string()
+                    .contains("retains a live or unknown reservation"),
+                "{error}"
+            );
+        }
+    }
 
-        // This process's own live reservation blocks a second NEW launch.
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "second-attempt")
-            .err()
-            .expect("a live PM reservation must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-
-        // A bound Session is never auto-reconciled, even from a dead host.
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
+    /// Issue #7543 (FR-001 to FR-003, AC-001): whatever left the assignment
+    /// behind, a new PM starts when nothing of the old one runs. A
+    /// conversation that is not provably finished stays restorable.
+    #[test]
+    fn a_new_pm_starts_after_every_way_an_old_one_can_be_left_behind() {
+        use gwt_agent::AgentStatus;
+        type Left = fn(&mut crate::agent_names::AgentMemberAssignment);
+        let gone: Left = |assignment| {
             assignment.host_pid = 4_000_000_000;
             assignment.host_started_at = Some(1);
-            assignment.session_id = Some("bound-session".into());
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "third-attempt")
-            .err()
-            .expect("a Session-bound assignment must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
+        };
+        let cases: [(&str, AgentStatus, Left, Option<&str>, bool); 9] = [
+            // Killed or updated while it ran, and its file never said so.
+            ("killed", AgentStatus::Running, gone, None, false),
+            ("stopped", AgentStatus::Stopped, gone, None, false),
+            (
+                "the machine got another name",
+                AgentStatus::Stopped,
+                |assignment| {
+                    assignment.host_id = "old-name".into();
+                    assignment.host_pid = 4_000_000_000;
+                    assignment.host_started_at = Some(1);
+                },
+                None,
+                true,
+            ),
+            (
+                "no start time was recorded",
+                AgentStatus::Running,
+                |assignment| {
+                    assignment.host_pid = 4_000_000_000;
+                    assignment.host_started_at = None;
+                },
+                None,
+                true,
+            ),
+            (
+                "imported without a host",
+                AgentStatus::Running,
+                |assignment| {
+                    assignment.host_id = String::new();
+                    assignment.host_pid = 0;
+                    assignment.host_started_at = None;
+                },
+                None,
+                true,
+            ),
+            (
+                "the conversation was never bound",
+                AgentStatus::Stopped,
+                |assignment| {
+                    assignment.host_id = "old-name".into();
+                    assignment.host_pid = 4_000_000_000;
+                    assignment.host_started_at = Some(1);
+                    assignment.session_id = None;
+                },
+                None,
+                false,
+            ),
+            (
+                "the Session file is no Session",
+                AgentStatus::Stopped,
+                gone,
+                Some("not a session"),
+                true,
+            ),
+            (
+                "this process outlived the PM",
+                AgentStatus::Stopped,
+                |assignment| {
+                    assignment.host_pid = std::process::id();
+                    assignment.host_started_at =
+                        crate::process::host_process_start_time(std::process::id());
+                },
+                None,
+                true,
+            ),
+            (
+                "this process outlived a lost PM",
+                AgentStatus::Running,
+                |assignment| {
+                    assignment.host_pid = std::process::id();
+                    assignment.host_started_at =
+                        crate::process::host_process_start_time(std::process::id());
+                },
+                Some("not a session"),
+                true,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (case, status, left, file, kept) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let (root, session, member_id, worktree) = wedged_modern_pm_fixture(status);
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            rewrite_pm_assignment(&root, &member_id, left);
+            let left = assignment_of(&root, &member_id);
+            let session_path = sessions.join(format!("{}.toml", session.id));
+            if let Some(file) = file {
+                fs::write(&session_path, file).unwrap();
+            }
+            let bytes = fs::read(&session_path).unwrap();
 
-        // Another host's reservation cannot be proven dead from this host.
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.host_id = "another-host".into();
-            assignment.session_id = None;
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "fourth-attempt")
+            let prepared = reserve_new_pm_member(&root, &sessions, &worktree, "recovery-attempt")
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            let assignment = prepared.member.assignment.expect("new PM assignment");
+            assert_eq!(assignment.reservation_id, "recovery-attempt", "{case}");
+            assert_eq!(assignment.host_pid, std::process::id(), "{case}");
+            let record = quarantined_assignment(&root, &member_id).map(|record| record.assignment);
+            if record != kept.then_some(left) {
+                wrong.push((case, record));
+            }
+            assert_eq!(fs::read(&session_path).unwrap(), bytes, "{case}");
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Issue #7543: the agent can outlive the gwt process that started it. A
+    /// conversation that still runs is never doubled.
+    #[test]
+    fn a_pm_that_outlived_its_host_keeps_its_place() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, session, member_id, worktree) =
+            wedged_modern_pm_fixture(gwt_agent::AgentStatus::Running);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let mut runtime = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running);
+        runtime.child_pid = Some(std::process::id());
+        runtime.child_started_at = crate::process::host_process_start_time(std::process::id());
+        runtime
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions,
+                4_000_000_000,
+                &session.id,
+            ))
+            .unwrap();
+        // Even its Session file does not matter.
+        fs::write(sessions.join(format!("{}.toml", session.id)), "").unwrap();
+        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
             .err()
-            .expect("another host's reservation must block a new launch");
+            .expect("a running PM must block a new launch");
         assert!(
             error
                 .to_string()
                 .contains("retains a live or unknown reservation"),
             "{error}"
         );
+        assert!(quarantined_assignment(&root, &member_id).is_none());
+    }
+
+    fn assignment_of(root: &Path, member_id: &str) -> crate::agent_names::AgentMemberAssignment {
+        let key = gwt_core::paths::project_scope_hash(root);
+        project_assignment(&load().unwrap().unwrap(), key.as_str(), member_id)
+            .cloned()
+            .expect("assignment")
     }
 
     /// Issue #7475 fixture: import the pm-only fixture's stopped PM Session
@@ -9978,59 +10201,6 @@ mod tests {
         assert_eq!(assignment.reservation_id, "recovery-attempt");
         assert_eq!(assignment.session_id, None);
         assert_eq!(assignment.host_pid, std::process::id());
-    }
-
-    /// Issue #7475: the legacy reconciliation must never displace a Session
-    /// that is not provably finished. A legacy reservation bound to a
-    /// running Session keeps blocking a new launch.
-    #[test]
-    fn reserve_new_pm_member_retains_legacy_reservation_for_a_running_session() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, session, _) = legacy_pm_fixture();
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        let worktree = session.worktree_path.clone();
-
-        let mut running =
-            gwt_agent::Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
-        running.update_status(gwt_agent::AgentStatus::Running);
-        running.save(&sessions).unwrap();
-
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a legacy reservation bound to a running Session must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-    }
-
-    /// Issue #7475: only the exact legacy reservation the migration created
-    /// qualifies. The same stopped Session bound under a modern reservation
-    /// token keeps blocking, preserving resume protection for non-legacy
-    /// Session-bound assignments.
-    #[test]
-    fn reserve_new_pm_member_retains_nonlegacy_bound_session_assignment() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, session, member_id) = legacy_pm_fixture();
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        let worktree = session.worktree_path.clone();
-
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.reservation_id = "modern-reservation".into();
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a non-legacy Session-bound assignment must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
     }
 
     /// Issue #7542 fixture: reserve a fresh PM assignment, then rewrite it
@@ -10169,77 +10339,6 @@ mod tests {
         assert!(quarantined_assignment(&root, &member_id).is_none());
     }
 
-    /// Issue #7542 (R4): another host's Session-bound reservation can never
-    /// be proven dead or quarantined from this host, even with a finished
-    /// Session.
-    #[test]
-    fn reserve_new_pm_member_retains_bound_assignment_from_another_host() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, _session, member_id, worktree) =
-            wedged_modern_pm_fixture(gwt_agent::AgentStatus::Stopped);
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.host_id = "another-host".into();
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("another host's reservation must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-        assert!(quarantined_assignment(&root, &member_id).is_none());
-    }
-
-    /// Issue #7542 (R5 + R6): a bound Session whose file is missing or
-    /// corrupt is unprovable in both directions — it is neither reconciled
-    /// nor quarantined, so the launch keeps blocking (fail-closed).
-    #[test]
-    fn reserve_new_pm_member_retains_bound_assignment_when_session_file_is_unprovable() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, session, member_id, worktree) =
-            wedged_modern_pm_fixture(gwt_agent::AgentStatus::Stopped);
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.session_id = Some("missing-session".into());
-        });
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a missing Session file must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-        assert!(quarantined_assignment(&root, &member_id).is_none());
-
-        let wedged_session = session.id.clone();
-        rewrite_pm_assignment(&root, &member_id, |assignment| {
-            assignment.session_id = Some(wedged_session);
-        });
-        fs::write(
-            sessions.join(format!("{}.toml", session.id)),
-            "not a session",
-        )
-        .unwrap();
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a corrupt Session file must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
-        assert!(quarantined_assignment(&root, &member_id).is_none());
-    }
-
     /// Issue #7542 (R7): when the recorded pid now belongs to a different
     /// live process (its start time differs), the recorded incarnation is
     /// provably gone and the finished Session's assignment is reconciled.
@@ -10314,7 +10413,7 @@ mod tests {
     fn reserve_new_pm_member_clears_registration_for_the_same_wedged_session() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let (root, session, _member_id, worktree) =
+        let (root, session, member_id, worktree) =
             wedged_modern_pm_fixture(gwt_agent::AgentStatus::Stopped);
         let sessions = gwt_core::paths::gwt_sessions_dir();
         let prefs_path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
@@ -10348,11 +10447,7 @@ mod tests {
             "the registration naming the wedged Session is cleared"
         );
 
-        // A registration naming a different Session still fences NEW: it is
-        // never cleared by the recovery path, and the current assignment is
-        // left exactly as the successful launch prepared it. (The guard
-        // that fires is the identity import's, because that Session does
-        // not exist on disk.)
+        // A registration whose conversation is lost does not fence either.
         crate::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
             prefs.registration = Some(crate::pm_registry::PmRegistration {
                 session_id: "another-session".into(),
@@ -10360,33 +10455,39 @@ mod tests {
             })
         })
         .unwrap();
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a registration for another Session must fence a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("Registered PM Session is unavailable"),
-            "{error}"
-        );
+        assert!(cancel_unspawned_pm_member(
+            &root,
+            &sessions,
+            &member_id,
+            "recovery-attempt",
+            None,
+            None
+        )
+        .unwrap());
+        reserve_new_pm_member(&root, &sessions, &worktree, "after-a-lost-one").unwrap();
+        assert!(crate::pm_registry::load_pm_prefs(&prefs_path)
+            .unwrap()
+            .registration
+            .is_none());
+
+        // One that can still be resumed does, and is never cleared.
+        let mut other = session.clone();
+        other.id = "another-session".into();
+        other.save(&sessions).unwrap();
+        crate::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
+            prefs.registration = Some(crate::pm_registry::PmRegistration {
+                session_id: other.id.clone(),
+                ..registration.clone()
+            })
+        })
+        .unwrap();
+        assert!(reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt").is_err());
         assert_eq!(
             crate::pm_registry::load_pm_prefs(&prefs_path)
                 .unwrap()
                 .registration
                 .map(|registration| registration.session_id),
-            Some("another-session".to_string()),
-            "another Session's registration is never cleared"
-        );
-        let key = gwt_core::paths::project_scope_hash(&root);
-        let registry = load().unwrap().unwrap();
-        let member = selected_pm_member(&registry, key.as_str()).expect("configured PM member");
-        assert_eq!(
-            member
-                .assignment
-                .as_ref()
-                .map(|assignment| assignment.reservation_id.as_str()),
-            Some("recovery-attempt"),
-            "the fenced launch leaves the current assignment untouched"
+            Some(other.id)
         );
     }
 
@@ -10521,36 +10622,6 @@ mod tests {
         assert_eq!(assignment.reservation_id, "recovery-attempt");
         assert_eq!(assignment.session_id, None);
         assert_eq!(assignment.host_pid, std::process::id());
-    }
-
-    /// Issue #7542: the hostless import records no reserving host, so the
-    /// bound Session's finished status is the only liveness proof. A Session
-    /// that is not provably finished keeps blocking.
-    #[test]
-    fn reserve_new_pm_member_retains_hostless_import_of_a_running_session() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        let (root, session, _) = orphaned_current_pm_fixture();
-        let sessions = gwt_core::paths::gwt_sessions_dir();
-        let worktree = session.worktree_path.clone();
-
-        assert!(ensure_current_pm_identity(&root, &sessions).unwrap());
-        let prefs_path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
-        crate::pm_registry::deregister_pm(&prefs_path, &session.id).unwrap();
-        let mut running =
-            gwt_agent::Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
-        running.update_status(gwt_agent::AgentStatus::Running);
-        running.save(&sessions).unwrap();
-
-        let error = reserve_new_pm_member(&root, &sessions, &worktree, "blocked-attempt")
-            .err()
-            .expect("a hostless import bound to a running Session must block a new launch");
-        assert!(
-            error
-                .to_string()
-                .contains("retains a live or unknown reservation"),
-            "{error}"
-        );
     }
 
     /// Two enrolled projects: `a` carries the roster, `b` is a plain mirror.

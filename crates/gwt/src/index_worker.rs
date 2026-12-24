@@ -3504,7 +3504,9 @@ mod tests {
         println!("fixture stdout");
         println!(
             "fixture home={:?} userprofile={:?}",
+            // home-seam: allow the child prints the home it was given
             std::env::var_os("HOME"),
+            // home-seam: allow the child prints the home it was given
             std::env::var_os("USERPROFILE")
         );
         eprintln!("fixture stderr");

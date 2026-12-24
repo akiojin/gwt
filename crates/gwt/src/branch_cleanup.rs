@@ -406,7 +406,7 @@ pub fn cleanup_selected_branches_with_progress(
         .collect()
 }
 
-fn emit_result_progress(
+pub(crate) fn emit_result_progress(
     progress: &mut impl FnMut(BranchCleanupProgressEntry),
     result: &BranchCleanupResultEntry,
     index: usize,
@@ -428,7 +428,7 @@ fn emit_result_progress(
     });
 }
 
-fn is_gwt_workspace_branch(branch_name: &str) -> bool {
+pub(crate) fn is_gwt_workspace_branch(branch_name: &str) -> bool {
     branch_name.starts_with("work/")
 }
 

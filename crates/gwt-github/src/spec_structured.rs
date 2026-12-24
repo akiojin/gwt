@@ -149,33 +149,102 @@ pub fn render_structured_spec(title: &str, structured: &StructuredSpecInput) -> 
     parts.join("\n\n").trim_end().to_string() + "\n"
 }
 
-/// Apply a structured patch to an existing spec body: canonical sections in
-/// the patch are replaced (or removed when they render empty), all other
-/// sections are preserved verbatim after the canonical block.
+/// Apply a structured patch to an existing spec body: each canonical section
+/// in the patch is replaced in place (or removed when it renders empty), and
+/// everything else keeps its text and position. A section the body does not
+/// have yet is added in canonical order. When a heading occurs twice, the
+/// patch replaces the first occurrence and the later one stays readable.
 pub fn merge_structured_spec(existing: &str, patch: &StructuredSpecInput) -> String {
-    let (title, known_sections, unknown_sections) = split_structured_spec(existing);
-    let mut merged = known_sections;
+    let mut blocks = spec_blocks(existing);
     for (heading, value) in rendered_sections_for_patch(patch) {
-        match value {
-            Some(content) => {
-                merged.insert(heading.to_string(), content);
+        let position = blocks
+            .iter()
+            .position(|block| block.heading.as_deref() == Some(heading));
+        match (position, value) {
+            (Some(position), Some(text)) => blocks[position].text = text,
+            (Some(position), None) => {
+                blocks.remove(position);
             }
-            None => {
-                merged.remove(heading);
+            (None, Some(text)) => {
+                let rank = canonical_rank(heading);
+                let position = blocks
+                    .iter()
+                    .rposition(|block| {
+                        block
+                            .heading
+                            .as_deref()
+                            .is_none_or(|other| canonical_rank(other) < rank)
+                    })
+                    .map_or(0, |previous| previous + 1);
+                blocks.insert(
+                    position,
+                    SpecBlock {
+                        heading: Some(heading.to_string()),
+                        text,
+                    },
+                );
             }
+            (None, None) => {}
         }
     }
 
-    let mut parts = vec![format!("# {}", title.trim())];
-    for heading in CANONICAL_SECTION_HEADINGS {
-        if let Some(section) = merged.get(heading) {
-            parts.push(section.clone());
+    let mut parts = Vec::with_capacity(blocks.len() + 1);
+    if extract_document_title(existing).is_none() {
+        parts.push("# Specification".to_string());
+    }
+    parts.extend(blocks.into_iter().map(|block| block.text));
+    parts.join("\n\n").trim_end().to_string() + "\n"
+}
+
+/// Position of `heading` in the canonical order. Unknown headings sort last,
+/// so a new canonical section never lands behind one of them.
+fn canonical_rank(heading: &str) -> usize {
+    CANONICAL_SECTION_HEADINGS
+        .iter()
+        .position(|canonical| *canonical == heading)
+        .unwrap_or(CANONICAL_SECTION_HEADINGS.len())
+}
+
+/// One `## ` section, or the text before the first of them (no heading).
+struct SpecBlock {
+    heading: Option<String>,
+    text: String,
+}
+
+/// Cut a spec body at its `## ` headings without dropping any text. A line
+/// inside a fenced code block is content, never a heading.
+fn spec_blocks(existing: &str) -> Vec<SpecBlock> {
+    let mut blocks: Vec<(Option<String>, Vec<&str>)> = vec![(None, Vec::new())];
+    let mut fence: Option<(char, usize)> = None;
+    for line in existing.lines() {
+        let marker = line.trim_start();
+        let run = |c: char| marker.chars().take_while(|other| *other == c).count();
+        match fence {
+            Some((c, len)) => {
+                if run(c) >= len && marker.trim_matches(c).trim().is_empty() {
+                    fence = None;
+                }
+            }
+            None => {
+                if let Some(c) = ['`', '~'].into_iter().find(|c| run(*c) >= 3) {
+                    fence = Some((c, run(c)));
+                } else if let Some(heading) = line.strip_prefix("## ") {
+                    blocks.push((Some(heading.trim().to_string()), Vec::new()));
+                }
+            }
+        }
+        if let Some((_, lines)) = blocks.last_mut() {
+            lines.push(line);
         }
     }
-    for section in unknown_sections {
-        parts.push(section);
-    }
-    parts.join("\n\n").trim_end().to_string() + "\n"
+    blocks
+        .into_iter()
+        .map(|(heading, lines)| SpecBlock {
+            heading,
+            text: lines.join("\n").trim().to_string(),
+        })
+        .filter(|block| !block.text.is_empty())
+        .collect()
 }
 
 /// Render every canonical section present in `patch`, pairing each heading
@@ -218,42 +287,27 @@ pub fn rendered_sections_for_patch(
 }
 
 /// Split an existing spec body into its title, the canonical sections (by
-/// heading), and every unknown section in document order.
+/// heading), and every unknown section in document order. Repeated canonical
+/// headings are kept together under their one key.
 pub fn split_structured_spec(existing: &str) -> (String, BTreeMap<String, String>, Vec<String>) {
     let title = extract_document_title(existing).unwrap_or_else(|| "Specification".to_string());
-    let mut known_sections = BTreeMap::new();
+    let mut known_sections: BTreeMap<String, String> = BTreeMap::new();
     let mut unknown_sections = Vec::new();
-    let mut current_heading: Option<String> = None;
-    let mut current_lines: Vec<String> = Vec::new();
-
-    let mut flush = |heading: Option<String>, lines: &mut Vec<String>| {
-        if let Some(name) = heading {
-            let section = lines.join("\n").trim().to_string();
-            if !section.is_empty() {
-                if CANONICAL_SECTION_HEADINGS.contains(&name.as_str()) {
-                    known_sections.insert(name, section);
-                } else {
-                    unknown_sections.push(section);
-                }
+    for block in spec_blocks(existing) {
+        match block.heading {
+            Some(heading) if CANONICAL_SECTION_HEADINGS.contains(&heading.as_str()) => {
+                known_sections
+                    .entry(heading)
+                    .and_modify(|section| {
+                        section.push_str("\n\n");
+                        section.push_str(&block.text);
+                    })
+                    .or_insert_with(|| block.text.clone());
             }
-            lines.clear();
-        }
-    };
-
-    for line in existing.lines() {
-        if line.starts_with("# ") && current_heading.is_none() {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("## ") {
-            let previous_heading = current_heading.take();
-            flush(previous_heading, &mut current_lines);
-            current_heading = Some(rest.trim().to_string());
-            current_lines.push(line.to_string());
-        } else if current_heading.is_some() {
-            current_lines.push(line.to_string());
+            Some(_) => unknown_sections.push(block.text),
+            None => {}
         }
     }
-    flush(current_heading.take(), &mut current_lines);
 
     (title, known_sections, unknown_sections)
 }
