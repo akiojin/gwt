@@ -15,6 +15,8 @@ pub enum IssueStartWaitCode {
     NotReady,
     /// Somebody outside the project wrote the Issue.
     SourceReview,
+    /// An agent the scheduler did not start works on the Issue.
+    AlreadyWorking,
     /// Another host or user holds the claim.
     ClaimedElsewhere,
     /// An Issue this one depends on is still open.
@@ -165,9 +167,19 @@ impl IssueMonitorState {
         if !self.terminal_queue_contains(number)
             || item.issue.state != IssueMonitorIssueState::Open
             || self.active_launches.contains(&number)
-            || self.has_monitor_pane_for_issue(number)
         {
             return Vec::new();
+        }
+        if self.has_monitor_pane_for_issue(number) {
+            // Starting another one is the PM's decision, not the queue's.
+            return if item.state == MonitorInboxState::Queued {
+                vec![IssueStartWait::new(
+                    Code::AlreadyWorking,
+                    "An agent is already working on this issue.",
+                )]
+            } else {
+                Vec::new()
+            };
         }
         let mut waits = Vec::new();
         match item.state {

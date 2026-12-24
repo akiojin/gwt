@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on: []
@@ -398,7 +398,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-5248-1（#5248 Successful pane close refreshes Monitor canvas observation）: A successful pane close publishes the complete post-close project canvas to the authoritative Monitor, including after an operator Stop removed every launch binding. The closed window must not remain a live observation used to park a requeued Issue.
 - FR-5248-2: Capture the canvas after accepted workspace removal and reuse the existing snapshot ordering/host/project provenance rules. Deliver daemon IPC off the GUI event loop; retain its existing nonblocking close acknowledgement contract. Refresh the GUI-local observation through the same snapshot path.
 - FR-5248-3: A delayed close or older in-flight snapshot must not erase a newer same-window-ID successor or another project/host window. Preserve exact-generation WindowClosed semantics and FR-4328-1 through FR-4328-3.
-- FR-5248-4: Real live unbound Monitor panes still park for duplicate-launch prevention (#5071). Only a successful close/complete newer observation removes the closed pane; do not weaken the guard or shorten the 600-second TTL.
+- FR-5248-4（v10 で置き換え、2026-12-10 オーナー裁定 C07）: Real live unbound Monitor panes hold their Issue in the queue for duplicate-launch prevention (#5071): the row stays queued, says that an agent is already working on it, and is never handed to a person for that reason. Only a successful close/complete newer observation removes the closed pane; do not weaken the guard or shorten the 600-second TTL.
 - FR-5248-R1（#5248 reopened: preserve live gate remediation）: When CI failure, independent-review rejection or acceptance drift requests remediation, retain the implementation window, exact launch binding and slot if the current fresh canvas plus durable Session/execution proof confirm it alive. Return the record to Implementing, preserve retry accounting and require fresh review of the corrected head. If no live proof exists, retain the existing failed-window retry path.
 - FR-5248-R2: Notify the owning implementation Session at its next managed hook boundary of the remediation reason and current acceptance IDs, directing it to read the current owner criteria. Refresh the acceptance snapshot for in-place remediation. The same rejected head must not repeatedly dispatch review or consume attempts while the window corrects it.
 - FR-5248-R3: Reconcile verified live owners even if their binding ledger disappeared. Recover only an existing unfinished owner represented by its inbox row or durable autonomous record, including the mechanically generated unbound-live park; retain explicit human-decision parks and merged/failed tombstones. Preserve generation/host/tab/ACK ordering and conflicting-owner fences.
@@ -1053,3 +1053,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v6 r1（2026-12-10、#8149）：意味変更。2026-12-10 のオーナー裁定の要点 (1)(2)(3)(4)(5) と向きが逆の要件 13 行に「置き換え」と後継を明記した（行の全体ではなく、当該の部分が対象）。文面は変えていない。対象：既定値 FR-001／候補・補充を Monitor が自動で決める FR-003・FR-159・FR-165・FR-4158-2・FR-4158-4／依存を Monitor が読む FR-086・FR-088／完了やマージを Monitor が確定させる FR-019・FR-024・FR-090・FR-127・FR-147。FR-4862-R1（窓が無くなったときの自動の再投入）は、PM の判断なしにやり直してよい範囲が未決（specs/core/scheduler.md の未決事項 6）のため、裁定との関係だけを書き、置き換えとは明記していない。全文を読んで付けなかった行：FR-008（同時起動数の既定。根拠は #7007 項目 146・164 で、2026-12-10 の裁定の要点には無い）、FR-075（失敗の証拠の保持で、やり直しを決める主体を定めていない）、FR-4158-5・FR-4158-7（ラベルの設定と読み取りで、候補を決める行ではない。ラベルの役目は specs/core/scheduler.md の未決事項 3）。FR-4158-1・FR-085・FR-087 は v5 r1 で「廃止済み」と明記済み。受け入れ基準の側には付けていない。
 - v7 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-4158-5。文面は変えていない。
 - v8 r1（2026-12-10、#8149）：段落単位の欠け 36 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 12 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-136〜AC-159 の 24 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
+- v10 r1（2026-12-25、#8526）：意味変更。追跡していない生きた担当がいる課題を人の対応待ちに変える条文（FR-5248-4）を、同居を理由に止めない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-004）に合わせた。課題は開始待ちのまま残り、担当が作業中だという理由を出す。

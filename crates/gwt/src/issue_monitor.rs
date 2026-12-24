@@ -25463,6 +25463,8 @@ impl IssueMonitorState {
         readopted
     }
 
+    /// The park an earlier version put on the Issue of a live pane it did not
+    /// track. Nothing writes it any more; a saved one ends on re-adoption.
     fn is_unbound_live_park(&self, issue_number: u64, window: &str) -> bool {
         self.failed_issues.get(&issue_number).is_some_and(|reason| {
             reason == &format!("unbound live Monitor pane {window}; reconcile its launch binding before requeueing")
@@ -28728,32 +28730,6 @@ impl IssueMonitorState {
         true
     }
 
-    fn park_unbound_live_monitor_panes(&mut self, now: &str) {
-        let Some(_) = self.fresh_window_snapshot(now) else {
-            return;
-        };
-        let unbound = self
-            .monitor_canvas_windows()
-            .filter_map(|window| {
-                let issue = window.issue_number?;
-                (window.monitor_owned
-                    && !window.review_dispatch
-                    && idle_window_is_alive(window.status)
-                    && !self.active_launches.contains(&issue)
-                    && self.launch_bindings.get(&window.window_id) != Some(&issue)
-                    && self.launched_windows.get(&issue) != Some(&window.window_id)
-                    && self
-                        .inbox_item(issue)
-                        .is_some_and(|item| item.state == MonitorInboxState::Queued))
-                .then_some((issue, window.window_id.clone()))
-            })
-            .collect::<BTreeMap<_, _>>();
-        for (issue, window) in unbound {
-            self.escalate_to_needs_human(issue, NeedsHumanKind::UserChoiceRequired,
-                format!("unbound live Monitor pane {window}; reconcile its launch binding before requeueing"));
-        }
-    }
-
     /// Issue #4084 AC-5: ask the next scan to release idle windows on the
     /// operator's authority (`number: None` releases every releasable row).
     pub fn request_idle_release(&mut self, number: Option<u64>, reason: impl Into<String>) {
@@ -30686,7 +30662,6 @@ pub fn scan_issue_monitor_candidates(
     // lapsed claim block does, and unlike that one it is invisible to the
     // claim planner — the row holds no slot to notice.
     monitor.requeue_stranded_launched_rows(now);
-    monitor.park_unbound_live_monitor_panes(now);
     monitor.reconcile_terminal_queue();
 
     // Issue #3628 (AC-5): observe the fleet after stranded rows are recovered
@@ -39688,7 +39663,12 @@ mod tests {
         let mut observed = idle_observation(window, Some(5248), WindowState::Running, false);
         observed.monitor_owned = true;
         monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, vec![observed]));
-        monitor.park_unbound_live_monitor_panes(IDLE_NOW);
+        // An earlier version parked the Issue of a live pane it did not track.
+        monitor.escalate_to_needs_human(
+            5248,
+            NeedsHumanKind::UserChoiceRequired,
+            format!("unbound live Monitor pane {window}; reconcile its launch binding before requeueing"),
+        );
         assert_eq!(
             monitor.inbox_item(5248).unwrap().state,
             MonitorInboxState::NeedsHuman
@@ -47359,9 +47339,11 @@ mod tests {
             launches, 1,
             "an unbound live pane must never trigger a second launch"
         );
+        // same-worktree-cohabitation FR-004: an agent nobody assigned is not a
+        // reason to stop the Issue, so nobody has to release it either.
         assert_eq!(
-            monitor.autonomous_record(42).unwrap().phase,
-            AutonomousPhase::NeedsHuman
+            monitor.inbox_item(42).unwrap().state,
+            MonitorInboxState::Queued
         );
         assert_eq!(
             monitor
@@ -47369,7 +47351,7 @@ mod tests {
                 .occupied_slot_count,
             Some(1)
         );
-        assert!(monitor.prefs().failed_issues[0].message.contains("unbound"));
+        assert!(monitor.prefs().failed_issues.is_empty());
     }
 
     #[test]
@@ -47711,7 +47693,7 @@ mod tests {
     }
 
     #[test]
-    fn monitor_snapshot_first_intake_parks_unbound_live_pane() {
+    fn monitor_snapshot_first_intake_waits_for_an_unbound_live_pane() {
         let mut monitor = test_monitor(IssueMonitorConfig::default());
         monitor.record_window_snapshot(pane_snapshot(
             "2026-10-06T00:00:00Z",
@@ -47724,7 +47706,12 @@ mod tests {
         scan_queued_candidates(&mut monitor, &[issue(42)], "2026-10-06T00:00:01Z");
         assert_eq!(
             monitor.inbox_item(42).unwrap().state,
-            MonitorInboxState::NeedsHuman
+            MonitorInboxState::Queued
+        );
+        let waits = monitor.start_waits_at(42, "2026-10-06T00:00:01Z");
+        assert_eq!(
+            waits.iter().map(|wait| wait.code).collect::<Vec<_>>(),
+            [IssueStartWaitCode::AlreadyWorking]
         );
     }
 
@@ -47774,7 +47761,7 @@ mod tests {
     }
 
     #[test]
-    fn monitor_known_local_tabs_count_live_panes_and_park_new_candidates() {
+    fn monitor_known_local_tabs_count_live_panes_and_hold_new_candidates() {
         let mut monitor = test_monitor(IssueMonitorConfig::default());
         monitor.record_window_snapshot(pane_snapshot(
             "2026-10-06T00:00:00Z",
@@ -47810,8 +47797,11 @@ mod tests {
         scan_queued_candidates(&mut monitor, &[issue(44)], "2026-10-06T00:00:01Z");
         assert_eq!(
             monitor.inbox_item(44).unwrap().state,
-            MonitorInboxState::NeedsHuman
+            MonitorInboxState::Queued
         );
+        assert!(monitor
+            .next_launch_request("2026-10-06T00:00:02Z")
+            .is_none());
     }
 
     #[test]
