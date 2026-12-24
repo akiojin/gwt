@@ -1,5 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { createDetachedIslandContainer, createIslandContainer, mountIsland } from "./react/islands.js";
 
 // Issue #7648 (SPEC #7007 T-030): the Execution environments screen is the
 // one place provider usage, reset times and limit state are shown. This
@@ -281,13 +281,29 @@ export function environmentRows(view, snapshot, agents, now = Date.now()) {
 
 const VIEWS = new Set(["environments", "accounts", "account", "add", "edit", "delete"]);
 
+// The ledger and Settings still own their DOM. Mount the same React
+// navigation before their content and release it with the owning screen.
+export function createToolNavigation(parent, actions) {
+  let island;
+  return {
+    show(current) {
+      if (island) island.update({ actions, current });
+      else if (current) {
+        const host = createIslandContainer(parent, parent.firstChild);
+        island = mountIsland("tool-navigation", host, { actions, current });
+      }
+    },
+    unmount: () => island?.unmount(),
+  };
+}
+
 // Execution environments host. Rendered by the React surface
 // `ExecutionEnvironments` (crates/gwt/web-react). The definitions come from
 // the backend (`execution_environments`); the usage snapshot and the tool
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
-  document, usageModel, supportedAgentsModel, renderAccountUsage,
-  onOpenToolManagement, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, send = () => {}, scheduleFrame,
+  document, usageModel, supportedAgentsModel, getAccountUsage,
+  toolActions, onOpenToolManagement, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
   let login = null;
@@ -407,11 +423,12 @@ export function createExecutionEnvironments({
   const container = createDetachedIslandContainer(document);
   if (loginEventModel) releases.push(loginEventModel.subscribe(state => state, event => { if (event) applyLoginEvent(event); }));
   const island = mountIsland("execution-environments", container, {
-    store: model, renderAccountUsage, onNavigate: open, onOpenToolManagement, onSetUsageCollection,
+    store: model, getAccountUsage, onNavigate: open, toolActions, onOpenToolManagement, onSetUsageCollection,
     onAdd: input => request({ kind: "add_execution_environment", ...input }, { name: "environments", key: null }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
     onSetProjectEnvironments: ids => request({ kind: "set_project_execution_environments", environment_ids: ids }),
+    onSetProjectDocker: (id, docker) => request({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
     onAddPoolAccount: tool => request({ kind: "add_pool_account", tool }),
     onSignInPoolAccount: account_id => request({ kind: "sign_in_pool_account", account_id }),
     onSaveCopilotAccount: (account_id, login, token) => request({ kind: "save_copilot_account", account_id, login, token }),

@@ -23,6 +23,7 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
   /** Issue #7451: a second repository and Host under the same HOME. */
   secondProject?: { issueNumbers: number[] };
   prepare?: ExactRelaunchSetup["prepare"];
+  restoreDiagnostics?: ExactRelaunchSetup["restoreDiagnostics"];
 } = {}) {
   const windows = process.platform === "win32";
   const comments: { id: number; body: string; updated_at: string }[] = [];
@@ -162,9 +163,20 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
   let daemon: ChildProcess | undefined;
   let secondDaemon: ChildProcess | undefined;
   let secondProject = "", secondEnv: NodeJS.ProcessEnv = {}, secondKey = "", secondState = "";
+  // This fixture starts its daemons itself, so their stderr reaches no log file.
+  const daemonRecords: { child: ChildProcess; second: boolean; stderr: string }[] = [];
   async function stopDaemon() {
     try { await stopOwnedDaemon(secondDaemon); }
-    finally { await stopOwnedDaemon(daemon); }
+    finally {
+      try { await stopOwnedDaemon(daemon); }
+      finally {
+        const records = daemonRecords.splice(0);
+        if (options.restoreDiagnostics && records.length) await info.attach("fixture-daemon-stderr", {
+          body: JSON.stringify(records.map(({ child, second, stderr }) => ({ project: second ? "second" : "first",
+            pid: child.pid, exit_code: child.exitCode, signal: child.signalCode, stderr })), null, 2),
+          contentType: "application/json" });
+      }
+    }
   }
   async function stopOwnedDaemon(daemon: ChildProcess | undefined) {
     if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
@@ -180,24 +192,26 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
   async function startDaemon(project: string, env: NodeJS.ProcessEnv, second = false) {
     const daemon = spawn(checkoutGwtd, [], { cwd: project, env, windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
     if (second) secondDaemon = daemon; else assignDaemon(daemon);
-    let daemonErrors = "";
-    daemon.stderr?.on("data", chunk => { daemonErrors += chunk; });
+    const record = { child: daemon, second, stderr: "" };
+    daemonRecords.push(record);
+    daemon.stderr?.on("data", chunk => { record.stderr += chunk; });
     daemon.stdin?.end(JSON.stringify({ schema_version: 1, operation: "daemon.start", params: {} }) + "\n");
     const until = Date.now() + 30_000;
     while (Date.now() < until) {
-      if (daemon.exitCode !== null || daemon.signalCode !== null) throw new Error(`Fixture daemon exited: ${daemonErrors}`);
+      if (daemon.exitCode !== null || daemon.signalCode !== null) throw new Error(`Fixture daemon exited: ${record.stderr}`);
       const status = spawnSync(checkoutGwtd, [], { cwd: project, env, encoding: "utf8", timeout: 5_000, windowsHide: true,
         input: JSON.stringify({ schema_version: 1, operation: "daemon.status", params: {} }) });
       if (status.status === 0 && status.stdout.includes(String(daemon.pid))) return;
       await delay(100);
     }
-    throw new Error(`Fixture daemon readiness timed out: ${daemonErrors}`);
+    throw new Error(`Fixture daemon readiness timed out: ${record.stderr}`);
   }
   function assignDaemon(started: ChildProcess) { daemon = started; }
   let fixture;
   try {
     fixture = await startExactRelaunchFixture(info, {
       page: options.page,
+      restoreDiagnostics: options.restoreDiagnostics,
       terminalConvergence: options.terminalConvergence,
       freshNativeIds: !!options.switching || !!options.terminalConvergence,
       switching: options.switching ? { sourceIssueNumber: issue.number,
@@ -318,7 +332,23 @@ ${options.targetRefreshGate ? `
 ${options.targetRefreshGate ? `if(held)fs.writeFileSync(gate+'.returned','');` : ""}
   process.exit(0);
 }
-if(a[0]==='api'&&a[1]==='graphql'){console.log(JSON.stringify({data:{repository:{issue:{timelineItems:{nodes:[],pageInfo:{hasNextPage:false,endCursor:null}}}}}}));process.exit(0);}
+if(a[0]==='api'&&a[1]==='graphql'){
+  // The working-set reader needs an explicit empty timeline per requested Issue.
+  // An omitted alias means that GitHub did not answer for that Issue.
+  const timeline={timelineItems:{nodes:[],pageInfo:{hasNextPage:false,endCursor:null}}};
+  const repository={};
+  for(const issue of issues){
+    const alias='i'+issue.number;
+    if(text.includes(alias+': issue(number: '+issue.number+')'))repository[alias]=timeline;
+  }
+  if(!Object.keys(repository).length)repository.issue=timeline;
+  console.log(JSON.stringify({data:{repository}}));
+  process.exit(0);
+}
+if(a[0]==='api'&&issues.some(issue=>a.includes('repos/fixture/'+issue.repo+'/branches/main/protection'))){
+  console.log(JSON.stringify({required_status_checks:{contexts:['fixture-check']},allow_force_pushes:{enabled:false}}));
+  process.exit(0);
+}
 if(a[0]==='pr'&&a[1]==='list'){console.log('[]');process.exit(0);}
 console.error('Unimplemented fixture gh: '+text);process.exit(64);
 `;

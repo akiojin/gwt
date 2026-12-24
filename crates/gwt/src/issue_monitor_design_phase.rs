@@ -55,7 +55,6 @@ impl DesignGateFailure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorkKind {
-    Spec,
     Feature,
     Fix,
     Other,
@@ -67,9 +66,6 @@ fn work_kind(labels: &[String], title: &str) -> WorkKind {
             .iter()
             .any(|label| names.contains(&label.trim().to_ascii_lowercase().as_str()))
     };
-    if has(&["gwt-spec"]) {
-        return WorkKind::Spec;
-    }
     if has(&["enhancement", "feature", "feat"]) {
         return WorkKind::Feature;
     }
@@ -104,7 +100,7 @@ pub fn decide_launch_phase(input: &LaunchPhaseInput<'_>) -> LaunchPhase {
         return LaunchPhase::Implement;
     }
     let kind = work_kind(input.labels, input.title);
-    if kind == WorkKind::Spec {
+    if gwt_github::body::is_spec_body(input.body) {
         return LaunchPhase::Design;
     }
     if is_typo_fix(input.labels, input.title) {
@@ -123,7 +119,7 @@ pub fn decide_launch_phase(input: &LaunchPhaseInput<'_>) -> LaunchPhase {
                 LaunchPhase::Implement
             }
         }
-        WorkKind::Spec | WorkKind::Other => LaunchPhase::Implement,
+        WorkKind::Other => LaunchPhase::Implement,
     }
 }
 
@@ -315,9 +311,8 @@ mod tests {
 
     #[test]
     fn spec_with_incomplete_sections_launches_the_design_phase() {
-        let labels = labels(&["gwt-spec"]);
         let input = LaunchPhaseInput {
-            labels: &labels,
+            body: "<!-- gwt-spec id=7 version=1 -->",
             title: "SPEC: x",
             spec: Some(DESIGNED_SPEC),
             plan: Some("plan"),
@@ -329,7 +324,7 @@ mod tests {
 
     #[test]
     fn completed_design_launches_the_implementation_phase() {
-        for names in [&["gwt-spec"][..], &["enhancement"][..]] {
+        for names in [&[][..], &["enhancement"][..]] {
             let labels = labels(names);
             let input = LaunchPhaseInput {
                 labels: &labels,

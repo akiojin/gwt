@@ -200,6 +200,40 @@ fn capture_tracing_events(run: impl FnOnce()) -> Vec<CapturedTracingEvent> {
     captured_events
 }
 
+// Start capture before the harness creates the owner and its workers.
+fn assert_monitor_startup_timeout_log(run: impl FnOnce()) {
+    let events = capture_tracing_events(run);
+    let count = events
+        .iter()
+        .filter(|event| {
+            event.level == Level::ERROR
+                && event.target == "gwt::agent_launch"
+                && event.fields.get("stage").map(String::as_str) == Some("monitor_startup_timeout")
+                && event.fields.get("message").map(String::as_str) == Some("window launch failed")
+        })
+        .count();
+    assert_eq!(count, 1, "expected one Monitor startup timeout log");
+}
+
+fn assert_monitor_startup_failure_record(issue: u64, session: &str, window: &str, prefix: &str) {
+    let failures: Vec<_> = gwt_core::error_ledger::list_since(None)
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            row.kind == gwt_core::error_ledger::ErrorKind::LaunchFailure
+                && row.target.session_id.as_deref() == Some(session)
+        })
+        .collect();
+    assert_eq!(failures.len(), 1, "launch failures for {session}");
+    assert_eq!(failures[0].target.issue, Some(issue));
+    assert_eq!(failures[0].target.window_id.as_deref(), Some(window));
+    assert!(
+        failures[0].message.starts_with(prefix),
+        "{}",
+        failures[0].message
+    );
+}
+
 #[test]
 fn issue_5596_gui_phase_logging_waits_for_worker_dispatch() {
     let (spawner, tasks) = BlockingTaskSpawner::queued();
@@ -2145,7 +2179,7 @@ fn sample_runtime_with_events(
         pending_restore_summaries: Vec::new(),
         restore_launch_windows: HashMap::new(),
         pending_startup_auto_resume_sessions: Vec::new(),
-        startup_auto_resume_admission_in_flight: false,
+        startup_admission_session_ids: Default::default(),
         startup_auto_resume_ready_pending: false,
         startup_restore_drain_phase: None,
         update_resume_tab_ids: HashSet::new(),
@@ -2177,6 +2211,7 @@ fn sample_runtime_with_events(
         active_work_projection_refresh: std::cell::RefCell::new(
             super::ActiveWorkProjectionRefreshBroker::default(),
         ),
+        roster_ledger_reads: Arc::default(),
         active_work_session_ledger_cache: Arc::new(Mutex::new(
             crate::session_ledger_cache::SessionLedgerCache::new(),
         )),
@@ -2835,6 +2870,7 @@ fn issue_monitor_autonomous_record(
         last_failure_message: None,
         transient_retry_streak: 0,
         delivering_since: None,
+        deliver_fix_loops: 0,
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,
@@ -3813,6 +3849,7 @@ fn issue_monitor_final_spawn_preserves_live_wait_and_exempts_review() {
                 pr_number: 99,
                 reviewed_sha: "reviewed-head".into(),
                 required_criteria: Vec::new(),
+                criterion_texts: Vec::new(),
                 diff: String::new(),
                 merged_evidence: None,
                 linked_issue_kind: gwt::LinkedIssueKind::Issue,
@@ -7974,7 +8011,7 @@ fn owner_monitor_fixture_with_prefs(
     (root, owner, delivery_id)
 }
 
-fn owner_monitor_issue(issue: u64) -> gwt::IssueMonitorIssue {
+pub(super) fn owner_monitor_issue(issue: u64) -> gwt::IssueMonitorIssue {
     gwt::IssueMonitorIssue {
         author_login: None,
         number: issue,
@@ -9538,7 +9575,7 @@ fn monitor_relaunch_fixture_with_settlement(
     let (title, labels, owner_kind) = match linked_issue_kind {
         LinkedIssueKind::Spec => (
             "SPEC: monitor relaunch safety",
-            &["gwt-spec"],
+            &["design"],
             gwt::cli::execution_state::ExecutionOwnerKind::Spec,
         ),
         LinkedIssueKind::Issue => (
@@ -11613,6 +11650,13 @@ fn issue_6722_periodic_wake_delivers_after_automatic_turn_and_interval() {
     assert_native_pm_received_periodic_wake(&repo, &result, &pm);
 }
 
+fn missing_fixture_shim(root: &Path) -> PathBuf {
+    run_git(root, &["config", "core.hooksPath", ".husky/_"]);
+    fs::create_dir_all(root.join(".husky")).unwrap();
+    fs::write(root.join(".husky/pre-commit"), "exit 0").unwrap();
+    root.join(".husky/_/pre-commit")
+}
+
 fn assert_pm_ensure_spawns_from_default_branch(
     default_branch: &str,
     cached_default: bool,
@@ -11626,6 +11670,10 @@ fn assert_pm_ensure_spawns_from_default_branch(
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     init_git_clone_with_default_branch(&repo, default_branch);
+    let unused = missing_fixture_shim(&repo);
+    run_git(&repo, &["add", "-f", ".husky/pre-commit"]);
+    run_git(&repo, &["commit", "-qm", "track hook source"]);
+    run_git(&repo, &["push", "origin", default_branch]);
     if !cached_default {
         run_git(
             &repo,
@@ -11695,6 +11743,11 @@ fn assert_pm_ensure_spawns_from_default_branch(
         "actual PM launch: {:?}",
         completion.result.as_ref().err()
     );
+    let pm = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    let provider = gwt::pm_registry::pm_runtime_dir_for_pm_worktree(&pm).unwrap();
+    assert!(pm.join(".husky/_/pre-commit").is_file() && !unused.exists());
+    assert!(provider.join(".codex/hooks.json").exists());
+    assert!(!pm.join(".codex/hooks.json").exists());
     if supersede_before_completion {
         let (spawner, tasks) = BlockingTaskSpawner::queued();
         runtime.blocking_tasks = spawner;

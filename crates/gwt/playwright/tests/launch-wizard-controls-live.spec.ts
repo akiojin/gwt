@@ -180,7 +180,7 @@ test.describe.serial("Launch Wizard setting controls (live backend)", () => {
     page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
     const currentPmStatus = async (target: Page) => target.evaluate(() => ((window as any).__gwtPlaywrightMessages || [])
       .filter(({ payload }: any) => payload.kind === "pm_status").at(-1)?.payload);
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await page.locator('.app-head [data-destination=agents]').click();
     const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
     const detail = surface.locator(".roster-detail");
     const projectKey = new URL(page.url()).pathname.slice(3);
@@ -252,8 +252,7 @@ test.describe.serial("Launch Wizard setting controls (live backend)", () => {
     // Navigation needs the current project's hydrated PM identity.
     await expect.poll(() => currentPmStatus(page)).toMatchObject({ project_key: projectKey, configured_member_id: memberId,
       profile_revision: profileRevision, configured_agent_id: "grok", configured_model: "team/grok-code-fast", is_running: false });
-    await page.locator(".pm-launcher-shell").hover();
-    await page.getByRole("button", { name: "Project Manager settings" }).click();
+    await page.locator(".app-head [data-destination=agents]").click();
     await expect(surface).toBeVisible();
     await expect(surface.locator(`.roster-row[data-member-id="${memberId}"]`)).toHaveAttribute("aria-selected", "true");
     await expect(agent).toHaveValue("grok");

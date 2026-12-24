@@ -44,8 +44,12 @@ export function createProfileWindowSurface({
             selectedProfile: null,
             draft: null,
             saveTimer: null,
-            saveInFlight: false,
+            renderedContext: null,
             renamePending: false,
+            // Names sent in saves whose reply has not switched the set yet.
+            sentNames: [],
+            // Another set was asked for, so nothing more is saved to this one.
+            leaving: false,
           });
         }
         return profileStateMap.get(windowId);
@@ -343,6 +347,20 @@ export function createProfileWindowSurface({
         } else if (data.loading || data.saving) {
           status.classList.add("info");
         }
+        updateProfileActions(windowId);
+      }
+
+      // Fields drawn while a request was open may outlive its reply, so enable
+      // their buttons again. A save must not disable them: it starts when a click
+      // on one of them leaves a field, and that click would be lost.
+      function updateProfileActions(windowId) {
+        if (profileData(windowId).loading) return;
+        const element = windowMap.get(windowId);
+        const selected = selectedProfileEntry(ensureProfileState(windowId));
+        const activate = element?.querySelector("[data-action='activate-profile']");
+        const remove = element?.querySelector("[data-action='delete-profile']");
+        if (activate) activate.disabled = !selected || selected.is_active;
+        if (remove) remove.disabled = !selected || selected.is_default || selected.is_active;
       }
 
       function profileHasEditableFocus(windowId) {
@@ -356,6 +374,26 @@ export function createProfileWindowSurface({
         );
       }
 
+      // What the window shows besides the draft being edited. The reply to an
+      // autosave changes none of it, however many saves overlap and whether
+      // their replies arrive one by one, merged, or never (Issue #8991).
+      function profileRenderContext(state) {
+        const { snapshot } = profileData(state.windowId);
+        return JSON.stringify([
+          state.selectedProfile,
+          snapshot?.os_env,
+          snapshot?.profiles?.map((profile) => profile.name === state.selectedProfile
+            ? { ...profile, description: null, env_vars: null, disabled_env: null }
+            : profile),
+        ]);
+      }
+
+      // Rebuilding the fields would drop the focus and the keys typed next.
+      function profileEditingIsCurrent(windowId, state) {
+        return profileHasEditableFocus(windowId) &&
+          state.renderedContext === profileRenderContext(state);
+      }
+
       function flushProfileSave(windowId) {
         const state = ensureProfileState(windowId);
         clearProfileSaveTimer(state);
@@ -367,8 +405,10 @@ export function createProfileWindowSurface({
           updateProfileData(windowId, { saving: false });
           return;
         }
-        state.saveInFlight = true;
-        if (state.draft.name !== state.draft.currentName) state.renamePending = true;
+        if (state.draft.name !== state.draft.currentName) {
+          state.renamePending = true;
+          state.sentNames.push(state.draft.name.trim());
+        }
         updateProfileData(windowId, { loading: true, saving: true, error: "" });
         const payload = profileDraftPayload(state.draft);
         send({
@@ -402,6 +442,7 @@ export function createProfileWindowSurface({
         } else {
           clearProfileSaveTimer(state);
         }
+        state.leaving = true;
         updateProfileData(windowId, { loading: true, error: "" });
         send({
           kind: "select_profile",
@@ -421,6 +462,7 @@ export function createProfileWindowSurface({
         if (!name) {
           return;
         }
+        state.leaving = true;
         updateProfileData(windowId, { loading: true, error: "" });
         send({
           kind: "create_profile",
@@ -459,49 +501,12 @@ export function createProfileWindowSurface({
         });
       }
 
-      function renderProfile(windowId, preserveDraft = false) {
-        const element = windowMap.get(windowId);
-        if (!element) {
-          return;
-        }
-        const body = element.querySelector(".window-body");
-        if (!body) {
-          return;
-        }
+      function renderProfileList(windowId) {
+        const list = windowMap.get(windowId)?.querySelector(".profile-list");
+        if (!list) return;
         const state = ensureProfileState(windowId);
         const data = profileData(windowId);
-        const snapshot = data.snapshot || {
-          active_profile: "default",
-          selected_profile: "default",
-          profiles: [],
-          os_env: [],
-          merged_preview: [],
-        };
-        const profiles = snapshot.profiles || [];
-        const status = body.querySelector(".profile-status");
-        const list = body.querySelector(".profile-list");
-        const editor = body.querySelector(".profile-editor-pane");
-        if (!status || !list || !editor) {
-          return;
-        }
-
-        if (
-          state.selectedProfile &&
-          !profiles.some((profile) => profile.name === state.selectedProfile)
-        ) {
-          state.selectedProfile = null;
-        }
-        if (!state.selectedProfile) {
-          state.selectedProfile =
-            snapshot.selected_profile || snapshot.active_profile || (profiles[0] ? profiles[0].name : null);
-          preserveDraft = false;
-        }
-
-        if (!preserveDraft || !state.draft || state.draft.currentName !== state.selectedProfile) {
-          syncProfileDraftFromSelection(state);
-        }
-
-        updateProfileStatus(windowId);
+        const profiles = data.snapshot?.profiles || [];
         list.innerHTML = "";
         if (!data.loading && profiles.length === 0) {
           const empty = createNode("div", "profile-empty workspace-empty-state");
@@ -559,6 +564,52 @@ export function createProfileWindowSurface({
             `Assigned to ${projectCount} project${projectCount === 1 ? "" : "s"}`));
           list.appendChild(row);
         }
+      }
+
+      function renderProfile(windowId, preserveDraft = false) {
+        const element = windowMap.get(windowId);
+        if (!element) {
+          return;
+        }
+        const body = element.querySelector(".window-body");
+        if (!body) {
+          return;
+        }
+        const state = ensureProfileState(windowId);
+        const data = profileData(windowId);
+        const snapshot = data.snapshot || {
+          active_profile: "default",
+          selected_profile: "default",
+          profiles: [],
+          os_env: [],
+          merged_preview: [],
+        };
+        const profiles = snapshot.profiles || [];
+        const status = body.querySelector(".profile-status");
+        const editor = body.querySelector(".profile-editor-pane");
+        if (!status || !editor) {
+          return;
+        }
+
+        if (
+          state.selectedProfile &&
+          !profiles.some((profile) => profile.name === state.selectedProfile)
+        ) {
+          state.selectedProfile = null;
+        }
+        if (!state.selectedProfile) {
+          state.selectedProfile =
+            snapshot.selected_profile || snapshot.active_profile || (profiles[0] ? profiles[0].name : null);
+          preserveDraft = false;
+        }
+
+        if (!preserveDraft || !state.draft || state.draft.currentName !== state.selectedProfile) {
+          syncProfileDraftFromSelection(state);
+        }
+        state.renderedContext = profileRenderContext(state);
+
+        updateProfileStatus(windowId);
+        renderProfileList(windowId);
 
         editor.innerHTML = "";
         const selected = selectedProfileEntry(state);
@@ -580,12 +631,14 @@ export function createProfileWindowSurface({
         const actions = createNode("div", "profile-inline-actions");
         const activeButton = createNode("button", "wizard-button", "Use as device default");
         activeButton.type = "button";
+        activeButton.dataset.action = "activate-profile";
         activeButton.disabled = selected.is_active || data.loading;
         activeButton.addEventListener("click", () => setActiveProfile(windowId));
         actions.appendChild(activeButton);
 
         const deleteButton = createNode("button", "wizard-button", "Delete");
         deleteButton.type = "button";
+        deleteButton.dataset.action = "delete-profile";
         deleteButton.disabled = selected.is_default || selected.is_active || data.loading;
         if (selected.is_default) deleteButton.title = "The built-in set cannot be deleted.";
         else if (selected.is_active) deleteButton.title = "Choose another device default before deleting this set.";
@@ -760,6 +813,16 @@ export function createProfileWindowSurface({
         updateProfileStatus(windowId);
       }
 
+      // A renamed set is still the same set, so its draft goes on under the new
+      // name (Issue #9005). A reply that merged a later switch is not a rename.
+      function profileRenameIsAcknowledged(state, previousProfile, snapshot) {
+        return Boolean(state.draft) &&
+          state.selectedProfile !== previousProfile &&
+          state.draft.currentName === previousProfile &&
+          state.sentNames.includes(state.selectedProfile) &&
+          !snapshot.profiles.some((profile) => profile.name === previousProfile);
+      }
+
       function subscribeProfileWindow(windowId) {
         profileSubscriptions.get(windowId)?.();
         // Mount renders current data below; do not replay a previous save ACK.
@@ -771,21 +834,43 @@ export function createProfileWindowSurface({
             previousReply = reply;
             const state = ensureProfileState(windowId);
             const previousProfile = state.selectedProfile;
-            const wasSaveInFlight = state.saveInFlight;
-            state.saveInFlight = false;
             if (reply.kind === "snapshot") {
-              state.selectedProfile = profileData(windowId).snapshot?.selected_profile || null;
-              if (state.selectedProfile !== previousProfile) state.renamePending = false;
+              const { snapshot } = profileData(windowId);
+              state.selectedProfile = snapshot?.selected_profile || null;
+              const renamed = profileRenameIsAcknowledged(state, previousProfile, snapshot);
+              if (state.selectedProfile !== previousProfile) {
+                state.renamePending = false;
+                state.sentNames = [];
+                state.leaving = state.leaving && renamed;
+              }
+              if (renamed) {
+                state.draft.currentName = state.selectedProfile;
+                if (state.draft.name.trim() === state.selectedProfile) {
+                  state.draft.name = state.selectedProfile;
+                }
+                // Only the list shows the new name; the fields stay as they are.
+                renderProfileList(windowId);
+                state.renderedContext = profileRenderContext(state);
+                updateProfileActions(windowId);
+                // A save sent since the rename used the old name and was refused.
+                if (!state.leaving) flushProfileSave(windowId);
+                return;
+              }
               const selectedProfileUnchanged =
                 !previousProfile || previousProfile === state.selectedProfile;
               const hasNewerDraft =
                 selectedProfileUnchanged && state.draft && profileDraftIsDirty(state);
               if (selectedProfileUnchanged &&
-                  ((wasSaveInFlight && profileHasEditableFocus(windowId)) || hasNewerDraft)) {
+                  (hasNewerDraft || profileEditingIsCurrent(windowId, state))) {
                 return;
               }
-              renderProfile(windowId);
-            } else {
+              // Here the draft of the same set matches the reply, except for added
+              // rows that have no key yet and are not part of any save (#8998).
+              renderProfile(windowId, selectedProfileUnchanged);
+              return;
+            }
+            state.leaving = false;
+            if (!profileEditingIsCurrent(windowId, state)) {
               renderProfile(windowId, true);
             }
           },

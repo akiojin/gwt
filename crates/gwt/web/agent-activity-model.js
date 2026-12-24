@@ -1,7 +1,60 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
+import { createProjectOperationId } from "./project-execution-policy-model.js";
 
 const unknownActivity = () => ({ snapshot: null, agents: [], byIssue: {}, count: null, issueCount: 0, pmCount: 0 });
+
+// The host reports remaining lifetime; subtract the whole round trip so no
+// agreement between the host and browser wall clocks is required.
+export function createLandedMetricModel({ projectKey, send,
+  now = () => performance.now(), wallNow = () => Date.now(),
+  requestId = createProjectOperationId,
+  setTimer = (callback, delay) => setTimeout(callback, delay),
+  clearTimer = timer => clearTimeout(timer) }) {
+  const model = createUiStateStore({ count: null });
+  let pending = null, sample = null, timer = null;
+  function clearSample() {
+    sample = null;
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+    model.update(() => ({ count: null }));
+  }
+  function clear() { pending = null; clearSample(); }
+  function request() {
+    let id;
+    try { id = requestId(); } catch { clear(); return false; }
+    const key = projectKey();
+    if (!key || typeof id !== "string" || !id) { clear(); return false; }
+    if (sample && sample.key !== key) clear();
+    const start = now(), wallStart = wallNow();
+    if (!Number.isFinite(start) || !Number.isFinite(wallStart)) { clear(); return false; }
+    pending = { key, id, start, wallStart };
+    try {
+      if (send({ kind: "load_landed_metric", request_id: id }) !== "sent") { clear(); return false; }
+    } catch { clear(); return false; }
+    return true;
+  }
+  function apply(event) {
+    const current = pending;
+    if (!current || event?.request_id !== current.id || event?.project_key !== current.key) return false;
+    if (projectKey() !== current.key) { clear(); return false; }
+    pending = null;
+    const mono = now(), wall = wallNow(), elapsed = mono - current.start, wallElapsed = wall - current.wallStart;
+    if (!Number.isFinite(elapsed) || !Number.isFinite(wallElapsed) || elapsed < 0 || wallElapsed < 0 ||
+        Math.abs(elapsed - wallElapsed) > 1000 || !Number.isSafeInteger(event.count) || event.count < 0 ||
+        !Number.isSafeInteger(event.valid_for_ms) || event.valid_for_ms <= 0 || event.valid_for_ms > 120000) {
+      clear(); return false;
+    }
+    const remaining = event.valid_for_ms - Math.ceil(Math.max(elapsed, wallElapsed));
+    if (remaining <= 0) { clear(); return false; }
+    if (timer !== null) clearTimer(timer);
+    const accepted = { key: current.key }; sample = accepted;
+    model.update(() => ({ count: event.count }));
+    timer = setTimer(() => { if (sample === accepted) clearSample(); }, remaining);
+    return true;
+  }
+  return { model, request, apply, clear };
+}
 
 export function createAgentScheduleModel(projectKey) {
   const empty = () => ({ snapshot: null, error: null, pending: false });
@@ -277,7 +330,10 @@ export function createAgentRosterModel(projectKey, { onRename = () => {}, schedu
       message: "Connection lost. Reload members, review the current state and retry." });
   }
   function applyAgentRosterUsage(sessions, projectRoot) {
-    memberUsage = selectWorksTelemetry({ sessions, projectRoot }).by_member;
+    const next = selectWorksTelemetry({ sessions, projectRoot }).by_member;
+    // SPEC 5016 AC-16: an equal usage push must not re-render roster views.
+    if (samePlainData(memberUsage, next)) return;
+    memberUsage = next;
     if (latestSnapshot) applyAgentRosterSnapshot(latestSnapshot);
   }
   // Receipts only commit data. Continue queued transport on the store's
@@ -286,6 +342,18 @@ export function createAgentRosterModel(projectKey, { onRename = () => {}, schedu
     : Object.values(state.name_edits).find(edit => edit.status === "queued"), sendNextName);
   return { model, applyAgentRosterSnapshot, applyAgentRosterError, applyAgentRosterUsage,
     editAgentMemberName, retryAgentMemberName, clearAgentRosterRename, beginAgentRosterRequest };
+}
+
+function samePlainData(left, right) {
+  if (Object.is(left, right)) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object" || Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && samePlainData(left[key], right[key]));
+}
+
+// SPEC 5016 AC-16: keep the rendered Works telemetry when a push selects equal values.
+export function retainWorksTelemetry(previous, next) {
+  return samePlainData(previous, next) ? previous : next;
 }
 
 // A target keeps its own draft and in-flight CAS. Both roles use this state;
@@ -299,8 +367,7 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
     let reasoning = profile.reasoning?.trim() || null;
     if (role === "pm" && agent_id === "grok" && /^[aA][uU][tT][oO]$/.test(reasoning || "")) reasoning = null;
     return { agent_id, model: profile.model?.trim() || null, reasoning,
-      ...(role === "implementation" ? { runtime_target: profile.runtime_target ?? null,
-        skip_permissions: typeof profile.skip_permissions === "boolean" ? profile.skip_permissions : null } : {}),
+      ...(role === "implementation" ? { runtime_target: profile.runtime_target ?? null } : {}),
       ...(role === "pm" && agent_id === "codex" && profile.codex_speed ? { codex_speed: profile.codex_speed } : {}),
       ...(role === "pm" && agent_id === "claude" && typeof profile.fast_mode === "boolean" ? { fast_mode: profile.fast_mode } : {}) };
   };
@@ -321,11 +388,10 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
           action: { kind: "set_tuning", member_id: canonical.member_id, model: profile.model,
             reasoning: profile.reasoning, expected_core_revision: canonical.revision,
             ...(profile.agent_id !== canonical.agent_id ? { agent_id: profile.agent_id } : {}),
-            ...Object.fromEntries(["runtime_target", "skip_permissions"].filter(field =>
-              profile[field] !== values(canonical)[field]).map(field => [field, profile[field]])) } };
+            ...(profile.runtime_target !== values(canonical).runtime_target ? { runtime_target: profile.runtime_target } : {}) } };
       setTarget(key, { ...target, status: "saving", error: "", field: null,
         pending: { request_id: requestId, profile, baseRevision: canonical.revision,
-          fields: canonical.role === "implementation" ? ["runtime_target", "skip_permissions"].filter(field => Object.hasOwn(request.action, field)) : [] } });
+          fields: canonical.role === "implementation" ? ["runtime_target"].filter(field => Object.hasOwn(request.action, field)) : [] } });
       try { onSave(request); } catch (_error) {
         applyTuningError({ project_key: projectKey, role: canonical.role, member_id: canonical.member_id,
           request_id: requestId, message: "Profile could not be sent. Retry when connected." });
@@ -352,8 +418,7 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
           error: "Profile confirmation is incomplete. Reload the current profile, review your draft and retry." };
       }
       const next = { ...current, available: snapshot.role === "pm" ? current.available : true, canonical: { ...current.canonical, ...snapshot,
-        ...(snapshot.role === "implementation" ? { runtime_target: snapshot.runtime_target ?? null,
-          skip_permissions: typeof snapshot.skip_permissions === "boolean" ? snapshot.skip_permissions : null } : {}) } };
+        ...(snapshot.role === "implementation" ? { runtime_target: snapshot.runtime_target ?? null } : {}) } };
       if (requestId && current.pending) {
         next.pending = null;
         if (!equal(snapshot, current.pending.profile, snapshot.role)) {
@@ -371,8 +436,8 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
 
   function editTuning(role, memberId, patch, { composing = false } = {}) {
     const key = keyFor(role, memberId), target = model.read().targets[key];
-    if (!target || target.available === false || !patch || Object.keys(patch).some(field => !["agent_id", "model", "reasoning", ...(role === "pm" ? ["speed"] : ["runtime_target", "skip_permissions"])].includes(field)
-      || patch[field] !== null && typeof patch[field] !== (field === "skip_permissions" ? "boolean" : "string"))) return;
+    if (!target || target.available === false || !patch || Object.keys(patch).some(field => !["agent_id", "model", "reasoning", ...(role === "pm" ? ["speed"] : ["runtime_target"])].includes(field)
+      || patch[field] !== null && typeof patch[field] !== "string")) return;
     if (patch.runtime_target != null && !["Host", "Docker"].includes(patch.runtime_target)) return;
     const { speed, ...profilePatch } = patch;
     const draft = { ...target.draft, ...profilePatch };
@@ -454,7 +519,7 @@ export function createMemberTuningModel(projectKey, { onSave = () => {}, schedul
       const acknowledgement = pending?.canonical.member_id === memberId ? requestId : undefined;
       if (core && revision) applyTuningSnapshot({ project_key: projectKey, role: "implementation", member_id: memberId,
         agent_id: core.agent_id, model: core.model, reasoning: core.reasoning, revision,
-        ...Object.fromEntries(["runtime_target", "skip_permissions"].filter(field => Object.hasOwn(core, field)).map(field => [field, core[field]])) }, roster.error ? undefined : acknowledgement);
+        ...(Object.hasOwn(core, "runtime_target") ? { runtime_target: core.runtime_target } : {}) }, roster.error ? undefined : acknowledgement);
       if (!core || !revision) {
         setTuningAvailable("implementation", memberId, false);
         if (acknowledgement) applyTuningError({ project_key: projectKey, role: "implementation", member_id: memberId,

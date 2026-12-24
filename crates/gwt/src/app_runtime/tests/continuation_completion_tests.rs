@@ -46,10 +46,10 @@ fn app_runtime_issue_launch_wizard_seeds_issue_workspace_context() {
 }
 
 // #3426: the unified Issue surface preset collapses to LinkedIssueKind::Issue,
-// so the wizard must re-canonicalize the kind from the cached gwt-spec label
+// so the wizard must re-canonicalize the kind from the cached SPEC header
 // before seeding the Work owner context.
 #[test]
-fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() {
+fn app_runtime_issue_launch_wizard_prefers_cached_spec_header_over_preset_kind() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -62,8 +62,8 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
         .write_snapshot(&sample_issue_snapshot(
             1921,
             "SPEC-1921: agent management",
-            &["gwt-spec", "phase/implementation"],
-            "spec body",
+            &[],
+            "<!-- gwt-spec id=1921 version=1 -->\nspec body",
             "2026-08-03T00:00:00Z",
         ))
         .expect("write issue cache");
@@ -90,12 +90,12 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
     assert_eq!(
         context.owner.as_deref(),
         Some("SPEC-1921"),
-        "cached gwt-spec label evidence must override the collapsed preset kind,          in the durable binding spelling (SPEC #3431 FR-070)"
+        "cached SPEC header evidence must override the collapsed preset kind,          in the durable binding spelling (SPEC #3431 FR-070)"
     );
     // #3426: the re-canonicalization is scoped to the owner label. The wizard's
     // own linked-issue kind still comes from the caller, because it also drives
     // the read-only "Linked issue" section and the manual branch suffix, and a
-    // gwt-spec label must not hide the section or seed `spec-1921`.
+    // SPEC header must not hide the section or seed `spec-1921`.
     let view = runtime
         .project_state(&runtime.test_context())
         .expect("test project state")
@@ -106,7 +106,7 @@ fn app_runtime_issue_launch_wizard_prefers_cached_spec_label_over_preset_kind() 
         .view();
     assert!(
         view.show_linked_issue,
-        "a cached gwt-spec Issue opened from the unified surface must keep its Linked issue section"
+        "a cached SPEC Issue opened from the unified surface must keep its Linked issue section"
     );
     assert_eq!(view.branch_name, "work/issue-1921");
 }
@@ -130,8 +130,8 @@ fn app_runtime_spec_launch_wizard_seeds_canonical_spec_workspace_owner() {
         .write_snapshot(&sample_issue_snapshot(
             3431,
             "PM エージェント",
-            &["gwt-spec"],
-            "Resident project manager",
+            &[],
+            "<!-- gwt-spec id=3431 version=1 -->\nResident project manager",
             "2026-08-07T00:00:00Z",
         ))
         .expect("write issue cache");
@@ -1750,14 +1750,14 @@ fn app_runtime_active_work_projection_includes_managed_hook_health() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let repo = temp.path().join("repo");
-    fs::create_dir_all(&repo).expect("create repo");
+    let repo = linked_hook_target(temp.path());
     let stable = temp
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
     let _hook_bin = ScopedHookBin::set(&stable);
-    gwt_skills::generate_codex_hooks(&repo).expect("generate codex hooks");
+    gwt_skills::generate_codex_hooks_for_mode(&repo, gwt_skills::CodexHookDiscoveryMode::Both)
+        .expect("generate codex hooks");
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let mut session = sample_active_agent_session("tab-1", "tab-1::agent-a");
@@ -1771,6 +1771,27 @@ fn app_runtime_active_work_projection_includes_managed_hook_health() {
     gwt::cli::hook::runtime_state::write_for_event(&runtime_path, "PreToolUse")
         .expect("runtime state");
 
+    let config = repo.join(".codex/hooks.json");
+    let broken = r#"{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"/old/gwtd hook event SessionStart"}]}]}}"#;
+    fs::write(&config, broken).unwrap();
+    let (before, calls) = gwt_skills::hook_probe::observe(|| {
+        runtime
+            .build_active_work_projection_for_tab_for_test("tab-1", &runtime.tabs[0])
+            .unwrap()
+    });
+    assert!(!before.managed_hook_health.unwrap().issues.is_empty());
+    assert!(!before.active_works[0]
+        .managed_hook_health
+        .as_ref()
+        .unwrap()
+        .issues
+        .is_empty());
+    assert_eq!(fs::read_to_string(&config).unwrap(), broken);
+    assert!(!calls
+        .iter()
+        .any(|(kind, _)| matches!(*kind, "write" | "shim" | "config")));
+    prepare_codex_assets(&repo);
+    assert!(!fs::read_to_string(&config).unwrap().contains("/old/gwtd"));
     let view = runtime
         .build_active_work_projection_for_tab_for_test("tab-1", &runtime.tabs[0])
         .expect("projection view");
@@ -1779,7 +1800,7 @@ fn app_runtime_active_work_projection_includes_managed_hook_health() {
         .managed_hook_health
         .as_ref()
         .expect("managed hook health");
-    assert_eq!(health.status, "ready");
+    assert_eq!(health.status, "ready", "{:?}", health.issues);
     assert_eq!(health.last_event.as_deref(), Some("PreToolUse"));
     assert!(health.issues.is_empty(), "{:?}", health.issues);
     let row_health = view.active_works[0]
@@ -1957,11 +1978,12 @@ fn managed_hook_health_for_one_hundred_forty_rows_reuses_session_json_within_one
 }
 
 #[test]
-fn startup_self_heals_managed_hooks_in_every_known_worktree() {
+fn agent_use_repairs_only_selected_targets_and_preserves_previous_markers() {
     let _env_lock = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().expect("root");
+    let _home = ScopedGwtHome::set(root.path());
     let first = root.path().join("first");
     let second = root.path().join("second");
     for worktree in [&first, &second] {
@@ -1982,15 +2004,14 @@ fn startup_self_heals_managed_hooks_in_every_known_worktree() {
     write_executable_test_file(&stable, "stable");
     let _hook_bin = ScopedHookBin::set(&stable);
 
-    super::super::startup::self_heal_managed_hooks_in_worktrees([
-        first.as_path(),
-        second.as_path(),
-    ]);
+    let second_config = second.join(".codex/hooks.json");
+    let before = fs::read(&second_config).unwrap();
+    gwt::cli::hook::health::record_managed_hook_self_healed(&second).unwrap();
+    prepare_codex_assets(&first);
+    assert_eq!(before, fs::read(&second_config).unwrap());
+    prepare_codex_assets(&second);
 
-    // Reproduce the second half of the historical failure: after startup
-    // self-heal converges every provider, an old/debug GUI rematerializes the
-    // same worktree while carrying its checkout runtime in GWT_BIN_PATH. The
-    // stable generation fallback must remain unchanged.
+    // A later debug GUI must not replace the stable generation fallback.
     for worktree in [&first, &second] {
         let local = worktree.join("target/debug/gwtd");
         let _runtime_bin = ScopedEnvOverride::set("GWT_BIN_PATH", &local);
@@ -2018,8 +2039,8 @@ fn startup_self_heals_managed_hooks_in_every_known_worktree() {
             &gwt::cli::hook::health::ManagedHookHealthInput::new(worktree),
         );
         assert_eq!(
-            health.status,
-            gwt::cli::hook::health::ManagedHookHealthStatus::SelfHealed
+            health.status == gwt::cli::hook::health::ManagedHookHealthStatus::SelfHealed,
+            worktree == &second
         );
     }
 }
@@ -2080,68 +2101,44 @@ fn bootstrap_preserves_agent_identity_without_running_retired_reset() {
     }
 }
 
-/// Issue #3808 AC-4: the worktree-wide managed hook self-heal audited 203
-/// worktrees for 191 s on the startup path, ahead of the embedded server
-/// bind. Launches refresh the managed assets of the worktree they start in,
-/// so the sweep is a repair rather than a launch precondition: it runs on the
-/// blocking worker and never delays the first frame.
-#[test]
-fn bootstrap_runs_managed_hook_self_heal_off_the_startup_path() {
-    let _env_lock = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempdir().expect("tempdir");
-    let _home = ScopedGwtHome::set(temp.path());
-    let repo = temp.path().join("repo");
-    fs::create_dir_all(&repo).expect("repo dir");
-    run_git(&repo, &["init", "-q"]);
-    let missing_pin = temp
-        .path()
-        .join(format!("missing/gwtd{}", std::env::consts::EXE_SUFFIX));
-    let _hook_bin = ScopedHookBin::set(&missing_pin);
-    let config = repo.join(".codex/hooks.json");
-    fs::create_dir_all(config.parent().unwrap()).unwrap();
-    let legacy = r#"{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"/repo/target/debug/gwtd hook event SessionStart"}]}]}}"#;
-    fs::write(&config, legacy).unwrap();
-    let tab = sample_project_tab("tab-repo", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-repo"));
-    let (spawner, tasks) = BlockingTaskSpawner::queued();
-    runtime.blocking_tasks = spawner;
+// Main-checkout hooks are shared and therefore deliberately use the canonical
+// fallback. Exercise installation-specific pins on an untracked linked copy.
+fn linked_hook_target(root: &Path) -> PathBuf {
+    let main = root.join("main");
+    fs::create_dir_all(&main).unwrap();
+    init_repo_with_initial_commit(&main);
+    let target = root.join("worktree");
+    run_git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            target.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    target
+}
 
-    runtime.bootstrap();
-
-    assert_eq!(
-        fs::read_to_string(&config).unwrap(),
-        legacy,
-        "the self-heal sweep must not run synchronously inside bootstrap"
-    );
-    let queued = std::mem::take(
-        &mut *tasks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
-    assert!(
-        !queued.is_empty(),
-        "bootstrap must schedule the sweep on the blocking worker"
-    );
-    for task in queued {
-        task();
-    }
-    let healed = fs::read_to_string(&config).unwrap();
-    assert!(
-        managed_hook_inspection_text(&healed).contains("GWT_BIN_PATH"),
-        "the deferred sweep must still heal the worktree: {healed}"
-    );
-    assert!(repo.join(".gwt/managed-hook-self-healed").exists());
+fn prepare_codex_assets(worktree: &Path) {
+    gwt::refresh_managed_gwt_assets_for_agent_with_codex_hook_discovery_mode(
+        worktree,
+        &gwt_agent::AgentId::Codex,
+        gwt_skills::CodexHookDiscoveryMode::Both,
+        false,
+    )
+    .expect("prepare launch assets");
 }
 
 #[test]
-fn startup_self_heal_converges_legacy_config_to_explicit_hook_binary_pin() {
+fn agent_use_converges_legacy_config_to_explicit_hook_binary_pin() {
     let _env_lock = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().expect("root");
-    let worktree = root.path().join("worktree");
+    let _home = ScopedGwtHome::set(root.path());
+    let worktree = linked_hook_target(root.path());
     let missing_pin = root
         .path()
         .join(format!("missing/gwtd{}", std::env::consts::EXE_SUFFIX));
@@ -2154,7 +2151,7 @@ fn startup_self_heal_converges_legacy_config_to_explicit_hook_binary_pin() {
     .unwrap();
     let _hook_bin = ScopedHookBin::set(&missing_pin);
 
-    super::super::startup::self_heal_managed_hooks_in_worktrees([worktree.as_path()]);
+    prepare_codex_assets(&worktree);
 
     let rendered = fs::read_to_string(&config).unwrap();
     assert!(
@@ -2175,43 +2172,47 @@ fn startup_self_heal_converges_legacy_config_to_explicit_hook_binary_pin() {
         !managed_hook_inspection_text(&rendered).contains("/repo/target/debug/gwtd"),
         "{rendered}"
     );
-    assert!(worktree.join(".gwt/managed-hook-self-healed").exists());
+    assert!(!worktree.join(".gwt/managed-hook-self-healed").exists());
 }
 
 #[test]
-fn startup_self_heal_does_not_rewrite_canonical_config_for_missing_explicit_pin() {
+fn agent_use_does_not_rewrite_canonical_config_for_missing_explicit_pin() {
     let _env_lock = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().expect("root");
-    let worktree = root.path().join("worktree");
+    let _home = ScopedGwtHome::set(root.path());
+    let worktree = linked_hook_target(root.path());
     let missing_pin = root
         .path()
         .join(format!("missing/gwtd{}", std::env::consts::EXE_SUFFIX));
     let _hook_bin = ScopedHookBin::set(&missing_pin);
-    gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
+    gwt_skills::generate_codex_hooks_for_mode(&worktree, gwt_skills::CodexHookDiscoveryMode::Both)
+        .expect("generate hooks");
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
 
-    super::super::startup::self_heal_managed_hooks_in_worktrees([worktree.as_path()]);
-
+    let (_, calls) = gwt_skills::hook_probe::observe(|| prepare_codex_assets(&worktree));
+    assert!(!calls.iter().any(|(kind, _)| *kind == "write"), "{calls:?}");
     assert_eq!(fs::read(&config).unwrap(), before);
     assert!(!worktree.join(".gwt/managed-hook-self-healed").exists());
 }
 
 #[test]
-fn startup_self_heal_ignores_ambient_corrupt_runtime_state() {
+fn agent_use_ignores_ambient_corrupt_runtime_state() {
     let _env_lock = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().expect("root");
-    let worktree = root.path().join("worktree");
+    let _home = ScopedGwtHome::set(root.path());
+    let worktree = linked_hook_target(root.path());
     let stable = root
         .path()
         .join(format!("stable/gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_test_file(&stable, "stable");
     let _hook_bin = ScopedHookBin::set(&stable);
-    gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
+    gwt_skills::generate_codex_hooks_for_mode(&worktree, gwt_skills::CodexHookDiscoveryMode::Both)
+        .expect("generate hooks");
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
     let runtime_path = root.path().join("runtime-state.json");
@@ -2219,8 +2220,8 @@ fn startup_self_heal_ignores_ambient_corrupt_runtime_state() {
     let _runtime_path =
         ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
 
-    super::super::startup::self_heal_managed_hooks_in_worktrees([worktree.as_path()]);
-
+    let (_, calls) = gwt_skills::hook_probe::observe(|| prepare_codex_assets(&worktree));
+    assert!(!calls.iter().any(|(kind, _)| *kind == "write"), "{calls:?}");
     assert_eq!(fs::read(&config).unwrap(), before);
     assert!(!worktree.join(".gwt/managed-hook-self-healed").exists());
 }
@@ -2232,7 +2233,7 @@ fn startup_self_heal_ignores_ambient_corrupt_runtime_state() {
 /// class, so a legacy config is repaired — and the repaired file no longer
 /// raises it, so this still cannot loop.
 #[test]
-fn startup_self_heal_converges_legacy_config_without_a_runtime_guard() {
+fn agent_use_converges_legacy_config_without_a_runtime_guard() {
     // Issue #3609: the other 387 acquisitions in this binary recover from a
     // poisoned mutex. `expect` here turned any unrelated panic under the lock
     // into a second, misleading failure in the same run.
@@ -2240,7 +2241,8 @@ fn startup_self_heal_converges_legacy_config_without_a_runtime_guard() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().expect("root");
-    let worktree = root.path().join("worktree");
+    let _home = ScopedGwtHome::set(root.path());
+    let worktree = linked_hook_target(root.path());
     let fixture_id = root
         .path()
         .file_name()
@@ -2303,10 +2305,7 @@ fn startup_self_heal_converges_legacy_config_without_a_runtime_guard() {
         legacy_health.issues
     );
 
-    super::super::startup::self_heal_managed_hooks_in_worktrees_with_expected(
-        [worktree.as_path()],
-        Some(&expected_hook_bin),
-    );
+    prepare_codex_assets(&worktree);
 
     let healed_health = gwt::cli::hook::health::read_managed_hook_health(&health_input);
     assert!(
@@ -2330,40 +2329,44 @@ fn startup_self_heal_converges_legacy_config_without_a_runtime_guard() {
     );
 
     // A second pass over the converged file must be a no-op: the guard issue is
-    // gone and only the unresolvable pin remains, which the loop breaker skips.
+    // gone and only the unresolvable pin remains.
     let converged = fs::read(&config).unwrap();
-    super::super::startup::self_heal_managed_hooks_in_worktrees_with_expected(
-        [worktree.as_path()],
-        Some(&expected_hook_bin),
-    );
+    prepare_codex_assets(&worktree);
     assert_eq!(fs::read(&config).unwrap(), converged);
 }
 
 #[test]
-fn startup_self_heal_does_not_loop_on_missing_current_literal_fallback() {
+fn agent_use_does_not_loop_on_missing_current_literal_fallback() {
     let _env_lock = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().expect("root");
+    let _home = ScopedGwtHome::set(root.path());
     let worktree = root.path().join("worktree");
+    fs::create_dir_all(&worktree).unwrap();
+    run_git(&worktree, &["init", "-q"]);
+    let _hook_bin = ScopedHookBin::set("gwtd");
     {
-        let _hook_bin = ScopedHookBin::set("gwtd");
-        gwt_skills::generate_codex_hooks(&worktree).expect("generate hooks");
+        gwt_skills::generate_codex_hooks_for_mode(
+            &worktree,
+            gwt_skills::CodexHookDiscoveryMode::Both,
+        )
+        .expect("generate hooks");
     }
     let config = worktree.join(".codex/hooks.json");
     let before = fs::read(&config).unwrap();
-    let empty_path = root.path().join("empty-path");
-    fs::create_dir(&empty_path).expect("create empty PATH directory");
-    let _path = ScopedEnvOverride::set(
-        "PATH",
-        std::env::join_paths([empty_path]).expect("encode fixture PATH"),
-    );
+    // Select a Git-only search root even if the developer has installed
+    // gwtd alongside another git on the ambient PATH.
+    let git_dir = std::env::split_paths(&gwt_core::env::var_os("PATH").unwrap())
+        .find(|dir| {
+            which::which_in("git", Some(dir), &worktree).is_ok()
+                && which::which_in("gwtd", Some(dir), &worktree).is_err()
+        })
+        .expect("Git directory without gwtd");
+    let _path = ScopedEnvOverride::set("PATH", git_dir);
 
-    super::super::startup::self_heal_managed_hooks_in_worktrees_with_expected(
-        [worktree.as_path()],
-        Some("gwtd"),
-    );
-
+    let (_, calls) = gwt_skills::hook_probe::observe(|| prepare_codex_assets(&worktree));
+    assert!(!calls.iter().any(|(kind, _)| *kind == "write"), "{calls:?}");
     assert_eq!(fs::read(&config).unwrap(), before);
     assert!(!worktree.join(".gwt/managed-hook-self-healed").exists());
 }
@@ -2710,4 +2713,165 @@ fn app_runtime_active_work_projection_retains_stopped_agent_work_as_paused() {
     assert_eq!(paused.closed_at, None);
     assert_eq!(paused.active_agents, 0);
     assert_eq!(paused.branch.as_deref(), Some("work/paused"));
+}
+
+#[test]
+fn bootstrap_leaves_unused_hook_targets_unobserved() {
+    let _lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let perf = gwt_core::env::var("GWT_MEASURE_8653").is_ok();
+    for count in if perf { &[3, 1000][..] } else { &[3][..] } {
+        for _ in 0..if perf { 3 } else { 1 } {
+            let temp = tempdir().unwrap();
+            let _home = ScopedGwtHome::set(temp.path());
+            let repo = temp.path().join("repo");
+            fs::create_dir_all(&repo).unwrap();
+            init_repo_with_initial_commit(&repo);
+            let _pin = ScopedHookBin::set(std::env::current_exe().unwrap());
+            run_git(&repo, &["config", "core.hooksPath", ".husky/_"]);
+            let mut roots = vec![repo.clone()];
+            // A compact linked worktree fixture with real Git inventory entries.
+            for i in 1..*count {
+                let path = temp.path().join(format!("w{i}"));
+                let admin = repo.join(format!(".git/worktrees/w{i}"));
+                fs::create_dir_all(&admin).unwrap();
+                fs::create_dir(&path).unwrap();
+                fs::write(admin.join("commondir"), "../..\n").unwrap();
+                fs::write(admin.join("HEAD"), format!("ref: refs/heads/fixture-{i}\n")).unwrap();
+                fs::write(admin.join("gitdir"), format!("{}/.git\n", path.display())).unwrap();
+                fs::write(path.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+                roots.push(path);
+            }
+            let legacy = roots[1].join(".codex/hooks.json");
+            fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+            let old = br#"{"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"/old/gwtd hook event SessionStart"}]}]}}"#;
+            fs::write(&legacy, old).unwrap();
+            gwt_skills::generate_codex_hooks(&repo).unwrap();
+            for root in &roots[..3] {
+                fs::create_dir_all(root.join(".husky")).unwrap();
+                fs::write(root.join(".husky/pre-commit"), "exit 0").unwrap();
+            }
+            let tabs = ["a", "b"]
+                .map(|id| sample_project_tab(id, id, repo.clone(), ProjectKind::Git, &[]));
+            let mut runtime = sample_runtime(temp.path(), tabs.into(), Some("a"));
+            let (spawner, tasks) = BlockingTaskSpawner::queued();
+            runtime.blocking_tasks = spawner;
+            let start = std::time::Instant::now();
+            let (_, front) = gwt_skills::hook_probe::observe(|| runtime.bootstrap());
+            let boot = start.elapsed();
+            assert_eq!(runtime.startup_worktree_inventories[&repo].len(), *count);
+            assert!(front.is_empty(), "bootstrap: {front:?}");
+            let queued = tasks.lock().unwrap().len();
+            let start = std::time::Instant::now();
+            let (_, background) =
+                gwt_skills::hook_probe::observe(|| drain_queued_blocking_tasks(&tasks));
+            let drain = start.elapsed();
+            {
+                assert!(
+                    background.is_empty(),
+                    "queued startup tasks: {background:?}"
+                );
+                assert_eq!(fs::read(&legacy).unwrap(), old);
+                for root in &roots {
+                    assert!(!root.join(".gwt/managed-hook-self-healed").exists());
+                    assert!(!root.join(".husky/_/pre-commit").exists());
+                }
+            }
+            let mut calls = background;
+            let mut wait = std::time::Duration::ZERO;
+            let start = std::time::Instant::now();
+            for used in 0..=3 {
+                if used > 0 {
+                    let (assets, launch) = gwt_skills::hook_probe::observe(|| {
+                        gwt::refresh_managed_gwt_assets_for_agent_with_codex_hook_discovery_mode(
+                            &roots[used - 1],
+                            &gwt_agent::AgentId::Codex,
+                            gwt_skills::CodexHookDiscoveryMode::Both,
+                            false,
+                        )
+                        .unwrap()
+                    });
+                    wait += assets.lock_wait;
+                    assert!(roots[used - 1].join(".husky/_/pre-commit").is_file());
+                    assert!(launch.iter().any(|(kind, p)| *kind == "plan"
+                        && *p == dunce::canonicalize(&roots[used - 1]).unwrap()));
+                    if used == 1 {
+                        assert_eq!(fs::read(&legacy).unwrap(), old);
+                    }
+                    calls.extend(launch);
+                }
+                if used != 2 {
+                    let n = |label| calls.iter().filter(|(kind, _)| *kind == label).count();
+                    eprintln!(
+                        "HOOKS {count} {used} {} {} {} {} {queued} {} {} {} {} {}",
+                        boot.as_micros(),
+                        drain.as_micros(),
+                        start.elapsed().as_micros(),
+                        wait.as_micros(),
+                        n("health"),
+                        n("plan"),
+                        n("config"),
+                        n("write"),
+                        n("shim")
+                    );
+                }
+            }
+            assert!(!fs::read_to_string(&legacy).unwrap().contains("/old/gwtd"));
+        }
+    }
+}
+
+#[test]
+fn agent_use_keeps_linked_pins_local_and_preserves_shared_user_hooks() {
+    let root = tempdir().unwrap();
+    let a = linked_hook_target(root.path());
+    let b = root.path().join("other");
+    let main = root.path().join("main");
+    run_git(
+        &main,
+        &["worktree", "add", "--detach", b.to_str().unwrap(), "HEAD"],
+    );
+    let shared = main.join(".codex/hooks.json");
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::write(
+        &shared,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user"}]}]}}"#,
+    )
+    .unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for target in [&a, &b] {
+            let barrier = &barrier;
+            let home = root.path();
+            scope.spawn(move || {
+                let _home = ScopedGwtHome::set(home);
+                let bin = target
+                    .join("bin")
+                    .join(format!("gwtd{}", std::env::consts::EXE_SUFFIX));
+                let _pin = ScopedHookBin::set(&bin);
+                barrier.wait();
+                prepare_codex_assets(target);
+                let text = fs::read_to_string(target.join(".codex/hooks.json")).unwrap();
+                assert!(managed_hook_inspection_text(&text)
+                    .replace('\\', "/")
+                    .contains(&bin.display().to_string().replace('\\', "/")));
+            });
+        }
+    });
+    let text = fs::read_to_string(&shared).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["hooks"]["Stop"][0]["hooks"][0]["command"], "echo user");
+    assert_eq!(json["hooks"]["Stop"].as_array().unwrap().len(), 2);
+    assert!(!managed_hook_inspection_text(&text)
+        .contains(root.path().file_name().unwrap().to_str().unwrap()));
+    let _home = ScopedGwtHome::set(root.path());
+    let bad = a.join(".codex/hooks.json");
+    fs::write(&bad, "{broken").unwrap();
+    let error =
+        gwt::managed_assets::refresh_managed_gwt_assets_for_agent(&a, &gwt_agent::AgentId::Codex)
+            .unwrap_err();
+    assert!(error.to_string().contains("hooks.json"), "{error}");
+    assert_eq!(fs::read(&bad).unwrap(), b"{broken");
+    assert_eq!(fs::read_to_string(shared).unwrap(), text);
 }

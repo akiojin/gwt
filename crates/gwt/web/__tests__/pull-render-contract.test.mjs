@@ -61,6 +61,24 @@ test("Hub catalog receiver commits shared state and rejects bypass rendering", (
   }
 });
 
+test("WebSocket message listeners are receiver roots without a receiver name", () => {
+  const home = readFileSync(new URL('../home-tasks-model.js', import.meta.url), 'utf8');
+  const file = 'crates/gwt/web/home-tasks-model.js';
+  assert.deepEqual(scanModule(home, file), []);
+  const marker = "if (event.kind === 'workspace_state') {";
+  const mutated = home.replace(marker, `${marker} win.document.body.textContent = event.kind;`);
+  assert.notEqual(mutated, home);
+  assert.ok(scanModule(mutated, file).some(finding => finding.kind === 'dom-write'));
+
+  // A named callback and a helper it calls are followed as well.
+  const named = `function paint(event) { panel.append(event.data); }
+    function onSocketMessage(event) { paint(event); }
+    socket.addEventListener("message", onSocketMessage);`;
+  assert.ok(scanModule(named, 'fixture.js').some(finding => finding.kind === 'dom-call'));
+  // Other DOM events are user interaction, not receivers.
+  assert.deepEqual(scanModule(named.replace('"message"', '"click"'), 'fixture.js'), []);
+});
+
 test("Project hub catalog receiver commits shared state and rejects bypass rendering", () => {
   const file = 'crates/gwt/web/app.js';
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
@@ -807,7 +825,7 @@ test("Release notes receivers resolve only shared model updates", () => {
   for (const name of ['handlePayload', 'handleError']) {
     assert.deepEqual(scanModule(surface, surfaceFile, { rootName: name }), []);
     const bypass = surface.replace(name === 'handlePayload' ? 'function handlePayload(payload) {' : 'function handleError(message, id = null) {',
-        `function ${name}(${name === 'handlePayload' ? 'payload' : 'message'}) { renderSidebar(model.read());`);
+        `function ${name}(${name === 'handlePayload' ? 'payload' : 'message'}) { document.createElement("aside");`);
     assert.notEqual(bypass, surface);
     assert.ok(scanModule(bypass, surfaceFile, { rootName: name }).some(finding => finding.kind.startsWith('dom-')));
   }
@@ -946,10 +964,21 @@ test("Profile reconnect preserves newer edits while a sent rename is unconfirmed
   assert.equal(currentInput.value, 'newer unsaved draft');
   assert.equal(pane.querySelector('.profile-status').textContent, 'profile not found: review');
   // A confirmed rename releases the local uncertainty; ordinary reads resume.
+  // The refused edits are still in the editor, so they are saved again under the
+  // confirmed name; that save undoes the rename and awaits its own reply.
   surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot: snapshot('renamed') });
+  assert.equal(sends.length, before + 1);
+  assert.deepEqual(sends.at(-1), { kind: 'save_profile', id: 'profile', current_name: 'renamed', name: 'review',
+    description: 'newer unsaved draft', env_vars: [], disabled_env: [] });
+  surface.resyncProfile(['profile']);
+  assert.equal(sends.length, before + 1, 'the retried save also has an unconfirmed rename');
+  const saved = snapshot('review');
+  saved.profiles[0].description = 'newer unsaved draft';
+  surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot: saved });
+  assert.equal(pane.querySelector('.profile-textarea').value, 'newer unsaved draft');
   surface.resyncProfile(['profile']);
   assert.deepEqual(sends.at(-1), { kind: 'load_profile', id: 'profile' });
-  assert.equal(sends.length, before + 1);
+  assert.equal(sends.length, before + 2);
   const nextName = pane.querySelector('.profile-field input');
   nextName.value = 'next-rename'; nextName.dispatchEvent(new window.Event('input'));
   surface.flushProfileSave('profile');
@@ -1175,20 +1204,20 @@ test("Knowledge phase completions commit shared state and reject direct renderin
   const appFile = 'crates/gwt/web/app.js';
   const source = readFileSync(new URL('../knowledge-kanban-surface.js', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const phases = findings => findings.filter(finding =>
-    finding.context.split('/').at(-1).split('|').includes('knowledge_bridge_phase_updated'));
-  const local = text => phases(scanModule(text, file, { rootName: 'applyKnowledgeReceiveEvent' }));
-  const delegated = (text, surface = source) => phases(scanModule(text, appFile,
+  const entries = findings => findings.filter(finding =>
+    finding.context.split('/').at(-1).split('|').includes('knowledge_entries'));
+  const local = text => entries(scanModule(text, file, { rootName: 'applyKnowledgeReceiveEvent' }));
+  const delegated = (text, surface = source) => entries(scanModule(text, appFile,
     { modules: new Map([[file, surface]]) }));
   assert.deepEqual(local(source), []);
   assert.deepEqual(delegated(app), []);
-  const bypass = source.replace('case "knowledge_bridge_phase_updated": {',
-    'case "knowledge_bridge_phase_updated": { renderKnowledgeBridge(event.id);');
+  const bypass = source.replace('case "knowledge_entries": {',
+    'case "knowledge_entries": { renderKnowledgeBridge(event.id);');
   assert.notEqual(bypass, source);
   assert.ok(local(bypass).length > 0);
   assert.ok(delegated(app, bypass).length > 0);
-  const appBypass = app.replace('case "knowledge_bridge_phase_updated":',
-    'case "knowledge_bridge_phase_updated": document.body.textContent = event.kind;');
+  const appBypass = app.replace('case "knowledge_entries":',
+    'case "knowledge_entries": document.body.textContent = event.kind;');
   assert.notEqual(appBypass, app);
   assert.ok(delegated(appBypass).some(finding => finding.kind.startsWith('dom-')));
 });
@@ -1291,7 +1320,7 @@ test("Close Project receiver commits shared data and rejects direct rendering", 
   const source = readFileSync(new URL('../close-project-confirm-modal.js', import.meta.url), 'utf8');
   assert.deepEqual(scanModule(source, file), []);
   const bypass = source.replace("if (event.kind === 'project_closed') {",
-    "if (event.kind === 'project_closed') { hide();");
+    "if (event.kind === 'project_closed') { doc.body.textContent = event.project_key;");
   assert.notEqual(bypass, source);
   assert.ok(scanModule(bypass, file).some(finding => finding.kind.startsWith('dom-')));
   for (const entry of ['app.js', 'hub-app.js']) {
@@ -1551,5 +1580,5 @@ test("checkout satisfies the React migration contract", () => {
   const state = assertMigrationContract();
   assert.equal(state.renderingModules.includes("crates/gwt/web/workspace-state-notice.js"), false,
     "the migrated notice only builds a model and mounts its island");
-  assert.ok(state.renderingModules.includes("crates/gwt/web/toast-host.js"));
+  assert.equal(state.renderingModules.includes("crates/gwt/web/toast-host.js"), false);
 });

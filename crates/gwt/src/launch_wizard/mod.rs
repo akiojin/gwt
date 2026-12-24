@@ -35,13 +35,6 @@ pub use quick_start::{load_quick_start_entries, load_sessions};
 
 const DEFAULT_NEW_BRANCH_BASE_BRANCH: &str = "develop";
 const BRANCH_TYPE_PREFIXES: [&str; 4] = ["feature/", "bugfix/", "hotfix/", "release/"];
-pub const GWT_SPEC_LABEL: &str = "gwt-spec";
-
-pub fn has_gwt_spec_label(labels: &[String]) -> bool {
-    labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case(GWT_SPEC_LABEL))
-}
 
 /// Distinguishes the source bridge so branch names seed as `issue-{n}` vs
 /// `spec-{n}` (kept independent of `linked_issue_number` because Branches-window
@@ -127,7 +120,9 @@ pub enum WizardPhase {
     Confirm,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+pub use view_model::model_choices_for_tool;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LaunchWizardOptionView {
     pub value: String,
     pub label: String,
@@ -174,6 +169,8 @@ pub struct IssueMonitorModelChoices {
     pub label: String,
     pub reasoning_options: Vec<LaunchWizardOptionView>,
     pub default_reasoning: Option<String>,
+    /// Codex only: why Ultrafast is not offered; `null` when it is available.
+    pub ultrafast_unavailable_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -518,6 +515,8 @@ pub struct LaunchWizardView {
     pub show_skip_permissions: bool,
     pub show_fast_mode: bool,
     pub show_codex_speed: bool,
+    /// Why the selected Codex model has no Ultrafast; `null` when it does.
+    pub codex_ultrafast_unavailable_reason: Option<String>,
     /// SPEC-3152: render the Hermes launch-options section (provider / model /
     /// profile / advanced) in the Settings form.
     pub show_hermes_options: bool,

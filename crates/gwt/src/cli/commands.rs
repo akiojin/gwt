@@ -11,6 +11,15 @@ pub enum IssueLabelAction {
 }
 
 /// SPEC-1942 command model for `issue.*` and `issue.spec.*` JSON operations.
+/// One criterion as `issue.settle` receives it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CriterionJudgment {
+    pub id: String,
+    pub met: bool,
+    pub evidence: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueCommand {
     SpecReadAll {
@@ -43,10 +52,9 @@ pub enum IssueCommand {
         replace: bool,
     },
     SpecList {
-        phase: Option<String>,
         state: Option<String>,
     },
-    /// Issue #4146: scan gwt-spec Issues and report the ones whose `tasks`
+    /// Issue #4146: scan SPEC Issues and report the ones whose `tasks`
     /// section carries task rows with no checkbox, the shape that read as
     /// "all complete" before the completion accounting was fixed.
     SpecAudit {
@@ -136,20 +144,27 @@ pub enum IssueCommand {
     },
     /// Issue #3865: update a plain Issue in place. Every field is optional and
     /// only the supplied ones are sent; `body` is a whole-body replacement and
-    /// is refused for `gwt-spec` Issues, whose body is section-managed.
+    /// is refused for SPEC Issues, whose body is section-managed.
     Edit {
         number: u64,
         title: Option<String>,
         body: Option<String>,
         labels: Option<Vec<String>>,
     },
-    /// SPEC #4249 FR-001: move a plain or `gwt-spec` Issue to closed. `reason`
+    /// SPEC #4249 FR-001: move a plain or SPEC Issue to closed. `reason`
     /// is the GitHub `state_reason`; `comment` is posted before the close so the
     /// rationale is already on the Issue when it drops out of the Monitor inbox.
     Close {
         number: u64,
         reason: Option<gwt_github::client::IssueCloseReason>,
         comment: Option<String>,
+    },
+    /// Issue #8528: the Project Manager's certification of one Issue. It is
+    /// saved, and the Issue's state follows it.
+    Settle {
+        number: u64,
+        criteria: Vec<CriterionJudgment>,
+        confirm_delivered: bool,
     },
     /// SPEC #4249 FR-001: reopen a closed Issue so it returns to readiness
     /// evaluation and can be requeued.
@@ -162,7 +177,6 @@ pub enum IssueCommand {
         action: IssueLabelAction,
         labels: Vec<String>,
         confirm_queue: bool,
-        confirm_design_gate: bool,
         confirm_auto_merge: bool,
     },
     Comment {
@@ -215,6 +229,11 @@ pub enum IssueCommand {
     MonitorSchedule {
         project_root: Option<std::path::PathBuf>,
         action: crate::issue_monitor::AgentScheduleAction,
+    },
+    /// Issue #8951: areas and shared items of the members in one worktree.
+    MonitorAssignment {
+        project_root: Option<std::path::PathBuf>,
+        action: crate::assignment_scope::AssignmentScopeAction,
     },
     MonitorSwitch {
         project_root: Option<std::path::PathBuf>,
@@ -315,6 +334,10 @@ pub enum IssueCommand {
     MonitorLaunchNow {
         project_root: Option<std::path::PathBuf>,
         number: u64,
+        /// Issue #8950: names one instruction, so its replay never launches again.
+        reservation_id: Option<String>,
+        /// Issue #8950: the only member this instruction may start.
+        agent_member_id: Option<String>,
         expected_priority_order: Option<Vec<u64>>,
         expected_queue_order: Option<Vec<u64>>,
     },

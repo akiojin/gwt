@@ -22,7 +22,10 @@ pub(crate) use final_storage::with_agents_file_lock;
 pub use final_storage::{
     migrate_to_final_storage, require_pm_storage_ready, require_storage_ready, restore_schema5,
 };
-pub use pm_repair::{pm_repair_state, repair_pm_registration, PmRepairCandidate, PmRepairState};
+pub use pm_repair::{
+    load_pm_for_restore, pm_repair_state, repair_pm_registration, take_pm_for_restart,
+    PmRepairCandidate, PmRepairState,
+};
 
 use crate::{
     agent_names::{AgentAssignmentRole, AgentMember, AgentRoster, AgentRosterAction},
@@ -49,8 +52,20 @@ pub struct AgentProfileCore {
     pub codex_speed: gwt_agent::CodexSpeed,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_target: Option<gwt_agent::LaunchRuntimeTarget>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skip_permissions: Option<bool>,
+    /// Agents once saved permissions here (Issue #4777, agent-registry FR-042).
+    /// An old file still loads; the value is dropped and never written.
+    #[serde(default, rename = "skip_permissions", skip_serializing)]
+    pub(crate) retired_permissions: RetiredPermissions,
+}
+
+/// Accepts whatever permissions an old file holds and keeps nothing of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RetiredPermissions;
+
+impl<'de> Deserialize<'de> for RetiredPermissions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer).map(|_| Self)
+    }
 }
 
 impl AgentProfileCore {
@@ -63,7 +78,7 @@ impl AgentProfileCore {
             fast_mode: profile.fast_mode,
             codex_speed: profile.codex_speed,
             runtime_target: None,
-            skip_permissions: None,
+            retired_permissions: RetiredPermissions,
         }
     }
 
@@ -77,15 +92,11 @@ impl AgentProfileCore {
         if let Some(runtime_target) = self.runtime_target {
             profile.runtime_target = runtime_target;
         }
-        if let Some(skip_permissions) = self.skip_permissions {
-            profile.skip_permissions = skip_permissions;
-        }
     }
 
     fn retaining_overrides(mut self, previous: Option<&Self>) -> Self {
         if let Some(previous) = previous {
             self.runtime_target = previous.runtime_target;
-            self.skip_permissions = previous.skip_permissions;
         }
         self
     }
@@ -1719,7 +1730,7 @@ fn ensure_cores(registry: &mut Registry) {
                     fast_mode: false,
                     codex_speed: gwt_agent::CodexSpeed::Off,
                     runtime_target: None,
-                    skip_permissions: None,
+                    retired_permissions: RetiredPermissions,
                 });
         }
     }
@@ -2369,19 +2380,7 @@ pub(crate) fn pm_session_identity_in(
     session: &gwt_agent::Session,
 ) -> io::Result<String> {
     let expected = normalized_pm_path(&project_dir.join("pm/worktree"));
-    if normalized_pm_path(&session.worktree_path) != expected
-        || session
-            .repo_hash
-            .as_deref()
-            .is_some_and(|observed| observed != key)
-        || session.project_state_root.as_ref().is_some_and(|root| {
-            root.exists() && gwt_core::paths::project_scope_hash(root).as_str() != key
-        })
-    {
-        return Err(invalid(
-            "PM Session belongs to a different project or canonical worktree",
-        ));
-    }
+    check_pm_owner(&expected, key, session)?;
     Ok(fingerprint(
         &serde_json::to_string(&(
             &session.id,
@@ -2392,6 +2391,28 @@ pub(crate) fn pm_session_identity_in(
         ))
         .map_err(io::Error::other)?,
     ))
+}
+
+fn check_pm_owner(expected: &Path, key: &str, session: &gwt_agent::Session) -> io::Result<()> {
+    let mut conflicts = Vec::new();
+    if normalized_pm_path(&session.worktree_path) != expected {
+        conflicts.push(format!("worktree_path expected {}", expected.display()));
+    }
+    if session.repo_hash.as_deref().is_some_and(|hash| hash != key) {
+        conflicts.push(format!("repo_hash expected {key}"));
+    }
+    if session.project_state_root.as_ref().is_some_and(|root| {
+        root.exists() && gwt_core::paths::project_scope_hash(root).as_str() != key
+    }) {
+        conflicts.push(format!("project_state_root expected project {key}"));
+    }
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "PM Session ownership mismatch: {}.",
+        conflicts.join("; ")
+    )))
 }
 
 pub(crate) fn legacy_pm_reservation(key: &str, session: &str, proof: &str) -> String {
@@ -2821,6 +2842,9 @@ fn reserve_new_pm_member_inner(
             host_id: crate::process::current_hostname(),
             host_pid: std::process::id(),
             host_started_at: Some(started),
+            scope: None,
+            restore: None,
+            succeeded_sessions: Vec::new(),
         };
         let _guard = lock()?;
         let mut registry =
@@ -3395,6 +3419,9 @@ pub(crate) fn reserve_resume_pm_member(
                 host_id: crate::process::current_hostname(),
                 host_pid: std::process::id(),
                 host_started_at: Some(started),
+                scope: None,
+                restore: None,
+                succeeded_sessions: Vec::new(),
             });
             set_project_assignment(
                 &mut registry,
@@ -3957,6 +3984,9 @@ pub(crate) fn ensure_current_pm_identity(root: &Path, sessions: &Path) -> io::Re
                         host_started_at: (host_pid > 0)
                             .then(|| crate::process::host_process_start_time(host_pid))
                             .flatten(),
+                        scope: None,
+                        restore: None,
+                        succeeded_sessions: Vec::new(),
                     }),
                 );
             }
@@ -4110,15 +4140,10 @@ pub fn set_member_tuning(request: &crate::agent_names::MemberTuning) -> MemberTu
             let agent =
                 gwt_agent::resolve_agent_id(request.agent_id.as_deref().unwrap_or(&core.agent_id))
                     .ok_or_else(|| invalid("Unknown Agent tool"))?;
-            let custom = if let gwt_agent::AgentId::Custom(id) = &agent {
-                Some(
-                    crate::issue_monitor::custom_coding_agent_definition(id).ok_or_else(|| {
-                        invalid("Choose a known coding tool when editing an Agent")
-                    })?,
-                )
-            } else {
-                None
-            };
+            if let gwt_agent::AgentId::Custom(id) = &agent {
+                crate::issue_monitor::custom_coding_agent_definition(id)
+                    .ok_or_else(|| invalid("Choose a known coding tool when editing an Agent"))?;
+            }
             let model = normalize(&request.model);
             let reasoning = normalize(&request.reasoning);
             gwt_agent::validate_native_tuning(
@@ -4140,14 +4165,6 @@ pub fn set_member_tuning(request: &crate::agent_names::MemberTuning) -> MemberTu
             }
             if let Some(runtime) = request.runtime_target {
                 next.runtime_target = runtime;
-            }
-            if let Some(skip) = request.skip_permissions {
-                next.skip_permissions = skip;
-            }
-            if next.skip_permissions == Some(true)
-                && !gwt_agent::provider_skip_mapping(&agent, custom.as_ref()).supported
-            {
-                return Err(invalid("This tool does not support skipping permissions. Choose normal permissions or inherit the project setting."));
             }
             if *core == next {
                 return Ok(());
@@ -5042,6 +5059,7 @@ impl RegistryWrite {
                 decoded = None;
             }
             let source = &current.sources[&key];
+            crate::launch_trace::readback(&key, &source.transaction_id);
             if decoded.is_none() {
                 decoded = Some(decode(Some(&source.after_json))?);
             }
@@ -5245,20 +5263,48 @@ impl RegistryWrite {
         // The sole logical commit point for an Active transaction. Its mirror
         // was serialized, fingerprinted and decoded just above.
         if registry.store.split && !global_changed {
-            save_record(&next, key, &source.transaction_id)?;
+            save_record(&next, key, &source.transaction_id).inspect_err(|e| {
+                crate::launch_trace::save_failed(
+                    key,
+                    &source.transaction_id,
+                    &next.sources[key].transaction_id,
+                    prefs,
+                    "authority_save",
+                    e,
+                )
+            })?;
         } else if self.core_lock.is_some() {
-            save_proving(&next, Mirrors::None)?;
+            save_proving(&next, Mirrors::None).inspect_err(|e| {
+                crate::launch_trace::save_failed(
+                    key,
+                    &source.transaction_id,
+                    &next.sources[key].transaction_id,
+                    prefs,
+                    "authority_save",
+                    e,
+                )
+            })?;
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "Agent registry changed; reload the exact project before retrying",
             ));
         }
+        let previous = source.transaction_id.clone();
         self.registry = Some(next.clone());
         self.committed = Some(proven);
         // `acquire` proved both mirrors under the locks this transaction still holds.
         self.mirrors_current = false;
-        publish_verified(&next.sources[key], path)?;
+        publish_verified(&next.sources[key], path).inspect_err(|e| {
+            crate::launch_trace::save_failed(
+                key,
+                &previous,
+                &next.sources[key].transaction_id,
+                prefs,
+                "mirror_save",
+                e,
+            )
+        })?;
         self.mirrors_current = true;
         self.before = Some(saved.clone());
         Ok(Some(saved))
@@ -6167,6 +6213,53 @@ pub(crate) fn fill_heavy_prefs_for_test(prefs: &mut IssueMonitorPrefs) {
 mod tests {
     use super::*;
     use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
+    #[test]
+    fn issue_8530_repair_reports_the_conflicting_fields_and_expected_owner() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, mut session, _) = pm_only_fixture();
+        let expected = session.worktree_path.clone();
+        let key = gwt_core::paths::project_scope_hash(&root);
+        let (other, worktree) = fresh_pm_project("other");
+        session.worktree_path = worktree;
+        session.repo_hash = Some("aaaaaaaaaaaaaaaa".into());
+        session.project_state_root = Some(other);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        session.save(&sessions).unwrap();
+        let message = pm_repair_state(&root, &sessions).unwrap().reason.unwrap();
+        for field in [
+            "worktree_path",
+            "repo_hash",
+            "project_state_root",
+            key.as_str(),
+            &normalized_pm_path(&expected).display().to_string(),
+        ] {
+            assert!(message.contains(field), "{field} missing from {message}");
+        }
+    }
+
+    #[test]
+    fn issue_8530_restart_does_not_clear_a_changed_registration_with_the_same_session_id() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, _, prefs) = pm_only_fixture();
+        let path = crate::pm_registry::pm_prefs_path_for_repo_path(&root);
+        let mut stale = prefs.registration.clone().unwrap();
+        stale.created_at = None;
+        let error =
+            take_pm_for_restart(&root, &gwt_core::paths::gwt_sessions_dir(), &stale).unwrap_err();
+        assert!(
+            error.to_string().contains("registration changed"),
+            "{error}"
+        );
+        assert_eq!(
+            crate::pm_registry::load_pm_prefs(&path)
+                .unwrap()
+                .registration,
+            prefs.registration
+        );
+    }
 
     fn pm_only_fixture() -> (PathBuf, gwt_agent::Session, crate::pm_registry::PmPrefs) {
         let root = gwt_core::paths::gwt_home().join("pm-only-project");
@@ -7528,7 +7621,6 @@ mod tests {
             expected_core_revision: implementation_core_revision(&target, core),
             agent_id: None,
             runtime_target: None,
-            skip_permissions: None,
         };
         registry.profiles.insert(
             other.agent_member_id.clone(),
@@ -7540,7 +7632,7 @@ mod tests {
                 fast_mode: false,
                 codex_speed: gwt_agent::CodexSpeed::Off,
                 runtime_target: None,
-                skip_permissions: None,
+                retired_permissions: RetiredPermissions,
             },
         );
         save(&registry).unwrap();
@@ -7581,7 +7673,7 @@ mod tests {
         );
         let extended: crate::agent_names::MemberTuning = serde_json::from_value(serde_json::json!({
             "member_id": target, "model": null, "reasoning": null, "agent_id": "claude",
-            "runtime_target": "Docker", "skip_permissions": false,
+            "runtime_target": "Docker",
             "expected_core_revision": implementation_core_revision(&target, after.profiles.get(&target).unwrap())
         })).expect("new execution settings use the same tuning request");
         assert!(set_member_tuning(&extended).error.is_none());
@@ -7589,7 +7681,6 @@ mod tests {
         let core = serde_json::to_value(edited.profiles.get(&target).unwrap()).unwrap();
         assert_eq!(core["agent_id"], "claude");
         assert_eq!(core["runtime_target"], "Docker");
-        assert_eq!(core["skip_permissions"], false);
         assert_eq!(core["version"], serde_json::Value::Null);
         assert_eq!(core["fast_mode"], false);
         assert_eq!(edited.project_assignments, after.project_assignments);
@@ -7609,7 +7700,6 @@ mod tests {
             resolved.runtime_target,
             gwt_agent::LaunchRuntimeTarget::Docker
         );
-        assert!(!resolved.skip_permissions);
         let retained: crate::agent_names::MemberTuning =
             serde_json::from_value(serde_json::json!({
                 "member_id": target, "model": "changed-model", "reasoning": null,
@@ -7623,16 +7713,14 @@ mod tests {
             retained_core.runtime_target,
             Some(gwt_agent::LaunchRuntimeTarget::Docker)
         );
-        assert_eq!(retained_core.skip_permissions, Some(false));
         let carried = AgentProfileCore::from_profile(&IssueMonitorLaunchProfile::from(
             &gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode).build(),
         ))
         .retaining_overrides(Some(&retained_core));
         assert_eq!(carried.runtime_target, retained_core.runtime_target);
-        assert_eq!(carried.skip_permissions, retained_core.skip_permissions);
         let reset: crate::agent_names::MemberTuning = serde_json::from_value(serde_json::json!({
             "member_id": target, "model": null, "reasoning": null,
-            "runtime_target": null, "skip_permissions": null,
+            "runtime_target": null,
             "expected_core_revision": retained_snapshot.implementation_core(&target).unwrap().1
         }))
         .unwrap();
@@ -7642,21 +7730,53 @@ mod tests {
             .implementation_core(&target)
             .unwrap()
             .0;
-        assert!(reset_core.runtime_target.is_none() && reset_core.skip_permissions.is_none());
+        assert!(reset_core.runtime_target.is_none());
         assert!(serde_json::to_value(&reset_core)
             .unwrap()
             .get("runtime_target")
             .is_none());
-        let invalid: crate::agent_names::MemberTuning = serde_json::from_value(serde_json::json!({
-            "member_id": target, "model": null, "reasoning": null, "agent_id": "openclaw",
-            "skip_permissions": true, "expected_core_revision": implementation_core_revision(&target, &reset_core)
-        })).unwrap();
-        let before_invalid = fs::read(path()).unwrap();
-        assert!(set_member_tuning(&invalid)
-            .error
-            .unwrap()
-            .contains("permissions"));
-        assert_eq!(fs::read(path()).unwrap(), before_invalid);
+        // Issue #4777, FR-042: permissions are not an agent's setting. A value an
+        // earlier version saved still loads, but is neither used nor written.
+        assert!(
+            serde_json::from_value::<crate::agent_names::MemberTuning>(serde_json::json!({
+                "member_id": target, "model": null, "reasoning": null,
+                "skip_permissions": true, "expected_core_revision": "any"
+            }))
+            .is_err()
+        );
+        for saved in [true, false] {
+            let mut file: serde_json::Value =
+                serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+            file["profiles"][&target]["skip_permissions"] = serde_json::json!(saved);
+            fs::write(path(), serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+            let snapshot = SessionMemberSnapshot::load().unwrap();
+            let (core, revision) = snapshot.implementation_core(&target).unwrap();
+            assert_eq!(revision, implementation_core_revision(&target, &reset_core));
+            let mut profile = resolved.clone();
+            profile.skip_permissions = !saved;
+            core.apply(&mut profile);
+            assert_eq!(profile.skip_permissions, !saved);
+            let edit: crate::agent_names::MemberTuning =
+                serde_json::from_value(serde_json::json!({
+                    "member_id": target, "model": format!("model-{saved}"), "reasoning": null,
+                    "expected_core_revision": revision
+                }))
+                .unwrap();
+            assert!(set_member_tuning(&edit).error.is_none());
+            let file: serde_json::Value =
+                serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+            let written = &file["profiles"][&target];
+            assert_eq!(written["model"], format!("model-{saved}"));
+            assert!(written.get("skip_permissions").is_none());
+            let undo: crate::agent_names::MemberTuning =
+                serde_json::from_value(serde_json::json!({
+                    "member_id": target, "model": null, "reasoning": null,
+                    "expected_core_revision": SessionMemberSnapshot::load()
+                        .unwrap().implementation_core(&target).unwrap().1
+                }))
+                .unwrap();
+            assert!(set_member_tuning(&undo).error.is_none());
+        }
         // Keep the original invalid/stale regression based on the pre-extension state.
         save(&after).unwrap();
         let bytes = fs::read(path()).unwrap();
@@ -7821,7 +7941,6 @@ mod tests {
                 .1,
             agent_id: None,
             runtime_target: None,
-            skip_permissions: None,
         };
         assert!(
             set_member_tuning(&tuning).error.is_none(),
@@ -8268,7 +8387,6 @@ mod tests {
             expected_core_revision: core.1,
             agent_id: None,
             runtime_target: None,
-            skip_permissions: None,
         });
         assert_eq!(tuned.error, None);
         let reserved = crate::agent_names::reserve_project_member(
@@ -8394,7 +8512,6 @@ mod tests {
             expected_core_revision: core.1,
             agent_id: Some("claude".into()),
             runtime_target: None,
-            skip_permissions: None,
         });
         assert_eq!(tuned.error, None);
         assert_eq!(of(&read()), fox, "a tool change leaves the avatar alone");
@@ -8552,7 +8669,8 @@ mod tests {
         let mut a: serde_json::Value = serde_json::from_slice(&fs::read(&a_path).unwrap()).unwrap();
         a["launch_profiles"] = serde_json::json!([{
             "agent_id":"codex", "agent_member_id":"a4263a32-14e9-4bb0-ab78-ec3d4816e811",
-            "model":"saved-global-model", "reasoning":"high", "version":"saved-version", "fast_mode":true
+            "model":"saved-global-model", "reasoning":"high", "version":"saved-version", "fast_mode":true,
+            "codex_speed":"ultrafast"
         }]);
         fs::write(&a_path, serde_json::to_vec(&a).unwrap()).unwrap();
         let b_root = home.path().join("project-b");
@@ -8582,13 +8700,14 @@ mod tests {
         assert_eq!(selected[0].reasoning.as_deref(), Some("high"));
         assert_eq!(selected[0].version.as_deref(), Some("saved-version"));
         assert!(selected[0].fast_mode);
+        assert_eq!(selected[0].codex_speed, gwt_agent::CodexSpeed::Ultrafast);
         assert!(
             !selected[0].skip_permissions,
             "execution permissions remain this project's defaults"
         );
         let explicit = serde_json::from_value(serde_json::json!({
             "agent_id":"codex", "agent_member_id":id, "model":null, "reasoning":null,
-            "version":null, "fast_mode":false
+            "version":null, "fast_mode":false, "codex_speed":"off"
         }))
         .unwrap();
         let request =
@@ -8599,6 +8718,7 @@ mod tests {
         assert_eq!(cleared[0].reasoning, None);
         assert_eq!(cleared[0].version, None);
         assert!(!cleared[0].fast_mode);
+        assert_eq!(cleared[0].codex_speed, gwt_agent::CodexSpeed::Off);
     }
 
     #[test]

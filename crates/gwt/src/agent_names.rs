@@ -218,7 +218,7 @@ impl AgentTraits {
 /// Start a registered agent's candidate with that agent's fixed traits.
 ///
 /// Call it before the execution environment's runtime options and before any
-/// value chosen for one launch, so both win over the traits (item 189). A
+/// value chosen for one launch, which wins over the traits (item 189). A
 /// candidate that names no registered agent is left as it is.
 pub fn apply_member_traits(
     prefs: &crate::IssueMonitorPrefs,
@@ -255,6 +255,38 @@ pub struct AgentMemberAssignment {
     pub host_id: String,
     pub host_pid: u32,
     pub host_started_at: Option<u64>,
+    /// Issue #8951: what this member leads among those sharing its worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::assignment_scope::AssignmentScope>,
+    /// Issue #8949: set from the end of a Session until its conversation is
+    /// restored. It stays `Opening` while the restored Session runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<SeatRestore>,
+    /// Sessions the current one succeeded, oldest first: by a restore, or by
+    /// taking over the Issue whose seats waited for one (Issue #8986).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub succeeded_sessions: Vec<String>,
+}
+
+/// The conversation a reservation keeps its member for (Issue #8949). The
+/// session-assignment-authority specification, FR-008 / FR-009: the
+/// reservation survives a restart, and only its restore or the PM ends the wait.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatRestore {
+    pub session_id: String,
+    pub state: SeatRestoreState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeatRestoreState {
+    /// The Session ended with its host, and its window is kept for restore.
+    Waiting,
+    /// A restore was refused or failed. The Session is no longer retried by
+    /// itself, but nobody gave up the assignment.
+    Refused,
+    /// The reserving host is opening, or has opened, the restored Session.
+    Opening,
 }
 
 /// Accounting facts only; PM authority still comes from the registered Session.
@@ -263,13 +295,73 @@ pub struct AgentMemberAssignment {
 pub enum AgentAssignmentRole {
     #[default]
     Implementation,
+    Review,
     Pm,
 }
 
+impl AgentMemberAssignment {
+    /// The PM may write the scope at any time (#8951) and any reader may note
+    /// the wait for a restore (#8949), so a copy captured earlier still names
+    /// this reservation when only those differ.
+    pub(crate) fn is_same_reservation(&self, other: &Self) -> bool {
+        let mut other = other.clone();
+        other.scope.clone_from(&self.scope);
+        other.restore.clone_from(&self.restore);
+        *self == other
+    }
+
+    /// The member is kept for a conversation that is not open now.
+    pub(crate) fn is_waiting_seat(&self) -> bool {
+        self.restore
+            .as_ref()
+            .is_some_and(|seat| seat.state != SeatRestoreState::Opening)
+    }
+
+    /// The Session whose conversation this reservation holds.
+    fn seat_session(&self) -> Option<&str> {
+        self.session_id
+            .as_deref()
+            .or_else(|| Some(self.restore.as_ref()?.session_id.as_str()))
+    }
+
+    fn reserving_host_is_alive(&self) -> bool {
+        crate::process::is_host_process_alive(self.host_pid)
+            && self.host_started_at.is_none_or(|started| {
+                crate::process::host_process_start_time(self.host_pid)
+                    .is_none_or(|current| current == started)
+            })
+    }
+
+    /// Whether the end of its Session left this seat to be restored: the host
+    /// that ran it is gone, or an earlier step already noted the wait.
+    fn is_left_for_restore(&self) -> bool {
+        self.role == AgentAssignmentRole::Implementation
+            && (self.host_id.is_empty() || self.host_id == crate::process::current_hostname())
+            && (self.is_waiting_seat() || !self.reserving_host_is_alive())
+    }
+
+    /// Return a seat whose restore did not succeed to its conversation.
+    fn return_to_wait(&mut self) {
+        if let Some(seat) = self.restore.as_mut() {
+            seat.state = SeatRestoreState::Refused;
+            self.succeeded_sessions.retain(|id| *id != seat.session_id);
+            self.session_id = Some(seat.session_id.clone());
+        }
+    }
+}
+
 impl AgentMember {
+    fn holds_pm_role(&self) -> bool {
+        self.traits.dedicated_pm
+            || self.pm_project_key.is_some()
+            || self
+                .assignment
+                .as_ref()
+                .is_some_and(|assignment| assignment.role == AgentAssignmentRole::Pm)
+    }
+
     pub fn implementation_eligible(&self) -> bool {
-        !self.traits.dedicated_pm
-            && self.pm_project_key.is_none()
+        !self.holds_pm_role()
             && self
                 .assignment
                 .as_ref()
@@ -354,15 +446,10 @@ pub struct MemberTuning {
         skip_serializing_if = "Option::is_none"
     )]
     pub runtime_target: Option<Option<gwt_agent::LaunchRuntimeTarget>>,
-    #[serde(
-        default,
-        deserialize_with = "present_nullable",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub skip_permissions: Option<Option<bool>>,
 }
 
-fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+/// Tells a field that is `null` (`Some(None)`) from one that is absent.
+pub(crate) fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -382,9 +469,11 @@ impl AgentRoster {
     }
 
     pub fn implementation_enabled_count(&self) -> usize {
+        // A review is already counted in occupied slots. Keep its member in
+        // the workforce cap while excluding it from implementation selection.
         self.members
             .iter()
-            .filter(|member| member.implementation_eligible())
+            .filter(|member| !member.holds_pm_role())
             .count()
     }
 
@@ -703,7 +792,8 @@ pub fn validate_registered_profiles(
                 ))
             })?;
         let name = &member.name;
-        if !member.implementation_eligible() {
+        // A temporary review occupies the member without invalidating the saved profile.
+        if member.holds_pm_role() {
             return Err(RegisteredProfileError(format!(
                 "Agent {name} is configured or reserved as PM. Choose another implementation candidate."
             )));
@@ -793,7 +883,7 @@ pub(crate) fn resize_shared_roster(
     Ok(())
 }
 
-fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignment) -> bool {
+pub(crate) fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignment) -> bool {
     assignment
         .project_key
         .as_deref()
@@ -962,6 +1052,9 @@ pub(crate) fn observed_project_member_seeds(
                     host_started_at: crate::process::host_process_start_time(
                         observed.session.host_pid,
                     ),
+                    scope: None,
+                    restore: None,
+                    succeeded_sessions: Vec::new(),
                 }),
                 traits: Default::default(),
                 avatar: Default::default(),
@@ -1042,47 +1135,57 @@ pub fn mutate_project_roster_snapshot(
     }
     let seed = initial_project_members(root, &path, sessions_dir)?;
     let dead = dead_project_assignments(root, &path, sessions_dir)?;
-    let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-        ensure_roster(root, prefs, &path, &seed, sessions_dir, None)
-            .map_err(std::io::Error::other)?;
-        let dead = unpinned_dead_assignments(prefs, &dead.assignments);
-        let default_tool = prefs
-            .launch_profile_pool()
-            .first()
-            .map(|profile| profile.agent_id.clone())
-            .unwrap_or_else(|| "codex".into());
-        let roster = prefs.agent_roster.as_mut().expect("initialized roster");
-        if expected_revision.is_some_and(|expected| expected != roster.revision) {
-            return Err(std::io::Error::other(
-                "Agent roster changed; reload before retrying",
-            ));
-        }
-        let before = roster.clone();
-        for member in &mut roster.members {
-            if member
-                .assignment
-                .as_ref()
-                .is_some_and(|assignment| dead.contains(assignment))
-            {
-                member.assignment = None;
+    let (prefs, ()) =
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            ensure_roster(root, prefs, &path, &seed, sessions_dir, None)
+                .map_err(std::io::Error::other)?;
+            let (dead, waiting) = settle_dead_assignments(prefs, &dead);
+            let default_tool = prefs
+                .launch_profile_pool()
+                .first()
+                .map(|profile| profile.agent_id.clone())
+                .unwrap_or_else(|| "codex".into());
+            let roster = prefs.agent_roster.as_mut().expect("initialized roster");
+            if expected_revision.is_some_and(|expected| expected != roster.revision) {
+                return Err(std::io::Error::other(
+                    "Agent roster changed; reload before retrying",
+                ));
             }
-        }
-        apply_roster_action(
-            roster,
-            &history_for_prefs(&path).map_err(std::io::Error::other)?,
-            &default_tool,
-            action,
-        )?;
-        if *roster != before {
-            roster.revision = roster
-                .revision
-                .checked_add(1)
-                .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
-        }
-        prefs.max_active_agents = roster.enabled_count();
-        Ok(())
-    })
-    .map_err(|error| error.to_string())?;
+            let before = roster.clone();
+            for member in &mut roster.members {
+                if member
+                    .assignment
+                    .as_ref()
+                    .is_some_and(|assignment| dead.contains(assignment))
+                {
+                    member.assignment = None;
+                }
+                if let Some(assignment) = member.assignment.as_mut().filter(|assignment| {
+                    !assignment.is_waiting_seat() && waiting.contains(assignment)
+                }) {
+                    assignment.restore = assignment.seat_session().map(|id| SeatRestore {
+                        session_id: id.to_string(),
+                        state: SeatRestoreState::Waiting,
+                    });
+                    assignment.session_id = assignment.seat_session().map(str::to_string);
+                }
+            }
+            apply_roster_action(
+                roster,
+                &history_for_prefs(&path).map_err(std::io::Error::other)?,
+                &default_tool,
+                action,
+            )?;
+            if *roster != before {
+                roster.revision = roster
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
+            }
+            prefs.max_active_agents = roster.enabled_count();
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
     drop(dead);
     Ok(prefs)
 }
@@ -1306,6 +1409,11 @@ fn observed_assignment_is_busy(
     if !observed.sessions.is_empty() || !observed.uncertainties.is_empty() {
         return true;
     }
+    // The seat already returned to its conversation: the Session kept its last
+    // status, and the live host only tried to restore it.
+    if assignment.is_waiting_seat() {
+        return false;
+    }
     // Recoverable PTY errors deliberately retain the Session's last
     // hook status. An exact, exited child is stronger evidence than
     // that status, while an unpublished/preparing launch stays busy.
@@ -1354,8 +1462,37 @@ fn observed_assignment_is_busy(
     false
 }
 
+/// Whether an assignment without a live process keeps its member for the
+/// conversation it was given (Issue #8949). A conversation that cannot be
+/// resumed, or whose window was closed, keeps nobody.
+pub(crate) fn assignment_awaits_restore(
+    assignment: &AgentMemberAssignment,
+    sessions_dir: &Path,
+) -> bool {
+    if !assignment.is_left_for_restore() {
+        return false;
+    }
+    let Some(id) = assignment.seat_session() else {
+        return false;
+    };
+    let refused = assignment
+        .restore
+        .as_ref()
+        .is_some_and(|seat| seat.state == SeatRestoreState::Refused);
+    gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml"))).is_ok_and(|session| {
+        session.id == id
+            && !session.review_dispatch
+            && (refused || session.restore_window_on_startup)
+            && session.exact_resume_session_id().is_some()
+            && session.worktree_path.is_dir()
+    })
+}
+
 struct DeadProjectAssignments {
+    /// Assignments nobody runs and nobody waits for.
     assignments: Vec<AgentMemberAssignment>,
+    /// Assignments nobody runs, kept for their restore.
+    waiting: Vec<AgentMemberAssignment>,
     roster_revision: Option<u64>,
     _leases: gwt_agent::SessionPathLeases,
 }
@@ -1424,8 +1561,7 @@ fn dead_project_assignments(
         .flat_map(|roster| roster.members)
         .filter_map(|member| member.assignment)
         .filter(|assignment| {
-            assignment.role == AgentAssignmentRole::Implementation
-                && assignment_belongs_to(root, assignment)
+            assignment.role != AgentAssignmentRole::Pm && assignment_belongs_to(root, assignment)
         })
         .collect();
     // Missing recovery is deferred inside an existing Session operation;
@@ -1448,7 +1584,7 @@ fn dead_project_assignments(
     )
     .map_err(|error| error.to_string())?;
     let busy = assignments_are_busy(root, &assignments, sessions_dir);
-    let assignments = assignments
+    let (waiting, assignments) = assignments
         .into_iter()
         .zip(busy)
         .filter(|(assignment, busy)| {
@@ -1460,9 +1596,10 @@ fn dead_project_assignments(
                     })
         })
         .map(|(assignment, _)| assignment)
-        .collect();
+        .partition(|assignment| assignment_awaits_restore(assignment, sessions_dir));
     Ok(DeadProjectAssignments {
         assignments,
+        waiting,
         roster_revision,
         _leases: leases,
     })
@@ -1481,11 +1618,29 @@ fn unpinned_dead_assignments(
                     && (intent.request.disposition
                         == crate::issue_monitor::AgentSwitchDisposition::SaveAndReturn
                         || !intent.runtime_exit_confirmed)
-                    && &intent.source.assignment == *assignment
+                    && intent.source.assignment.is_same_reservation(assignment)
             })
         })
         .cloned()
         .collect()
+}
+
+/// Split the observed assignments under the writer lock into those to free and
+/// those kept for a restore. A switch decides about its source by itself.
+fn settle_dead_assignments(
+    prefs: &crate::IssueMonitorPrefs,
+    observed: &DeadProjectAssignments,
+) -> (Vec<AgentMemberAssignment>, Vec<AgentMemberAssignment>) {
+    let (switching, waiting): (Vec<_>, Vec<_>) =
+        observed.waiting.iter().cloned().partition(|assignment| {
+            prefs.agent_switch_intents.values().any(|intent| {
+                intent.has_admission_pin()
+                    && intent.source.assignment.is_same_reservation(assignment)
+            })
+        });
+    let mut dead = observed.assignments.clone();
+    dead.extend(switching);
+    (unpinned_dead_assignments(prefs, &dead), waiting)
 }
 
 /// History supplies a preference, never evidence that a member is idle.
@@ -1494,13 +1649,29 @@ pub(crate) fn previous_spec_members(
     sessions_dir: &Path,
     requested: &std::collections::BTreeSet<u64>,
 ) -> std::collections::BTreeMap<u64, String> {
-    let mut newest = std::collections::BTreeMap::new();
+    resolve_spec_history(root, sessions_dir, requested, |issue| {
+        Ok(crate::issue_monitor_worker::cached_agent_member_spec_owner(
+            root, issue,
+        ))
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|(spec, member)| member.map(|id| (spec, id)))
+    .collect()
+}
+
+/// A missing key means no prior assignment. None means the newest matching
+/// Session could not be resolved: never substitute an older owner for it.
+pub(crate) fn resolve_spec_history(
+    root: &Path,
+    sessions_dir: &Path,
+    requested: &std::collections::BTreeSet<u64>,
+    mut owner_for: impl FnMut(u64) -> io::Result<Option<u64>>,
+) -> io::Result<std::collections::BTreeMap<u64, Option<String>>> {
     if requested.is_empty() {
-        return newest;
+        return Ok(Default::default());
     }
-    let Ok(sessions) = gwt_agent::session_ledger::load_sessions_shared(sessions_dir) else {
-        return newest;
-    };
+    let sessions = gwt_agent::session_ledger::load_sessions_shared(sessions_dir)?;
     let mut member_snapshot = None;
     let normalized = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let project_root = normalized(root);
@@ -1535,18 +1706,21 @@ pub(crate) fn previous_spec_members(
         let owner = if requested.contains(&issue) {
             Some(issue)
         } else {
-            *specs.entry(issue).or_insert_with(|| {
-                crate::issue_monitor_worker::cached_agent_member_spec_owner(root, issue)
-            })
+            match specs.entry(issue) {
+                std::collections::hash_map::Entry::Occupied(owner) => *owner.get(),
+                std::collections::hash_map::Entry::Vacant(slot) => *slot.insert(owner_for(issue)?),
+            }
         };
         if let Some(owner) = owner.filter(|owner| requested.contains(owner)) {
-            let Ok(snapshot) = member_snapshot
+            let member = match member_snapshot
                 .get_or_insert_with(crate::agent_registry::SessionMemberSnapshot::load)
-            else {
-                continue;
-            };
-            let Ok(Some(member)) = snapshot.resolve_session(&session) else {
-                continue;
+            {
+                Ok(snapshot) => match snapshot.resolve_session(&session) {
+                    Ok(None) => continue,
+                    Ok(member) => member,
+                    Err(_) => None,
+                },
+                Err(_) => None,
             };
             let candidate = (session.created_at, session.id.clone(), member);
             if history
@@ -1557,12 +1731,10 @@ pub(crate) fn previous_spec_members(
             }
         }
     }
-    newest.extend(
-        history
-            .into_iter()
-            .map(|(spec, (_, _, member))| (spec, member)),
-    );
-    newest
+    Ok(history
+        .into_iter()
+        .map(|(spec, (_, _, member))| (spec, member))
+        .collect())
 }
 
 fn previous_spec_member(root: &Path, sessions_dir: &Path, spec_number: u64) -> Option<String> {
@@ -1691,6 +1863,117 @@ pub(crate) fn reserve_project_member_for_session_delivery(
     .map_err(|error| error.to_string())
 }
 
+/// Reviews never consume an implementation delivery or change SPEC affinity.
+/// Read history outside the writer lock, then fence intervening assignments
+/// with the roster revision. Missing evidence leaves the standalone review.
+pub(crate) fn reserve_review_member(
+    root: &Path,
+    sessions: &Path,
+    reservation: &str,
+    issue: u64,
+    tool: &str,
+    active: &HashSet<String>,
+) -> Option<AgentMember> {
+    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let before = crate::load_issue_monitor_prefs(&path).ok()?.agent_roster?;
+    let snapshot = crate::agent_registry::SessionMemberSnapshot::load().ok()?;
+    let mut excluded = HashSet::new();
+    // The presentation ledger tolerates corrupt files. A skipped record could
+    // be an earlier implementer, so require every Session candidate to parse.
+    for entry in std::fs::read_dir(sessions).ok()? {
+        let file = entry.ok()?.path();
+        if file.extension().is_none_or(|ext| ext != "toml")
+            || file.file_name()?.to_str()?.starts_with('.')
+        {
+            continue;
+        }
+        if !file.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let session = gwt_agent::Session::load(&file).ok()?;
+        if file.file_stem()?.to_str()? != session.id {
+            return None;
+        }
+        if session.linked_issue_number != Some(issue)
+            || session.review_dispatch
+            || crate::pm_registry::is_canonical_pm_worktree(&session.worktree_path)
+            || !session_belongs_to_project(root, &session)
+        {
+            continue;
+        }
+        excluded.insert(snapshot.resolve_session(&session).ok()??);
+    }
+    if excluded.is_empty()
+        || before
+            .members
+            .iter()
+            .any(|m| m.last_issue_number == Some(issue) && !excluded.contains(&m.agent_member_id))
+    {
+        return None;
+    }
+    let host = crate::process::current_hostname();
+    let tool = canonical_tool(tool).ok()?;
+    let (_, member) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let roster = prefs
+            .agent_roster
+            .as_ref()
+            .filter(|r| **r == before)
+            .ok_or_else(|| io::Error::other("Review roster changed"))?;
+        let index = roster
+            .members
+            .iter()
+            .position(|m| {
+                let id = &m.agent_member_id;
+                m.assignment.is_none()
+                    && m.implementation_eligible()
+                    && !excluded.contains(id)
+                    && ensure_available_initial(&m.name, active).is_ok()
+                    && prefs.member_environment_allows_tool(id, &tool)
+                    && (m.agent_id.as_ref() == Some(&tool)
+                        || prefs.environment_lists_tool(&tool)
+                        || prefs.member_environment_overrides_tool(id, &tool))
+                    && !prefs
+                        .agent_issue_schedule
+                        .reservations
+                        .iter()
+                        .any(|r| &r.agent_member_id == id)
+                    && !prefs
+                        .pending_launch_deliveries
+                        .iter()
+                        .any(|p| p.agent_member_id.as_ref() == Some(id))
+                    && prefs
+                        .agent_switch_admission_exclusion_except(None, id, false, &host, None)
+                        .is_none()
+            })
+            .ok_or_else(|| io::Error::other("No independent idle reviewer"))?;
+        let roster = prefs.agent_roster.as_mut().expect("checked roster");
+        roster.revision = roster
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("Agent roster revision exhausted"))?;
+        let member = &mut roster.members[index];
+        member.assignment = Some(AgentMemberAssignment {
+            role: AgentAssignmentRole::Review,
+            pm_profile_revision: None,
+            project_key: Some(gwt_core::paths::project_scope_hash(root).to_string()),
+            reservation_id: reservation.to_owned(),
+            session_id: None,
+            issue_number: Some(issue),
+            spec_number: None,
+            delivery_id: None,
+            host_id: host,
+            host_pid: std::process::id(),
+            host_started_at: crate::process::host_process_start_time(std::process::id()),
+            scope: None,
+            restore: None,
+            succeeded_sessions: Vec::new(),
+        });
+        Ok(member.clone())
+    })
+    .ok()?;
+    Some(member)
+}
+
 fn session_belongs_to_project(root: &Path, session: &gwt_agent::Session) -> bool {
     let expected = gwt_core::paths::project_scope_hash(root);
     session
@@ -1747,7 +2030,9 @@ fn reserve_project_member_inner(
     let path = crate::issue_monitor_prefs_path_for_repo_path(root);
     let host = crate::process::current_hostname();
     let seed = initial_project_members(root, &path, sessions_dir)?;
-    let historical_member = if inherited_member_id.is_none() {
+    // The scheduled choice falls back to the selected ID, so neither an
+    // inherited nor an explicitly selected member can use the history fallback.
+    let historical_member = if inherited_member_id.is_none() && selected_member_id.is_none() {
         spec_number.and_then(|spec| previous_spec_member(root, sessions_dir, spec))
     } else {
         None
@@ -1817,7 +2102,7 @@ fn reserve_project_member_inner(
             None
         };
         let inherited_member_id = resume.as_ref().map(|(_, member)| member.as_str()).or(inherited_member_id);
-        let dead = unpinned_dead_assignments(prefs, &dead.assignments);
+        let (dead, waiting) = settle_dead_assignments(prefs, &dead);
         let listed = requested_tool.as_deref().is_some_and(|tool| {
             prefs.environment_lists_tool(tool)
                 || selected_member_id.is_some_and(|id| prefs.member_environment_overrides_tool(id, tool))
@@ -1846,7 +2131,64 @@ fn reserve_project_member_inner(
         if let Some(reason) = inherited_member_id.and_then(|member| switch_exclusions.get(member)) {
             return Err(std::io::Error::other(reason.clone()));
         }
+        let alongside = delivery_id.is_some_and(|id| prefs.is_alongside_reservation(id));
+        let selected_member_id_given = selected.is_some();
+        let nominated: std::collections::BTreeSet<_> = prefs.agent_roster.as_ref().expect("initialized roster").members.iter()
+            .filter(|member| prefs.member_nominated_elsewhere(&member.agent_member_id, delivery_id))
+            .map(|member| member.agent_member_id.clone())
+            .collect();
         let roster = prefs.agent_roster.as_mut().expect("initialized roster");
+        // Issue #8949: the same conversation continues under the reservation
+        // its member already holds.
+        let seat = restored_session.filter(|_| resume.is_none()).and_then(|session| {
+            roster.members.iter().position(|member| {
+                inherited_member_id == Some(member.agent_member_id.as_str())
+                    && member.assignment.as_ref().is_some_and(|assignment| {
+                        assignment.role == AgentAssignmentRole::Implementation
+                            && assignment_belongs_to(root, assignment)
+                            && assignment.seat_session() == Some(session.id.as_str())
+                            && issue_number
+                                .is_none_or(|number| assignment.issue_number == Some(number))
+                    })
+            })
+        });
+        if let Some(index) = seat {
+            let member = &mut roster.members[index];
+            let assignment = member.assignment.as_mut().expect("matched seat");
+            let session_id = assignment.seat_session().expect("matched seat").to_string();
+            let idle = dead.contains(assignment) || waiting.contains(assignment);
+            if !idle
+                && !(assignment.session_id.is_none()
+                    && assignment.reservation_id == reservation_id
+                    && assignment.host_pid == std::process::id())
+            {
+                return Err(std::io::Error::other(
+                    "This conversation is already open or being restored",
+                ));
+            }
+            if idle {
+                assignment.restore = Some(SeatRestore {
+                    session_id,
+                    state: SeatRestoreState::Opening,
+                });
+                assignment.session_id = None;
+                assignment.host_id = host.clone();
+                assignment.host_pid = std::process::id();
+                assignment.host_started_at =
+                    crate::process::host_process_start_time(std::process::id());
+                if let Some(delivery) = delivery_id {
+                    assignment.delivery_id = Some(delivery.to_string());
+                }
+                roster.revision = roster
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
+            }
+            let result = roster.members[index].clone();
+            prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, true, &host);
+            record_switch(prefs, &result.agent_member_id)?;
+            return Ok(result);
+        }
         let existing = roster.members.iter().position(|member| {
             member.assignment.as_ref().is_some_and(|assignment| {
                 assignment_belongs_to(root, assignment)
@@ -1870,11 +2212,12 @@ fn reserve_project_member_inner(
                     "Agent reservation belongs to another Issue",
                 ));
             }
-            if dead.contains(assignment) {
+            if dead.contains(assignment) || waiting.contains(assignment) {
                 // A replay keeps its member but changes the reservation token,
                 // fencing late failure/ACK callbacks from the old materializer.
                 assignment.reservation_id = reservation_id.to_string();
                 assignment.session_id = None;
+                assignment.restore = None;
                 assignment.host_pid = std::process::id();
                 assignment.host_id = crate::process::current_hostname();
                 assignment.host_started_at =
@@ -1907,6 +2250,45 @@ fn reserve_project_member_inner(
                 member.assignment = None;
             }
         }
+        let scheduled = if inherited_member_id.is_none() {
+            if issue_number.is_some_and(|number| prefs.agent_issue_schedule.reservations.iter().any(|entry| entry.issue_number == number && entry.host_id != host)) {
+                return Err(std::io::Error::other("Issue is scheduled on another host; read issue.monitor.schedule.read on its queue owner"));
+            }
+            delivery_id.and_then(|id| prefs.pending_launch_deliveries.iter().find(|entry| entry.delivery_id == id && Some(entry.issue_number) == issue_number).and_then(|entry| entry.agent_member_id.clone()))
+                // The queue's plan is for its own launch, not for an explicit additional one.
+                .or_else(|| if alongside { None } else { prefs.agent_issue_schedule.reservations.iter().find(|entry| Some(entry.issue_number) == issue_number && entry.host_id == host && prefs.terminal_queues.get(&host).is_some_and(|queue| queue.entries.iter().any(|queued| queued.number == entry.issue_number))).map(|entry| entry.agent_member_id.clone()) })
+        } else { None }.or(selected_member_id);
+        let pinned_elsewhere = |member_id: &str| switch_exclusions.contains_key(member_id) || nominated.contains(member_id) || prefs.pending_launch_deliveries.iter().any(|entry| entry.agent_member_id.as_deref() == Some(member_id) && Some(entry.issue_number) != issue_number);
+        // Issue #8949: a waiting seat leaves its member unavailable to other
+        // Issues. Launching its own Issue afresh replaces that wait, but takes
+        // an idle member first and never by an unnamed additional launch.
+        let replaces_wait = |member: &AgentMember| {
+            (!alongside || selected_member_id_given)
+                && issue_number.is_some()
+                && matches_tool(member)
+                && !pinned_elsewhere(&member.agent_member_id)
+                && member.assignment.as_ref().is_some_and(|assignment| {
+                    assignment.issue_number == issue_number && waiting.contains(assignment)
+                })
+        };
+        let replaced = match inherited_member_id.or(scheduled.as_deref()) {
+            Some(id) => roster
+                .members
+                .iter()
+                .position(|member| member.agent_member_id == id && replaces_wait(member)),
+            None if roster.members.iter().any(|member| {
+                matches_tool(member)
+                    && member.assignment.is_none()
+                    && !pinned_elsewhere(&member.agent_member_id)
+            }) =>
+            {
+                None
+            }
+            None => roster.members.iter().position(replaces_wait),
+        };
+        if let Some(index) = replaced {
+            roster.members[index].assignment = None;
+        }
         if inherited_member_id.is_none()
             && roster
                 .members
@@ -1920,14 +2302,6 @@ fn reserve_project_member_inner(
                 "Agent roster capacity is occupied",
             ));
         }
-        let scheduled = if inherited_member_id.is_none() {
-            if issue_number.is_some_and(|number| prefs.agent_issue_schedule.reservations.iter().any(|entry| entry.issue_number == number && entry.host_id != host)) {
-                return Err(std::io::Error::other("Issue is scheduled on another host; read issue.monitor.schedule.read on its queue owner"));
-            }
-            delivery_id.and_then(|id| prefs.pending_launch_deliveries.iter().find(|entry| entry.delivery_id == id && Some(entry.issue_number) == issue_number).and_then(|entry| entry.agent_member_id.clone()))
-                .or_else(|| prefs.agent_issue_schedule.reservations.iter().find(|entry| Some(entry.issue_number) == issue_number && entry.host_id == host && prefs.terminal_queues.get(&host).is_some_and(|queue| queue.entries.iter().any(|queued| queued.number == entry.issue_number))).map(|entry| entry.agent_member_id.clone()))
-        } else { None }.or(selected_member_id);
-        let pinned_elsewhere = |member_id: &str| switch_exclusions.contains_key(member_id) || prefs.pending_launch_deliveries.iter().any(|entry| entry.agent_member_id.as_deref() == Some(member_id) && Some(entry.issue_number) != issue_number);
         let index = if let Some(member_id) = inherited_member_id {
             roster.members.iter().position(|member| {
                 member.agent_member_id == member_id && member.assignment.is_none()
@@ -1945,6 +2319,10 @@ fn reserve_project_member_inner(
                         && historical_member.as_deref() == Some(member.agent_member_id.as_str())
                 })
                 .or_else(|| {
+                    // Only fall back to member records when Session history has no owner.
+                    if historical_member.is_some() {
+                        return None;
+                    }
                     roster.members.iter().position(|member| {
                         matches_tool(member)
                             && member.assignment.is_none()
@@ -1980,7 +2358,10 @@ fn reserve_project_member_inner(
             host_id: crate::process::current_hostname(),
             host_pid: std::process::id(),
             host_started_at: crate::process::host_process_start_time(std::process::id()),
-        });
+scope: None,
+restore: None,
+succeeded_sessions: Vec::new(),
+});
         member.last_issue_number = issue_number;
         member.last_spec_number = spec_number;
         member.last_owner_project_key = Some(gwt_core::paths::project_scope_hash(root).to_string());
@@ -2031,9 +2412,268 @@ pub fn bind_project_member_session(
         )
         .map_err(|error| error.to_string());
     }
-    update_member_assignment(root, member_id, reservation_id, |assignment| {
-        assignment.session_id = Some(session_id.to_string())
+    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let session = gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).ok();
+    let resumed = session
+        .as_ref()
+        .is_some_and(|session| session.session_mode != gwt_agent::SessionMode::Normal);
+    // Startup restore opens a new Session for the same explicit launch.
+    let restored_from = session.and_then(|session| session.restore_source_session_id);
+    update_member_assignment(
+        root,
+        &sessions_dir,
+        member_id,
+        reservation_id,
+        restored_from.as_deref(),
+        resumed,
+        |assignment| {
+            if let Some(seat) = assignment
+                .restore
+                .as_ref()
+                .filter(|seat| seat.session_id != session_id)
+            {
+                assignment.succeeded_sessions.push(seat.session_id.clone());
+            }
+            assignment.session_id = Some(session_id.to_string());
+        },
+    )
+}
+
+/// The Session that took over the assignment `session_id` held, by restoring
+/// its conversation (Issue #8949) or by a launch of its Issue (Issue #8986).
+/// The replaced one has no authority to record results for it any more.
+pub(crate) fn session_successor(root: &Path, session_id: &str) -> io::Result<Option<String>> {
+    let prefs =
+        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
+    Ok(prefs
+        .agent_roster
+        .into_iter()
+        .flat_map(|roster| roster.members)
+        .filter_map(|member| member.assignment)
+        .filter(|assignment| {
+            assignment_belongs_to(root, assignment)
+                && assignment.session_id.as_deref() != Some(session_id)
+                && assignment
+                    .succeeded_sessions
+                    .iter()
+                    .any(|id| id == session_id)
+        })
+        // While the next restore is prepared no Session is bound yet, and the
+        // seat still belongs to the conversation it restores (Issue #8985).
+        .find_map(|assignment| assignment.seat_session().map(str::to_string)))
+}
+
+/// Sessions whose assignment waits for a restore, from the saved record alone.
+/// The project owner proves each of them again before it opens anything.
+pub fn assigned_restore_sessions(root: &Path) -> HashSet<String> {
+    crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+        .ok()
+        .and_then(|prefs| prefs.agent_roster)
+        .into_iter()
+        .flat_map(|roster| roster.members)
+        .filter_map(|member| member.assignment)
+        .filter(|assignment| {
+            assignment_belongs_to(root, assignment) && assignment.is_left_for_restore()
+        })
+        .filter_map(|assignment| assignment.seat_session().map(str::to_string))
+        .collect()
+}
+
+/// Whether `session_id` may be restored next to the other seats of its
+/// worktree: it holds an assignment, and nothing runs or opens under it.
+pub(crate) fn session_holds_waiting_seat(
+    root: &Path,
+    sessions_dir: &Path,
+    session_id: &str,
+) -> bool {
+    crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+        .ok()
+        .and_then(|prefs| prefs.agent_roster)
+        .into_iter()
+        .flat_map(|roster| roster.members)
+        .filter_map(|member| member.assignment)
+        .any(|assignment| {
+            assignment_belongs_to(root, &assignment)
+                && assignment.is_left_for_restore()
+                && assignment.seat_session() == Some(session_id)
+                && !assignment_is_busy(root, &assignment, sessions_dir)
+        })
+}
+
+/// Whether a live host already runs `session_id` under its assignment.
+pub(crate) fn session_holds_open_seat(root: &Path, session_id: &str) -> bool {
+    crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+        .ok()
+        .and_then(|prefs| prefs.agent_roster)
+        .into_iter()
+        .flat_map(|roster| roster.members)
+        .filter_map(|member| member.assignment)
+        .any(|assignment| {
+            assignment_belongs_to(root, &assignment)
+                && assignment.session_id.as_deref() == Some(session_id)
+                && !assignment.is_left_for_restore()
+        })
+}
+
+/// Rewrite the seats `matches` selects; `None` from `update` frees the member.
+fn update_seats(
+    root: &Path,
+    matches: impl Fn(&AgentMemberAssignment) -> bool,
+    update: impl Fn(AgentMemberAssignment) -> Option<AgentMemberAssignment>,
+) -> Result<bool, String> {
+    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let selected = |prefs: &crate::IssueMonitorPrefs| {
+        prefs
+            .agent_roster
+            .iter()
+            .flat_map(|roster| &roster.members)
+            .filter_map(|member| member.assignment.as_ref())
+            .any(|assignment| {
+                assignment.role == AgentAssignmentRole::Implementation
+                    && assignment_belongs_to(root, assignment)
+                    && matches(assignment)
+            })
+    };
+    if !selected(&crate::load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?) {
+        return Ok(false);
+    }
+    crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let Some(roster) = prefs.agent_roster.as_mut() else {
+            return Ok(false);
+        };
+        let mut freed = Vec::new();
+        let mut changed = false;
+        for member in &mut roster.members {
+            let Some(assignment) = member.assignment.take_if(|assignment| {
+                assignment.role == AgentAssignmentRole::Implementation
+                    && assignment_belongs_to(root, assignment)
+                    && matches(assignment)
+            }) else {
+                continue;
+            };
+            changed = true;
+            member.assignment = update(assignment.clone());
+            if member.assignment.is_none() {
+                freed.push(assignment);
+            }
+        }
+        if changed {
+            roster.revision = roster
+                .revision
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("Agent roster revision exhausted"))?;
+        }
+        for assignment in freed {
+            prefs.fail_released_launch_reservation(&assignment);
+        }
+        Ok(changed)
     })
+    .map(|(_, changed)| changed)
+    .map_err(|error| error.to_string())
+}
+
+/// Keep the seat of a Session its own host just ended for the next start.
+/// `false` when its window is not kept, so the member is free as before.
+pub(crate) fn keep_seat_for_restore(
+    root: &Path,
+    sessions_dir: &Path,
+    session_id: &str,
+    reservation_id: &str,
+) -> Result<bool, String> {
+    let wait = |mut assignment: AgentMemberAssignment| {
+        assignment.restore = Some(SeatRestore {
+            session_id: session_id.to_string(),
+            state: SeatRestoreState::Waiting,
+        });
+        assignment
+    };
+    let pinned =
+        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+            .map_err(|error| error.to_string())?
+            .agent_switch_intents
+            .values()
+            .any(|intent| {
+                intent.has_admission_pin()
+                    && intent.source.assignment.reservation_id == reservation_id
+            });
+    if pinned {
+        return Ok(false);
+    }
+    update_seats(
+        root,
+        |assignment| {
+            assignment.reservation_id == reservation_id
+                && assignment.session_id.as_deref() == Some(session_id)
+                && assignment.host_pid == std::process::id()
+                && assignment_awaits_restore(&wait(assignment.clone()), sessions_dir)
+        },
+        |assignment| Some(wait(assignment)),
+    )
+}
+
+/// Return the seat of a restore that ended before its window was installed.
+pub(crate) fn return_unopened_seat(root: &Path, reservation_id: &str) -> Result<bool, String> {
+    update_seats(
+        root,
+        |assignment| {
+            assignment.reservation_id == reservation_id
+                && assignment.host_pid == std::process::id()
+                && assignment
+                    .restore
+                    .as_ref()
+                    .is_some_and(|seat| seat.state == SeatRestoreState::Opening)
+        },
+        |mut assignment| {
+            assignment.return_to_wait();
+            Some(assignment)
+        },
+    )
+}
+
+/// Settle the seat of a Session whose restore was refused. A refusal keeps the
+/// member (`finished == false`); finished work has no assignment to keep.
+pub(crate) fn settle_refused_seat(
+    root: &Path,
+    sessions_dir: &Path,
+    session_id: &str,
+    finished: bool,
+) -> Result<bool, String> {
+    update_seats(
+        root,
+        |assignment| {
+            assignment.session_id.as_deref() == Some(session_id)
+                && assignment.is_left_for_restore()
+                && !assignment_is_busy(root, assignment, sessions_dir)
+        },
+        |mut assignment| {
+            assignment.restore = Some(SeatRestore {
+                session_id: session_id.to_string(),
+                state: SeatRestoreState::Refused,
+            });
+            (!finished).then_some(assignment)
+        },
+    )
+}
+
+/// The PM gives up a seat that waits for its restore.
+pub fn release_waiting_seat(
+    root: &Path,
+    sessions_dir: &Path,
+    reservation_id: &str,
+) -> Result<(), String> {
+    // Reading notes every wait, so the record below decides by itself.
+    read_project_roster(root, sessions_dir)?;
+    if update_seats(
+        root,
+        |assignment| assignment.reservation_id == reservation_id && assignment.is_waiting_seat(),
+        |_| None,
+    )? {
+        Ok(())
+    } else {
+        Err(format!(
+            "Reservation {reservation_id} does not wait for a restore; end a running member with pane.close"
+        ))
+    }
 }
 
 /// Migrate only a proven current Session, never a historical name-only row.
@@ -2120,6 +2760,9 @@ pub fn adopt_project_member_session(
                 host_id: crate::process::current_hostname(),
                 host_pid: observed.host_pid,
                 host_started_at: crate::process::host_process_start_time(observed.host_pid),
+                scope: None,
+                restore: None,
+                succeeded_sessions: Vec::new(),
             }),
         traits: Default::default(),
         avatar: Default::default(),
@@ -2177,16 +2820,83 @@ pub fn adopt_project_member_session(
     Ok(Some(member_id))
 }
 
+/// Whether the Session just bound to `new` replaces the seats of its Issue that
+/// wait for a restore (Issue #8986). A restored seat continues its own work, a
+/// reviewer implements nothing, and an additional launch joins a running seat.
+/// The queue marks the latter; a launch by hand has only the seats to go by.
+fn takes_over_waiting_seats(
+    root: &Path,
+    prefs: &crate::IssueMonitorPrefs,
+    new: &AgentMemberAssignment,
+    resumed: bool,
+    is_idle: impl Fn(&AgentMemberAssignment) -> bool,
+) -> bool {
+    if new.role != AgentAssignmentRole::Implementation
+        || new.issue_number.is_none()
+        || new.restore.is_some()
+    {
+        return false;
+    }
+    match new.delivery_id.as_deref() {
+        Some(delivery) => !prefs.is_alongside_reservation(delivery),
+        None => {
+            !resumed
+                && !cohabiting_seats(root, prefs, new)
+                    .any(|seat| seat.session_id.is_some() && !is_idle(seat))
+        }
+    }
+}
+
+/// The other implementation assignments of the Issue `new` works on.
+fn cohabiting_seats<'a>(
+    root: &'a Path,
+    prefs: &'a crate::IssueMonitorPrefs,
+    new: &'a AgentMemberAssignment,
+) -> impl Iterator<Item = &'a AgentMemberAssignment> {
+    prefs
+        .agent_roster
+        .iter()
+        .flat_map(|roster| &roster.members)
+        .filter_map(|member| member.assignment.as_ref())
+        .filter(move |seat| {
+            seat.role == AgentAssignmentRole::Implementation
+                && seat.issue_number == new.issue_number
+                && assignment_belongs_to(root, seat)
+                && seat.reservation_id != new.reservation_id
+        })
+}
+
 fn update_member_assignment(
     root: &Path,
+    sessions_dir: &Path,
     member_id: &str,
     reservation_id: &str,
+    restored_from: Option<&str>,
+    resumed: bool,
     update: impl FnOnce(&mut AgentMemberAssignment),
 ) -> Result<(), String> {
     let path = crate::issue_monitor_prefs_path_for_repo_path(root);
     let member_id = crate::agent_registry::resolve_member_id(root, member_id)
         .map_err(|error| error.to_string())?;
+    // Processes are observed before the writer lock, and only for an Issue that
+    // has a seat to give up.
+    let prefs = crate::load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?;
+    let observed = prefs
+        .agent_roster
+        .iter()
+        .flat_map(|roster| &roster.members)
+        .filter_map(|member| member.assignment.as_ref())
+        .find(|assignment| assignment.reservation_id == reservation_id)
+        .is_some_and(|new| {
+            cohabiting_seats(root, &prefs, new).any(AgentMemberAssignment::is_left_for_restore)
+        })
+        .then(|| dead_project_assignments(root, &path, sessions_dir))
+        .transpose()?;
     crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let (dead, waiting) = observed
+            .as_ref()
+            .map(|observed| settle_dead_assignments(prefs, observed))
+            .unwrap_or_default();
         let roster = prefs
             .agent_roster
             .as_mut()
@@ -2205,10 +2915,46 @@ fn update_member_assignment(
             )));
         }
         update(assignment);
+        let mut assignment = assignment.clone();
         roster.revision = roster
             .revision
             .checked_add(1)
             .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
+        prefs.bind_launch_reservation(&member_id, &assignment, restored_from);
+        // A reader may have noted the wait since the observation; a restore
+        // that started since then has a live host and is left alone.
+        let waits = |seat: &AgentMemberAssignment| {
+            seat.is_left_for_restore() && waiting.iter().any(|seen| seen.is_same_reservation(seat))
+        };
+        if !takes_over_waiting_seats(root, prefs, &assignment, resumed, |seat| {
+            waits(seat) || dead.contains(seat)
+        }) {
+            return Ok(());
+        }
+        let given_up: Vec<_> = cohabiting_seats(root, prefs, &assignment)
+            .filter(|seat| waits(seat))
+            .cloned()
+            .collect();
+        for seat in &given_up {
+            assignment
+                .succeeded_sessions
+                .extend(seat.succeeded_sessions.iter().cloned());
+            assignment
+                .succeeded_sessions
+                .extend(seat.seat_session().map(str::to_string));
+            prefs.end_overtaken_launch_reservation(seat);
+        }
+        for member in &mut prefs.agent_roster.as_mut().expect("bound roster").members {
+            if member.agent_member_id == member_id {
+                member.assignment = Some(assignment.clone());
+            } else if member
+                .assignment
+                .as_ref()
+                .is_some_and(|seat| given_up.contains(seat))
+            {
+                member.assignment = None;
+            }
+        }
         Ok(())
     })
     .map_err(|error| error.to_string())?;
@@ -2252,6 +2998,10 @@ pub fn release_project_member(
             observed.project_key, gwt_core::paths::project_scope_hash(root)
         ));
     }
+    if observed.is_waiting_seat() {
+        // The failed restore already returned the seat to its conversation.
+        return Ok(());
+    }
     if (!observed.host_id.is_empty() && observed.host_id != crate::process::current_hostname())
         || observed.host_pid != std::process::id()
     {
@@ -2266,12 +3016,15 @@ pub fn release_project_member(
             return Err("Agent member retains a live or uncertain Session".into());
         }
     }
+    if observed.restore.is_some() {
+        return return_unopened_seat(root, reservation_id).map(|_| ());
+    }
     crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
         if prefs.agent_switch_intents.values().any(|intent| {
             intent.request.disposition
                 == crate::issue_monitor::AgentSwitchDisposition::SaveAndReturn
                 && intent.has_admission_pin()
-                && intent.source.assignment == observed
+                && intent.source.assignment.is_same_reservation(&observed)
         }) {
             return Err(std::io::Error::other(
                 "Saved Work return is waiting for an exact reaped-member release",
@@ -2279,13 +3032,18 @@ pub fn release_project_member(
         }
         if let Some(roster) = prefs.agent_roster.as_mut() {
             if let Some(member) = roster.members.iter_mut().find(|member| {
-                member.agent_member_id == member_id && member.assignment.as_ref() == Some(&observed)
+                member.agent_member_id == member_id
+                    && member
+                        .assignment
+                        .as_ref()
+                        .is_some_and(|current| current.is_same_reservation(&observed))
             }) {
                 member.assignment = None;
                 roster.revision = roster
                     .revision
                     .checked_add(1)
                     .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
+                prefs.fail_released_launch_reservation(&observed);
             }
         }
         Ok(())
@@ -2330,7 +3088,7 @@ pub(crate) fn release_reaped_project_member(
                 .map_err(|error| error.to_string())?
                 .into_iter()
                 .filter(|assignment| {
-                    assignment.role == AgentAssignmentRole::Implementation
+                    assignment.role != AgentAssignmentRole::Pm
                         && assignment.reservation_id == reservation_id
                         && assignment.session_id.as_deref() == Some(captured.id.as_str())
                         && assignment.host_id == crate::process::current_hostname()
@@ -2412,7 +3170,12 @@ pub(crate) fn release_reaped_project_member(
                 member.agent_member_id == member_id
                     && captured_assignment
                         .as_ref()
-                        .is_none_or(|expected| member.assignment.as_ref() == Some(expected))
+                        .is_none_or(|expected| {
+                            member
+                                .assignment
+                                .as_ref()
+                                .is_some_and(|current| current.is_same_reservation(expected))
+                        })
                     && member.assignment.as_ref().is_some_and(|assignment| {
                         assignment
                             .project_key
@@ -2443,7 +3206,9 @@ pub(crate) fn release_reaped_project_member(
                     && (!intent.runtime_exit_confirmed
                         || (intent.request.disposition == AgentSwitchDisposition::SaveAndReturn
                             && !intent.accepts_runtime_exit_receipt()))
-                    && member.assignment.as_ref() == Some(&intent.source.assignment)
+                    && member.assignment.as_ref().is_some_and(|current| {
+                            current.is_same_reservation(&intent.source.assignment)
+                        })
             }) {
                 if captured_assignment.is_some()
                     || intent.request.disposition == AgentSwitchDisposition::SaveAndReturn
@@ -2461,7 +3226,9 @@ pub(crate) fn release_reaped_project_member(
                     intent.request.disposition == AgentSwitchDisposition::SaveAndReturn
                         && intent.stage == AgentSwitchStage::StoppingCurrent
                         && intent.request.member_id == member_id
-                        && member.assignment.as_ref() == Some(&intent.source.assignment)
+                        && member.assignment.as_ref().is_some_and(|current| {
+                            current.is_same_reservation(&intent.source.assignment)
+                        })
                 })
                 .map(|intent| {
                     if !terminal_session
@@ -2928,6 +3695,9 @@ mod tests {
             host_id: crate::process::current_hostname(),
             host_pid: std::process::id(),
             host_started_at: crate::process::host_process_start_time(std::process::id()),
+            scope: None,
+            restore: None,
+            succeeded_sessions: Vec::new(),
         });
         let before = prefs.clone();
         synchronize_roster_tools(&root, &mut prefs, &prefs_path, &sessions, None).unwrap();
@@ -3188,6 +3958,13 @@ mod tests {
         prefs.agent_switch_intents.get_mut("switch").unwrap().stage =
             crate::issue_monitor::AgentSwitchStage::StoppingCurrent;
         assert!(unpinned_dead_assignments(&prefs, &observed_dead).is_empty());
+        // Issue #8951: a scope written after the capture keeps the pin.
+        let mut scoped = observed_dead.clone();
+        scoped[0].scope = Some(crate::assignment_scope::AssignmentScope {
+            areas: vec!["GUI".into()],
+            shared: Vec::new(),
+        });
+        assert!(unpinned_dead_assignments(&prefs, &scoped).is_empty());
         prefs
             .agent_switch_intents
             .get_mut("switch")
@@ -3729,6 +4506,72 @@ mod tests {
     }
 
     #[test]
+    fn selected_member_skips_unrelated_spec_history() {
+        use crate::issue_monitor_worker::SPEC_OWNER_PROBES;
+        use gwt_core::test_support::{fixture_git_command, ScopedGwtHome};
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            &["init"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/fixture/roster.git",
+            ],
+        ] {
+            assert!(fixture_git_command(&root)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = read_project_roster(&root, &sessions).unwrap();
+        let member = &roster.members[0].agent_member_id;
+        let mut old = gwt_agent::Session::new(&root, "work/old", gwt_agent::AgentId::Codex);
+        old.project_state_root = Some(root.clone());
+        old.agent_member_id = Some(member.clone());
+        old.linked_issue_number = Some(901);
+        old.update_status(gwt_agent::AgentStatus::Stopped);
+        old.save(&sessions).unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            prefs.execution_environments =
+                vec![crate::issue_monitor::ProjectExecutionEnvironment {
+                    environment_id: "codex".into(),
+                    tool: "codex".into(),
+                    ..Default::default()
+                }];
+            Ok(())
+        })
+        .unwrap();
+
+        // Verify the fixture reaches the history lookup without a selection.
+        SPEC_OWNER_PROBES.take();
+        previous_spec_member(&root, &sessions, 42);
+        assert_eq!(SPEC_OWNER_PROBES.take(), vec![901]);
+        let reserved = reserve_project_member_for_agent(
+            &root,
+            &sessions,
+            "selected",
+            Some(42),
+            Some(42),
+            None,
+            None,
+            "codex",
+            Some(member),
+        )
+        .unwrap();
+        assert_eq!(&reserved.agent_member_id, member);
+        assert_eq!(SPEC_OWNER_PROBES.take(), Vec::<u64>::new());
+    }
+
+    #[test]
     fn delivery_reservation_rechecks_environment_switch_on_replay() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
@@ -3743,6 +4586,7 @@ mod tests {
                 .map(|tool| crate::issue_monitor::ProjectExecutionEnvironment {
                     environment_id: tool.into(),
                     tool: tool.into(),
+                    ..Default::default()
                 })
                 .to_vec();
             prefs.pending_launch_deliveries.push(
@@ -3790,6 +4634,117 @@ mod tests {
         );
         assert_eq!(reserve("codex").unwrap(), first);
         assert_eq!(pending().environment_switch, None);
+    }
+
+    #[test]
+    fn review_reservation_excludes_every_implementer_and_requires_readable_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        let roster = mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Resize { size: 3 },
+            None,
+        )
+        .unwrap();
+        let reserve =
+            |token| reserve_review_member(&root, &sessions, token, 42, "codex", &HashSet::new());
+        assert!(reserve("empty").is_none());
+        for (index, issue, review) in [
+            (0, 42, false),
+            (1, 42, false),
+            (2, 43, false),
+            (2, 42, true),
+        ] {
+            let mut session =
+                gwt_agent::Session::new(&root, "work/test", gwt_agent::AgentId::Codex);
+            session.project_state_root = Some(root.clone());
+            session.linked_issue_number = Some(issue);
+            session.review_dispatch = review;
+            session.agent_member_id = Some(roster.members[index].agent_member_id.clone());
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.save(&sessions).unwrap();
+        }
+        let other = temp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let mut foreign = gwt_agent::Session::new(&other, "work/test", gwt_agent::AgentId::Codex);
+        foreign.project_state_root = Some(other);
+        foreign.linked_issue_number = Some(42);
+        foreign.agent_member_id = Some(roster.members[2].agent_member_id.clone());
+        foreign.save(&sessions).unwrap();
+        let reviewer = reserve("first").unwrap();
+        assert_eq!(reviewer.agent_member_id, roster.members[2].agent_member_id);
+        assert_eq!(
+            reviewer.assignment.unwrap().role,
+            AgentAssignmentRole::Review
+        );
+        assert!(reserve("concurrent").is_none());
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+        let profile = serde_json::from_value(serde_json::json!({
+            "agent_id":"codex", "agent_member_id": reviewer.agent_member_id,
+        }))
+        .unwrap();
+        validate_registered_profiles(&prefs, &[profile]).unwrap();
+        let occupied = prefs.agent_roster.as_ref().unwrap();
+        assert_eq!(
+            occupied.implementation_enabled_count(),
+            3,
+            "a busy review uses one slot without shrinking the shared cap"
+        );
+        assert!(!occupied.members[2].implementation_eligible());
+        release_project_member(&root, &sessions, &reviewer.agent_member_id, "first").unwrap();
+        std::fs::write(sessions.join("unreadable.toml"), "invalid = [").unwrap();
+        assert!(reserve("partial").is_none());
+    }
+
+    #[test]
+    fn direct_reservation_skips_older_spec_owner_when_latest_is_busy() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Resize { size: 3 },
+            None,
+        )
+        .unwrap();
+        let older = &roster.members[2].agent_member_id;
+        reserve_project_member(
+            &root,
+            &sessions,
+            "older",
+            Some(42),
+            Some(42),
+            None,
+            Some(older),
+        )
+        .unwrap();
+        release_project_member(&root, &sessions, older, "older").unwrap();
+
+        let mut latest = gwt_agent::Session::new(&root, "work/x", gwt_agent::AgentId::Codex);
+        latest.project_state_root = Some(root.clone());
+        latest.agent_member_id = Some(roster.members[0].agent_member_id.clone());
+        latest.linked_issue_number = Some(42);
+        latest.update_status(gwt_agent::AgentStatus::Stopped);
+        latest.save(&sessions).unwrap();
+        let busy =
+            reserve_project_member(&root, &sessions, "busy", Some(7), Some(7), None, None).unwrap();
+        assert_eq!(
+            previous_spec_member(&root, &sessions, 42),
+            Some(busy.agent_member_id)
+        );
+
+        let next = reserve_project_member(&root, &sessions, "next", Some(42), Some(42), None, None)
+            .unwrap();
+        assert_eq!(next.agent_member_id, roster.members[1].agent_member_id);
     }
 
     #[test]
@@ -4018,6 +4973,9 @@ mod tests {
                 host_id: crate::process::current_hostname(),
                 host_pid: i32::MAX as u32,
                 host_started_at: None,
+                scope: None,
+                restore: None,
+                succeeded_sessions: Vec::new(),
             });
             Ok(())
         })
@@ -4864,6 +5822,7 @@ mod tests {
             prefs.execution_environments = vec![crate::ProjectExecutionEnvironment {
                 environment_id: "codex".into(),
                 tool: "codex".into(),
+                ..Default::default()
             }];
             Ok(())
         })

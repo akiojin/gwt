@@ -353,7 +353,7 @@ fn real_e5_all_scopes_build_and_search() {
             harness.project.join(format!("docs/{name}.md")),
             format!("# {topic}\n\nDocumentation about {topic}.\n"),
         );
-        for (offset, labels) in [(100, json!(["bug"])), (200, json!(["gwt-spec"]))] {
+        for (offset, labels) in [(100, json!(["bug"])), (200, json!([]))] {
             let number = offset + index;
             let cache = harness
                 .home
@@ -366,7 +366,15 @@ fn real_e5_all_scopes_build_and_search() {
                     "state": "OPEN", "updated_at": "2026-10-15T00:00:00Z"})
                 .to_string(),
             );
-            write(cache.join("body.md"), format!("# {topic}\n\n{topic}\n"));
+            let header = if offset == 200 {
+                format!("<!-- gwt-spec id={number} version=1 -->\n")
+            } else {
+                String::new()
+            };
+            write(
+                cache.join("body.md"),
+                format!("{header}# {topic}\n\n{topic}\n"),
+            );
             if offset == 200 {
                 write(
                     cache.join("sections/spec.md"),

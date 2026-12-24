@@ -58,11 +58,12 @@ test("Agent environment priority removes the last override and shows a deletion 
     agent_priorities: { m1: { environment_ids: ["codex"], reverted_to_project: false } },
   };
   const f = await fixture({ environmentView, onSetEnvironmentPriority: (...args) => writes.push(args) });
+  f.surface.setView("ledger");
   const panel = f.surface.element.querySelector(".roster-detail [data-member-environments]");
   const downgrade = panel.querySelector('[aria-label="Allow downgrade for Codex pool"]');
   assert.equal(downgrade.checked, false);
   downgrade.checked = true;
-  downgrade.dispatchEvent(new f.window.Event("change"));
+  downgrade.click();
   panel.querySelector('[aria-label="Remove Codex pool"]').click();
   assert.deepEqual(writes, [["m1", ["codex"], ["codex"]], ["m1", [], []]]);
   f.executionEnvironmentsModel.update(() => ({
@@ -159,6 +160,7 @@ test("Agents replaces the old terminal surface with the approved roster contract
 
 test("Agents identifies the exact PM before the implementation pool without adding a member", async () => {
   const f = await fixture();
+  f.surface.setView("ledger");
   const pm = { id: "pm", session_id: "pm-session", agent_name: "Yuu", is_pm: true, status: "running" };
   const withPm = name => {
     const catalog = f.windowCatalogModel.read().catalog, project = catalog.appState.tabs[0];
@@ -175,6 +177,13 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.ok(identity && !identity.hidden);
   assert.equal(identity.getAttribute("role"), "group");
   assert.equal(identity.querySelector(".roster-pm-name").textContent, "Yuu");
+  const target = f.activityModel.read().agents[1];
+  assert.equal(f.surface.selectPm({ ...target, session_id: "old" }), false);
+  assert.equal(f.surface.selectPm(target), true);
+  identity.querySelector('[data-action="pm-terminal"]').click();
+  assert.deepEqual(f.opened, [], "the dedicated PM terminal action must not route to Works");
+  identity.querySelector("button.roster-pm-name").click();
+  assert.deepEqual(f.opened, [target]);
   const reason = "Claude Code requires confirmation to continue a session from another account";
   const waiting = waitingDetails => {
     f.windowCatalogModel.update(({ catalog }) => ({ catalog: { ...catalog, waitingDetails, version: catalog.version + 1 } }));
@@ -188,16 +197,19 @@ test("Agents identifies the exact PM before the implementation pool without addi
   assert.equal(identity.querySelector(".window-role-badge").textContent, "PM");
   const children = [...f.surface.element.children];
   assert.ok(children.indexOf(identity) < children.indexOf(f.surface.element.querySelector(".roster-team")));
-  assert.deepEqual([...identity.querySelectorAll("button")].map(button => button.textContent), ["Open PM terminal"]);
+  assert.deepEqual([...identity.querySelectorAll("button")].map(button => button.textContent), ["Yuu", "Open PM terminal"]);
   assert.equal(f.surface.element.querySelector(".roster-count").textContent, "2");
   assert.equal(f.surface.element.querySelectorAll(".roster-list .roster-row").length, 2);
   assert.equal(f.surface.element.querySelector('.roster-row[aria-selected="true"]').dataset.memberId, "m1");
   withPm("Yuu updated"); f.flush();
   assert.equal(identity.querySelector(".roster-pm-name").textContent, "Yuu updated");
+  const staleName = identity.querySelector("button.roster-pm-name");
   pm.status = "error";
   withPm("Yuu updated");
   f.activityModel.update(() => ({ count: 1, agents: [current] }));
+  staleName.click(); // The activity changed before the next render.
   f.flush();
+  assert.deepEqual(f.opened, [target], "a retired PM cannot reopen its old live terminal");
   assert.equal(identity.hidden, false, "an errored PM keeps its terminal action");
   pm.status = "running";
   withPm("Yuu updated");
@@ -205,9 +217,30 @@ test("Agents identifies the exact PM before the implementation pool without addi
   f.windowCatalogModel.update(state => ({ catalog: { ...state.catalog, version: state.catalog.version + 1,
     appState: { ...state.catalog.appState, tabs: state.catalog.appState.tabs.map(tab => ({ ...tab, project_key: "another-project" })) } } }));
   f.flush();
+  assert.equal(identity.querySelectorAll("button").length, 0, "release PM actions when the project changes");
   assert.equal(identity.hidden, true, "another project's catalog cannot supply the current PM's name");
   f.activityModel.update(() => ({ count: 1, agents: [current] })); f.flush();
   assert.equal(identity.hidden, true, "a stale PM catalog window cannot supply a live identity");
+});
+
+test("Agents updates the registration meter in place and releases it on disposal", async () => {
+  const f = await fixture();
+  const root = f.surface.element;
+  const meter = root.querySelector('[role="meter"]');
+  assert.equal(meter.getAttribute("aria-valuenow"), "2");
+  assert.equal(meter.getAttribute("aria-valuemax"), "7.5");
+  f.rosterModel.update(state => ({ ...state, recommended_capacity: null, capacity: 4 }));
+  f.flush();
+  assert.ok(root.querySelector('[role="meter"]') === meter);
+  assert.equal(meter.getAttribute("aria-valuemax"), "5");
+  assert.equal(meter.querySelector(".roster-capacity-fill").style.width, "40%");
+  assert.equal(meter.querySelector(".roster-capacity-limit").hidden, true);
+  f.surface.dispose();
+  f.rosterModel.update(state => ({ ...state, capacity: 1 }));
+  f.activityModel.update(() => ({ agents: [], count: 0 }));
+  f.windowCatalogModel.update(() => ({ catalog: null }));
+  assert.equal(f.frames.size, 0, "disposed roster, activity and catalog subscriptions schedule no renders");
+  assert.equal(root.querySelectorAll('[role="meter"], .roster-count, .roster-capacity-note').length, 0);
 });
 
 test("Agents keeps Team and Past tabs, capacity, member details, four real aggregates and reverse history", async () => {
@@ -228,13 +261,16 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
   assert.doesNotMatch(f.surface.element.querySelector(".roster-detail-heading").textContent, /GPT-6/);
   assert.equal(f.surface.element.querySelector(".roster-saved-settings"), null, "no saved tool, model or reasoning is shown for a member");
   assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: — · Tool: — · Recorded model: —");
+  const started = root => root.querySelector(".roster-current-start")?.textContent;
+  assert.equal(started(f.surface.element), "Started: —");
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id !== "m1" ? member : { ...member,
     saved_manual_profile: { agent_id: "codex", model: "saved-model", reasoning: "high", runtime_target: "Docker", docker_service: "worker", skip_permissions: false },
     saved_manual_revision: `manual-profile-v1:${"a".repeat(64)}`,
-    history: [...member.history, { session_id: "s1", role: "implementation", name: "Launch author", provider: "codex", model: "launch-model" }],
+    history: [...member.history, { session_id: "s1", started_at: "2026-10-23T09:15:00+09:00", role: "implementation", name: "Launch author", provider: "codex", model: "launch-model" }],
   }) })); f.flush();
   assert.doesNotMatch(f.surface.element.querySelector(".roster-detail").textContent, /saved-model/);
   assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
+  assert.equal(started(f.surface.element), "Started: 2026-10-23 00:15 UTC");
   assert.equal(f.surface.element.querySelector('.roster-current-role').textContent, 'Role: Implementation');
   assert.deepEqual([...f.surface.element.querySelectorAll('.roster-history-role')].map(node => node.textContent), ['Role: —', 'Role: Project Manager']);
   const history = [...f.surface.element.querySelectorAll(".roster-history li")];
@@ -250,6 +286,7 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
     "Recorded name: — · Tool: — · Recorded model: —", "Recorded name: Recorded author · Tool: claude · Recorded model: recorded-model",
   ]);
   const preview = f.document.createElement("aside"); f.surface.setPreviewHost(preview);
+  assert.equal(started(preview), started(f.surface.element));
   assert.equal(preview.querySelector(".roster-current-config").textContent, f.surface.element.querySelector(".roster-current-config").textContent);
   assert.deepEqual([...preview.querySelectorAll(".roster-history-config")].map(node => node.textContent), [...f.surface.element.querySelectorAll(".roster-history-config")].map(node => node.textContent));
   assert.equal(f.surface.selectMember("m2"), true);
@@ -310,6 +347,21 @@ test("Agents current pill, row task and Now task open the exact assignment, whil
   f.flush(); assert.equal(f.surface.element.querySelector(".roster-now"), null);
 });
 
+test("Issue #4777 member links cannot follow the same runtime IDs into another host or project", async () => {
+  const f = await fixture();
+  const links = () => [".roster-workers .roster-purpose", ".roster-current", ".roster-now button", ".roster-open"]
+    .map(selector => f.surface.element.querySelector(selector));
+  for (const snapshot of [{ host_id: "next" }, { host_id: "next", project_key: "beta" }]) {
+    const previous = links();
+    f.activityModel.update(state => ({ ...state, snapshot }));
+    for (const button of previous) button.click();
+    assert.equal(f.opened.length, 0, "old actions must reject the new scope before repaint");
+    f.flush();
+    for (const button of links()) button.click();
+    assert.deepEqual(f.opened.splice(0), [current, current, current, current]);
+  }
+});
+
 test("Issue #6362 Agents keeps census-proven work busy before catalog hydration and across project tabs", async () => {
   const f = await fixture();
   const catalog = f.windowCatalogModel.read().catalog;
@@ -342,6 +394,37 @@ test("Issue #6362 Agents keeps census-proven work busy before catalog hydration 
   f.surface.dispose();
 });
 
+test("Issue #4777 review shows only the target's implementers and a reserved reviewer counts once", async () => {
+  const f = await fixture();
+  const review = { window_id: "review", session_id: "r1", runtime_incarnation: 1, issue_number: 4777, is_pm: false, review_dispatch: true };
+  f.activityModel.update(state => ({ ...state, count: 2, agents: [current, review] }));
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => ({ ...member, history: [
+    { session_id: "past", role: member.member_id === "m1" ? "implementation" : "review", issue_number: 4777 },
+    { session_id: "other", role: "implementation", issue_number: 4000 },
+  ] })) }));
+  f.flush();
+  assert.equal(f.surface.element.querySelector(".roster-implementers")?.textContent, "Implemented by One");
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m2"
+    ? { ...member, assignment: { session_id: "r1", role: "review" } } : member) }));
+  f.flush();
+  assert.equal(f.surface.element.querySelector(".roster-review"), null);
+  assert.match(f.surface.element.querySelector(".roster-capacity-note").textContent, /Busy 2 \/ Team 2/);
+  f.surface.element.querySelector('[data-member-id="m2"] .roster-purpose').click();
+  assert.deepEqual(f.opened, [review]);
+  f.surface.dispose();
+});
+
+test("disposing Agents releases active review rows and their controls", async () => {
+  const f = await fixture();
+  const review = { window_id: "review", session_id: "r1", runtime_incarnation: 1, review_dispatch: true };
+  f.activityModel.update(state => ({ ...state, count: 2, agents: [current, review] }));
+  f.flush();
+  const list = f.surface.element.querySelector(".roster-reviews");
+  assert.ok(list.querySelector(".roster-review button"));
+  f.surface.dispose();
+  assert.equal(list.querySelectorAll(".roster-review, button").length, 0);
+});
+
 test("Issue #7035 Agents lists slot-occupying review windows with name, target and state, and counts them as busy", async () => {
   const f = await fixture();
   f.activityModel.update(state => ({ ...state, count: 2, agents: [...state.agents,
@@ -354,6 +437,7 @@ test("Issue #7035 Agents lists slot-occupying review windows with name, target a
   assert.equal(row.querySelector("h3").textContent, "ウタ");
   assert.equal(row.querySelector(".roster-purpose").textContent, "Review · Issue #2970");
   assert.equal(row.querySelector(".roster-state").textContent, "Reviewing #2970");
+  assert.equal(row.querySelector(".roster-implementers")?.textContent, "Implementer unknown");
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="r1"]'), null, "a reviewer is not a roster member");
   assert.match(f.surface.element.querySelector(".roster-capacity-note").textContent, /Busy 2 \/ Team 2/,
     "Busy counts the implementation member and the review window that both hold slots");
@@ -364,19 +448,38 @@ test("Issue #7035 Agents lists slot-occupying review windows with name, target a
   assert.equal(f.surface.selectReview(target), true);
   assert.equal(f.document.activeElement, open);
   f.surface.sync();
+  assert.ok(open === reviews.querySelector("button"), "the same review retains its button");
   assert.ok(f.document.activeElement === f.surface.element.querySelector(".roster-review button"), "readback preserves keyboard focus on the same review");
   assert.equal(f.surface.selectReview({ ...target, runtime_incarnation: 2 }), false);
+  for (const snapshot of [{ host_id: "next" }, { host_id: "next", project_key: "beta" }]) {
+    const previous = f.surface.element.querySelector(".roster-review button");
+    previous.focus();
+    const old = f.activityModel.read().snapshot;
+    f.activityModel.update(state => ({ ...state, snapshot }));
+    previous.click();
+    assert.equal(f.opened.length, 1, "an old review button cannot follow a scope change");
+    assert.equal(f.surface.selectReview({ ...target, hostId: old?.host_id, projectKey: old?.project_key }), false);
+    f.flush();
+    const fresh = f.surface.element.querySelector(".roster-review button");
+    assert.ok(fresh !== previous && f.document.activeElement !== fresh, "focus cannot follow a scope change");
+    assert.equal(f.surface.selectReview({ ...target, hostId: snapshot.host_id, projectKey: snapshot.project_key }), true);
+    assert.equal(f.document.activeElement, fresh);
+  }
+  const currentOpen = f.surface.element.querySelector(".roster-review button");
+  const currentTarget = { ...target, hostId: "next", projectKey: "beta" };
+  currentOpen.click();
+  assert.deepEqual(f.opened, [target, target]);
   f.activityModel.update(state => ({ ...state, count: null }));
-  open.click();
-  assert.equal(f.opened.length, 1, "unknown activity cannot authorize the retained review button");
-  assert.equal(f.surface.selectReview(target), false);
+  currentOpen.click();
+  assert.equal(f.opened.length, 2, "unknown activity cannot authorize the retained review button");
+  assert.equal(f.surface.selectReview(currentTarget), false);
   f.activityModel.update(state => ({ ...state, count: 2 }));
   const preview = f.document.createElement("aside"); f.surface.setPreviewHost(preview);
   assert.equal(preview.querySelector(".roster-review button").disabled, true);
   f.activityModel.update(state => ({ ...state, count: 1, agents: state.agents.filter(agent => !agent.review_dispatch) }));
-  open.click();
-  assert.deepEqual(f.opened, [target], "a detached button cannot open a retired review");
-  assert.equal(f.surface.selectReview(target), false);
+  currentOpen.click();
+  assert.deepEqual(f.opened, [target, target], "a detached button cannot open a retired review");
+  assert.equal(f.surface.selectReview(currentTarget), false);
   f.flush();
   assert.equal(reviews.hidden, true, "the list hides once no review window runs");
   assert.match(f.surface.element.querySelector(".roster-capacity-note").textContent, /Busy 1 \/ Team 2/);
@@ -387,12 +490,13 @@ const planned = () => ({ snapshot: { project_key: "project", roster_revision: 3,
   members: [{ agent_member_id: "m1", issues: [{ issue_number: 5002, reason: "same_spec_continuation" }, { issue_number: 5003, reason: "queue_order" }, { issue_number: 5004, reason: "assigned_by_you" }], empty_reason: null },
     { agent_member_id: "m2", issues: [], empty_reason: "No queued issue" }] }, error: null, pending: false });
 
-function chooseTarget(f, issue = 5002) {
+async function chooseTarget(f, issue = 5002) {
   const entry = f.surface.element.querySelector(`.roster-plan[data-issue-number="${issue}"]`);
   assert.ok(entry, "canonical plan has a reassignment control");
   const select = entry.querySelector("select");
   select.querySelector('option[value="m2"]').selected = true;
-  select.dispatchEvent(new f.window.Event("change"));
+  select.dispatchEvent(new f.window.Event("change", { bubbles: true }));
+  await Promise.resolve();
   return entry.querySelector("button");
 }
 
@@ -414,7 +518,7 @@ test("Agents inserts canonical ordered plans and reasons before history without 
 
 test("Agents reassigns once with captured revisions and waits for canonical readback", async () => {
   const f = await fixture({ schedule: planned() });
-  const button = chooseTarget(f); button.click(); button.click();
+  const button = await chooseTarget(f); button.click(); button.click();
   assert.deepEqual(f.reassigned, [{ kind: "reassign", issue_number: 5002, source_member_id: "m1", target_member_id: "m2", expected_roster_revision: 3, expected_queue_revision: "queue-v1:one", expected_schedule_revision: 7 }]);
   assert.match(f.surface.element.querySelector(".roster-plans").textContent, /Updating plans/);
   assert.equal(f.surface.element.querySelectorAll('.roster-plan[data-issue-number="5002"]').length, 1, "sending does not optimistically move the issue");
@@ -424,7 +528,7 @@ test("Agents reassigns once with captured revisions and waits for canonical read
   assert.deepEqual(f.refreshed, [true], "Refresh remains reachable after response loss");
   f.scheduleModel.update(state => ({ ...state, pending: false })); f.flush();
   assert.doesNotMatch(f.surface.element.querySelector(".roster-plans").textContent, /Updating plans/, "a canonical unchanged read releases the local response-loss guard");
-  chooseTarget(f).click(); assert.equal(f.reassigned.length, 2);
+  (await chooseTarget(f)).click(); assert.equal(f.reassigned.length, 2);
   f.scheduleModel.update(state => ({ ...state, pending: false, snapshot: { ...state.snapshot, schedule_revision: 8, members: [
     { agent_member_id: "m1", issues: state.snapshot.members[0].issues.slice(1), empty_reason: null },
     { agent_member_id: "m2", issues: [state.snapshot.members[0].issues[0]], empty_reason: null },
@@ -439,7 +543,7 @@ test("Agents reassigns once with captured revisions and waits for canonical read
 
 test("Agents refuses stale plan controls and preserves plans with Refresh recovery on errors", async () => {
   const f = await fixture({ schedule: planned() });
-  const stale = chooseTarget(f);
+  const stale = await chooseTarget(f);
   f.scheduleModel.update(state => ({ ...state, snapshot: { ...state.snapshot, schedule_revision: 8 } }));
   stale.click();
   assert.equal(f.reassigned.length, 0);
@@ -447,11 +551,13 @@ test("Agents refuses stale plan controls and preserves plans with Refresh recove
   f.scheduleModel.update(state => ({ ...state, error: "Readback unavailable", pending: false })); f.flush();
   assert.match(f.surface.element.querySelector(".roster-plans").textContent, /Readback unavailable/);
   assert.equal(f.surface.element.querySelector(".roster-plan button").disabled, true);
+  assert.match(f.surface.element.querySelector(".roster-plan button").getAttribute("aria-description"), /Refresh plans/);
   assert.equal(f.surface.element.querySelectorAll(".roster-plan").length, 3);
   f.surface.element.querySelector('.roster-plans [data-action="refresh-plans"]').click();
   assert.deepEqual(f.refreshed, [true]);
   f.scheduleModel.update(() => planned()); f.rosterModel.update(state => ({ ...state, revision: 4 })); f.flush();
   assert.equal(f.surface.element.querySelector(".roster-plan button").disabled, true);
+  assert.match(f.surface.element.querySelector(".roster-plan button").getAttribute("aria-description"), /Refresh plans/);
   f.scheduleModel.update(() => ({ snapshot: null, error: null, pending: false })); f.flush();
   assert.match(f.surface.element.querySelector(".roster-plans").textContent, /Plans unavailable/);
 });
@@ -472,7 +578,7 @@ test("Agents planned controls use Operator styles and stay inert in split previe
 });
 
 test("Agents keeps a selected plan control and keyboard focus across unrelated catalog, usage and switch progress updates", async () => {
-  const f = await fixture({ schedule: planned(), switching: switchingState() }); chooseTarget(f);
+  const f = await fixture({ schedule: planned(), switching: switchingState() }); await chooseTarget(f);
   const section = f.surface.element.querySelector(".roster-plans"), select = section.querySelector("select"), button = section.querySelector(".roster-plan button");
   select.focus();
   f.windowCatalogModel.update(state => ({ catalog: { ...state.catalog, version: 2 } }));
@@ -485,6 +591,8 @@ test("Agents keeps a selected plan control and keyboard focus across unrelated c
   assert.ok(f.surface.element.querySelector(".roster-plans select") === select, "switch progress preserves Reassign controls");
   assert.ok(f.document.activeElement === select); assert.equal(select.value, "m2");
   f.surface.dispose();
+  assert.equal(section.querySelectorAll("button, select").length, 0, "disposing unmounts plans and switch controls");
+  assert.equal(section.isConnected, false);
 });
 
 test("Agents add and rest actions target a member and Past shows measured contributor data", async () => {
@@ -497,6 +605,23 @@ test("Agents add and rest actions target a member and Past shows measured contri
   assert.equal(f.surface.element.querySelector(".roster-team").hidden, true);
   assert.match(f.surface.element.querySelector(".roster-past").textContent, /Earlier author.*Implementation.*#4000.*2026-10-20.*4/s);
   assert.equal(f.surface.element.querySelectorAll(".roster-past .roster-stat").length, 4);
+});
+
+test("Past keeps a contributor row across updates and releases the panel contents on disposal", async () => {
+  const f = await fixture();
+  const panel = f.surface.element.querySelector(".roster-past");
+  const author = { ...f.rosterModel.read().past_contributors[0], session_id: "author" };
+  f.rosterModel.update(state => ({ ...state, past_contributors: [author] }));
+  f.flush();
+  const row = panel.querySelector("tbody tr");
+  f.rosterModel.update(state => ({ ...state, past_contributors: [
+    { ...author, session_id: "reviewer", kind: "review" }, { ...author, post_count: 5 },
+  ] }));
+  f.flush();
+  assert.ok(panel.querySelectorAll("tbody tr")[1] === row, "the same session retains its row");
+  assert.equal(row.lastElementChild.textContent, "5");
+  f.surface.dispose();
+  assert.equal(panel.childElementCount, 0);
 });
 
 test("Agents batches shared updates, keeps stable member selection, and releases read-only previews", async () => {
@@ -516,7 +641,13 @@ test("Agents batches shared updates, keeps stable member selection, and releases
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"] .roster-current, .roster-detail .roster-open'), null);
   assert.match(f.surface.element.querySelector(".roster-detail").textContent, /Activity unavailable/);
   assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m2"]').textContent, /Waiting for the next issue/);
+  const notice = () => f.surface.element.querySelector(".roster-detail p.roster-description");
+  const original = notice();
+  assert.equal(original.textContent, "Activity unavailable");
+  f.surface.sync();
+  const retained = notice() === original;
   f.surface.dispose(); assert.equal(host.childNodes.length, 0); assert.equal(f.frames.size, 0);
+  assert.deepEqual({ retained, remaining: !!notice() }, { retained: true, remaining: false });
 });
 
 
@@ -617,6 +748,7 @@ test("an observation timestamp alone preserves roster detail, controls and selec
   const f = await fixture();
   const detail = f.surface.element.querySelector(".roster-detail").firstElementChild;
   const currentControl = f.surface.element.querySelector(".roster-now button");
+  const terminal = f.surface.element.querySelector(".roster-open");
   const row = f.surface.element.querySelector('.roster-row[data-member-id="m1"]');
   for (let i = 0; i < 8; i++) f.activityModel.update(state => ({ ...state, snapshot: { observed_at: `2026-10-25T00:00:0${i}Z` } }));
   assert.equal(f.frames.size, 0, "census watermarks do not schedule presentation work");
@@ -626,10 +758,22 @@ test("an observation timestamp alone preserves roster detail, controls and selec
   assert.ok(f.surface.element.querySelector('.roster-row[data-member-id="m1"]') === row);
   assert.equal(row.getAttribute("aria-selected"), "true");
   f.surface.dispose();
+  f.activityModel.update(() => ({ agents: [], count: 0 }));
+  f.rosterModel.update(state => ({ ...state, members: [] }));
+  f.windowCatalogModel.update(() => ({ catalog: null }));
+  assert.deepEqual({
+    connected: currentControl.isConnected,
+    terminal: terminal.isConnected,
+    actions: f.surface.element.querySelectorAll(".roster-actions").length,
+    rows: f.surface.element.querySelectorAll(".roster-now").length,
+    sections: f.surface.element.querySelectorAll(".roster-current-work").length,
+    pending: f.frames.size,
+  }, { connected: false, terminal: false, actions: 0, rows: 0, sections: 0, pending: 0 });
 });
 
 test("one member row shows both project assignments without granting foreign terminal access", async () => {
   const navigated = [], f = await fixture({ onNavigateProject: key => navigated.push(key) });
+  f.surface.setView("ledger");
   const summaries = [
     { project_key: "project", project_name: "Alpha", session_id: "s1", issue_number: 4777, state: "Recorded Running" },
     { project_key: "project-b", project_name: "Beta", session_id: "foreign", issue_number: null, state: "Recorded Waiting" },
@@ -653,12 +797,47 @@ test("one member row shows both project assignments without granting foreign ter
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member =>
     member.member_id === "m1" ? { ...member, active_assignments: summaries.slice(1) } : member) })); f.flush();
   assert.equal(row.querySelectorAll("[data-assignment-project]").length, 1);
-  assert.equal(row.querySelector('[data-assignment-project="project-b"]').textContent, "Beta · No issue · Recorded Waiting");
+  const remaining = row.querySelector('[data-assignment-project="project-b"]');
+  assert.equal(remaining.textContent, "Beta · No issue · Recorded Waiting");
   f.surface.dispose();
+  assert.deepEqual({ retained: remaining === foreign, left: row.querySelectorAll("[data-assignment-project]").length },
+    { retained: true, left: 0 });
 });
 
 
 const switchingState = () => ({ snapshot: { project_key: "project", intents: [] }, intents: [], pending: null, error: null, disconnected: false });
+
+test("#8920: disabled plan actions explain the actual blocker visually and to screen readers", async () => {
+  const f = await fixture({ schedule: planned(), switching: switchingState() });
+  const plan = () => f.surface.element.querySelector('.roster-plan[data-issue-number="5002"]');
+  const check = (button, pattern) => {
+    assert.equal(button.disabled, true);
+    const reason = button.getAttribute("aria-description");
+    assert.match(reason, pattern);
+    assert.ok(plan().textContent.includes(reason));
+  };
+  const reassign = () => plan().querySelector('button[aria-label^="Reassign"]');
+  const next = () => plan().querySelector('[data-action="switch-next"]');
+  check(reassign(), /choose a member/i);
+  assert.equal(next().disabled, false, "switch uses the current member");
+  await chooseTarget(f);
+  assert.equal(reassign().getAttribute("aria-description"), null);
+  for (const [patch, reason] of [
+    [{ disconnected: true }, /reconnect/i],
+    [{ error: "Lost response" }, /refresh/i],
+    [{ intents: [{ member_id: "m1", stage: "unknown" }] }, /refresh/i],
+    [{ pending: { member_id: "m1" } }, /request/i],
+    [{ intents: [{ member_id: "m1", stage: "checkpointing" }] }, /in progress/i],
+  ]) {
+    f.switchModel.update(() => ({ ...switchingState(), ...patch })); f.flush();
+    check(next(), reason);
+  }
+  f.switchModel.update(switchingState); f.flush();
+  assert.equal(next().getAttribute("aria-description"), null);
+  f.scheduleModel.update(state => ({ ...state, pending: true })); f.flush();
+  check(reassign(), /updating/i);
+  f.surface.dispose();
+});
 
 test("Agents switches only the next planned issue from an exact live source and sends one stable request", async () => {
   const f = await fixture({ schedule: planned(), switching: switchingState() });
@@ -717,6 +896,12 @@ test("Agents announces switch stages, cancels before stop, and offers saved Work
   assert.equal(recovery?.textContent, "Open saved work in Works"); recovery.click();
   assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Works");
   assert.deepEqual(f.saved, []);
+  f.activityModel.update(state => ({ ...state, snapshot: { host_id: "next" } }));
+  recovery.click();
+  assert.equal(f.opened.length, 1);
+  f.flush();
+  f.surface.element.querySelector('[data-action="open-saved-work"]').click();
+  assert.equal(f.opened.length, 2, "recovery is rebound to the new host after repaint");
   f.switchModel.update(state => ({ ...state, disconnected: true })); f.flush();
   assert.match(f.surface.element.querySelector(".roster-switch-status").textContent, /Unknown.*Reconnect/s);
   f.switchModel.update(() => ({ ...switchingState(), intents: [{ ...intent, stage: "completed" }], notice: { member_id: "m1", message: "No saved request was observed. Request again to recheck the current member." } })); f.flush();
@@ -997,20 +1182,19 @@ test("PM navigation retains its member through initial roster hydration and resp
 
 test("PM entries reveal Team from Past with known and unknown members", async () => {
   const f = await fixture(), sent = [];
-  const gear = f.document.createElement("button"); gear.id = "op-pm-settings-button"; f.document.body.append(gear);
   const panel = createPmSettingsPanel({ document: f.document, projectKey: "project", send: message => sent.push(message), onOpenAgents: id => f.surface.openPmSettings(id) });
   panel.bindEntryPoints({ document: f.document });
   installSettingsOpenHandler({ document: f.document, settingsWindowBodies: new Set(), onOpenAgents: () => panel.openAgents(), focusOrSpawnPreset: () => assert.fail("no settings window"), setPendingTarget: () => assert.fail("no pending tab") });
   const past = f.surface.element.querySelector('[data-tab="past"]'), team = f.surface.element.querySelector('.roster-team');
   const name = f.surface.element.querySelector('[aria-label="Display name"]');
   name.dispatchEvent(new f.window.Event("compositionstart")); name.value = "unfinished"; name.dispatchEvent(new f.window.Event("input"));
-  past.click(); assert.equal(team.hidden, true); gear.click(); assert.equal(team.hidden, false);
+  past.click(); assert.equal(team.hidden, true); panel.openAgents(); assert.equal(team.hidden, false);
   assert.equal(f.surface.element.querySelector('[aria-label="Display name"]'), name); assert.equal(name.value, "unfinished");
   panel.applyStatus({ project_key: "project", available: true, paused: false, auto_start: true, loop_interval_secs: 60, configured_member_id: "m2" });
   past.click(); f.document.dispatchEvent(new f.window.CustomEvent("op:command", { detail: { id: "pm-settings" } }));
   assert.equal(team.hidden, false); assert.equal(f.surface.element.querySelector('[aria-label="Display name"]').value, "Two");
   panel.applyStatus({ project_key: "project", available: true, paused: false, auto_start: true, loop_interval_secs: 60, configured_member_id: "not-in-roster" });
-  past.click(); gear.click(); assert.equal(team.hidden, false); assert.equal(f.surface.element.querySelector('[aria-label="Display name"]').value, "Two");
+  past.click(); panel.openAgents(); assert.equal(team.hidden, false); assert.equal(f.surface.element.querySelector('[aria-label="Display name"]').value, "Two");
   past.click(); f.document.dispatchEvent(new f.window.CustomEvent("settings:open", { detail: { target: "project-manager" } }));
   assert.equal(team.hidden, false); assert.deepEqual(sent, []); f.surface.dispose();
 });
@@ -1029,6 +1213,27 @@ test("Agents shows no project execution line and puts the PM operations above re
   f.surface.dispose();
 });
 
+test("#8506 PM traits explain profile precedence and reset when the same member changes role", async () => {
+  const f = await fixture();
+  f.surface.selectMember("m1");
+  const changeRole = dedicated_pm => {
+    f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+      ? { ...member, traits: { dedicated_pm } } : member) }));
+    f.flush();
+  };
+  changeRole(true);
+  const traits = f.surface.element.querySelector(".roster-detail [data-member-traits]");
+  const speedDefault = () => traits.querySelector('[data-trait="speed"] option').textContent;
+  assert.match(traits.textContent, /saved profile sets the tool and model/);
+  assert.match(traits.textContent, /Traits control reasoning and override profile speed/);
+  assert.equal(speedDefault(), "Use profile speed");
+  assert.ok(traits.querySelector("[data-effective-reasoning]"), "launch reasoning stays with its setting, outside the avatar row");
+  changeRole(false);
+  assert.doesNotMatch(traits.textContent, /saved profile/);
+  assert.equal(speedDefault(), "Tool default");
+  f.surface.dispose();
+});
+
 // Issue #8513: 0 differs from "not measured", the capacity names what it counts,
 // and the PM detail says which reasoning a launch actually uses.
 test("Agents tells 0 from not measured, names the member count, and states the PM's launch reasoning", async () => {
@@ -1038,10 +1243,17 @@ test("Agents tells 0 from not measured, names the member count, and states the P
   const statValues = () => [...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent);
   f.surface.selectMember("m1"); f.flush();
   assert.equal(statValues()[0], "0", "a measured zero reads 0");
+  const assigned = f.surface.element.querySelector(".roster-detail .roster-stat b");
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id === "m1"
+    ? { ...member, issue_count: 3 } : member) })); f.flush();
+  const retained = assigned === f.surface.element.querySelector(".roster-detail .roster-stat b");
+  assert.equal(statValues()[0], "3");
   const note = () => f.surface.element.querySelector(".roster-detail [data-effective-reasoning]");
   assert.equal(note().hidden, false);
   assert.match(note().textContent, /Reasoning at launch: High, from Traits\./);
+  const pmNote = note();
   f.surface.selectMember("m2"); f.flush();
+  assert.equal(!!pmNote.parentNode, false, "selection releases the previous PM explanation");
   assert.deepEqual(statValues(), ["Not measured", "Not measured", "Not measured", "Not measured"]);
   assert.ok(!note() || note().hidden, "an implementation member has no PM launch reasoning");
   const capacity = f.surface.element.querySelector(".roster-capacity").textContent;
@@ -1049,6 +1261,9 @@ test("Agents tells 0 from not measured, names the member count, and states the P
   assert.match(capacity, /Members available for implementation/);
   assert.match(capacity, /not a limit on how many run at once/);
   f.surface.dispose();
+  f.rosterModel.update(state => ({ ...state, members: [] }));
+  assert.deepEqual({ retained, sections: f.surface.element.querySelectorAll(".roster-stats").length, pending: f.frames.size },
+    { retained: true, sections: 0, pending: 0 });
 });
 
 // Issue #8514: every disabled control says why, the only PM cannot be deleted
@@ -1143,7 +1358,11 @@ test("ledger deletion confirms in a shared dialog and follows the current Projec
   remove("m2").click(); shell.querySelector('[data-role="roster-delete-confirm"]').click();
   assert.deepEqual(f.removed, ["m2"]);
   assert.equal(dialog().classList.contains("open"), false);
-  // A member with live work is not deletable either.
+  // Work arrives after the enabled button rendered but before its click.
+  const assigned = f.rosterModel.read().members;
+  f.rosterModel.update(state => ({ ...state, members: assigned.map(member => member.member_id === "m1" ? { ...member, assignment: null } : member) })); f.flush();
+  assert.equal(remove("m1").disabled, false);
+  f.rosterModel.update(state => ({ ...state, members: assigned }));
   remove("m1").click();
   assert.match(shell.querySelector(".modal-body").textContent, /One is assigned to work/);
   assert.equal(shell.querySelector('[data-role="roster-delete-confirm"]'), null);
@@ -1174,7 +1393,7 @@ test("AC-3: the ledger shows no history, current work or planned assignments", a
   f.surface.element.querySelector('[data-tab="past"]').click();
   f.surface.setView("ledger");
   assert.equal(f.surface.element.dataset.view, "ledger");
-  assert.equal(f.surface.element.querySelector("h2").textContent, "Agents");
+  assert.equal(f.surface.element.querySelector("h2").textContent, "Agent roster");
   for (const [name, node] of Object.entries(historyAndPlans(f.surface))) {
     assert.ok(node, `${name} exists`);
     assert.equal(node.hidden, true, `${name} is hidden in the ledger`);
@@ -1186,7 +1405,7 @@ test("AC-3: the ledger shows no history, current work or planned assignments", a
 test("AC-1/AC-2: the project's agents screen lists every member's history and the assignment plan", async () => {
   const f = await fixture({ schedule: planned() });
   f.surface.setView("ledger"); f.surface.setView("project");
-  assert.equal(f.surface.element.querySelector("h2").textContent, "Agent history & plans");
+  assert.equal(f.surface.element.querySelector("h2").textContent, "Agent history");
   for (const [name, node] of Object.entries(historyAndPlans(f.surface))) assert.equal(node.hidden, name === "past", `${name} follows the project view`);
   const host = f.surface.element.querySelector(".agent-history-plans-host");
   assert.equal(host.closest(".roster-team") !== null, true);
@@ -1202,6 +1421,7 @@ test("AC-1/AC-2: the project's agents screen lists every member's history and th
 // Issue #7647 AC-1 / AC-2: the ledger shows and saves an agent's fixed traits.
 test("the ledger shows and saves each member's traits and keeps the draft until it is saved", async () => {
   const f = await fixture(), root = f.surface.element;
+  f.surface.setView("ledger");
   const traits = () => root.querySelector(".roster-detail [data-member-traits]");
   const field = name => traits().querySelector(`[data-trait="${name}"]`);
   const save = () => traits().querySelector('[data-action="save-traits"]');
@@ -1245,7 +1465,7 @@ test("the ledger shows and saves each member's traits and keeps the draft until 
   save().click();
   assert.deepEqual(f.traitsSaved[1], ["m1", { reasoning_level: "max", speed: "fast", personality: "Verify before changing.\nReport early." }]);
 
-  root.querySelector('.roster-row[data-member-id="m2"]').click(); f.flush();
+  root.querySelector('.roster-row[data-member-id="m2"] h3').click(); f.flush();
   assert.equal(value("reasoning_level"), "", "each member has its own traits");
   assert.match(styles, /\.roster-traits textarea\s*\{[^}]*resize:\s*vertical/s);
   assert.match(source, /querySelectorAll\("button, select, input, textarea"\)/, "a split preview keeps the personality read-only");
@@ -1338,5 +1558,29 @@ test("Agents shows a short member ID with the full ID on hover", async () => {
   const id = f.surface.element.querySelector(".roster-member-id");
   assert.equal(id.textContent, "Member ID: 0f1e2d3c");
   assert.equal(id.title, "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+  const heading = id.closest("header");
+  assert.equal(heading.querySelector("h3").textContent, "One");
+  assert.match(id.previousElementSibling.textContent, /^Member since .+ UTC$/);
   f.surface.dispose();
+  assert.ok(!heading.querySelector("h3, .roster-member-id"));
+});
+
+test("assignment history keeps sessions across reordering and releases rows on disposal", async () => {
+  const f = await fixture();
+  const rows = () => [...f.surface.element.querySelectorAll(".roster-history:not(.roster-current-work) li")];
+  const [later, earlier] = rows();
+  f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id !== "m1" ? member : {
+    ...member, history: member.history.map(item => item.session_id !== "s0" ? item : {
+      ...item, ended_at: "2026-10-24T00:00:00Z", result: "updated",
+    }),
+  }) }));
+  f.flush();
+  const [first, second] = rows();
+  const result = first.lastElementChild.textContent;
+  f.surface.dispose();
+  f.rosterModel.update(state => ({ ...state, members: [] }));
+  f.activityModel.update(() => ({ agents: [], count: 0 }));
+  f.windowCatalogModel.update(() => ({ catalog: null }));
+  assert.deepEqual({ moved: first === earlier && second === later, result, remaining: rows().length, pending: f.frames.size },
+    { moved: true, result: "updated", remaining: 0, pending: 0 });
 });

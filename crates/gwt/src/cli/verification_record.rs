@@ -3102,26 +3102,33 @@ fn work_event_dirty_paths_for_diagnosis_at(
         }
     }
     let scanned = work_event_dirty_paths(worktree);
-    let mut cache = work_event_scan_cache();
-    cache.remove(worktree);
+    work_event_scan_cache().remove(worktree);
     // Reuse only a scan that nothing raced: the same facts before and after,
     // all older than the timestamp resolution.
-    if let (Ok(dirty), Some((digest, newest)), Some(after)) =
-        (&scanned, before, work_event_store_fingerprint(worktree))
-    {
+    if let (Ok(dirty), Some((digest, newest))) = (&scanned, before) {
         let settled = newest.is_none_or(|newest| {
             now.duration_since(newest)
                 .is_ok_and(|age| age >= WORK_EVENT_SCAN_SETTLE)
         });
-        if digest == after.0 && settled {
+        if settled && work_event_store_fingerprint(worktree).is_some_and(|after| digest == after.0)
+        {
+            // Never hold the process-wide cache lock across filesystem I/O.
+            let mut cache = work_event_scan_cache();
             if cache.len() >= WORK_EVENT_SCAN_CACHE_LIMIT {
                 cache.clear();
             }
-            cache.insert(worktree.to_path_buf(), (digest, dirty.clone()));
+            cache
+                .entry(worktree.to_path_buf())
+                .or_insert_with(|| (digest, dirty.clone()));
             return (scanned, Some(digest));
         }
     }
     (scanned, None)
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK_EVENT_FINGERPRINT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Digest and newest timestamp of the files that decide the Work event
@@ -3134,6 +3141,8 @@ fn work_event_dirty_paths_for_diagnosis_at(
 fn work_event_store_fingerprint(
     worktree: &Path,
 ) -> Option<([u8; 32], Option<std::time::SystemTime>)> {
+    #[cfg(test)]
+    WORK_EVENT_FINGERPRINT_READS.set(WORK_EVENT_FINGERPRINT_READS.get() + 1);
     let git_dir = gwt_core::repo_hash::resolve_git_dir(worktree)?;
     let common_dir = gwt_core::repo_hash::repository_common_dir(worktree)?;
     let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
@@ -3151,25 +3160,46 @@ fn work_event_store_fingerprint(
         paths.push(common_dir.join(branch_ref));
     }
     paths.extend(super::trusted_store::trusted_dir_for_worktree(worktree));
-    match fs::read_dir(&store) {
-        Ok(entries) => {
-            let mut children = entries
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<io::Result<Vec<_>>>()
-                .ok()?;
-            children.sort();
-            paths.extend(children);
+    // Unix DirEntry metadata may be relative to an open directory. Reject
+    // the whole observation if the path was rebound during enumeration.
+    #[cfg(unix)]
+    let store_identity = || {
+        use std::os::unix::fs::MetadataExt;
+        match fs::metadata(&store) {
+            Ok(m) => Some(Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Some(None),
+            Err(_) => None,
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+    };
+    #[cfg(unix)]
+    let before = store_identity()?;
+    let mut children = match fs::read_dir(&store) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>().ok()?,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
         Err(_) => return None,
-    }
+    };
+    // Every child has the same prefix. Only compare the final component.
+    children.sort_by_cached_key(fs::DirEntry::file_name);
 
     let mut hasher = Sha256::new();
     hasher.update(head.as_bytes());
     let mut newest = None;
-    for path in paths {
+    let fixed = paths.into_iter().map(|path| {
+        let metadata = fs::symlink_metadata(&path);
+        (path, metadata)
+    });
+    let children = children.into_iter().map(|entry| {
+        let path = entry.path();
+        #[cfg(unix)]
+        let metadata = entry.metadata();
+        // Windows DirEntry can contain attributes cached at enumeration.
+        #[cfg(not(unix))]
+        let metadata = fs::symlink_metadata(&path);
+        (path, metadata)
+    });
+    for (path, metadata) in fixed.chain(children) {
         hasher.update(path.to_string_lossy().as_bytes());
-        match fs::symlink_metadata(&path) {
+        match metadata {
             Ok(metadata) => {
                 let modified = metadata.modified().ok()?;
                 let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
@@ -3181,6 +3211,10 @@ fn work_event_store_fingerprint(
             Err(error) if error.kind() == ErrorKind::NotFound => hasher.update([0]),
             Err(_) => return None,
         }
+    }
+    #[cfg(unix)]
+    if before != store_identity()? {
+        return None;
     }
     Some((hasher.finalize().into(), newest))
 }
@@ -16824,19 +16858,68 @@ fn default_integration_test_builds_a_guarded_binary() {
         });
         expected.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(dirty, expected);
-        let trace = fs::read_to_string(trace_path).unwrap();
-        let repo = dunce::canonicalize(&fixture.repo).unwrap();
-        let repositories = trace
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        let trace = fs::read(trace_path).unwrap();
+        assert_eq!(
+            git_starts_on_repository(&trace, &fixture.repo),
+            1,
+            "one fresh Git operation: {}",
+            String::from_utf8_lossy(&trace)
+        );
+    }
+
+    /// Counts the Git processes a `GIT_TRACE2_EVENT` log shows opening `repo`.
+    fn git_starts_on_repository(trace: &[u8], repo: &Path) -> usize {
+        let repo = dunce::canonicalize(repo).unwrap();
+        trace
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .filter_map(
+                |line| match serde_json::from_slice::<serde_json::Value>(line) {
+                    Ok(event) => Some(event),
+                    // Git is still appending this line (Issue #8147).
+                    Err(error) if error.is_eof() => None,
+                    Err(error) => panic!("corrupt Git trace line: {error}"),
+                },
+            )
             .filter(|event| {
                 event["event"] == "def_repo"
                     && event["worktree"]
                         .as_str()
                         .is_some_and(|path| dunce::canonicalize(path).ok().as_ref() == Some(&repo))
             })
-            .count();
-        assert_eq!(repositories, 1, "one fresh Git operation: {trace}");
+            .count()
+    }
+
+    #[test]
+    fn git_starts_on_repository_skips_a_line_still_being_appended() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("作業");
+        fs::create_dir(&repo).unwrap();
+        let line = |event: &str| {
+            let mut line = serde_json::to_vec(&serde_json::json!({
+                "event": event,
+                "worktree": repo.to_str().unwrap(),
+            }))
+            .unwrap();
+            line.push(b'\n');
+            line
+        };
+        let mut complete = line("version");
+        complete.extend(line("def_repo"));
+        let pending = line("def_repo");
+
+        // Every cut short of the closing brace, including inside a character.
+        for written in 0..pending.len() - 1 {
+            let mut trace = complete.clone();
+            trace.extend(&pending[..written]);
+            assert_eq!(
+                git_starts_on_repository(&trace, &repo),
+                1,
+                "{written} bytes of the next line were written"
+            );
+        }
+        complete.extend(&pending);
+        assert_eq!(git_starts_on_repository(&complete, &repo), 2);
     }
 
     /// Issue #7616: a repeated diagnosis of an unchanged Work event store
@@ -16851,7 +16934,6 @@ fn default_integration_test_builds_a_guarded_binary() {
         fixture.write_event_shard("pending-first", b"{}\n");
         // Judge the fixture's fresh timestamps as settled without waiting.
         let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
-        let repo = dunce::canonicalize(&fixture.repo).unwrap();
         let scans = std::cell::Cell::new(0);
         let scan = || {
             scans.set(scans.get() + 1);
@@ -16864,18 +16946,9 @@ fn default_integration_test_builds_a_guarded_binary() {
                 .0
                 .unwrap();
             dirty.sort_by(|a, b| a.path.cmp(&b.path));
-            // Count only Git processes opened on this repository.
-            let git_started = fs::read_to_string(&trace_path)
-                .unwrap_or_default()
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .filter(|event| {
-                    event["event"] == "def_repo"
-                        && event["worktree"].as_str().is_some_and(|path| {
-                            dunce::canonicalize(path).ok().as_ref() == Some(&repo)
-                        })
-                })
-                .count();
+            // A scan that starts no Git leaves no trace file.
+            let trace = fs::read(&trace_path).unwrap_or_default();
+            let git_started = git_starts_on_repository(&trace, &fixture.repo);
             (
                 dirty
                     .into_iter()
@@ -16902,6 +16975,18 @@ fn default_integration_test_builds_a_guarded_binary() {
         fixture.commit("chore(work): record pending Work events");
         assert_eq!(scan(), (Vec::new(), 1), "a commit is re-read");
         assert_eq!(scan(), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn work_event_diagnosis_scan_skips_recheck_for_unsettled_store() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-first", b"{}\n");
+        WORK_EVENT_FINGERPRINT_READS.set(0);
+        let (dirty, stamp) =
+            work_event_dirty_paths_for_diagnosis_at(&fixture.repo, std::time::UNIX_EPOCH);
+        assert_eq!(dirty.unwrap().len(), 1);
+        assert!(stamp.is_none());
+        assert_eq!(WORK_EVENT_FINGERPRINT_READS.get(), 1);
     }
 
     #[test]

@@ -830,8 +830,8 @@ fn app_runtime_agent_window_initial_title_uses_linked_issue_title() {
         .write_snapshot(&sample_issue_snapshot(
             2359,
             "SPEC: Workspace purpose titles",
-            &["gwt-spec"],
-            "Spec body",
+            &[],
+            "<!-- gwt-spec id=2359 version=1 -->\nSpec body",
             "2026-05-06T00:00:00Z",
         ))
         .expect("write issue cache");
@@ -920,8 +920,8 @@ fn app_runtime_issue_monitor_enable_opens_single_settings_wizard_without_launch_
         .write_snapshot(&sample_issue_snapshot(
             3165,
             "SPEC: Issue auto-improve monitor",
-            &["gwt-spec"],
-            "Spec body",
+            &[],
+            "<!-- gwt-spec id=3165 version=1 -->\nSpec body",
             "2026-06-23T00:00:00Z",
         ))
         .expect("write issue cache");
@@ -1299,6 +1299,7 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
                 last_failure_message: None,
                 transient_retry_streak: 0,
                 delivering_since: None,
+                deliver_fix_loops: 0,
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,

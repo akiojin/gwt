@@ -154,3 +154,90 @@ fn get_execution_environments_returns_while_daemon_holds_locks_and_coalesces_res
     );
     assert_eq!(queued.lock().unwrap().len(), 1);
 }
+
+/// Issue #8639 AC-3: a slow first PM status must be explainable from the log.
+/// The reply records how long it waited for a worker and how long the read
+/// took (the read waits on the PM and registry locks a daemon may hold), and a
+/// reply the epoch fence drops says so instead of vanishing.
+#[test]
+fn issue_8639_pm_status_reply_logs_its_wait_and_a_fence_drop() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, recorded, queued) = hydration_runtime(temp.path());
+    runtime.handle_frontend_event("client-1".to_string(), FrontendEvent::FrontendReady);
+    let prepared = capture_tracing_events(|| drain_queued_blocking_tasks(&queued));
+    let reply = prepared
+        .iter()
+        .find(|event| {
+            event.fields.get("message").map(String::as_str) == Some("PM status reply prepared")
+        })
+        .expect("the prepared PM status reply is logged");
+    for field in ["client_id", "queue_wait_ms", "read_ms"] {
+        assert!(
+            reply.fields.contains_key(field),
+            "missing {field}: {:?}",
+            reply.fields
+        );
+    }
+
+    let (context, pm_status_epoch, events) = recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|event| match event {
+            UserEvent::AgentRosterDispatchPrepared {
+                context,
+                pm_status_epoch,
+                events,
+            } if events
+                .iter()
+                .any(|event| matches!(event.event, BackendEvent::PmStatus { .. })) =>
+            {
+                Some((context.clone(), pm_status_epoch.clone(), events.clone()))
+            }
+            _ => None,
+        })
+        .expect("prepared PM status reply");
+    // A valid delayed reply uses the project-local launch evidence at delivery.
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pending_pm_worktree_preparations
+        .insert(context.project_root.clone());
+    let current = runtime.agent_roster_dispatch_prepared_events(
+        &context,
+        pm_status_epoch.clone(),
+        events.clone(),
+    );
+    assert!(current.iter().any(|event| matches!(
+        event.event,
+        BackendEvent::PmStatus {
+            is_starting: true,
+            ..
+        }
+    )));
+    // A PM transition broadcasts a newer status before the reply is delivered.
+    runtime.pm_status_broadcast_events(&context);
+    let mut delivered = Vec::new();
+    let fenced = capture_tracing_events(|| {
+        delivered =
+            runtime.agent_roster_dispatch_prepared_events(&context, pm_status_epoch, events);
+    });
+    assert!(delivered
+        .iter()
+        .all(|event| !matches!(event.event, BackendEvent::PmStatus { .. })));
+    let drop = fenced
+        .iter()
+        .find(|event| {
+            event.fields.get("message").map(String::as_str)
+                == Some("PM status reply dropped for a newer broadcast")
+        })
+        .expect("the dropped reply is logged");
+    for field in ["client_id", "captured_epoch", "current_epoch"] {
+        assert!(
+            drop.fields.contains_key(field),
+            "missing {field}: {:?}",
+            drop.fields
+        );
+    }
+}

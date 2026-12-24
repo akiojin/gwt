@@ -184,6 +184,15 @@ pub fn store_path_for_repo_path(repo_path: &Path) -> PathBuf {
     gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join(STORE_FILE)
 }
 
+/// Read the latest bounded witness without triggering a GitHub request.
+/// Missing, legacy, or damaged data has no usable completeness witness.
+pub fn read_merged_pr_observation(repo_path: &Path) -> Option<MergedPrObservation> {
+    let store = load_store(&store_path_for_repo_path(repo_path));
+    (store.schema_version == STORE_SCHEMA_VERSION)
+        .then_some(store.observation)
+        .flatten()
+}
+
 /// Sync merged PRs for `repo_path` through the budget-gated `gh` spawn and
 /// return the accumulated deliveries. A failed request returns `Err` without
 /// touching the store, so a transient failure never looks like "nothing
@@ -693,6 +702,26 @@ mod tests {
         assert_eq!(merged.len(), SYNC_PAGE_SIZE);
         assert_eq!(merged[0]["number"], 150);
         assert_eq!(merged[SYNC_PAGE_SIZE - 1]["number"], 51);
+    }
+
+    #[test]
+    fn observation_reader_preserves_missing_and_invalid_witnesses() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert_eq!(read_merged_pr_observation(&repo), None);
+        let store = store_path_for_repo_path(&repo);
+        let mut github = FakeGitHub::merged(1..=2);
+        github.sync(&store).unwrap();
+        assert_eq!(read_merged_pr_observation(&repo).unwrap().merged.len(), 2);
+        let mut future: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        future["schema_version"] = serde_json::json!(999);
+        std::fs::write(&store, serde_json::to_vec(&future).unwrap()).unwrap();
+        assert_eq!(read_merged_pr_observation(&repo), None);
+        std::fs::write(&store, b"not json").unwrap();
+        assert_eq!(read_merged_pr_observation(&repo), None);
     }
 
     #[test]

@@ -48,7 +48,8 @@ function fixture({ routeProjectKey = null } = {}) {
     requestAnimationFrame(callback) { context.startupFrames.push(callback); return context.startupFrames.length; },
     cancelAnimationFrame() {},
     setTimeout(callback) { context.startupTimers.push(callback); return context.startupTimers.length; },
-    reconnectCallbacks: [], connectionStates: [],
+    reconnectCallbacks: [], reconnectDelays: [], connectionStates: [],
+    projectRetryDelay: 0, projectReadyAt: null,
     socketReceiveDispatcher: null,
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
@@ -83,18 +84,20 @@ function fixture({ routeProjectKey = null } = {}) {
     renderAppState(state) { context.appState = context.mergeProjectCatalog(state); context.connectSocket(); },
     window: {
       location: { href: "http://localhost:1234/?token=discard#fragment" },
-      setTimeout: (callback) => { context.reconnectCallbacks.push(callback); return context.reconnectCallbacks.length; },
+      setTimeout: (callback, delay) => { context.reconnectDelays.push(delay); context.reconnectCallbacks.push(callback); return context.reconnectCallbacks.length; },
       open: (...args) => { opened.push(args); return null; },
     },
-    document: {},
+    document: { getElementById: () => null },
     droppedInputs: 0, connectionOverlay: {
+      setConnected(connected) { context.connectionStates.push(connected); },
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },
     },
     clearTimeout() {}, clearPickerPending() {},
     cloneSearchResyncs: [], resyncCloneProjectSearch: query => context.cloneSearchResyncs.push(query),
     advisoryResyncs: [], resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
-    setConnectionState(connected) { context.connectionStates.push(connected); }, syncRunningBranchCleanups() {},
+    setConnectionState(connected) { context.showConnectionStatus(connected); },
+    syncRunningBranchCleanups() {},
     dispatcherOptions: [],
     disposedDispatchers: 0,
     URL, ArrayBuffer, createProjectionSpliceReceiver,
@@ -115,7 +118,7 @@ function fixture({ routeProjectKey = null } = {}) {
     generateId: () => `release-${++releaseRequestSequence}`,
     scheduleFrame: callback => { callback(); return () => {}; },
   });
-  for (const name of ["activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
+  for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "isProjectConnectionStable", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
     vm.runInContext(functionSource(name), context);
   }
   for (const name of ["mergeProjectCatalog", "receiveHubState", "showProjectRouteNotFound"]) {
@@ -432,7 +435,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   surface.requestLogs("logs");
   const draft = profile.ensureProfileState("profile");
   draft.draft = { name: "Unsent Profile draft" };
-  draft.saveInFlight = true;
   draft.saveTimer = 17;
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");
@@ -476,7 +478,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   ],
     "ordinary reconnect must recover Settings reads as well as window snapshots");
   assert.equal(draft.draft.name, "Unsent Profile draft");
-  assert.equal(draft.saveInFlight, true);
   assert.equal(draft.saveTimer, 17);
   const count = sockets.at(-1).sent.length;
   profile.requestProfile("profile");
@@ -517,6 +518,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     updateThemeConnection: connected => themeConnections.push(connected),
     knowledgeBridgeStateMap: knowledge.knowledgeBridgeStateMap,
     resyncKnowledge: knowledge.resyncKnowledge,
+    landedMetric: { clear() {}, request() {} }, worksHost: null,
     clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {}, clearAgentRosterRename() {},
     tuningController: { disconnectTuning() {} },
     handleLaunchWizardTransportChange() {}, branchListStateMap: new Map(),
@@ -609,9 +611,8 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   offline.selectedNumber = 50160001;
   offline.selectionGeneration += 1;
   knowledge.requestKnowledgeBridge("offline", "issue", true);
-  const phase = { kind: "update_knowledge_bridge_phase", id: "offline", request_id: 999,
-    issue_number: 50160001, target_phase: "implementation" };
-  context.send(phase);
+  const write = { kind: "create_issue", id: "offline", request_id: 999, title: "New issue" };
+  context.send(write);
   context.send({ kind: "load_knowledge_bridge", id: "foreign", request_id: 998, knowledge_kind: "issue", refresh: false });
   context.connectSocket(true);
   sockets.at(-1).open();
@@ -620,9 +621,9 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   assert.ok(forcedReads[0].request_id > forcedQueued.request_id);
   assert.equal(forcedReads[0].selected_number, 50160001, "the replacement uses the latest selection");
   assert.equal(forcedReads[0].refresh, true, "the unsent owner's coalesced Refresh intent survives replacement");
-  const phaseIndex = sockets.at(-1).sent.findIndex(message => message.kind === phase.kind && message.request_id === phase.request_id);
-  assert.notEqual(phaseIndex, -1, "the queued write is retained");
-  assert.ok(phaseIndex < sockets.at(-1).sent.indexOf(forcedReads[0]),
+  const writeIndex = sockets.at(-1).sent.findIndex(message => message.kind === write.kind && message.request_id === write.request_id);
+  assert.notEqual(writeIndex, -1, "the queued write is retained");
+  assert.ok(writeIndex < sockets.at(-1).sent.indexOf(forcedReads[0]),
     "full recovery still reads after queued writes");
   assert.equal(sockets.at(-1).sent.filter(message => message.id === "foreign").length, 1,
     "a read outside the current workspace is not silently discarded");
@@ -883,7 +884,7 @@ test("canvas readiness is sent once on each connection after backend restarts", 
     assert.equal(connection.sent.filter(message => message.kind === "startup_auto_resume_ready").length, 1,
       `connection ${restart} must release its backend's startup gate exactly once`);
     if (restart < 3) {
-      connection.close(); context.connectSocket(); sockets.at(-1).open();
+      connection.close(); context.reconnectCallbacks.shift()(); sockets.at(-1).open();
     }
   }
 });
@@ -1034,4 +1035,129 @@ test("account login input belongs to its current connection and is never replaye
   assert.equal(sockets.at(-1).sent.some(event => [input.kind, copilot.kind].includes(event.kind)), false);
   assert.equal(context.send(input), "sent");
   assert.deepEqual(sockets.at(-1).sent.at(-1), input);
+});
+
+// SPEC #5016 AC-14: a Hub receive backlog that overflows (or fails) must not
+// silently drop the catalog. It replaces the transport, which re-sends
+// frontend_ready and so re-reads every Hub slice.
+test("Hub dispatcher overflow reconnects the Hub socket instead of dropping state", () => {
+  const { context, sockets } = fixture();
+  context.connectHubSocket();
+  const hub = sockets[0];
+  hub.open();
+  const options = context.dispatcherOptions.at(-1);
+  assert.equal(typeof options.onResync, "function", "the Hub dispatcher has a resync owner");
+  options.onResync("overflow");
+  assert.equal(hub.readyState, 3, "the overflowed Hub transport is replaced");
+  assert.equal(context.reconnectCallbacks.length, 1, "a reconnect is scheduled");
+  context.reconnectCallbacks.shift()();
+  const replacement = sockets.at(-1);
+  assert.notEqual(replacement, hub);
+  replacement.open();
+  assert.ok(replacement.sent.some(message => message.kind === "frontend_ready"), "the new Hub socket re-reads its slices");
+  // A stale dispatcher cannot close the replacement.
+  options.onResync("overflow");
+  assert.equal(replacement.readyState, 1);
+});
+
+test("#8126 short Project connections back off until the replacement has actually synced", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  let now = 0;
+  context.performance.now = () => now;
+  context.connectSocket();
+  sockets[0].open();
+  sockets[1].open();
+  const snapshot = { kind: "workspace_state", workspace: {} };
+  const stale = context.dispatcherOptions.at(-1);
+  stale.receive(snapshot);
+  for (const delay of [1000, 2000, 4000, 8000, 8000]) {
+    now += 300;
+    context.socket.close();
+    assert.equal(context.reconnectDelays.at(-1), delay);
+    now += delay;
+    context.reconnectCallbacks.shift()();
+    context.socket.open();
+    assert.equal(context.socket.sent.filter(event => event.kind === "frontend_ready").length, 1);
+    if (delay > 1000) {
+      stale.receive(snapshot);
+      context.dispatcherOptions.at(-1).receive({ kind: "log_entry" });
+      assert.equal(context.connectionStates.at(-1), false, "a handshake alone cannot end repeated outages");
+    }
+  }
+  context.dispatcherOptions.at(-1).receive(snapshot);
+  assert.equal(context.connectionStates.at(-1), true);
+  now += 6000;
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000, "a stable recovery resets the delay");
+});
+
+test("#8126 Hub and catalog refresh cannot bypass a Project retry or carry it into another scope", () => {
+  const { context, sockets, select } = fixture();
+  select(projectA.project_key);
+  sockets[0].open();
+  sockets[1].open();
+  sockets[1].close();
+  context.reconnectCallbacks.shift()();
+  context.socket.open();
+  context.socket.close();
+  const retry = context.reconnectCallbacks.shift();
+  sockets[0].close();
+  context.reconnectCallbacks.shift()();
+  select(projectA.project_key);
+  assert.equal(sockets.length, 4, "only the Hub reconnects while the Project waits");
+  select(projectB.project_key);
+  const replacement = context.socket;
+  replacement.open();
+  retry();
+  assert.equal(context.socket, replacement);
+  assert.equal(context.connectionStates.at(-1), true);
+  replacement.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000);
+});
+
+// Leaves the Project connected and synced after its retry delay reached 8000ms.
+function syncedAfterLongestRetry() {
+  const { context } = fixture({ routeProjectKey: projectA.project_key });
+  const clock = { now: 0 };
+  context.performance.now = () => clock.now;
+  context.connectSocket();
+  context.socket.open();
+  const sync = () => context.dispatcherOptions.at(-1).receive({ kind: "workspace_state", workspace: {} });
+  const retry = () => { context.reconnectCallbacks.pop()(); context.socket.open(); };
+  for (const delay of [1000, 2000, 4000, 8000]) {
+    context.socket.close();
+    assert.equal(context.reconnectDelays.at(-1), delay);
+    clock.now += delay;
+    retry();
+  }
+  sync();
+  return { context, clock, sync, retry };
+}
+
+test("#8891 replacing a stable Project connection restarts the retry delay", () => {
+  const { context, clock } = syncedAfterLongestRetry();
+  clock.now += 5000;
+  const stable = context.socket;
+  context.dispatcherOptions.at(-1).onResync("visible");
+  assert.notEqual(context.socket, stable);
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000);
+});
+
+test("#8891 replacing an unstable Project connection keeps the extended retry delay", () => {
+  const { context, clock, sync, retry } = syncedAfterLongestRetry();
+  clock.now += 4999;
+  context.dispatcherOptions.at(-1).onResync("visible");
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 8000);
+  // Time spent waiting to retry is not connection stability.
+  clock.now += 8000;
+  retry();
+  sync();
+  clock.now += 300;
+  context.socket.close();
+  clock.now += 8000;
+  retry();
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 8000);
 });

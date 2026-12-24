@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 
 import { mountHubApp } from "../hub-app.js";
+import { HOME_HISTORY_LIMIT, conversationHistory } from "../home-conversation.js";
 
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const alpha = { id: "tab-a", project_key: "0123456789abcdef", title: "Alpha", kind: "git" };
@@ -59,6 +60,7 @@ function fixture(search = "") {
     addEventListener(kind, handler) { this.handlers[kind] = handler; }
     send(raw) { this.sent.push(JSON.parse(raw)); }
     open() { this.readyState = 1; this.handlers.open(); }
+    close() { this.readyState = 3; }
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   const timers = [];
@@ -84,7 +86,7 @@ function fixture(search = "") {
   };
   const home = () => document.querySelector("[data-home]");
   const topics = () => [...home().querySelectorAll(".gwt-home__timeline > [data-home-topic]")];
-  return { app, document, socket, timers, reads, sends, answers, defers, load, home, topics };
+  return { app, document, socket, sockets, timers, reads, sends, answers, defers, load, home, topics };
 }
 
 const dNew = decision("d-new", 26, "Save and push the unsaved changes?", ["Save and push", "Leave them"]);
@@ -117,6 +119,27 @@ test("AC-1: Home is the conversation with the PM and carries no project status o
     assert.equal(home().querySelector(selector), null, `${selector} must not appear on Home`);
   }
   assert.doesNotMatch(home().textContent, /\b(working|running|open projects?|issues?|themes?)\b/i);
+});
+
+test("Issue #8702 Home groups decisions across projects without marking ordinary PM messages", () => {
+  const conversation = { availability: "ready", messages: [{ id: "hello", role: "assistant", text: "Hello" }] };
+  const projects = [project(alpha, [dOld], { conversation }), project(beta, [dMid])];
+  const main = fixture();
+  main.load([alpha, beta], projects);
+  const link = main.home().querySelector("[data-home-all-decisions]");
+  assert.equal(link?.getAttribute("href"), "/?view=decisions");
+  const messages = main.home().querySelectorAll(".gwt-home__timeline > article:not([data-home-greeting])");
+  assert.equal(messages.length, 3);
+  assert.match(messages[0].textContent, /Hello/);
+  assert.equal(messages[0].hasAttribute("data-decision-waiting"), false);
+  assert.deepEqual(main.topics().filter(node => node.hasAttribute("data-decision-waiting"))
+    .map(node => node.dataset.homeTopic), [`${alpha.project_key}:d-old`, `${beta.project_key}:d-mid`]);
+  const grouped = fixture("?view=decisions");
+  grouped.load([alpha, beta], projects);
+  assert.equal(grouped.home().querySelectorAll("[data-home-all-decisions]").length, 0);
+  assert.doesNotMatch(grouped.home().textContent, /Hello/);
+  assert.deepEqual(grouped.topics().map(node => node.dataset.homeTopic),
+    [`${alpha.project_key}:d-old`, `${beta.project_key}:d-mid`]);
 });
 
 test("AC-2: an option in the PM's message answers the decision of its own project", async () => {
@@ -155,9 +178,21 @@ test("AC-2: a refused answer keeps the decision open and says why", async () => 
     decision_id: "d-old", action: "answer", ok: false, error: "decision d-old is no longer open (answered)" });
   await settle();
   assert.equal(topics().length, 2);
-  assert.match(topics()[0].querySelector('[role="alert"]').textContent, /no longer open/);
+  const error = topics()[0].querySelector('[role="alert"]').textContent;
+  assert.match(error, /no longer open.*not recorded.*Check/);
+  assert.doesNotMatch(error, /d-old|answered/);
   assert.equal(topics()[0].querySelector('[data-home-option="1"]').disabled, false);
   assert.equal(home().querySelector("[data-home-resolved]"), null);
+});
+
+test("a rejected answer remains visible when the decision leaves the refreshed queue", async () => {
+  const { load, topics, answers, socket, home } = fixture();
+  load([alpha], [twoProjects[0]]);
+  await click(topics()[0].querySelector('[data-home-option="1"]'));
+  socket.deliver({ kind: "decision_result", id: alpha.project_key, request_id: answers()[0].request_id,
+    decision_id: "d-old", action: "answer", ok: false, error: "decision d-old is no longer open", decisions: queue([]) });
+  await settle();
+  assert.match(home().querySelector('[role="alert"]')?.textContent || "", /no longer open.*not recorded.*Check/);
 });
 
 test("an unconfirmed answer is released after its bounded wait", async () => {
@@ -166,8 +201,37 @@ test("an unconfirmed answer is released after its bounded wait", async () => {
   await click(topics()[0].querySelector('[data-home-option="0"]'));
   timers.at(-1)();
   await settle();
-  assert.match(topics()[0].querySelector('[role="alert"]').textContent, /Delivery was not confirmed/);
+  assert.match(topics()[0].querySelector('[role="alert"]').textContent, /Delivery was not confirmed.*may have.*Check/);
   assert.equal(topics().length, 2);
+});
+
+test("a PM timeout leaves delivery uncertain rather than claiming the message was not sent", async () => {
+  const { app, home, load, timers } = fixture();
+  load([alpha], [twoProjects[0]]);
+  app.home.actions.submit("Please check", alpha.project_key);
+  timers.at(-1)();
+  await settle();
+  const status = home().querySelector(".gwt-home__composer-status").textContent;
+  assert.match(status, /Delivery was not confirmed.*may have.*Check/);
+  assert.doesNotMatch(status, /Not sent/);
+});
+
+test("Home keeps failed deferrals and PM sends actionable without exposing diagnostics", async () => {
+  const { app, home, load, sends, defers, socket, topics } = fixture();
+  load([alpha], [twoProjects[0]]);
+  await click(topics()[0].querySelector("[data-home-defer]"));
+  socket.deliver({ kind: "decision_result", id: alpha.project_key, request_id: defers()[0].request_id,
+    decision_id: "d-old", action: "defer", ok: false, error: "TypeError: d-old" });
+  await settle();
+  const error = topics()[0].querySelector('[role="alert"]').textContent;
+  assert.match(error, /not deferred.*order.*Check/);
+  assert.doesNotMatch(error, /TypeError|d-old/);
+  app.home.actions.submit("Please check", alpha.project_key);
+  socket.deliver({ kind: "pane_send_result", ok: false, error: "TypeError: pane_id", request_id: sends()[0].request_id });
+  await settle();
+  const status = home().querySelector(".gwt-home__composer-status").textContent;
+  assert.match(status, /Not sent.*Project Manager.*Open/);
+  assert.doesNotMatch(status, /TypeError|pane_id/);
 });
 
 test("AC-4: Decide later moves the decision to the queue's tail and keeps it counted", async () => {
@@ -289,6 +353,7 @@ test("AC-3: with no project the PM guides to the ways of adding one", async () =
   assert.match(home().querySelector("[data-home-greeting]").textContent, /There are no projects yet/);
   assert.deepEqual([...home().querySelectorAll("[data-home-entry]")].map(entry => entry.dataset.homeEntry), ["github", "folder", "clone"]);
   assert.equal(home().querySelector("[data-home-waitjump]").disabled, true);
+  assert.equal(home().querySelectorAll("[data-home-all-decisions]").length, 0);
   assert.equal(home().querySelector("[data-home-send]").disabled, true);
   await click(home().querySelector('[data-home-entry="folder"]'));
   assert.deepEqual(socket.sent.at(-1), { kind: "open_project_dialog" });
@@ -337,7 +402,10 @@ test("a late or repeated decisions snapshot never replaces a newer one", () => {
 test("a project whose decisions cannot be read is named, not hidden", () => {
   const { home, load } = fixture();
   load([alpha], [project(alpha, [], { pm_available: false, error: "store locked" })]);
-  assert.equal(home().querySelector('.gwt-home__note[role="alert"]').textContent, "Decisions of Alpha could not be read: store locked");
+  const error = home().querySelector('.gwt-home__note[role="alert"]').textContent;
+  assert.match(error, /Decisions.*Alpha.*could not be read.*incomplete.*Open/);
+  assert.doesNotMatch(error, /store locked/);
+  assert.doesNotMatch(home().textContent, /No decisions waiting|Nothing needs a decision/);
 });
 
 test("Home attachment controls use Operator tokens and wrap at narrow widths", () => {
@@ -397,4 +465,238 @@ test("Issue #8086: every tab shows both sides of the PM conversation in order", 
   assert.match(seen[0], /Working on the queue\./);
   assert.match(seen[1], /You.*to Alpha.*Ship the nightly fix/);
   assert.match(seen[2], /Shipping it now\./);
+});
+
+test('Home opens request tasks in one action without replacing the conversation', async () => {
+  const { document, home, load } = fixture();
+  load([alpha], [project(alpha, [])]);
+  const button = home().querySelector('[data-home-tasks]');
+  assert.equal(button.textContent, 'Themes');
+  await click(button);
+  assert.ok(document.querySelector('[aria-label="Themes"]'));
+  assert.ok(home().querySelector('[role="log"]'), 'conversation remains mounted');
+});
+
+
+test("Issue #8704 Tasks puts the existing Home action before the heading", async () => {
+  const { document, home, load } = fixture();
+  load([alpha, beta], twoProjects);
+  assert.equal(home().querySelectorAll("header a[href='/']").length, 0);
+  await click(home().querySelector("[data-home-tasks]"));
+  const back = document.querySelector(".home-tasks > header").firstElementChild;
+  assert.equal(back.textContent, "Back to Home");
+  await click(back);
+  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
+});
+
+test("Issue #8704 Decisions starts with the Home link", () => {
+  const { home, load } = fixture("?view=decisions");
+  load([alpha, beta], twoProjects);
+  const back = home().querySelector(".gwt-home__head").firstElementChild;
+  assert.equal(back.getAttribute("href"), "/");
+  assert.equal(back.textContent, "Back to Home");
+});
+
+test("Home Tasks loads project details and submits completion with fresh evidence", async () => {
+  const { document, home, load, sockets } = fixture();
+  load([alpha], [project(alpha, [])]);
+  await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1];
+  assert.match(projectSocket.url, /repo_hash=0123456789abcdef/);
+  projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const read = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: {
+      state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Prepare Task report', status: 'in_progress' }] } } });
+  await settle();
+  const panel = document.querySelector('[aria-label="Themes"]');
+  assert.match(panel.textContent, /Prepare Task report/);
+  assert.equal(panel.querySelector('h1').textContent, 'Themes');
+  assert.match(panel.textContent, /1 theme ·/);
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View theme details'));
+  const request = projectSocket.sent.find(event => event.kind === 'load_pm_request_task');
+  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: request.request_id, result: {
+    state: 'detail', key: 'one', revision: 4, detail: { status: 'in_progress', review_required: false,
+      condition_revision: 2, review_generation: 3, purpose: { text: 'Prepare report' }, completion_conditions: [] } } });
+  await settle();
+  const fields = panel.querySelectorAll('textarea'); fields[0].value = 'Finished';
+  fields[0].dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  fields[1].value = 'Report delivered'; fields[1].dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'Mark complete'));
+  const complete = projectSocket.sent.find(event => event.kind === 'complete_pm_request_task');
+  assert.deepEqual(complete.request.evidence, ['Report delivered']);
+  assert.equal(complete.request.expected_revision, 4);
+});
+
+test('Home Tasks reuses Home refreshes with the last task snapshot version', async () => {
+  const { app, home, load, sockets, socket, reads } = fixture();
+  load([alpha], [project(alpha, [])]);
+  await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1]; projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const first = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: first.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: { state: 'ready', revision: 1, total: 0, tasks: [] } } });
+  app.home.connected();
+  socket.deliver({ kind: 'home_conversation', request_id: reads().at(-1).request_id + 1, projects: [project(alpha, [])] });
+  const last = projectSocket.sent.filter(event => event.kind === 'load_pm_reports').at(-1);
+  assert.ok(last.request_id > first.request_id);
+  assert.deepEqual(last.version, { epoch: 'a', revision: 1 });
+});
+
+test('Home Tasks exposes task completion status as a labelled checkbox', async () => {
+  const { document, home, load, sockets } = fixture();
+  load([alpha], [project(alpha, [])]); await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1]; projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: '0123456789abcdef', workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const request = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: {
+      state: 'ready', revision: 1, total: 1, tasks: [{ key: 'one', title: 'Prepare report', status: 'completed' }] } } });
+  await settle();
+  const checkbox = document.querySelector('[aria-label="Completed: Prepare report"]');
+  assert.ok(checkbox);
+  assert.equal(checkbox.checked, true);
+});
+
+test('Home Tasks separates standing instructions from task checkboxes', async () => {
+  const { document, home, load, sockets } = fixture();
+  load([alpha], [project(alpha, [])]); await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1]; projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: alpha.project_key,
+    workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const request = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: request.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: {
+      standing_instructions: ['Keep the user informed'], request_tasks: { state: 'ready', revision: 1, total: 0, tasks: [] } } });
+  await settle();
+  const policy = document.querySelector('[aria-label="Standing instructions"]');
+  assert.ok(policy);
+  assert.match(policy.textContent, /Keep the user informed/);
+  assert.equal(policy.querySelector('input[type="checkbox"]'), null);
+});
+
+test('Home Tasks sends a bounded title correction through the selected key', async () => {
+  const { document, home, load, sockets } = fixture();
+  load([alpha], [project(alpha, [])]); await click(home().querySelector('[data-home-tasks]'));
+  const projectSocket = sockets[1]; projectSocket.open();
+  projectSocket.deliver({ kind: 'workspace_state', workspace: { tabs: [{ project_key: alpha.project_key,
+    workspace: { windows: [{ id: 'pm', session_id: 'session', is_pm: true }] } }] } });
+  const read = projectSocket.sent.find(event => event.kind === 'load_pm_reports');
+  projectSocket.deliver({ kind: 'pm_reports', id: 'pm', session_id: 'session', request_id: read.request_id,
+    version: { epoch: 'a', revision: 1 }, snapshot: true, current: { request_tasks: {
+      state: 'ready', revision: 4, total: 1, tasks: [{ key: 'one', title: 'Original', status: 'pending' }] } } });
+  await settle();
+  const panel = document.querySelector('[aria-label="Themes"]');
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'View theme details'));
+  const request = projectSocket.sent.find(event => event.kind === 'load_pm_request_task');
+  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: request.request_id, result: { state: 'detail', key: 'one', revision: 4,
+    detail: { status: 'pending', editable_draft: { id: '', title: 'Original', purpose: 'Purpose', completion_conditions: ['Done'],
+      issue_numbers: [], goal_ids: [], assignee: null }, purpose: { text: 'Purpose' }, completion_conditions: [] } } });
+  await settle();
+  const title = panel.querySelector('[aria-label="Theme title"]');
+  assert.ok(title);
+  title.value = 'Corrected'; title.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  const reason = panel.querySelector('textarea'); reason.value = 'Correct title'; reason.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  const criterion = panel.querySelector('[aria-label="Completion criterion 1"]');
+  assert.ok(criterion); criterion.value = 'Verified'; criterion.dispatchEvent(new document.defaultView.Event('input', { bubbles: true })); await settle();
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'Save correction'));
+  const updated = projectSocket.sent.find(event => event.kind === 'update_pm_request_task');
+  assert.equal(updated.task_key, 'one'); assert.equal(updated.request.task.title, 'Corrected');
+  assert.deepEqual(updated.request.task.completion_conditions, ['Verified']);
+  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: updated.request_id, result: { state: 'ready',
+    receipt: { action: 'update', operation_id: updated.request.operation_id, revision: 5 } } });
+  await settle();
+  await click([...panel.querySelectorAll('button')].find(button => button.textContent === 'Reload details'));
+  const reload = projectSocket.sent.filter(event => event.kind === 'load_pm_request_task').at(-1);
+  projectSocket.deliver({ kind: 'pm_request_task', id: 'pm', request_id: reload.request_id, result: { state: 'detail', key: 'one', revision: 5,
+    detail: { status: 'pending', editable_draft: { ...updated.request.task, title: 'Current title' }, purpose: { text: 'Purpose' }, completion_conditions: [] } } });
+  await settle();
+  assert.equal(panel.querySelector('[aria-label="Theme title"]').value, 'Current title');
+});
+
+test("#8715 Home distinguishes loading, partial failure and a confirmed empty queue", () => {
+  const { home, load, topics } = fixture();
+  const label = () => home().querySelector("[data-home-waitjump]").textContent;
+  assert.match(label(), /Loading/);
+  load([alpha, beta], [project(alpha, [dNew]), project(beta, [], { error: "Unavailable" })]);
+  assert.match(label(), /count unavailable/i);
+  assert.equal(topics().length, 1);
+  load([alpha], [project(alpha, [])]);
+  assert.equal(label(), "No decisions waiting");
+});
+
+// Issue #5016 AC-15 (canonical AC-016 / FR-008): Home keeps the PM
+// conversation pages it has seen, so a long-running session must evict.
+
+const page = (from, count) => Array.from({ length: count }, (_, index) => ({
+  id: `m${from + index}`, role: index % 2 ? "assistant" : "user", text: `message ${from + index}`,
+}));
+
+test("Home history evicts the oldest messages past its limit and can load them again", () => {
+  const latestSize = 50;
+  let project = { conversation: { conversation_id: "c1", messages: page(0, latestSize), has_older: false } };
+  project = { ...project, ...conversationHistory(undefined, project.conversation) };
+  // Each refresh advances the latest page by ten messages and overlaps the previous one.
+  for (let from = 10; from + latestSize <= HOME_HISTORY_LIMIT * 3; from += 10) {
+    const conversation = { conversation_id: "c1", messages: page(from, latestSize), has_older: true };
+    project = { conversation, ...conversationHistory(project, conversation) };
+  }
+  const newest = HOME_HISTORY_LIMIT * 3 - 1;
+  assert.equal(project.history.length, HOME_HISTORY_LIMIT);
+  assert.equal(project.history.at(-1).id, `m${newest}`);
+  assert.equal(project.history[0].id, `m${newest - HOME_HISTORY_LIMIT + 1}`);
+  // The evicted messages stay reachable through "load older".
+  assert.equal(project.hasOlder, true);
+});
+
+test("Home history never evicts the latest page, even past the limit", () => {
+  const latest = page(0, HOME_HISTORY_LIMIT + 20);
+  const result = conversationHistory(undefined, { conversation_id: "c1", messages: latest, has_older: false });
+  assert.deepEqual(result.history.map(message => message.id), latest.map(message => message.id));
+});
+
+test("Home history under the limit keeps every loaded page", () => {
+  const latest = page(100, 50);
+  const conversation = { conversation_id: "c1", messages: latest, older_messages: page(0, 100), has_older: false };
+  const result = conversationHistory(undefined, conversation);
+  assert.equal(result.history.length, 150);
+  assert.equal(result.hasOlder, false);
+});
+
+test("Home history at its limit still grows when the user loads older messages", () => {
+  const latest = page(HOME_HISTORY_LIMIT * 2, 50);
+  let project = { conversation: { conversation_id: "c1", messages: latest, has_older: true } };
+  project = { ...project, ...conversationHistory(undefined, project.conversation),
+    history: page(HOME_HISTORY_LIMIT * 2 + 50 - HOME_HISTORY_LIMIT, HOME_HISTORY_LIMIT), hasOlder: true };
+  const oldest = HOME_HISTORY_LIMIT + 50;
+  assert.equal(project.history[0].id, `m${oldest}`);
+  // "Load older" returns the page before the oldest kept message.
+  const conversation = { conversation_id: "c1", messages: latest, older_messages: page(oldest - 50, 50), has_older: true };
+  project = { conversation, ...conversationHistory(project, conversation) };
+  assert.equal(project.history[0].id, `m${oldest - 50}`);
+  assert.equal(project.history.at(-1).id, latest.at(-1).id);
+  // A later live refresh keeps what the user loaded instead of evicting it again.
+  const refresh = { conversation_id: "c1", messages: latest, has_older: true };
+  project = { conversation: refresh, ...project, ...conversationHistory(project, refresh) };
+  assert.equal(project.history[0].id, `m${oldest - 50}`);
+});
+
+test("#8354 Home renders typed PM Markdown but leaves user messages literal", async () => {
+  const tab = fixture();
+  const text = "**Ready** <script>alert(1)</script>";
+  const text_tree = [{ type: "paragraph", children: [
+    { type: "strong", children: [{ type: "text", text: "Ready" }] },
+    { type: "text", text: " <script>alert(1)</script>" },
+  ] }];
+  tab.load([alpha], [project(alpha, [], { conversation: { conversation_id: "c", messages: [
+    { id: "user", role: "user", text, text_tree },
+    { id: "reply", role: "assistant", text, text_tree },
+  ] } })]);
+  await settle();
+  const timeline = tab.home().querySelector(".gwt-home__timeline");
+  assert.equal(timeline.querySelector(".gwt-home__msg--pm strong")?.textContent, "Ready");
+  assert.ok(timeline.querySelector(".gwt-home__msg--me").textContent.includes(text));
+  assert.equal(timeline.querySelector("script, .gwt-home__msg--me strong"), null);
 });

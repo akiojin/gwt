@@ -310,9 +310,8 @@ class IssueIndexCooperativeYieldTests(unittest.TestCase):
         # background yield without embedding the staged chunk a second time.
         cache = self.home / ".gwt/cache/issues" / ISSUE_REPO_HASH
         for path in cache.glob("*/meta.json"):
-            meta = json.loads(path.read_text(encoding="utf-8"))
-            meta["labels"] = ["gwt-spec"]
-            path.write_text(json.dumps(meta), encoding="utf-8")
+            body = path.parent / "body.md"
+            body.write_text("<!-- gwt-spec id=test version=1 -->\n" + body.read_text(encoding="utf-8"), encoding="utf-8")
         pending = _write_reservation(
             self.coordinator_root, "manual-rebuild", int(time.time() * 1000) + 600_000
         )

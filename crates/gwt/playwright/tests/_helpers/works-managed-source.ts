@@ -3,13 +3,14 @@ import { seedFixturePm } from "./pm-state.cjs";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, type Browser, type BrowserContext, type TestInfo } from "@playwright/test";
 import { startIssueQueueLaunchFixture } from "./issue-queue-launch";
 import { writeFixtureNodeCommand } from "./exact-relaunch";
 import { gotoLiveGwt } from "./live-gwt";
+import { linkSharedRuntime, unlinkSharedRuntime } from "./shared-runtime-link.mjs";
 
 const WAIT = 30_000;
 const assets = ["app.js", "works-surface.js", "terminal-viewport-reflow.js", "terminal-text-preview.js", "styles/tokens.css"];
@@ -81,6 +82,10 @@ export async function startWorksManagedSource(browser: Browser, info: TestInfo) 
         await writeFile(info.outputPath("works-target-cleanup.json"), evidence);
         await info.attach("works-target-cleanup", { body: evidence, contentType: "application/json" });
       } catch (error) { failures.push(error); }
+    }
+    // The home stays under target/ as evidence; its link must not (#8687).
+    if (targetHome) {
+      try { await unlinkSharedRuntime(targetHome); } catch (error) { failures.push(error); }
     }
     for (const socket of sockets) {
       try { socket.close(); } catch (error) { failures.push(error); }
@@ -316,11 +321,7 @@ export async function startWorksManagedSource(browser: Browser, info: TestInfo) 
     await mkdir(targetParent, { recursive: true });
     targetHome = await mkdtemp(join(targetParent, "works-fresh-home."));
     await mkdir(join(targetHome, ".gwt"), { recursive: true });
-    try {
-      const runtime = join(homedir(), ".gwt/runtime");
-      if ((await stat(runtime)).isDirectory()) await symlink(runtime, join(targetHome, ".gwt/runtime"));
-    }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    await linkSharedRuntime(homedir(), targetHome);
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const name of Object.keys(env)) {
       if (/^(GWT_|CODEX_|CLAUDE_|GIT_)/i.test(name) || /^(GH_TOKEN|GITHUB_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY)$/i.test(name)) delete env[name];

@@ -334,6 +334,79 @@ fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<Strin
     .then(|| session.to_owned())
 }
 
+// The preceding receipt fsync may have spent the entire prompt budget.
+// Only time spent reading the ledger should degrade its summary.
+pub(super) const REQUEST_TASK_READ_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+    gwt_core::deadline_budget::DeadlineBudget::new(
+        "PM_REQUEST_TASK_READ",
+        std::time::Duration::from_millis(200),
+    );
+
+/// Only project aggregate counts enter the hook. The PM must read fresh
+/// details through the authorized adapter before deciding on a tracking change.
+pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
+    use gwt_core::operation_deadline::now;
+
+    let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    if !super::is_resident_pm_session(worktree, Some(&session)) {
+        return None;
+    }
+    // Full receipt replay can outlive the prompt. Bound startup too, and
+    // never send a late result into another turn.
+    let deadline = now() + REQUEST_TASK_READ_BUDGET.resolve();
+    let summary = (|| {
+        if now() >= deadline {
+            return None;
+        }
+        let store = gwt_core::pm_request_tasks::TaskStore::for_repo(worktree);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .spawn(move || {
+                let _ = tx.send(request_task_summary(store));
+            })
+            .ok()?;
+        rx.recv_timeout(deadline.saturating_duration_since(now()))
+            .ok()
+    })()
+    .unwrap_or_else(|| {
+        "Request tasks degraded (deadline). Keep unresolved and retry the read.".into()
+    });
+    super::is_resident_pm_session(worktree, Some(&session)).then(|| {
+        format!(
+            "{summary} {}",
+            crate::pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE
+        )
+    })
+}
+
+fn request_task_summary(store: gwt_core::pm_request_tasks::TaskStore) -> String {
+    use gwt_core::pm_request_tasks::TaskStatus;
+
+    match store.read() {
+        Ok(Some(state)) => {
+            let unfinished = state
+                .tasks
+                .values()
+                .filter(|task| {
+                    !matches!(task.status, TaskStatus::Completed | TaskStatus::Cancelled)
+                })
+                .count();
+            let review = state
+                .tasks
+                .values()
+                .filter(|task| task.review_required && task.status != TaskStatus::Cancelled)
+                .count();
+            format!("Request tasks: revision {}, unfinished {unfinished}, review required {review}, pending intake {}. Reconcile original goals with fresh owner progress, wait reasons and next actions. Temporary recovery is not completion.", state.revision, state.pending.len())
+        }
+        Ok(None) => {
+            "Request tasks degraded (absent). Keep unresolved and recover the store.".into()
+        }
+        Err(_) => {
+            "Request tasks degraded (unreadable). Keep unresolved and recover the store.".into()
+        }
+    }
+}
+
 /// Every observed PM prompt gets a new local turn identity; native/client turn
 /// hints never authorize completion of a different turn.
 pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Result<()> {
@@ -699,6 +772,45 @@ mod tests {
         )
         .unwrap();
         worktree
+    }
+
+    #[test]
+    fn cancelled_only_store_has_no_unfinished_or_reviewable_tasks() {
+        use gwt_core::pm_request_tasks::{Actor, ActorKind, TaskStore};
+        use serde_json::json;
+
+        let _budget =
+            gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(&REQUEST_TASK_READ_BUDGET);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let pm = fixture(home.path());
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let store = TaskStore::for_repo(&pm);
+        let key = gwt_core::pm_peer::project_dir(&pm);
+        let actor = Actor {
+            kind: ActorKind::Pm,
+            id: "pm-session".into(),
+        };
+        let import = json!({"kind":"import_history",
+            "source":{"id":"legacy","project_key":key.file_name().unwrap().to_str().unwrap(),
+                "original":null,"status":"incomplete","completion_evidence":[]},
+            "root":{"id":"old","title":"Old work","purpose":"Track original goal",
+                "completion_conditions":["Verified"],"issue_numbers":[],"goal_ids":[],"assignee":null}});
+        for (revision, action) in [import, json!({"kind":"cancel","task_id":"old"})]
+            .into_iter()
+            .enumerate()
+        {
+            let request = json!({"operation_id":format!("op-{revision}"),"expected_revision":revision,
+                "reason":"Retire old work","action":action});
+            store
+                .apply(&actor, &serde_json::from_value(request).unwrap())
+                .unwrap();
+        }
+        let summary = request_task_context(&pm).unwrap();
+        assert!(
+            summary.contains("unfinished 0, review required 0"),
+            "{summary}"
+        );
     }
 
     fn native_human_fixture(home: &Path, worktree: &Path, original: &str) -> ScopedEnvOverride {

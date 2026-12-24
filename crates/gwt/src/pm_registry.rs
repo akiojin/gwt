@@ -69,6 +69,10 @@ pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
      `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
      (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).";
 
+/// Keep saved request reconciliation visible in wakes and forced PM cycles.
+pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
+    "Read `pm.request_tasks.read`; absent or unreadable is unresolved.";
+
 /// Issue #3776 / SPEC-3431 FR-148 and Issue #3825: compact execution budget
 /// and subscribe-ordering reminder for the Stop-gate continuation. The
 /// generated gwt-pm guidance owns the full retry, readback, and lifecycle
@@ -218,6 +222,9 @@ pub fn pm_restart_handle(
     }
     if &source.agent_id != agent_id {
         return Err("The configured agent has changed.".into());
+    }
+    if *agent_id == gwt_agent::AgentId::ClaudeCode {
+        crate::account_switch::claude_conversation_resumable(&source)?;
     }
     source
         .exact_resume_session_id()
@@ -484,10 +491,8 @@ impl PmStartBlockKind {
                  passing the session id listed in `repository_registrations`."
             }
             Self::LaunchFailed => {
-                "Close any Project Manager window that is still open, then press \
-                 Restart Project Manager in Settings. Restarting discards the \
-                 reservation of a Project Manager that is no longer running and \
-                 tries to resume its conversation."
+                "Use Restart Project Manager in Agents to retry. If the saved conversation \
+                 cannot be resumed, choose Restart with New Conversation in Agents."
             }
         }
     }
@@ -747,8 +752,9 @@ struct PmDeliveryLookupAnswer {
     receipts: Vec<PmDeliveryReceipt>,
 }
 
-static PM_DELIVERY_LOOKUP_ANSWER: std::sync::Mutex<Option<PmDeliveryLookupAnswer>> =
-    std::sync::Mutex::new(None);
+type PmDeliveryLookupCache = std::sync::Mutex<Option<PmDeliveryLookupAnswer>>;
+
+static PM_DELIVERY_LOOKUP_ANSWER: PmDeliveryLookupCache = PmDeliveryLookupCache::new(None);
 
 #[cfg(test)]
 thread_local! {
@@ -761,6 +767,7 @@ thread_local! {
 /// seconds (#8121). Every other row must still be a complete object, so a
 /// torn row stays a hard error; writers keep decoding every row.
 fn load_pm_delivery_operation_receipts_unlocked(
+    cache: &PmDeliveryLookupCache,
     path: &Path,
     operation_id: &str,
 ) -> io::Result<Vec<PmDeliveryReceipt>> {
@@ -770,7 +777,7 @@ fn load_pm_delivery_operation_receipts_unlocked(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let mut answer = PM_DELIVERY_LOOKUP_ANSWER
+    let mut answer = cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(answer) = answer.as_ref().filter(|answer| {
@@ -931,8 +938,16 @@ pub fn pm_delivery_receipt_for_operation(
     path: &Path,
     operation_id: &str,
 ) -> io::Result<Option<PmDeliveryReceipt>> {
+    pm_delivery_receipt_with_cache(&PM_DELIVERY_LOOKUP_ANSWER, path, operation_id)
+}
+
+fn pm_delivery_receipt_with_cache(
+    cache: &PmDeliveryLookupCache,
+    path: &Path,
+    operation_id: &str,
+) -> io::Result<Option<PmDeliveryReceipt>> {
     with_pm_prefs_lock(path, || {
-        let receipts = load_pm_delivery_operation_receipts_unlocked(path, operation_id)?;
+        let receipts = load_pm_delivery_operation_receipts_unlocked(cache, path, operation_id)?;
         Ok(validated_pm_delivery_operation(&receipts, operation_id)?
             .last()
             .copied()
@@ -5451,6 +5466,14 @@ fn with_pm_prefs_lock<T>(path: &Path, operation: impl FnOnce() -> io::Result<T>)
 
 fn load_pm_prefs_unlocked(path: &Path) -> io::Result<PmPrefs> {
     let mut prefs = read_project_prefs(path)?;
+    // Older launch failures carry instructions pointing to the retired Settings panel.
+    if let Some(block) = prefs
+        .start_block
+        .as_mut()
+        .filter(|block| block.kind == PmStartBlockKind::LaunchFailed)
+    {
+        block.required_operation = block.kind.required_operation().into();
+    }
     machine_settings::overlay(path, &mut prefs.settings)?;
     Ok(prefs)
 }
@@ -6188,6 +6211,48 @@ pub fn clear_pm_start_block(prefs_path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// Issue #8623: a saved Claude Code conversation resumes only under the
+    /// account it was started with. A PM Session that never recorded that
+    /// account cannot be resumed, so Restart must not offer its handle — the
+    /// owner would refuse the launch and leave the PM down.
+    #[test]
+    fn claude_restart_handle_needs_the_conversation_account() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let worktree = temp.path().join("pm");
+        fs::create_dir_all(&worktree).expect("worktree");
+        let mut session = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::ClaudeCode);
+        session.id = "pm-old".into();
+        session.agent_session_id = Some("conversation".into());
+        session.save(temp.path()).expect("save session");
+
+        let error = pm_restart_handle(
+            &gwt_agent::AgentId::ClaudeCode,
+            &worktree,
+            temp.path(),
+            "pm-old",
+        )
+        .expect_err("no recorded account");
+        assert!(error.contains("original conversation account"), "{error}");
+
+        session.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "claude-1".into(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: Some(temp.path().join("claude-1").display().to_string()),
+            owner_identity: None,
+        });
+        session.save(temp.path()).expect("save session");
+        assert_eq!(
+            pm_restart_handle(
+                &gwt_agent::AgentId::ClaudeCode,
+                &worktree,
+                temp.path(),
+                "pm-old",
+            )
+            .as_deref(),
+            Ok("conversation")
+        );
+    }
+
     /// Issue #7664 AC-3: a remote that never answers must not keep the PM
     /// refresh (and `pm-refresh.lock`) waiting; the fetch fails within its
     /// bound so the refresh degrades to the cached base.
@@ -6400,9 +6465,31 @@ mod tests {
         assert!(block.restart_clears_it);
         assert!(!block.permanent);
         assert!(block.required_operation.contains("Restart Project Manager"));
+        assert!(block
+            .required_operation
+            .contains("Restart with New Conversation"));
         let wire = serde_json::to_value(&block).expect("serialize");
         assert_eq!(wire["kind"], "launch_failed");
         assert_eq!(wire["restart_clears_it"], true);
+    }
+
+    #[test]
+    fn load_pm_prefs_refreshes_saved_launch_failure_guidance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project/project-state/agents.json");
+        let mut block = PmStartBlock::new(
+            PmStartBlockKind::LaunchFailed,
+            "The saved Session has no native conversation handle",
+        );
+        block.required_operation = "Close any Project Manager window and retry Restart.".into();
+        record_pm_start_block(&path, block.clone()).unwrap();
+
+        let loaded = load_pm_prefs(&path).unwrap().start_block.unwrap();
+        assert_eq!(loaded.reason, block.reason);
+        assert_eq!(loaded.observed_at, block.observed_at);
+        assert!(loaded
+            .required_operation
+            .contains("Restart with New Conversation"));
     }
 
     /// #4486 AC-7: every block must name a distinct, non-empty next action.
@@ -9721,16 +9808,30 @@ mod tests {
         };
         let prepared_row = serde_json::to_string(&prepared).unwrap();
         fs::write(&path, format!("{prepared_row}\n")).unwrap();
+        // Measure consecutive lookups in one cache. The process-wide slot
+        // can legitimately be evicted by another test's unrelated log.
+        let cache = PmDeliveryLookupCache::new(None);
+        let lookup = || pm_delivery_receipt_with_cache(&cache, &path, &prepared.operation_id);
         let scans_before = PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get);
         // A held PM wake repeats this lookup every few seconds against a log
         // nobody appended to (#8121): only the first one scans it.
-        for _ in 0..3 {
-            assert_eq!(
-                pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
-                    .unwrap()
-                    .unwrap(),
-                prepared
-            );
+        for read in 0..3 {
+            assert_eq!(lookup().unwrap().unwrap(), prepared);
+            if read == 0 {
+                // Force the interleaving from #8121: another test looks up a
+                // different log between our first and second reads.
+                let other = dir.path().join("other.jsonl");
+                fs::write(&other, "").unwrap();
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        assert_eq!(
+                            pm_delivery_receipt_for_operation(&other, &prepared.operation_id)
+                                .unwrap(),
+                            None
+                        );
+                    });
+                });
+            }
         }
         assert_eq!(
             PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get) - scans_before,
@@ -9750,12 +9851,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(
-            pm_delivery_receipt_for_operation(&path, &prepared.operation_id)
-                .unwrap()
-                .unwrap(),
-            verified
-        );
+        assert_eq!(lookup().unwrap().unwrap(), verified);
         assert_eq!(
             PM_DELIVERY_LOG_SCANS.with(std::cell::Cell::get) - scans_before,
             2

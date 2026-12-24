@@ -17,9 +17,11 @@ use gwt_core::timestamp::UtcTimestamp;
 use gwt_github::client::THEME_LABEL;
 use gwt_github::{
     client::{ThemeIssue, ThemeListing},
-    ApiError, Cache, CloseIntakeRecord, IssueClient, IssueCloseReason, IssueNumber, IssueState,
+    ApiError, Cache, CloseIntakeRecord, IssueClient, IssueNumber, IssueState,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::issue_monitor_settlement::{settle_issue, IssueSettlement};
 
 /// The longest theme description the list and the detail show.
 const SUMMARY_MAX_CHARS: usize = 280;
@@ -131,13 +133,7 @@ pub fn delete_theme(
             "Issue #{number} is not a theme of this project, so it was not closed."
         )));
     }
-    client
-        .set_state(
-            IssueNumber(number),
-            IssueState::Closed,
-            Some(IssueCloseReason::NotPlanned),
-        )
-        .map_err(|error| {
+    settle_issue(client, IssueNumber(number), IssueSettlement::NotPlanned).map_err(|error| {
             ThemeRefusal(match error {
                 ApiError::PermissionDenied { .. } => format!(
                     "GitHub did not close Issue #{number}. Closing an Issue needs write access to the repository."

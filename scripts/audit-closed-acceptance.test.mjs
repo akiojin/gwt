@@ -60,7 +60,7 @@ test("closed audit reads only routed SPEC comments and assembles split acceptanc
   const issue = {
     number: 7, state: "closed", state_reason: "completed", html_url: "https://example.test/issues/7",
     url: "https://api.github.com/repos/owner/repo/issues/7",
-    labels: [{ name: "gwt-spec" }],
+    labels: [],
     body: "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\nspec=comment:12,comment:11\n-->",
   };
   const comments = {
@@ -100,8 +100,8 @@ test("closed audit reads only routed SPEC comments and assembles split acceptanc
 test("closed audit rejects an explicitly empty SPEC route", () => {
   const issue = {
     number: 7, state: "closed", state_reason: "completed",
-    labels: [{ name: "gwt-spec" }],
-    body: "<!-- sections:\nspec=\n-->\n## Acceptance Criteria\n- [x] AC-1: done\n",
+    labels: [],
+    body: "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\nspec=\n-->\n## Acceptance Criteria\n- [x] AC-1: done\n",
   };
   assert.throws(() => auditClosedAcceptance("owner/repo", () => ({
     status: 0, stdout: JSON.stringify([[issue]]),
@@ -112,8 +112,8 @@ test("closed audit rejects a routed SPEC comment belonging to another Issue", ()
   const issue = {
     number: 7, state: "closed", state_reason: "completed",
     url: "https://api.github.com/repos/owner/repo/issues/7",
-    labels: [{ name: "gwt-spec" }],
-    body: "<!-- sections:\nspec=comment:11\n-->",
+    labels: [],
+    body: "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\nspec=comment:11\n-->",
   };
   const comment = {
     issue_url: "https://api.github.com/repos/owner/repo/issues/8",

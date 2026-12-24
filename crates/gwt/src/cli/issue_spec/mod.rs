@@ -11,9 +11,7 @@ use gwt_github::{
     SpecOpsError,
 };
 
-use crate::cli::{
-    issue::guard_autonomous_acceptance_block, CliEnv, CliParseError, ClientRef, IssueCommand,
-};
+use crate::cli::{CliEnv, CliParseError, ClientRef, IssueCommand};
 
 use std::collections::BTreeMap;
 
@@ -82,18 +80,10 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
     }
     let head = args[0].as_str();
     if head == "list" {
-        let mut phase: Option<String> = None;
         let mut state: Option<String> = None;
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
-                "--phase" => {
-                    i += 1;
-                    if i >= args.len() {
-                        return Err(CliParseError::MissingFlag("--phase"));
-                    }
-                    phase = Some(args[i].clone());
-                }
                 "--state" => {
                     i += 1;
                     if i >= args.len() {
@@ -105,7 +95,7 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
             }
             i += 1;
         }
-        return Ok(IssueCommand::SpecList { phase, state });
+        return Ok(IssueCommand::SpecList { state });
     }
     if head == "audit" {
         let mut state: Option<String> = None;
@@ -369,9 +359,8 @@ pub(super) fn run<E: CliEnv>(
             let raw = read_cli_input(env, file.as_deref())?;
             write_structured_spec_section(env, out, number, section, &raw, replace)?
         }
-        IssueCommand::SpecList { phase, state } => {
+        IssueCommand::SpecList { state } => {
             let filter = SpecListFilter {
-                phase,
                 state: state.as_deref().and_then(|value| match value {
                     "open" => Some(gwt_github::client::IssueState::Open),
                     "closed" => Some(gwt_github::client::IssueState::Closed),
@@ -384,14 +373,8 @@ pub(super) fn run<E: CliEnv>(
                     gwt_github::client::IssueState::Open => "OPEN",
                     gwt_github::client::IssueState::Closed => "CLOSED",
                 };
-                let phase_label = spec
-                    .labels
-                    .iter()
-                    .find(|label: &&String| label.starts_with("phase/"))
-                    .cloned()
-                    .unwrap_or_default();
                 out.push_str(&format!(
-                    "Issue #{} [{state_marker}] [{phase_label}] {}\n",
+                    "Issue #{} [{state_marker}] {}\n",
                     spec.number.0, spec.title
                 ));
             }
@@ -447,7 +430,7 @@ pub(super) fn run<E: CliEnv>(
                     ops.read_section(summary.number, &SectionName("spec".to_string()))
                         .ok();
                 }
-                out.push_str("pulled all gwt-spec issues\n");
+                out.push_str("pulled all SPEC issues\n");
             } else if numbers.is_empty() {
                 return Err(SpecOpsError::SectionNotFound(
                     "pull requires --all or <n>".into(),
@@ -537,7 +520,7 @@ pub(super) fn run<E: CliEnv>(
     Ok(code)
 }
 
-/// Issue #4146 AC-4: report every gwt-spec Issue whose `tasks` section carries
+/// Issue #4146 AC-4: report every SPEC Issue whose `tasks` section carries
 /// task rows with no checkbox.
 ///
 /// Those rows used to be invisible to the completion count, so a section could
@@ -566,9 +549,7 @@ fn audit_spec_tasks<E: CliEnv>(
         },
         cache,
     );
-    let list = env
-        .client()
-        .list_spec_issues(&SpecListFilter { phase: None, state })?;
+    let list = env.client().list_spec_issues(&SpecListFilter { state })?;
     let scanned = list.len();
     let tasks = SectionName("tasks".to_string());
     let mut flagged = 0usize;
@@ -618,7 +599,7 @@ fn section_sha256(content: &str) -> String {
     format!("{:x}", Sha256::digest(content.as_bytes()))
 }
 
-/// The marker prefix of the Issue body: the `gwt-spec` header and the
+/// The marker prefix of the Issue body: the SPEC header and the
 /// `sections:` index, with the inline artifact blocks stripped off.
 fn marker_header(body: &str) -> String {
     match body.find("<!-- artifact:") {
@@ -880,7 +861,6 @@ fn write_spec_section<E: CliEnv>(
         },
         cache,
     );
-    guard_spec_section_write(&ops, number, &section, &content)?;
     let receipt =
         ops.write_section(IssueNumber(number), &SectionName(section.clone()), &content)?;
     super::intake_outcome::auto_record_issue_operation(
@@ -898,28 +878,6 @@ fn write_spec_section<E: CliEnv>(
     );
     out.push_str(&render_write_receipt(&section, &receipt));
     Ok(0)
-}
-
-/// Issue #3873 AC-2: a `spec` section write on an `auto-merge` Issue must keep
-/// a machine-checkable acceptance block. Reads the Issue's current labels
-/// through a conditional refresh so a label added after the last cache write
-/// is honoured; other sections are never inspected.
-fn guard_spec_section_write<C: IssueClient>(
-    ops: &SpecOps<C>,
-    number: u64,
-    section: &str,
-    content: &str,
-) -> Result<(), SpecOpsError> {
-    if section != SPEC_SECTION_NAME {
-        return Ok(());
-    }
-    ops.refresh_cache(IssueNumber(number))?;
-    let labels = ops
-        .cache()
-        .load_entry(IssueNumber(number))
-        .map(|entry| entry.snapshot.labels)
-        .unwrap_or_default();
-    guard_autonomous_acceptance_block(&labels, content)
 }
 
 /// Render the committed-write evidence line (SPEC-3248 P7C / #3284): byte
@@ -972,7 +930,6 @@ fn write_structured_spec_section<E: CliEnv>(
     } else {
         merge_structured_spec(&existing, &structured)
     };
-    guard_spec_section_write(&ops, number, &section, &content)?;
     let receipt =
         ops.write_section(IssueNumber(number), &SectionName(section.clone()), &content)?;
     super::intake_outcome::auto_record_issue_operation(
@@ -1016,7 +973,6 @@ fn create_spec_from_markdown<E: CliEnv>(
     if sections.is_empty() && !raw.trim().is_empty() {
         sections.insert(SectionName(SPEC_SECTION_NAME.to_string()), raw.to_string());
     }
-    guard_autonomous_acceptance_block(&labels, raw)?;
     let receipts = render_create_receipts(&sections);
     let snapshot = ops.create_spec(&title, sections, &labels)?;
     super::intake_outcome::auto_record_issue_operation(
@@ -1070,7 +1026,6 @@ fn create_spec_from_structured_json<E: CliEnv>(
     );
     let structured = parse_structured_spec_json(raw_json)?;
     let spec = render_structured_spec(&normalize_spec_heading_from_title(&title), &structured);
-    guard_autonomous_acceptance_block(&labels, &spec)?;
     let sections = BTreeMap::from([(SectionName(SPEC_SECTION_NAME.to_string()), spec)]);
     let receipts = render_create_receipts(&sections);
     let snapshot = ops.create_spec(&title, sections, &labels)?;

@@ -334,7 +334,7 @@ mod tests {
         // Initialize both ICE clocks before choosing the next deadline.
         host.handle_input(Input::Timeout(now))?;
         browser.handle_input(Input::Timeout(now)).unwrap();
-        for _ in 0..256 {
+        for _ in 0..4096 {
             let output = host.poll_output()?;
             if let Some(result) = observe(host, browser, &output) {
                 return Ok(Some(result));
@@ -847,6 +847,1401 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(restored_output, output_bytes);
+    }
+
+    #[test]
+    fn pumps_queued_terminal_events_in_order_and_resumes_after_backpressure() {
+        use std::{
+            cell::Cell,
+            sync::{Arc, RwLock},
+        };
+
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+        use serde_json::Value;
+
+        use crate::{
+            mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
+            mobile_transport::{MobileReadPump, MobileReadPumpStatus, MobileReadSendError},
+            pane_runtime::OUTPUT_BATCH_MAX_BYTES,
+            project_transport::{ClientHub, ClientScope, OutboundEvent},
+            protocol::BackendEvent,
+        };
+
+        const NOW: u64 = 1_000_000;
+        const PANE: &str = "claude-1";
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let hub = ClientHub::default();
+        let queue = hub.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let client = hub.capture_project_binding("phone").unwrap();
+        let pane_allowed = Cell::new(true);
+        let allows_pane = |id: &str| pane_allowed.get() && id == PANE;
+
+        let bytes = |seed: usize, len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|index| (index ^ seed ^ (index >> 7)) as u8)
+                .collect()
+        };
+        let output = |data: &[u8]| {
+            OutboundEvent::project(
+                project.clone(),
+                BackendEvent::TerminalOutput {
+                    id: PANE.into(),
+                    data_base64: STANDARD.encode(data),
+                },
+            )
+        };
+        let preview = |id: &str, text: &str| BackendEvent::TerminalPreview {
+            id: id.into(),
+            text: text.into(),
+        };
+        let first_output = bytes(1, OUTPUT_BATCH_MAX_BYTES);
+        let second_output = bytes(2, OUTPUT_BATCH_MAX_BYTES);
+        let terminal_snapshot = BackendEvent::TerminalSnapshot {
+            id: PANE.into(),
+            data_base64: STANDARD.encode(bytes(3, 10_000)),
+        };
+        // Together these exceed the 128 KiB SCTP send buffer.
+        hub.dispatch(vec![
+            output(&first_output),
+            OutboundEvent::reply(
+                "phone",
+                BackendEvent::TerminalOutput {
+                    id: PANE.into(),
+                    data_base64: STANDARD.encode(b"direct reply"),
+                },
+            ),
+            OutboundEvent::project(project.clone(), terminal_snapshot.clone()),
+            OutboundEvent::project(project.clone(), preview("other-pane", "hidden")),
+            output(&second_output),
+            OutboundEvent::project(project.clone(), preview(PANE, "phase-a")),
+        ]);
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing("Phone", key.public_key().as_ref(), project.clone(), NOW)
+            .unwrap();
+        let device = authorization.approve(&pending.id, NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let mut connection = None;
+        let mut pump = MobileReadPump::new(project.clone());
+        let mut statuses = Vec::new();
+        let mut phase = 0;
+        let mut received = Vec::new();
+        let mut cut_output = Vec::new();
+        drive_with_browser_events::<()>(
+            &mut host,
+            &mut browser,
+            now,
+            |host, _, host_output| {
+                if connection.is_none() {
+                    if !matches!(host_output, Output::Event(Event::ChannelOpen(_, _))) {
+                        return None;
+                    }
+                    let peer = host.peer_binding().unwrap();
+                    let session = {
+                        let mut auth = authorization.write().unwrap();
+                        auth.claim_reconnect(device.id(), host.connection_id, NOW)
+                            .unwrap();
+                        let challenge = auth
+                            .challenge_peer_bound(device.id(), &project, &peer, NOW)
+                            .unwrap();
+                        let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+                        auth.authenticate_peer_bound(&challenge.id, &peer, proof.as_ref(), NOW)
+                            .unwrap()
+                    };
+                    connection = Some(MobileConnection::new(authorization.clone(), session));
+                }
+                let connection = connection.as_ref().unwrap();
+                let mut pump_once = |pump: &mut MobileReadPump| {
+                    pump.pump(&queue, host, connection, &client, || NOW, allows_pane)
+                };
+                match phase {
+                    // Phase A: every admitted event arrives in queue order.
+                    0 => {
+                        let status = pump_once(&mut pump).unwrap();
+                        statuses.push(status);
+                        if status == MobileReadPumpStatus::Idle {
+                            assert!(statuses.contains(&MobileReadPumpStatus::Backpressure));
+                            phase = 1;
+                        }
+                    }
+                    // Start phase B with an empty send buffer so the first
+                    // frames fit before backpressure.
+                    1 => {
+                        let channel = host.channel_id.unwrap();
+                        if host.rtc.channel(channel).unwrap().buffered_amount() == 0 {
+                            let (cut_first, cut_second) = (
+                                bytes(4, OUTPUT_BATCH_MAX_BYTES),
+                                bytes(5, OUTPUT_BATCH_MAX_BYTES),
+                            );
+                            hub.dispatch(vec![output(&cut_first), output(&cut_second)]);
+                            cut_output = [cut_first, cut_second].concat();
+                            hub.dispatch(vec![OutboundEvent::project(
+                                project.clone(),
+                                preview(PANE, "withdrawn"),
+                            )]);
+                            phase = 2;
+                        }
+                    }
+                    // Phase B: withdrawing the pane discards the rest.
+                    2 => {
+                        if pump_once(&mut pump).unwrap() == MobileReadPumpStatus::Backpressure {
+                            pane_allowed.set(false);
+                            assert_eq!(pump_once(&mut pump), Ok(MobileReadPumpStatus::Idle));
+                            pane_allowed.set(true);
+                            hub.dispatch(vec![OutboundEvent::project(
+                                project.clone(),
+                                preview(PANE, "phase-b"),
+                            )]);
+                            phase = 3;
+                        }
+                    }
+                    3 => {
+                        if pump_once(&mut pump).unwrap() == MobileReadPumpStatus::Idle {
+                            // Phase C: dropped output marks only admitted panes.
+                            let flood = (0..300)
+                                .map(|index| {
+                                    let id = if index % 2 == 0 { PANE } else { "other-pane" };
+                                    OutboundEvent::project(
+                                        project.clone(),
+                                        BackendEvent::TerminalOutput {
+                                            id: id.into(),
+                                            data_base64: STANDARD.encode(b"x"),
+                                        },
+                                    )
+                                })
+                                .collect();
+                            hub.dispatch(flood);
+                            phase = 4;
+                        }
+                    }
+                    4 => {
+                        let drained = pump_once(&mut pump).unwrap();
+                        if drained == MobileReadPumpStatus::Idle {
+                            assert_eq!(pump.take_repair_panes(), vec![PANE.to_string()]);
+                            assert!(pump.take_repair_panes().is_empty());
+                            // Phase D: a revoked device receives nothing.
+                            authorization.write().unwrap().revoke(device.id()).unwrap();
+                            hub.dispatch(vec![OutboundEvent::project(
+                                project.clone(),
+                                preview(PANE, "revoked"),
+                            )]);
+                            assert_eq!(
+                                pump_once(&mut pump),
+                                Err(MobileReadSendError::Authorization(
+                                    AuthorizationError::Revoked
+                                ))
+                            );
+                            hub.unregister("phone");
+                            assert_eq!(pump_once(&mut pump), Ok(MobileReadPumpStatus::Closed));
+                            phase = 5;
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            },
+            |event| {
+                if let Event::ChannelData(data) = event {
+                    assert!(!data.binary);
+                    assert!(data.data.len() <= MAX_FRAME_BYTES);
+                    received.push(serde_json::from_slice::<Value>(&data.data).unwrap());
+                }
+                None
+            },
+        )
+        .unwrap();
+        assert_eq!(phase, 5, "the pump did not reach the final phase");
+
+        let mut frames = received.into_iter().peekable();
+        let take_output = |frames: &mut std::iter::Peekable<std::vec::IntoIter<Value>>| {
+            let mut restored = Vec::new();
+            while let Some(frame) =
+                frames.next_if(|frame: &Value| frame["kind"] == "terminal_output")
+            {
+                assert_eq!(frame["id"], PANE);
+                STANDARD
+                    .decode_vec(frame["data_base64"].as_str().unwrap(), &mut restored)
+                    .unwrap();
+            }
+            restored
+        };
+        assert_eq!(take_output(&mut frames), first_output);
+        let mut snapshot_bytes = Vec::new();
+        let mut snapshot_id = None;
+        while let Some(frame) = frames.next_if(|frame| frame["type"] == "snapshot_chunk") {
+            let id = frame["snapshot_id"].as_str().unwrap().to_owned();
+            assert_eq!(*snapshot_id.get_or_insert_with(|| id.clone()), id);
+            STANDARD
+                .decode_vec(frame["data_base64"].as_str().unwrap(), &mut snapshot_bytes)
+                .unwrap();
+        }
+        assert_eq!(
+            snapshot_bytes,
+            serde_json::to_vec(&terminal_snapshot).unwrap()
+        );
+        assert_eq!(take_output(&mut frames), second_output);
+        let preview_value = |text| serde_json::to_value(preview(PANE, text)).unwrap();
+        assert_eq!(frames.next(), Some(preview_value("phase-a")));
+        let cut = take_output(&mut frames);
+        assert!(!cut.is_empty() && cut.len() < cut_output.len());
+        assert!(cut_output.starts_with(&cut));
+        assert_eq!(frames.next(), Some(preview_value("phase-b")));
+        let flood: Vec<_> = frames.collect();
+        assert!(!flood.is_empty());
+        assert!(flood.iter().all(|frame| frame["kind"] == "terminal_output"
+            && frame["id"] == PANE
+            && frame["data_base64"] == "eA=="));
+    }
+
+    #[test]
+    fn admits_received_commands_only_within_the_authorized_scope() {
+        use std::{
+            cell::Cell,
+            sync::{Arc, RwLock},
+        };
+
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+
+        use crate::{
+            mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
+            mobile_transport::{admit_command, MobileCommandError, MobileInbound},
+            project_transport::{ClientHub, ClientScope},
+        };
+
+        const NOW: u64 = 1_000_000;
+        const PANE: &str = "claude-1";
+        let input = |window: &str, sequence: &str| {
+            format!(
+                r#"{{"type":"terminal_input","window":"{window}","data":"ls\r","sequence":"{sequence}"}}"#
+            )
+        };
+        // Sent in order; each is admitted as the Host receives it.
+        let frames: Vec<(bool, String)> = vec![
+            (false, input(PANE, "0")),
+            (false, r#"{"type":"snapshot_resync"}"#.into()),
+            (false, input("other-pane", "1")),
+            (false, "{not json".into()),
+            (
+                false,
+                r#"{"type":"pane_send_input","id":"claude-1","data":"x"}"#.into(),
+            ),
+            (true, input(PANE, "1")),
+        ];
+
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let hub = ClientHub::default();
+        let _queue = hub.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let client = hub.capture_project_binding("phone").unwrap();
+        let allows_pane = |id: &str| id == PANE;
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing("Phone", key.public_key().as_ref(), project.clone(), NOW)
+            .unwrap();
+        let device = authorization.approve(&pending.id, NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let browser_channel = Cell::new(None);
+        let mut connection = None;
+        let mut sent = false;
+        let mut admitted = Vec::new();
+        let finished = drive_with_browser_events(
+            &mut host,
+            &mut browser,
+            now,
+            |host, browser, host_output| {
+                if connection.is_none() {
+                    if !matches!(host_output, Output::Event(Event::ChannelOpen(_, _))) {
+                        return None;
+                    }
+                    let peer = host.peer_binding().unwrap();
+                    let session = {
+                        let mut auth = authorization.write().unwrap();
+                        auth.claim_reconnect(device.id(), host.connection_id, NOW)
+                            .unwrap();
+                        let challenge = auth
+                            .challenge_peer_bound(device.id(), &project, &peer, NOW)
+                            .unwrap();
+                        let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+                        auth.authenticate_peer_bound(&challenge.id, &peer, proof.as_ref(), NOW)
+                            .unwrap()
+                    };
+                    connection = Some(Arc::new(MobileConnection::new(
+                        authorization.clone(),
+                        session,
+                    )));
+                }
+                let connection = connection.as_ref().unwrap();
+                if !sent {
+                    if let Some(id) = browser_channel.get() {
+                        let mut channel = browser.channel(id).unwrap();
+                        for (binary, frame) in &frames {
+                            assert!(channel.write(*binary, frame.as_bytes()).unwrap());
+                        }
+                        sent = true;
+                    }
+                }
+                let Output::Event(Event::ChannelData(data)) = host_output else {
+                    return None;
+                };
+                let admit = |host: &mut HostWebRtcPeer, frame: &[u8], binary: bool| {
+                    admit_command(
+                        frame,
+                        binary,
+                        host,
+                        connection,
+                        &client,
+                        "phone",
+                        &project,
+                        || NOW,
+                        allows_pane,
+                    )
+                };
+                admitted.push(admit(host, &data.data, data.binary));
+                if admitted.len() < frames.len() {
+                    return None;
+                }
+
+                let valid = input(PANE, "1");
+                // A live client binding is required.
+                hub.unregister("phone");
+                assert!(matches!(
+                    admit(host, valid.as_bytes(), false),
+                    Err(MobileCommandError::Scope)
+                ));
+                // A revoked device is refused before its scope is examined.
+                authorization.write().unwrap().revoke(device.id()).unwrap();
+                assert!(matches!(
+                    admit(host, valid.as_bytes(), false),
+                    Err(MobileCommandError::Authorization(
+                        AuthorizationError::Revoked
+                    ))
+                ));
+                host.close();
+                assert!(matches!(
+                    admit(host, valid.as_bytes(), false),
+                    Err(MobileCommandError::Transport(HostWebRtcError::Channel))
+                ));
+                Some(())
+            },
+            |event| {
+                if let Event::ChannelOpen(id, _) = event {
+                    browser_channel.set(Some(id));
+                }
+                None
+            },
+        )
+        .unwrap();
+        assert_eq!(finished, Some(()), "the Host did not receive every frame");
+
+        let mut admitted = admitted.into_iter();
+        let Some(Ok(MobileInbound::TerminalInput(request))) = admitted.next() else {
+            panic!("the authorized terminal input was not admitted");
+        };
+        assert_eq!(request.client_id(), "phone");
+        assert_eq!(request.project(), &project);
+        assert_eq!(request.window_id(), PANE);
+        assert_eq!(request.data(), "ls\r");
+        assert!(matches!(
+            admitted.next(),
+            Some(Ok(MobileInbound::SnapshotResync))
+        ));
+        assert!(matches!(
+            admitted.next(),
+            Some(Err(MobileCommandError::Scope))
+        ));
+        for _ in 0..3 {
+            assert!(matches!(
+                admitted.next(),
+                Some(Err(MobileCommandError::Invalid(_)))
+            ));
+        }
+        assert!(admitted.next().is_none());
+    }
+
+    /// Browser side of a real-socket session, driven by its own task.
+    enum BrowserCommand {
+        Write(String),
+    }
+
+    enum BrowserEvent {
+        Open,
+        Data(Vec<u8>),
+    }
+
+    async fn run_browser(
+        mut rtc: Rtc,
+        socket: tokio::net::UdpSocket,
+        channel: str0m::channel::ChannelId,
+        mut commands: tokio::sync::mpsc::UnboundedReceiver<BrowserCommand>,
+        events: tokio::sync::mpsc::UnboundedSender<BrowserEvent>,
+    ) {
+        let local = socket.local_addr().unwrap();
+        let mut buf = vec![0; 2048];
+        loop {
+            let deadline = loop {
+                match rtc.poll_output() {
+                    Ok(Output::Transmit(packet)) => {
+                        let _ = socket.send_to(&packet.contents, packet.destination).await;
+                    }
+                    Ok(Output::Timeout(deadline)) => break deadline,
+                    Ok(Output::Event(Event::ChannelOpen(_, _))) => {
+                        let _ = events.send(BrowserEvent::Open);
+                    }
+                    Ok(Output::Event(Event::ChannelData(data))) => {
+                        let _ = events.send(BrowserEvent::Data(data.data));
+                    }
+                    Ok(Output::Event(_)) => {}
+                    Err(_) => return,
+                }
+            };
+            tokio::select! {
+                received = socket.recv_from(&mut buf) => {
+                    let Ok((len, source)) = received else { return };
+                    let Ok(contents) = buf[..len].try_into() else { continue };
+                    let input = Input::Receive(
+                        Instant::now(),
+                        Receive {
+                            proto: str0m::net::Protocol::Udp,
+                            source,
+                            destination: local,
+                            contents,
+                        },
+                    );
+                    if rtc.handle_input(input).is_err() {
+                        return;
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline.into()) => {
+                    if rtc.handle_input(Input::Timeout(Instant::now())).is_err() {
+                        return;
+                    }
+                }
+                command = commands.recv() => match command {
+                    Some(BrowserCommand::Write(frame)) => {
+                        let mut channel = rtc.channel(channel).unwrap();
+                        assert!(channel.write(false, frame.as_bytes()).unwrap());
+                    }
+                    None => return,
+                },
+            }
+        }
+    }
+
+    /// Drive the Host over its real socket until both ends opened the channel.
+    async fn open_host(
+        host: &mut HostWebRtcPeer,
+        socket: &tokio::net::UdpSocket,
+        browser_events: &mut tokio::sync::mpsc::UnboundedReceiver<BrowserEvent>,
+    ) {
+        let local = socket.local_addr().unwrap();
+        let mut buf = vec![0; 2048];
+        let (mut host_open, mut browser_open) = (false, false);
+        loop {
+            if host_open && browser_open {
+                return;
+            }
+            let deadline = loop {
+                match host.poll_output().unwrap() {
+                    Output::Transmit(packet) => {
+                        socket
+                            .send_to(&packet.contents, packet.destination)
+                            .await
+                            .unwrap();
+                    }
+                    Output::Timeout(deadline) => break deadline,
+                    Output::Event(Event::ChannelOpen(_, _)) => host_open = true,
+                    Output::Event(_) => {}
+                }
+            };
+            tokio::select! {
+                event = browser_events.recv(), if !browser_open => {
+                    browser_open = matches!(event, Some(BrowserEvent::Open));
+                }
+                received = socket.recv_from(&mut buf) => {
+                    let (len, source) = received.unwrap();
+                    host.handle_input(Input::Receive(
+                        Instant::now(),
+                        Receive {
+                            proto: str0m::net::Protocol::Udp,
+                            source,
+                            destination: local,
+                            contents: buf[..len].try_into().unwrap(),
+                        },
+                    ))
+                    .unwrap();
+                }
+                _ = tokio::time::sleep_until(deadline.into()) => {
+                    host.handle_input(Input::Timeout(Instant::now())).unwrap();
+                }
+            }
+        }
+    }
+
+    struct LiveSession {
+        project: gwt_core::repo_hash::ProjectKey,
+        hub: crate::project_transport::ClientHub,
+        authorization:
+            std::sync::Arc<std::sync::RwLock<crate::mobile_connection::MobileAuthorization>>,
+        device_id: String,
+        session: crate::mobile_transport::MobileSession,
+        browser: tokio::sync::mpsc::UnboundedSender<BrowserCommand>,
+        browser_events: tokio::sync::mpsc::UnboundedReceiver<BrowserEvent>,
+        _dir: tempfile::TempDir,
+    }
+
+    const LIVE_NOW: u64 = 1_000_000;
+    const LIVE_PANE: &str = "claude-1";
+
+    /// A Host and browser on real loopback UDP sockets, connected and
+    /// authenticated, with the Host session not yet driven.
+    async fn live_session() -> LiveSession {
+        use std::sync::{Arc, RwLock};
+
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+
+        use crate::{
+            mobile_connection::{MobileAuthorization, MobileConnection},
+            mobile_transport::MobileSession,
+            project_transport::ClientHub,
+        };
+
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing(
+                "Phone",
+                key.public_key().as_ref(),
+                project.clone(),
+                LIVE_NOW,
+            )
+            .unwrap();
+        let device = authorization.approve(&pending.id, LIVE_NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+
+        let host_socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let browser_socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let now = Instant::now();
+        let mut browser = Rtc::new(now);
+        browser
+            .add_local_candidate(
+                Candidate::host(browser_socket.local_addr().unwrap(), "udp").unwrap(),
+            )
+            .unwrap();
+        let mut changes = browser.sdp_api();
+        let channel = changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let (mut host, answer) = HostWebRtcPeer::accept_offer(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer.to_sdp_string(),
+            Candidate::host(host_socket.local_addr().unwrap(), "udp").unwrap(),
+            now,
+        )
+        .unwrap();
+        browser
+            .sdp_api()
+            .accept_answer(pending, SdpAnswer::from_sdp_string(&answer).unwrap())
+            .unwrap();
+
+        let (browser_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut browser_events) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(run_browser(
+            browser,
+            browser_socket,
+            channel,
+            commands,
+            events,
+        ));
+        // A hang here fails by the test runner's timeout.
+        open_host(&mut host, &host_socket, &mut browser_events).await;
+
+        let peer = host.peer_binding().unwrap();
+        let session = {
+            let mut auth = authorization.write().unwrap();
+            auth.claim_reconnect(device.id(), host.connection_id, LIVE_NOW)
+                .unwrap();
+            let challenge = auth
+                .challenge_peer_bound(device.id(), &project, &peer, LIVE_NOW)
+                .unwrap();
+            let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+            auth.authenticate_peer_bound(&challenge.id, &peer, proof.as_ref(), LIVE_NOW)
+                .unwrap()
+        };
+        let connection = Arc::new(MobileConnection::new(authorization.clone(), session));
+        LiveSession {
+            project: project.clone(),
+            hub: ClientHub::default(),
+            authorization,
+            device_id: device.id().to_owned(),
+            session: MobileSession {
+                peer: host,
+                socket: host_socket,
+                connection,
+                client_id: "phone".into(),
+                project,
+            },
+            browser: browser_tx,
+            browser_events,
+            _dir: dir,
+        }
+    }
+
+    async fn wait_for_client(hub: &crate::project_transport::ClientHub) {
+        while hub.scope("phone").is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drives_an_authenticated_session_between_the_queue_and_the_host_input() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use serde_json::Value;
+
+        use crate::{
+            mobile_connection::AuthorizationError,
+            mobile_transport::{drive_peer, MobileSessionEnd},
+            project_transport::OutboundEvent,
+            protocol::BackendEvent,
+        };
+
+        let LiveSession {
+            project,
+            hub,
+            authorization,
+            device_id,
+            session,
+            browser,
+            mut browser_events,
+            _dir,
+        } = live_session().await;
+        let (inputs, mut submitted) = tokio::sync::mpsc::unbounded_channel();
+        let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = tokio::spawn(drive_peer(
+            session,
+            hub.clone(),
+            move |request| {
+                let _ = inputs.send(request);
+            },
+            |id: &str| id == LIVE_PANE,
+            || LIVE_NOW,
+            stop_rx,
+        ));
+        wait_for_client(&hub).await;
+
+        let input = |window: &str, sequence: u64| {
+            BrowserCommand::Write(format!(
+                r#"{{"type":"terminal_input","window":"{window}","data":"ls\r","sequence":"{sequence}"}}"#
+            ))
+        };
+        // An input for a pane outside the scope is dropped and the session stays.
+        browser.send(input("other-pane", 0)).unwrap();
+        browser.send(input(LIVE_PANE, 0)).unwrap();
+        let request = submitted.recv().await.expect("no input reached the Host");
+        assert_eq!(request.window_id(), LIVE_PANE);
+        assert_eq!(request.data(), "ls\r");
+        assert_eq!(
+            request.dispatch(
+                || Some(project.clone()),
+                || LIVE_NOW,
+                |window, data| Ok((window.to_owned(), data.to_owned()))
+            ),
+            Ok((LIVE_PANE.to_owned(), "ls\r".to_owned()))
+        );
+
+        // Only the admitted pane's output reaches the browser.
+        let output = |id: &str, data: &[u8]| {
+            OutboundEvent::project(
+                project.clone(),
+                BackendEvent::TerminalOutput {
+                    id: id.into(),
+                    data_base64: STANDARD.encode(data),
+                },
+            )
+        };
+        hub.dispatch(vec![
+            output("other-pane", b"hidden"),
+            output(LIVE_PANE, b"visible"),
+        ]);
+        let frame = loop {
+            match browser_events.recv().await {
+                Some(BrowserEvent::Data(data)) => break data,
+                Some(BrowserEvent::Open) => {}
+                None => panic!("no output reached the browser"),
+            }
+        };
+        let frame: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(frame["kind"], "terminal_output");
+        assert_eq!(frame["id"], LIVE_PANE);
+        assert_eq!(frame["data_base64"], STANDARD.encode(b"visible"));
+
+        // Revocation ends the session without further traffic.
+        authorization.write().unwrap().revoke(&device_id).unwrap();
+        let end = driver.await.unwrap();
+        assert_eq!(
+            end,
+            MobileSessionEnd::Authorization(AuthorizationError::Revoked)
+        );
+        assert!(hub.scope("phone").is_none());
+        assert!(submitted.try_recv().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_request_ends_the_session_and_unregisters_its_client() {
+        use crate::mobile_transport::{drive_peer, MobileSessionEnd};
+
+        let live = live_session().await;
+        let hub = live.hub.clone();
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = tokio::spawn(drive_peer(
+            live.session,
+            hub.clone(),
+            |_| panic!("no input was sent"),
+            |id: &str| id == LIVE_PANE,
+            || LIVE_NOW,
+            stop_rx,
+        ));
+        wait_for_client(&hub).await;
+        stop.send(true).unwrap();
+        let end = driver.await.unwrap();
+        assert_eq!(end, MobileSessionEnd::Stopped);
+        assert!(hub.scope("phone").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_launcher_routes_session_input_to_the_host_transport_until_it_stops() {
+        use std::sync::Arc;
+
+        use crate::{
+            agent_capability::AgentCapabilityRegistry,
+            mobile_transport::{MobileSessionEnd, MobileSessionLauncher},
+            project_transport::{TransportEvent, TransportState},
+        };
+
+        let live = live_session().await;
+        let hub = live.hub.clone();
+        let (host_inputs, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let transport = TransportState::new(
+            hub.clone(),
+            AgentCapabilityRegistry::default(),
+            "host-instance".into(),
+            Arc::new(move |event| {
+                if let TransportEvent::MobileInput(request) = event {
+                    let _ = host_inputs.send(request);
+                }
+            }),
+        );
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let launcher = MobileSessionLauncher::new(
+            tokio::runtime::Handle::current(),
+            transport,
+            hub.clone(),
+            stop_rx,
+            || LIVE_NOW,
+        );
+        let session = launcher.launch(live.session, |id: &str| id == LIVE_PANE);
+        wait_for_client(&hub).await;
+
+        live.browser
+            .send(BrowserCommand::Write(format!(
+                r#"{{"type":"terminal_input","window":"{LIVE_PANE}","data":"pwd\r","sequence":"0"}}"#
+            )))
+            .unwrap();
+        let request = received
+            .recv()
+            .await
+            .expect("no input reached the Host transport");
+        assert_eq!(request.window_id(), LIVE_PANE);
+        assert_eq!(request.data(), "pwd\r");
+        assert_eq!(request.client_id(), "phone");
+
+        assert!(!launcher.is_stopped());
+        stop.send(true).unwrap();
+        assert!(launcher.is_stopped());
+        assert_eq!(session.await.unwrap(), MobileSessionEnd::Stopped);
+        assert!(hub.scope("phone").is_none());
+    }
+
+    /// An approved device whose reconnect the registration client already
+    /// bound to `connection_id` on the ledger.
+    struct ReconnectFixture {
+        project: gwt_core::repo_hash::ProjectKey,
+        authorization:
+            std::sync::Arc<std::sync::RwLock<crate::mobile_connection::MobileAuthorization>>,
+        device_id: String,
+        key: ring::signature::EcdsaKeyPair,
+        connection_id: Uuid,
+        _dir: tempfile::TempDir,
+    }
+
+    fn signing_key() -> ring::signature::EcdsaKeyPair {
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap()
+    }
+
+    fn reconnect_fixture() -> ReconnectFixture {
+        use std::sync::{Arc, RwLock};
+
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::signature::KeyPair;
+
+        use crate::mobile_connection::MobileAuthorization;
+
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let key = signing_key();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing(
+                "Phone",
+                key.public_key().as_ref(),
+                project.clone(),
+                LIVE_NOW,
+            )
+            .unwrap();
+        let device = authorization.approve(&pending.id, LIVE_NOW).unwrap();
+        let connection_id = Uuid::new_v4();
+        authorization
+            .claim_reconnect(device.id(), connection_id, LIVE_NOW)
+            .unwrap();
+        ReconnectFixture {
+            project,
+            authorization: Arc::new(RwLock::new(authorization)),
+            device_id: device.id().to_owned(),
+            key,
+            connection_id,
+            _dir: dir,
+        }
+    }
+
+    /// The browser end of a reconnected session, after its proof was sent.
+    struct ReconnectBrowser {
+        commands: tokio::sync::mpsc::UnboundedSender<BrowserCommand>,
+        _events: tokio::sync::mpsc::UnboundedReceiver<BrowserEvent>,
+    }
+
+    /// Run the browser side of a reconnect over the relayed signals: offer,
+    /// accept the Host answer, connect over a real socket, then answer the
+    /// Host's challenge with a proof signed by `key`. `relay` carries each
+    /// browser signal to the Host.
+    async fn reconnect_browser<T>(
+        connection_id: Uuid,
+        key: &ring::signature::EcdsaKeyPair,
+        relay: &tokio::sync::mpsc::Sender<T>,
+        wrap: impl Fn(super::super::signal::BrowserSignal) -> T,
+        outbound: &mut tokio::sync::mpsc::Receiver<
+            super::super::registration_client::OutboundSignal,
+        >,
+    ) -> ReconnectBrowser {
+        use super::super::signal::{BrowserSignal, HostSignal};
+
+        let browser_socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut browser = Rtc::new(Instant::now());
+        browser
+            .add_local_candidate(
+                Candidate::host(browser_socket.local_addr().unwrap(), "udp").unwrap(),
+            )
+            .unwrap();
+        let mut changes = browser.sdp_api();
+        let channel = changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let send = |signal| relay.send(wrap(signal));
+        if send(BrowserSignal::Offer {
+            sdp: offer.to_sdp_string(),
+        })
+        .await
+        .is_err()
+        {
+            panic!("the Host stopped reading signals");
+        }
+        let answer = outbound.recv().await.expect("the Host sent no answer");
+        assert_eq!(answer.connection_id, connection_id);
+        let HostSignal::Answer { sdp } = answer.signal else {
+            panic!("the Host's first signal was not its answer");
+        };
+        browser
+            .sdp_api()
+            .accept_answer(pending, SdpAnswer::from_sdp_string(&sdp).unwrap())
+            .unwrap();
+        let (commands_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, browser_events) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(run_browser(
+            browser,
+            browser_socket,
+            channel,
+            commands,
+            events,
+        ));
+
+        // A hang here fails by the test runner's timeout.
+        let (challenge_id, signing_payload) = loop {
+            let signal = outbound.recv().await.expect("the Host sent no challenge");
+            assert_eq!(signal.connection_id, connection_id);
+            match signal.signal {
+                HostSignal::AuthChallenge {
+                    challenge_id,
+                    signing_payload,
+                } => break (challenge_id, signing_payload),
+                HostSignal::Candidate { .. } | HostSignal::EndOfCandidates {} => {}
+                other => panic!("unexpected Host signal {other:?}"),
+            }
+        };
+        let signature = key
+            .sign(&ring::rand::SystemRandom::new(), signing_payload.as_bytes())
+            .unwrap();
+        if send(BrowserSignal::AuthProof {
+            challenge_id,
+            signature: signature.as_ref().to_vec(),
+        })
+        .await
+        .is_err()
+        {
+            panic!("the Host stopped reading signals");
+        }
+        ReconnectBrowser {
+            commands: commands_tx,
+            _events: browser_events,
+        }
+    }
+
+    /// Reconnect through `establish_reconnect` directly and return its result.
+    async fn reconnect_with(
+        fixture: &ReconnectFixture,
+        key: &ring::signature::EcdsaKeyPair,
+    ) -> Result<crate::mobile_transport::MobileSession, crate::mobile_transport::EstablishError>
+    {
+        use super::super::registration_client::OutboundSignal;
+        use crate::mobile_transport::{establish_reconnect, MobileReconnect};
+
+        let (signals, signal_rx) = tokio::sync::mpsc::channel(16);
+        let (outbound_tx, mut outbound) = tokio::sync::mpsc::channel::<OutboundSignal>(16);
+        let host = tokio::spawn(establish_reconnect(
+            MobileReconnect {
+                host: host_identity(),
+                connection_id: fixture.connection_id,
+                device_id: fixture.device_id.clone(),
+                client_id: "phone".into(),
+                socket: tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+                authorization: fixture.authorization.clone(),
+            },
+            signal_rx,
+            outbound_tx,
+            || LIVE_NOW,
+        ));
+        let _browser =
+            reconnect_browser(fixture.connection_id, key, &signals, |s| s, &mut outbound).await;
+        host.await.unwrap()
+    }
+
+    /// Host transport whose mobile input arrives on the returned receiver.
+    fn input_transport(
+        hub: &crate::project_transport::ClientHub,
+    ) -> (
+        crate::project_transport::TransportState,
+        tokio::sync::mpsc::UnboundedReceiver<
+            std::sync::Arc<crate::mobile_connection::MobileInputRequest>,
+        >,
+    ) {
+        use crate::{
+            agent_capability::AgentCapabilityRegistry,
+            project_transport::{TransportEvent, TransportState},
+        };
+
+        let (host_inputs, received) = tokio::sync::mpsc::unbounded_channel();
+        let transport = TransportState::new(
+            hub.clone(),
+            AgentCapabilityRegistry::default(),
+            "host-instance".into(),
+            std::sync::Arc::new(move |event| {
+                if let TransportEvent::MobileInput(request) = event {
+                    let _ = host_inputs.send(request);
+                }
+            }),
+        );
+        (transport, received)
+    }
+
+    fn reconnect_routes(
+        fixture: &ReconnectFixture,
+        hub: &crate::project_transport::ClientHub,
+        transport: crate::project_transport::TransportState,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> crate::mobile_transport::ReconnectRoutes {
+        use crate::mobile_transport::{MobileSessionLauncher, ReconnectRoutes};
+
+        ReconnectRoutes {
+            host: host_identity(),
+            bind_ip: [127, 0, 0, 1].into(),
+            authorization: fixture.authorization.clone(),
+            launcher: MobileSessionLauncher::new(
+                tokio::runtime::Handle::current(),
+                transport,
+                hub.clone(),
+                stop,
+                || LIVE_NOW,
+            ),
+            allows_pane: std::sync::Arc::new(|id: &str| id == LIVE_PANE),
+            now: || LIVE_NOW,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn routed_reconnect_events_reach_the_host_transport_as_session_input() {
+        use super::super::registration_client::ConnectionEvent;
+        use crate::{mobile_transport::route_reconnects, project_transport::ClientHub};
+
+        let fixture = reconnect_fixture();
+        let hub = ClientHub::default();
+        let (transport, mut received) = input_transport(&hub);
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let (events, events_rx) = tokio::sync::mpsc::channel(64);
+        let (outbound_tx, mut outbound) = tokio::sync::mpsc::channel(64);
+        let router = tokio::spawn(route_reconnects(
+            reconnect_routes(&fixture, &hub, transport, stop_rx),
+            events_rx,
+            outbound_tx,
+        ));
+
+        let connection_id = fixture.connection_id;
+        events
+            .send(ConnectionEvent::Reconnect {
+                connection_id,
+                device_id: Uuid::parse_str(&fixture.device_id).unwrap(),
+            })
+            .await
+            .unwrap();
+        let browser = reconnect_browser(
+            connection_id,
+            &fixture.key,
+            &events,
+            |signal| ConnectionEvent::Signal {
+                connection_id,
+                signal,
+            },
+            &mut outbound,
+        )
+        .await;
+        let client = format!("mobile-{connection_id}");
+        while hub.scope(&client).is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        browser
+            .commands
+            .send(BrowserCommand::Write(format!(
+                r#"{{"type":"terminal_input","window":"{LIVE_PANE}","data":"pwd\r","sequence":"0"}}"#
+            )))
+            .unwrap();
+        let request = received
+            .recv()
+            .await
+            .expect("no input reached the Host transport");
+        assert_eq!(request.window_id(), LIVE_PANE);
+        assert_eq!(request.data(), "pwd\r");
+        assert_eq!(request.client_id(), client);
+
+        drop(events);
+        router.await.unwrap();
+        stop.send(true).unwrap();
+        while hub.scope(&client).is_some() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_unknown_and_claimed_connections_get_no_host_signal() {
+        use super::super::{
+            registration_client::ConnectionEvent,
+            signal::{BrowserSignal, HostSignal},
+        };
+        use crate::{mobile_transport::route_reconnects, project_transport::ClientHub};
+
+        let fixture = reconnect_fixture();
+        let hub = ClientHub::default();
+        let (transport, _received) = input_transport(&hub);
+        let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+        let (events, events_rx) = tokio::sync::mpsc::channel(64);
+        let (outbound_tx, mut outbound) = tokio::sync::mpsc::channel(64);
+        let router = tokio::spawn(route_reconnects(
+            reconnect_routes(&fixture, &hub, transport, stop_rx),
+            events_rx,
+            outbound_tx,
+        ));
+        // A valid offer, so only the routing decides whether the Host answers.
+        let offer = || {
+            let mut browser = Rtc::new(Instant::now());
+            browser.add_local_candidate(candidate(9)).unwrap();
+            let mut changes = browser.sdp_api();
+            changes.add_channel("mobile".to_owned());
+            let (offer, _) = changes.apply().unwrap();
+            BrowserSignal::Offer {
+                sdp: offer.to_sdp_string(),
+            }
+        };
+        let unknown = Uuid::new_v4();
+        let claimed = Uuid::new_v4();
+        for event in [
+            ConnectionEvent::Signal {
+                connection_id: unknown,
+                signal: offer(),
+            },
+            ConnectionEvent::Claimed {
+                connection_id: claimed,
+                invite: [7; 32],
+            },
+            ConnectionEvent::Signal {
+                connection_id: claimed,
+                signal: offer(),
+            },
+            ConnectionEvent::Reconnect {
+                connection_id: fixture.connection_id,
+                device_id: Uuid::parse_str(&fixture.device_id).unwrap(),
+            },
+            ConnectionEvent::Closed {
+                connection_id: fixture.connection_id,
+            },
+            ConnectionEvent::Signal {
+                connection_id: fixture.connection_id,
+                signal: offer(),
+            },
+        ] {
+            events.send(event).await.unwrap();
+        }
+        // A control reconnect routed after all of them. On this
+        // single-threaded runtime the router hands its connections their
+        // signals in order, so a wrongly routed offer above would be answered
+        // first.
+        let control = Uuid::new_v4();
+        for event in [
+            ConnectionEvent::Reconnect {
+                connection_id: control,
+                device_id: Uuid::parse_str(&fixture.device_id).unwrap(),
+            },
+            ConnectionEvent::Signal {
+                connection_id: control,
+                signal: offer(),
+            },
+        ] {
+            events.send(event).await.unwrap();
+        }
+        let first = outbound.recv().await.expect("the Host sent no signal");
+        assert_eq!(first.connection_id, control, "the Host sent a signal");
+        assert!(matches!(first.signal, HostSignal::Answer { .. }));
+        drop(events);
+        router.await.unwrap();
+        assert!(outbound.recv().await.is_none(), "the Host sent a signal");
+        assert!(hub
+            .scope(&format!("mobile-{}", fixture.connection_id))
+            .is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reconnect_proof_over_the_relayed_signals_yields_an_authenticated_session() {
+        let fixture = reconnect_fixture();
+        let mut session = reconnect_with(&fixture, &fixture.key)
+            .await
+            .expect("the reconnect was not established");
+        assert_eq!(session.project, fixture.project);
+        assert_eq!(session.client_id, "phone");
+        let peer = session.peer.peer_binding().expect("the peer is not bound");
+        session
+            .connection
+            .with_authorized_read(&fixture.project, &peer, || LIVE_NOW, || Ok(()))
+            .expect("the established session may not read its Project");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reconnect_proof_signed_by_another_key_yields_no_session() {
+        use crate::{mobile_connection::AuthorizationError, mobile_transport::EstablishError};
+
+        let fixture = reconnect_fixture();
+        let result = reconnect_with(&fixture, &signing_key()).await;
+        assert!(matches!(
+            result,
+            Err(EstablishError::Authorization(
+                AuthorizationError::InvalidSignature
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_fails_without_an_offer_first() {
+        use super::super::signal::BrowserSignal;
+        use crate::mobile_transport::{establish_reconnect, EstablishError, MobileReconnect};
+
+        for first in [
+            None,
+            Some(BrowserSignal::AuthProof {
+                challenge_id: "c".into(),
+                signature: vec![0; 64],
+            }),
+        ] {
+            let fixture = reconnect_fixture();
+            let (signals, signal_rx) = tokio::sync::mpsc::channel(16);
+            let (outbound_tx, mut outbound) = tokio::sync::mpsc::channel(16);
+            if let Some(signal) = first {
+                signals.send(signal).await.unwrap();
+            }
+            drop(signals);
+            let result = establish_reconnect(
+                MobileReconnect {
+                    host: host_identity(),
+                    connection_id: fixture.connection_id,
+                    device_id: fixture.device_id.clone(),
+                    client_id: "phone".into(),
+                    socket: tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+                    authorization: fixture.authorization.clone(),
+                },
+                signal_rx,
+                outbound_tx,
+                || LIVE_NOW,
+            )
+            .await;
+            assert!(matches!(result, Err(EstablishError::Signal)));
+            assert!(outbound.recv().await.is_none(), "the Host answered");
+        }
+    }
+
+    #[test]
+    fn admission_leaves_the_input_sequence_to_final_dispatch() {
+        use std::sync::{Arc, RwLock};
+
+        use gwt_core::repo_hash::ProjectKey;
+        use ring::{
+            rand::SystemRandom,
+            signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+        };
+
+        use crate::{
+            mobile_connection::{AuthorizationError, MobileAuthorization, MobileConnection},
+            mobile_transport::{admit_command, MobileInbound},
+            project_transport::{ClientHub, ClientScope},
+        };
+
+        const NOW: u64 = 1_000_000;
+        let frame = br#"{"type":"terminal_input","window":"claude-1","data":"a","sequence":"0"}"#;
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let hub = ClientHub::default();
+        let _queue = hub.register_scoped("phone".into(), ClientScope::Project(project.clone()));
+        let client = hub.capture_project_binding("phone").unwrap();
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authorization =
+            MobileAuthorization::load_bound(&dir.path().join("devices.json"), &host_identity())
+                .unwrap();
+        authorization.enable();
+        let pending = authorization
+            .request_pairing("Phone", key.public_key().as_ref(), project.clone(), NOW)
+            .unwrap();
+        let device = authorization.approve(&pending.id, NOW).unwrap();
+        let authorization = Arc::new(RwLock::new(authorization));
+
+        let now = Instant::now();
+        let (mut browser, mut host, _) = offer_without_host_candidate(now, Some(candidate(40000)));
+        let requests = drive_until(&mut host, &mut browser, now, |host, _, output| {
+            if !matches!(output, Output::Event(Event::ChannelOpen(_, _))) {
+                return None;
+            }
+            let peer = host.peer_binding().unwrap();
+            let session = {
+                let mut auth = authorization.write().unwrap();
+                auth.claim_reconnect(device.id(), host.connection_id, NOW)
+                    .unwrap();
+                let challenge = auth
+                    .challenge_peer_bound(device.id(), &project, &peer, NOW)
+                    .unwrap();
+                let proof = key.sign(&rng, &challenge.signing_payload).unwrap();
+                auth.authenticate_peer_bound(&challenge.id, &peer, proof.as_ref(), NOW)
+                    .unwrap()
+            };
+            let connection = Arc::new(MobileConnection::new(authorization.clone(), session));
+            let mut admit = || match admit_command(
+                frame,
+                false,
+                host,
+                &connection,
+                &client,
+                "phone",
+                &project,
+                || NOW,
+                |id| id == "claude-1",
+            ) {
+                Ok(MobileInbound::TerminalInput(request)) => request,
+                _ => panic!("the terminal input was not admitted"),
+            };
+            // Admitting the same command twice consumes nothing.
+            Some((admit(), admit()))
+        })
+        .unwrap()
+        .expect("the data channel did not open");
+
+        let dispatch = |request: &crate::mobile_connection::MobileInputRequest| {
+            request.dispatch(
+                || Some(project.clone()),
+                || NOW,
+                |window, data| Ok((window.to_owned(), data.to_owned())),
+            )
+        };
+        assert_eq!(
+            dispatch(&requests.0),
+            Ok(("claude-1".to_owned(), "a".to_owned()))
+        );
+        assert_eq!(dispatch(&requests.1), Err(AuthorizationError::Replay));
     }
 
     // A browser that heeds the Host answer cannot send an oversized frame, so

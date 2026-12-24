@@ -737,6 +737,10 @@ mod tests {
         assert!(sessions
             .claim_invite(&fresh, &[2; 32], Uuid::new_v4(), now, 100)
             .is_err());
+        assert!(matches!(
+            sessions.register_invite(&fresh, &[2; 32], 300, now, 100),
+            Err(RegistrationError::Invite(InviteError::AlreadyRegistered))
+        ));
         sessions
             .register_invite(&fresh, &[4; 32], 300, now, 100)
             .unwrap();
@@ -765,6 +769,10 @@ mod tests {
             now + Duration::from_secs(40),
             140,
         );
+        assert!(matches!(
+            sessions.register_invite(&next, &[4; 32], 300, now + Duration::from_secs(40), 140),
+            Err(RegistrationError::Invite(InviteError::AlreadyRegistered))
+        ));
         sessions
             .register_invite(&next, &[6; 32], 300, now + Duration::from_secs(40), 140)
             .unwrap();

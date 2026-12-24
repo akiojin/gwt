@@ -885,6 +885,52 @@ fn revoke_codex_managed_project_trust_under_lock(
     write_config(config_path, &rendered)
 }
 
+/// The Codex hooks below `worktree` that a person reviewed: every recorded
+/// hook state except the `.codex/hooks.json` entries gwt registers itself
+/// (Issue #5767). Codex keys a review by path, so removing the worktree would
+/// throw the review away. Sorted `<path>:<event>:<group>:<handler>` keys.
+pub fn reviewed_codex_hooks_in_worktree(
+    worktree: &Path,
+    config_path: &Path,
+) -> io::Result<Vec<String>> {
+    let config = read_codex_config(config_path)?;
+    let Some(state) = config.get("hooks").and_then(|hooks| hooks.get("state")) else {
+        return Ok(Vec::new());
+    };
+    let state = state.as_table().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Codex config key `hooks.state` must be a TOML table",
+        )
+    })?;
+    let comparable = |path: &Path| {
+        let text =
+            gwt_core::paths::normalize_windows_child_process_path_text(&path.to_string_lossy());
+        if cfg!(windows) {
+            PathBuf::from(text.replace('/', "\\").to_lowercase())
+        } else {
+            PathBuf::from(text)
+        }
+    };
+    let canonical = dunce::canonicalize(worktree)?;
+    let roots = [
+        comparable(&canonical),
+        comparable(&codex_hook_trust_key_path(worktree)?),
+    ];
+    let mut reviewed: Vec<String> = state
+        .keys()
+        .filter(|key| {
+            let path = comparable(Path::new(key.rsplitn(4, ':').last().unwrap_or(key)));
+            roots.iter().any(|root| {
+                path.starts_with(root) && path != root.join(".codex").join("hooks.json")
+            })
+        })
+        .cloned()
+        .collect();
+    reviewed.sort();
+    Ok(reviewed)
+}
+
 /// Only the explicitly retired worktree's local hooks are reclaimed. Root
 /// checkout discovery keys and other worktrees remain intact.
 fn revoke_codex_worktree_hook_state(
@@ -1569,6 +1615,9 @@ fn is_gwt_hook_transport_command(command: &str) -> bool {
             ))
         });
     let command = decoded.as_deref().unwrap_or(command);
+    if crate::settings_local::prints_hook_example(command) {
+        return false;
+    }
     GWT_HOOK_TRANSPORT_MARKERS.iter().any(|marker| {
         command.match_indices(marker).any(|(index, _)| {
             command[..index]
@@ -3949,6 +3998,12 @@ mod tests {
             REPO_OWNED_SELF_IMPROVEMENT_STOP_COMMAND
         ));
         assert!(!is_gwt_hook_transport_command("echo ' hook event '"));
+        assert!(!is_gwt_hook_transport_command(
+            "printf '%s' 'gwtd hook event Stop'"
+        ));
+        assert!(is_gwt_hook_transport_command(
+            "echo 'user' && gwtd hook event Stop"
+        ));
     }
 
     #[test]

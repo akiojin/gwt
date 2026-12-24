@@ -925,7 +925,6 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             section: required_string(params, "section")?,
         }),
         "issue.spec.list" => CliCommand::Issue(IssueCommand::SpecList {
-            phase: optional_string(params, "phase")?,
             state: optional_string(params, "state")?,
         }),
         "issue.spec.audit" => CliCommand::Issue(IssueCommand::SpecAudit {
@@ -991,6 +990,20 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             number: required_u64(params, "number")?,
             comment: optional_string(params, "comment")?,
         }),
+        "issue.settle" => CliCommand::Issue(IssueCommand::Settle {
+            number: required_u64(params, "number")?,
+            criteria: serde_json::from_value(
+                lookup(params, "criteria")
+                    .ok_or(CliParseError::MissingFlag("criteria"))?
+                    .clone(),
+            )
+            .map_err(|error| {
+                CliParseError::InvalidJson(format!(
+                    "criteria must be a list of {{id, met, evidence}}: {error}"
+                ))
+            })?,
+            confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
+        }),
         "issue.comment" => CliCommand::Issue(IssueCommand::CommentBody {
             number: required_u64(params, "number")?,
             body: required_string(params, "body")?,
@@ -1010,6 +1023,47 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 reviewed_sha: required_string(params, "reviewed_sha")?,
                 evidence_revision: required_string(params, "evidence_revision")?,
             })
+        }
+        "mobile.restore_disabled" => {
+            reject_unknown_params(params, &["binding", "project"], &envelope.operation)?;
+            let binding = serde_json::from_value(
+                lookup(params, "binding")
+                    .ok_or(CliParseError::MissingFlag("binding"))?
+                    .clone(),
+            )
+            .map_err(|_| CliParseError::InvalidValue {
+                flag: "binding",
+                reason: "expected a Host UUID and HTTPS coordinator origin",
+            })?;
+            let project =
+                gwt_core::repo_hash::ProjectKey::parse(&required_string(params, "project")?)
+                    .map_err(|_| CliParseError::InvalidValue {
+                        flag: "project",
+                        reason: "expected a project key",
+                    })?;
+            CliCommand::Mobile(super::MobileCommand::RestoreDisabled(binding, project))
+        }
+        "mobile.status" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::Mobile(super::MobileCommand::Status)
+        }
+        "mobile.list_devices" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::Mobile(super::MobileCommand::ListDevices)
+        }
+        "mobile.revoke" => {
+            reject_unknown_params(params, &["device_id"], &envelope.operation)?;
+            let device_id = required_string(params, "device_id")?;
+            CliCommand::Mobile(super::MobileCommand::Revoke(
+                uuid::Uuid::parse_str(&device_id).map_err(|_| CliParseError::InvalidValue {
+                    flag: "device_id",
+                    reason: "must be a UUID",
+                })?,
+            ))
+        }
+        "mobile.disable" => {
+            reject_unknown_params(params, &[], &envelope.operation)?;
+            CliCommand::Mobile(super::MobileCommand::Disable)
         }
         "update.settings.status" => CliCommand::Update(super::UpdateCommand::SettingsStatus {
             project_root: optional_path(params, "project_root")?,
@@ -1092,6 +1146,14 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .transpose()?,
                 project_root: optional_path(params, "project_root")?,
                 number: required_u64(params, "number")?,
+                // A blank value must not turn a nominated or replayed
+                // instruction into an ordinary one.
+                reservation_id: lookup(params, "reservation_id")
+                    .map(|_| required_string(params, "reservation_id"))
+                    .transpose()?,
+                agent_member_id: lookup(params, "agent_member_id")
+                    .map(|_| required_string(params, "agent_member_id"))
+                    .transpose()?,
                 expected_priority_order: lookup(params, "expected_priority_order")
                     .map(|_| required_u64_vec(params, "expected_priority_order"))
                     .transpose()?,
@@ -1212,6 +1274,31 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .transpose()?,
                 project_root: optional_path(params, "project_root")?,
                 issue_numbers: required_u64_vec(params, "issue_numbers")?,
+            })
+        }
+        "issue.monitor.assignment.read" => CliCommand::Issue(IssueCommand::MonitorAssignment {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::assignment_scope::AssignmentScopeAction::Read,
+        }),
+        "issue.monitor.assignment.release" => CliCommand::Issue(IssueCommand::MonitorAssignment {
+            project_root: optional_path(params, "project_root")?,
+            action: crate::assignment_scope::AssignmentScopeAction::Release {
+                reservation_id: required_string(params, "reservation_id")?,
+            },
+        }),
+        "issue.monitor.assignment.set_scope" => {
+            // Both lists replace the saved ones, so leaving one out must not
+            // silently clear it.
+            let list =
+                |key: &'static str| lookup(params, key).ok_or(CliParseError::MissingFlag(key));
+            let scope = serde_json::json!({"areas": list("areas")?, "shared": list("shared")?});
+            CliCommand::Issue(IssueCommand::MonitorAssignment {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::assignment_scope::AssignmentScopeAction::Set {
+                    reservation_id: required_string(params, "reservation_id")?,
+                    scope: serde_json::from_value(scope)
+                        .map_err(|error| CliParseError::InvalidJson(format!("scope: {error}")))?,
+                },
             })
         }
         "issue.monitor.switch.read" => CliCommand::Issue(IssueCommand::MonitorSwitch {
@@ -2570,7 +2657,6 @@ fn issue_label(params: &Map<String, Value>) -> Result<CliCommand, CliParseError>
             "action",
             "labels",
             "confirm_queue",
-            "confirm_design_gate",
             "confirm_auto_merge",
         ],
         "issue.label",
@@ -2600,7 +2686,6 @@ fn issue_label(params: &Map<String, Value>) -> Result<CliCommand, CliParseError>
         action,
         labels,
         confirm_queue: optional_bool(params, "confirm_queue")?.unwrap_or(false),
-        confirm_design_gate: optional_bool(params, "confirm_design_gate")?.unwrap_or(false),
         confirm_auto_merge: optional_bool(params, "confirm_auto_merge")?.unwrap_or(false),
     }))
 }
@@ -4127,6 +4212,129 @@ mod tests {
             .unwrap()
             .contains("CI: PENDING (1 unfinished)"));
         assert_eq!(env.pr_checks_call_log, vec![12]);
+    }
+
+    #[test]
+    fn mobile_controls_use_only_the_resident_and_require_completion() {
+        use crate::cli::tray::lock;
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+            time::Duration,
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _force = ScopedEnvOverride::unset("GWT_FORCE_NEW_INSTANCE");
+        let mut env = TestEnv::new(home.path().into());
+        let id = "ab107a86-2d73-4247-b341-26786cd70623";
+        let _ = err("mobile.revoke", json!({}));
+        let _ = err("mobile.revoke", json!({"device_id":"bad"}));
+        let _ = err(
+            "mobile.revoke",
+            json!({"device_id":id, "url":"http://127.0.0.1/"}),
+        );
+        let mut control =
+            |operation, params| crate::cli::run_collect(&mut env, ok(operation, params));
+        let restore = json!({"binding":{"host_id":id,"coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"});
+        let mut bad = restore.clone();
+        bad["path"] = json!("elsewhere");
+        let _ = err("mobile.restore_disabled", bad);
+        let _ = err(
+            "mobile.restore_disabled",
+            json!({"binding":restore["binding"], "project":"other"}),
+        );
+        let expected_restore = restore.clone();
+        let _ = err("mobile.disable", json!({"url": "http://127.0.0.1/"}));
+        assert!(control("mobile.disable", json!({})).is_err());
+        assert!(control("mobile.revoke", json!({"device_id":id})).is_err());
+        let _ = err("mobile.status", json!({"enabled":true}));
+        assert!(control("mobile.status", json!({})).is_err());
+        let _ = err("mobile.list_devices", json!({"url":"http://127.0.0.1/"}));
+        assert!(control("mobile.list_devices", json!({})).is_err());
+        let mut owner = lock::acquire(&gwt_core::paths::gwt_home()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        owner
+            .set_url(&format!("http://{}/", listener.local_addr().unwrap()))
+            .unwrap();
+        let token = owner.control_token().to_owned();
+        let devices = json!([{"device_id":id,"name":"Phone","project":"Example","expires_at":100,"revoked":true}]);
+        let payload = devices.to_string();
+        let mut unexpected = devices.clone();
+        unexpected[0]["key"] = json!("private");
+        let unexpected = unexpected.to_string();
+        let server = std::thread::spawn(move || {
+            for (status, expected, response) in [
+                (
+                    204,
+                    json!({"operation":"restore_disabled","binding":expected_restore["binding"],"project":expected_restore["project"]}),
+                    "",
+                ),
+                (202, json!({"operation":"disable"}), ""),
+                (204, json!({"operation":"disable"}), ""),
+                (503, json!({"operation":"revoke","device_id":id}), ""),
+                (204, json!({"operation":"revoke","device_id":id}), ""),
+                (503, json!({"operation":"list_devices"}), "[]"),
+                (
+                    200,
+                    json!({"operation":"list_devices"}),
+                    unexpected.as_str(),
+                ),
+                (200, json!({"operation":"list_devices"}), payload.as_str()),
+                (
+                    200,
+                    json!({"operation":"status"}),
+                    r#"{"enabled":true,"extra":1}"#,
+                ),
+                (200, json!({"operation":"status"}), r#"{"enabled":false}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut lines = reader.by_ref().lines().map(Result::unwrap);
+                assert_eq!(
+                    lines.next().unwrap(),
+                    "POST /internal/mobile/control HTTP/1.1"
+                );
+                let headers: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+                assert!(headers
+                    .iter()
+                    .any(|line| line == &format!("authorization: Bearer {token}")));
+                let mut body = vec![0; expected.to_string().len()];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(control("mobile.restore_disabled", restore).unwrap().0, 0);
+        let error = control("mobile.disable", json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("202"), "{error}");
+        assert_eq!(control("mobile.disable", json!({})).unwrap().0, 0);
+        let mut revoke = || control("mobile.revoke", json!({"device_id":id}));
+        assert!(revoke().unwrap_err().to_string().contains("503"));
+        assert_eq!(revoke().unwrap().0, 0);
+        let mut list = || control("mobile.list_devices", json!({}));
+        assert!(list().unwrap_err().to_string().contains("503"));
+        assert!(!list().unwrap_err().to_string().contains("private"));
+        let (code, output) = list().unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), devices);
+        assert!(control("mobile.status", json!({})).is_err());
+        let (_, output) = control("mobile.status", json!({})).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap(),
+            json!({"enabled":false})
+        );
+        server.join().unwrap();
     }
 
     fn ok(operation: &str, params: Value) -> CliCommand {
@@ -7104,6 +7312,8 @@ mod tests {
         assert_eq!(
             ok("issue.monitor.launch_now", json!({"number": 42})),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: None,
@@ -7116,6 +7326,8 @@ mod tests {
                 json!({"project_root": "/tmp/project", "number": 7})
             ),
             CliCommand::Issue(IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 expected_priority_order: None,
                 project_root: Some(std::path::PathBuf::from("/tmp/project")),
@@ -7126,6 +7338,24 @@ mod tests {
             err("issue.monitor.launch_now", json!({})),
             CliParseError::MissingFlag("number")
         ));
+        assert_eq!(
+            ok(
+                "issue.monitor.launch_now",
+                json!({"number": 7, "reservation_id": "r", "agent_member_id": "m"})
+            ),
+            CliCommand::Issue(IssueCommand::MonitorLaunchNow {
+                reservation_id: Some("r".into()),
+                agent_member_id: Some("m".into()),
+                expected_queue_order: None,
+                expected_priority_order: None,
+                project_root: None,
+                number: 7,
+            })
+        );
+        // A blank nomination must not launch just anyone.
+        for key in ["reservation_id", "agent_member_id"] {
+            let _ = err("issue.monitor.launch_now", json!({"number": 7, key: " "}));
+        }
     }
 
     /// SPEC-3431 FR-033 / T-087b: the PM's stop instruction.
@@ -7600,6 +7830,15 @@ mod tests {
 
     #[test]
     fn issue_monitor_switch_operations_require_typed_self_acknowledgements() {
+        // Issue #8951: both lists replace the saved ones, so neither is optional.
+        let scope = json!({"reservation_id":"r","areas":["GUI"],"shared":[{"kind":"generated","path":"dist/app.js"}]});
+        let _ = ok("issue.monitor.assignment.set_scope", scope.clone());
+        for key in ["reservation_id", "areas", "shared"] {
+            let mut incomplete = scope.clone();
+            incomplete.as_object_mut().unwrap().remove(key);
+            let _ = err("issue.monitor.assignment.set_scope", incomplete);
+        }
+
         let read = ok("issue.monitor.switch.read", json!({}));
         assert!(format!("{read:?}").contains("MonitorSwitch"));
         let request = json!({"operation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "member_id":"member", "expected_roster_revision":3, "target_issue_number":42});
@@ -8182,6 +8421,25 @@ mod tests {
                 comment: None,
             })
         ));
+        assert_eq!(
+            ok(
+                "issue.settle",
+                json!({"number": 7, "criteria": [{"id": "AC-1", "met": true, "evidence": "CI"}]})
+            ),
+            CliCommand::Issue(IssueCommand::Settle {
+                number: 7,
+                criteria: vec![crate::cli::CriterionJudgment {
+                    id: "AC-1".into(),
+                    met: true,
+                    evidence: "CI".into(),
+                }],
+                confirm_delivered: false,
+            })
+        );
+        err(
+            "issue.settle",
+            json!({"number": 7, "criteria": [{"id": "AC-1", "met": true}]}),
+        );
         match err("issue.reopen", json!({})) {
             CliParseError::MissingFlag(flag) => assert_eq!(flag, "number"),
             other => panic!("unexpected error: {other:?}"),
@@ -8313,7 +8571,7 @@ mod tests {
             CliCommand::Issue(IssueCommand::SpecReadSection { .. })
         ));
         assert!(matches!(
-            ok("issue.spec.list", json!({"phase": "plan", "state": "open"})),
+            ok("issue.spec.list", json!({"state": "open"})),
             CliCommand::Issue(IssueCommand::SpecList { .. })
         ));
         assert!(matches!(

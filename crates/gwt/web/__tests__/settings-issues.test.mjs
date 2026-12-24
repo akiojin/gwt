@@ -1,3 +1,4 @@
+import { ultrafastUnavailableReason } from "../launch-controls.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -44,7 +45,7 @@ function selectValue(control, value) {
   option.selected = true;
 }
 function load(name, bindings = {}) {
-  bindings = { setControlExplanation, shortIdentifier, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...(name === "renderAgentsSettingsPanel" ? { renderMemberTuningControls: load("renderMemberTuningControls") } : {}), ...bindings };
+  bindings = { setControlExplanation, shortIdentifier, ultrafastUnavailableReason, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...(name === "renderAgentsSettingsPanel" ? { renderMemberTuningControls: load("renderMemberTuningControls") } : {}), ...bindings };
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing ${name}`);
   const open = source.indexOf("{", source.indexOf(")", start));
@@ -148,11 +149,12 @@ test("Issues Settings keeps labels and values together and sends existing projec
   };
   change("Auto-refill", true);
   change("Refill limit", "5");
+  assert.ok(!panel.querySelector('[aria-label="auto-merge"]'));
   change("bug", true);
   assert.deepEqual(sent, [
     { kind: "set_issue_monitor_auto_refill", enabled: true, limit: 3 },
     { kind: "set_issue_monitor_auto_refill", enabled: true, limit: 5 },
-    { kind: "set_issue_monitor_allowed_labels", allowed_labels: ["auto-merge", "bug"] },
+    { kind: "set_issue_monitor_allowed_labels", allowed_labels: ["bug"] },
   ]);
   change("Autonomous", true);
   assert.equal(panel.querySelector('[aria-label="Autonomous"]').checked, false, "wait for the confirmed server status");
@@ -613,6 +615,37 @@ test("Use registered profiles repairs stale fixed tools without changing the poo
   assert.equal(panel.querySelector('[data-action="repair-candidates"]'), null);
 });
 
+test("Issue #4777 a candidate's Fast mode is saved as the speed its own tool launches with", () => {
+  const { document, Event } = parseHTML("<section></section>");
+  const panel = document.querySelector("section"), sent = [];
+  const render = load("renderAgentsSettingsPanel");
+  const show = profile => render(panel, { profiles: [profile], choices: candidateChoices, send: message => sent.push(message) });
+  const input = key => panel.querySelector(`[data-profile-field="${key}"]`);
+  const change = target => target.dispatchEvent(new Event("change", { bubbles: true }));
+  const saved = () => { const { codex_speed, fast_mode } = sent.at(-1).profiles[0]; return { codex_speed, fast_mode }; };
+
+  show({ agent_member_id: "m-codex", agent_id: "codex", codex_speed: "off", fast_mode: false });
+  input("fast_mode").checked = true; change(input("fast_mode"));
+  assert.deepEqual(saved(), { codex_speed: "fast", fast_mode: false }, "Codex launches from codex_speed");
+
+  show({ agent_member_id: "m-codex", agent_id: "codex", codex_speed: "ultrafast", fast_mode: false });
+  assert.equal(input("fast_mode").checked, true, "a faster saved speed is not shown as off");
+  change(input("prefer_for"));
+  assert.deepEqual(saved(), { codex_speed: "ultrafast", fast_mode: false }, "another edit keeps Ultrafast");
+
+  selectValue(input("agent_member_id"), "m-claude"); change(input("agent_member_id"));
+  assert.equal(sent.at(-1).profiles[0].agent_id, "claude");
+  const switched = sent.at(-1).profiles[0];
+  assert.deepEqual([Object.hasOwn(switched, "codex_speed"), Object.hasOwn(switched, "fast_mode")], [false, false],
+    "another member starts from its own saved speed, not the previous one");
+  input("fast_mode").checked = true; change(input("fast_mode"));
+  assert.deepEqual(saved(), { codex_speed: "off", fast_mode: true }, "a choice made for the new member is saved");
+
+  show({ agent_member_id: "m-claude", agent_id: "claude", codex_speed: "off", fast_mode: false });
+  input("fast_mode").checked = true; change(input("fast_mode"));
+  assert.deepEqual(saved(), { codex_speed: "off", fast_mode: true });
+});
+
 test("a rejected candidate save shows its reason inline and preserves the draft", () => {
   const { document } = parseHTML('<div id="settings"><section data-settings-candidates data-saving="true" data-dirty="true" data-pending-request="1"><input value="draft model"><p data-candidate-status></p></section></div>');
   const body = document.getElementById("settings");
@@ -729,7 +762,7 @@ test("Agents Settings binds registered members and keeps tool choices fixed", ()
   assert.equal(panel.querySelector('[aria-label="Move up Birch"]').textContent, "Move up Birch");
   assert.ok(panel.querySelector('[aria-label="Remove Birch"]'));
 
-  assert.deepEqual(sent.at(-1).profiles[0], { agent_member_id: "b", agent_id: "codex", docker_service: null, docker_lifecycle_intent: "Connect", prefer_for: [], session_mode: "Normal", runtime_target: "Host", runtime_inherit: false, windows_shell: null, skip_permissions: false, fast_mode: false });
+  assert.deepEqual(sent.at(-1).profiles[0], { agent_member_id: "b", agent_id: "codex", docker_service: null, docker_lifecycle_intent: "Connect", prefer_for: [], session_mode: "Normal", runtime_target: "Host", runtime_inherit: false, windows_shell: null, skip_permissions: false });
   selectValue(member, "c"); member.dispatchEvent(new Event("change", { bubbles: true }));
   assert.equal(sent.at(-1).profiles[0].agent_id, "claude");
   assert.equal(Object.hasOwn(sent.at(-1).profiles[0], "model"), false);
@@ -831,34 +864,35 @@ test("shared member tuning preserves custom values and target revision without c
   assert.doesNotMatch(panel.textContent, /exact-token/);
 });
 
-test("implementation execution controls preserve inheritance and offer only supported permission skipping", () => {
+test("implementation execution controls preserve inheritance and offer no Permissions choice", () => {
   const { document, Event } = parseHTML('<section></section>');
   const panel = document.querySelector('section'), edits = [], navigations = [], commands = [];
   document.addEventListener('settings:open', event => navigations.push(event.detail));
   document.addEventListener('op:command', event => commands.push(event.detail));
   const target = { canonical: { role: 'implementation', member_id: 'm', revision: 'r1' },
-    draft: { agent_id: 'codex', model: null, reasoning: null, runtime_target: null, skip_permissions: null }, status: 'saved' };
+    draft: { agent_id: 'codex', model: null, reasoning: null, runtime_target: null }, status: 'saved' };
   const render = () => load('renderMemberTuningControls')(panel, { target, choices: candidateChoices, onEdit: patch => edits.push(patch) });
   render();
   const tool = panel.querySelector('[data-member-tuning-field="agent_id"]');
   const runtime = panel.querySelector('[data-member-tuning-field="runtime_target"]');
-  const permissions = panel.querySelector('[data-member-tuning-field="skip_permissions"]');
+  const support = panel.querySelector('[data-permissions-support]');
   assert.equal(tool.tagName, 'SELECT'); assert.equal(tool.disabled, false);
   assert.deepEqual([...tool.options].map(option => option.value), candidateChoices.agents.map(agent => agent.id));
-  assert.equal(runtime.value, ''); assert.equal(permissions.value, '');
+  assert.equal(runtime.value, '');
+  // #4777: no launch reads an agent's own Permissions, so none is offered.
+  assert.equal(panel.querySelectorAll('[data-member-tuning-field="skip_permissions"]').length, 0);
+  assert.doesNotMatch(panel.textContent, /Permissions/);
+  assert.equal(support.hidden, true);
   selectValue(runtime, 'Docker'); runtime.dispatchEvent(new Event('change'));
-  selectValue(permissions, 'false'); permissions.dispatchEvent(new Event('change'));
   selectValue(tool, 'claude'); tool.dispatchEvent(new Event('change'));
-  assert.deepEqual(edits, [{ runtime_target: 'Docker' }, { skip_permissions: false }, { agent_id: 'claude' }]);
-  target.draft = { ...target.draft, agent_id: 'custom', runtime_target: 'Docker', skip_permissions: true }; render();
+  assert.deepEqual(edits, [{ runtime_target: 'Docker' }, { agent_id: 'claude' }]);
+  target.draft = { ...target.draft, agent_id: 'custom', runtime_target: 'Docker' }; render();
   assert.equal(panel.querySelector('[data-member-tuning-field="runtime_target"]'), runtime);
-  assert.equal([...permissions.options].find(option => option.value === 'true').disabled, true);
-  assert.equal(permissions.disabled, false, 'inherit and require remain available to clear unsupported skipping');
-  assert.match(panel.querySelector('[data-permissions-support]').textContent, /does not support/i);
-  selectValue(permissions, 'true'); permissions.dispatchEvent(new Event('change'));
-  assert.equal(edits.length, 3, 'unsupported synthetic selection is refused');
-  selectValue(permissions, ''); permissions.dispatchEvent(new Event('change'));
-  assert.deepEqual(edits.at(-1), { skip_permissions: null });
+  // A tool that cannot skip prompts is refused for new, undelivered Issue work.
+  assert.equal(support.hidden, false);
+  assert.equal(support.textContent,
+    'This tool does not support skipping permission prompts, so a new session cannot start undelivered work on an Issue with it.');
+  assert.doesNotMatch(panel.textContent, /prompt-free/);
   const model = panel.querySelector('[data-member-tuning-field="model"]');
   model.dispatchEvent(new Event('compositionstart')); edits.length = 0;
   selectValue(tool, 'claude'); tool.dispatchEvent(new Event('change'));

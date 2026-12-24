@@ -228,7 +228,10 @@ test.describe("Agent window scrollback lifecycle", () => {
 
       await page.getByRole("button", { name: "Split view", exact: true }).click();
       const right = page.getByRole("region", { name: "Right pane", exact: true });
-      await right.getByRole("combobox", { name: "Right pane surface" }).selectOption(id === "shell-1" ? "settings" : "works");
+      if (id === "shell-1") {
+        await right.getByRole("combobox", { name: "Right pane surface" }).focus();
+        await page.locator('#app-tools [data-surface="settings"]').click();
+      } else await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
       await right.getByRole("combobox", { name: "Right pane surface" }).focus();
       await setActiveAgentTab(page, id);
       await check("split");
@@ -281,17 +284,20 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     const errors = await openAgentsFixture(page, info.project.name);
     for (const [width, rows] of [[320, 3], [390, 2]] as const) {
       await page.setViewportSize({ width, height: 844 });
-      const rail = (await page.locator(".op-rail").boundingBox())!;
+      const rail = (await page.locator(".workspace-tools").boundingBox())!;
       const bar = (await page.locator(".project-bar").boundingBox())!;
       expect(rail.height, `rail height at ${width}px`).toBeLessThanOrEqual(rows * 48);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
         "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-      expect(await page.locator(".op-rail").evaluate(element => element.scrollWidth - element.clientWidth),
+      expect(await page.locator(".workspace-tools").evaluate(element => element.scrollWidth - element.clientWidth),
         "the rail must not hide entries behind a sideways scroll").toBeLessThanOrEqual(0);
       const items = page.locator(".op-rail__item:visible");
-      // The notification bell moved to the shared header (Issue #7740);
-      // the palette (Issue #7879) and Works (Issue #7880) left the rail.
-      expect(await items.count()).toBeGreaterThanOrEqual(9);
+      // #8519 removed the PM entry. Check each remaining action, not just the count.
+      const actions = await items.evaluateAll(nodes => nodes.map(node =>
+        node.getAttribute("data-surface") ?? node.getAttribute("data-cmd")));
+      expect(actions.sort()).toEqual([
+        "agents", "board", "issues", "open-index", "open-logs", "open-profile", "settings", "themes",
+      ]);
       for (const item of await items.all()) {
         await expect(item).toBeInViewport({ ratio: 1 });
         const box = (await item.boundingBox())!;
@@ -315,7 +321,7 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     await openWorks(page);
     await expect(agentTile(page, "agent-1")).toBeVisible();
     await page.setViewportSize({ width: 1360, height: 900 });
-    const desktop = (await page.locator(".op-rail").boundingBox())!;
+    const desktop = (await page.locator(".workspace-tools").boundingBox())!;
     expect(desktop.height, "desktop rail remains a vertical column").toBeGreaterThan(desktop.width);
     expect(errors, "zero console/page errors").toEqual([]);
   });
@@ -420,9 +426,9 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
   test("tapping the rail does not leave an explanation over the surface", async ({ page }, info) => {
     const errors = await openAgentsFixture(page, info.project.name);
     const explanation = page.locator("#rail-control-explanation");
-    // The shared header also has an Agents entry (Issue #7740); this is the rail's.
+    // The shared header also has an Agent roster entry (Issue #7740); this is the rail's.
     const rail = page.locator(".op-rail");
-    for (const name of ["Agents", "Board"]) {
+    for (const name of ["Agent history", "Board"]) {
       await rail.getByRole("button", { name, exact: true }).tap();
       await expect(rail.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
       await page.waitForTimeout(300);
@@ -430,8 +436,8 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     }
     await page.screenshot({ path: info.outputPath("rail-tap-no-explanation.png") });
     await page.setViewportSize({ width: 1360, height: 900 });
-    await rail.getByRole("button", { name: "Agents", exact: true }).hover();
-    await expect(explanation).toHaveText("Agents: project members, capacity and assignment history");
+    await rail.getByRole("button", { name: "Agent history", exact: true }).hover();
+    await expect(explanation).toHaveText("Agent history: assignments and plans for this project");
     await page.mouse.move(700, 450);
     await expect(explanation).toBeHidden();
     await page.getByRole("button", { name: "Board", exact: true }).focus();

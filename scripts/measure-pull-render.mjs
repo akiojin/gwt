@@ -3,9 +3,10 @@
 // node scripts/measure-pull-render.mjs --mode before --out /tmp/before.json --contains-5335 yes
 // node scripts/measure-pull-render.mjs --mode after --baseline /tmp/before.json --out /tmp/after.json --contains-5335 yes
 // --mode smoke --seconds 10 checks the harness only; it can never pass AC-17.
+// --mode soak [--seconds 600..28800] records memory for AC-15 (soak_plateau) with forced terminal resyncs; never AC-17.
 import { seedFixturePm } from '../crates/gwt/playwright/tests/_helpers/pm-state.cjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { hostname, homedir, tmpdir } from 'node:os';
@@ -15,6 +16,19 @@ import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// SPEC #5016 AC-15 (PM ruling 2026-12-21): a soak forces a terminal resync
+// every 5 minutes of the warm-up hour, then every 30 minutes from the second
+// hour on. One resync lifts renderer RSS to a bounded high-water mark, so the
+// second-hour baseline must already hold it, and the repeats inside the
+// compared hours show that resyncs do not accumulate.
+export const SOAK_RESYNC_SECONDS = Object.freeze([
+  ...Array.from({ length: 11 }, (_, k) => (k + 1) * 300),
+  ...Array.from({ length: 14 }, (_, k) => 3600 + k * 1800)]);
+// Terminal snapshots must reach the page within this many seconds of a resync.
+export const SOAK_RESYNC_EVIDENCE_SECONDS = 60;
+// Renderer RSS ceiling for every soak sample (AC-016): the c0489e1ec2 soak
+// peaked at 639.4 MB under 25 forced resyncs.
+export const SOAK_RSS_CEILING_BYTES = 700e6;
 export function parseOptions(args) {
   const { values } = parseArgs({ args, options: {
     mode: { type: 'string', default: 'before' }, seconds: { type: 'string' },
@@ -22,22 +36,113 @@ export function parseOptions(args) {
     baseline: { type: 'string' }, 'contains-5335': { type: 'string', default: 'unknown' },
     'validate-only': { type: 'boolean', default: false },
   } });
-  const seconds = Number(values.seconds ?? (values.mode === 'smoke' ? '10' : '1800'));
-  if (!['before', 'after', 'smoke'].includes(values.mode)) throw new Error('mode must be before, after or smoke');
-  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 1800
+  const seconds = Number(values.seconds ?? ({ smoke: '10', soak: '28800' }[values.mode] ?? '1800'));
+  if (!['before', 'after', 'smoke', 'soak'].includes(values.mode)) throw new Error('mode must be before, after, smoke or soak');
+  // SPEC #5016 AC-15: a soak only records memory over a long run.
+  if (values.mode === 'soak') {
+    if (!Number.isInteger(seconds) || seconds < 600 || seconds > 28800) throw new Error('Soak runs require 600 to 28800 seconds');
+  } else if (!Number.isInteger(seconds) || seconds < 1 || seconds > 1800
     || (values.mode !== 'smoke' && seconds !== 1800)) throw new Error('Full runs require exactly 1800 seconds; use --mode smoke for shorter runs');
   if (!['dark', 'light'].includes(values.theme)) throw new Error('theme must be dark or light');
   if (!['yes', 'no', 'unknown'].includes(values['contains-5335'])) throw new Error('contains-5335 must be yes or no');
   return { mode: values.mode, seconds, agents: 5, theme: values.theme, out: values.out,
     baseline: values.baseline, contains_5335: values['contains-5335'],
-    validate_only: values['validate-only'], ac17_pass: false };
+    validate_only: values['validate-only'], ac17_pass: false,
+    forced_resync_seconds: values.mode === 'soak' ? SOAK_RESYNC_SECONDS.filter(at => at < seconds) : [] };
 }
 
-export function reportDeadlineOffsetMs(seconds, index) {
-  const count = Math.ceil(seconds / 5);
-  // Reserve ten seconds for completion; short diagnostic smoke keeps its cadence.
-  if (seconds <= 10 || count === 1) return 1000 + index * 5000;
-  return 1000 + (seconds * 1000 - 11_000) * index / (count - 1);
+// SPEC #5016 AC-15: memory plateaus when the last hour's mean renderer heap
+// and RSS stay within `fraction` of the second hour's. The first hour is
+// warm-up (terminal scrollback fills to its cap), not a leak. Every
+// scheduled resync must have closed a live socket; the RSS peak is recorded
+// beside the verdict and never judged.
+export function soakPlateau(run, requested) {
+  const fraction = Number.isFinite(requested) && requested > 0 ? requested : 0.05;
+  const rows = run?.raw?.seconds ?? [];
+  if (!Number.isInteger(run?.seconds) || run.seconds < 3 * 3600 || rows.length !== run.seconds) {
+    return { pass: false, fraction, metrics: {}, failures: ['soak shorter than 3 hours cannot show a plateau'] };
+  }
+  // An unusable window fails the judgement; it never throws, so an 8-hour run
+  // always ends with a verdict.
+  const mean = (from, to, name, label, failures) => {
+    const values = rows.slice(from, to).filter(row => row?.status !== 'missing').map(row => row?.[name]);
+    if (!values.length) failures.push(`${name} has no observed sample in the ${label}`);
+    else if (!values.every(Number.isFinite)) failures.push(`${name} has a non-finite sample in the ${label}`);
+    else return values.reduce((sum, value) => sum + value, 0) / values.length;
+    return null;
+  };
+  const metrics = {}, failures = [];
+  // A resync counts only when it closed the Project socket (the Hub socket
+  // carries no terminal) and the raw wire counter shows terminal snapshots
+  // resent within SOAK_RESYNC_EVIDENCE_SECONDS; the runner's own report is
+  // not trusted for the resend.
+  const planned = SOAK_RESYNC_SECONDS.filter(at => at < run.seconds);
+  const snapshotBytesAt = index => {
+    for (let k = Math.min(index, rows.length - 1); k >= 0; k--) {
+      const bytes = rows[k]?.status === 'missing' ? undefined : rows[k]?.ws_wire?.received?.terminal_snapshot?.bytes;
+      if (Number.isFinite(bytes)) return bytes;
+    }
+    return 0;
+  };
+  const forced_resync_evidence = [];
+  for (const entry of Array.isArray(run.forced_resyncs) ? run.forced_resyncs : []) {
+    if (!planned.includes(entry?.second) || forced_resync_evidence.some(seen => seen.second === entry.second)) continue;
+    forced_resync_evidence.push({ second: entry.second,
+      project_sockets: Number.isInteger(entry.project_sockets) ? entry.project_sockets : 0,
+      hub_sockets: Number.isInteger(entry.hub_sockets) ? entry.hub_sockets : 0,
+      snapshot_bytes: snapshotBytesAt(entry.second + SOAK_RESYNC_EVIDENCE_SECONDS) - snapshotBytesAt(entry.second - 1) });
+  }
+  // Snapshots resent outside every forced resync window come from the
+  // backend's gap repair under host load. They are recorded as the run's load
+  // condition and never judged.
+  const unforced_snapshot_resends = { frames: 0, bytes: 0 };
+  let previousSnapshot = null;
+  rows.forEach((row, index) => {
+    const snapshot = row?.status === 'missing' ? undefined : row?.ws_wire?.received?.terminal_snapshot;
+    if (!Number.isFinite(snapshot?.bytes) || !Number.isFinite(snapshot?.frames)) return;
+    const forcedWindow = planned.some(at => index >= at && index <= at + SOAK_RESYNC_EVIDENCE_SECONDS);
+    if (previousSnapshot && !forcedWindow) {
+      unforced_snapshot_resends.frames += Math.max(0, snapshot.frames - previousSnapshot.frames);
+      unforced_snapshot_resends.bytes += Math.max(0, snapshot.bytes - previousSnapshot.bytes);
+    }
+    previousSnapshot = snapshot;
+  });
+  const forced = forced_resync_evidence.filter(entry => entry.project_sockets > 0 && entry.snapshot_bytes > 0).length;
+  if (forced !== planned.length) failures.push(`forced resyncs incomplete: ${forced} of ${planned.length}`);
+  for (const name of ['renderer_heap_bytes', 'renderer_rss_bytes']) {
+    const second = mean(3600, 7200, name, 'second hour', failures);
+    const last = mean(rows.length - 3600, rows.length, name, 'last hour', failures);
+    if (second === null || last === null) continue;
+    metrics[name] = { second_hour_mean: second, last_hour_mean: last, growth: last - second };
+    // RSS settles at a high-water mark that each resync may move up or down;
+    // its hourly mean is recorded, and the mark itself is judged below.
+    if (name === 'renderer_heap_bytes' && last - second > second * fraction) {
+      failures.push(`${name} grew beyond ${Math.round(fraction * 100)}% of the second hour`);
+    }
+  }
+  const observedRss = (from, to) => rows.slice(from, to).filter(row => row?.status !== 'missing')
+    .map(row => row?.renderer_rss_bytes).filter(Number.isFinite);
+  const peakOf = values => (values.length ? values.reduce((peak, value) => Math.max(peak, value)) : null);
+  // The mark after each resync of the compared hours, up to the next resync;
+  // the later half must not rise beyond the earlier half.
+  const compared = planned.filter(at => at >= 3600);
+  const marks = compared.map((at, k) => peakOf(observedRss(at, compared[k + 1] ?? rows.length)));
+  const half = Math.floor(marks.length / 2);
+  const firstHalf = peakOf(marks.slice(0, half).filter(Number.isFinite));
+  const secondHalf = peakOf(marks.slice(half).filter(Number.isFinite));
+  if (firstHalf === null || secondHalf === null) failures.push('renderer_rss_bytes has no observed sample after the forced resyncs');
+  else {
+    if (metrics.renderer_rss_bytes) metrics.renderer_rss_bytes.high_water = { first_half_peak: firstHalf, second_half_peak: secondHalf };
+    if (secondHalf > firstHalf * (1 + fraction)) {
+      failures.push(`renderer_rss_bytes high-water rose beyond ${Math.round(fraction * 100)}% across forced resyncs`);
+    }
+  }
+  const rss_peak_bytes = peakOf(observedRss(0, rows.length));
+  if (rss_peak_bytes !== null && rss_peak_bytes > SOAK_RSS_CEILING_BYTES) {
+    failures.push(`renderer_rss_bytes exceeded the ${SOAK_RSS_CEILING_BYTES / 1e6} MB ceiling`);
+  }
+  return { pass: failures.length === 0, fraction, metrics, failures, forced_resync_evidence, unforced_snapshot_resends, rss_peak_bytes,
+    rss_ceiling_bytes: SOAK_RSS_CEILING_BYTES };
 }
 
 function statistics(values) {
@@ -202,8 +307,8 @@ export function pairedComparison(before, after, beforeB) {
 export function validateMeasurementTiming(run) {
   const reasons = new Set();
   const ws = run?.timing?.ws, cpu = run?.timing?.cpu;
-  const rows = run?.raw?.seconds, reports = run?.report_timings;
-  if (!ws || !cpu || !Array.isArray(rows) || !Array.isArray(reports)) return ['timing metadata missing'];
+  const rows = run?.raw?.seconds;
+  if (!ws || !cpu || !Array.isArray(rows)) return ['timing metadata missing'];
   const finite = (...values) => values.every(Number.isFinite);
   const barrier = run.timing.barrier_at;
   if (run.timing.browser_clock_rule !== undefined) {
@@ -242,14 +347,6 @@ export function validateMeasurementTiming(run) {
   }
   if (!equal(previousCpu, cpu.end) || !equal(cpuCounter, cpu.counter_end)
     || !equal(run.metrics?.backend_cpu_percent?.mean, 100 * (cpu.counter_end - cpu.counter_start) / ((cpu.end - cpu.start) / 1000))) reasons.add('CPU counter/window mismatch');
-  if (reports.length !== Math.ceil(run.seconds / 5) || reports.length !== run.reports_posted) reasons.add('Reports metadata incomplete');
-  reports.forEach((report, index) => {
-    const deadline = barrier + reportDeadlineOffsetMs(run.seconds, index);
-    if (!finite(report.deadline, report.started, report.finished, report.pid) || report.sequence !== index + 1
-      || report.deadline !== deadline || report.started < deadline || report.started >= deadline + 5000) reasons.add('Reports cadence missed');
-    if (report.finished < report.started || report.finished > ws.end || report.exit_code !== 0 || report.timed_out !== false) reasons.add('Reports completion/window mismatch');
-    if (report.finished - report.started > 30_000) reasons.add('Reports timeout');
-  });
   return [...reasons];
 }
 
@@ -278,7 +375,6 @@ function measurementFailures(label, run, mode) {
   if (!(run?.metrics?.dom_latency_ms?.count >= 9000) || !(run?.metrics?.render_frame_latency_ms?.count >= 9000)) {
     failures.push(`${label} latency observations are incomplete`);
   }
-  if (run?.reports_posted !== 360) failures.push(`${label} Reports workload is incomplete`);
   return failures;
 }
 
@@ -288,7 +384,6 @@ const COMPARISON_METRICS = ['backend_cpu_percent', 'renderer_rss_bytes', 'render
 export function compareMeasurements(before, after) {
   const failures = [...measurementFailures('baseline', before, 'before'), ...measurementFailures('after', after, 'after')];
   if (JSON.stringify(before?.environment) !== JSON.stringify(after?.environment)) failures.push('environment/workload mismatch');
-  if (before?.reports_posted !== after?.reports_posted) failures.push('Reports workload mismatch');
   let paired;
   try { paired = pairedComparison(before, after); }
   catch (error) { failures.push(error.message); return failures; }
@@ -479,7 +574,7 @@ export function createMeasurementCleanup({ guiChild, getTestChild, agentDir, wor
 async function run(options) {
   if (!options.out) throw new Error('--out is required');
   if (options.mode === 'after' && !options.baseline) throw new Error('--baseline is required for after');
-  if (options.mode !== 'smoke' && options.contains_5335 === 'unknown') throw new Error('Record --contains-5335 yes|no before a full run');
+  if (!['smoke', 'soak'].includes(options.mode) && options.contains_5335 === 'unknown') throw new Error('Record --contains-5335 yes|no before a full run');
   if (process.platform !== 'darwin' && process.platform !== 'linux') throw new Error('OS CPU/RSS collection currently requires macOS or Linux');
   const gwt = path.join(ROOT, 'target/debug/gwt');
   const gwtd = path.join(ROOT, 'target/debug/gwtd');
@@ -549,16 +644,18 @@ async function run(options) {
   const projectState = path.join(state, 'projects', hash, 'project-state');
   await mkdir(projectState, { recursive: true });
   const json = (file, value) => writeFile(file, JSON.stringify(value));
-  seedFixturePm(projectState, { registration: {
-    session_id: 'pm-pull-render-fixture', agent_id: 'codex', worktree_path: project, created_at: '2026-10-13T00:00:00Z' } });
   await json(path.join(projectState, 'issue-monitor.json'), { enabled: false, max_active_agents: 5, priority_order: [] });
   await json(path.join(state, 'session.json'), { tabs: [{ id: 'pull-render', title: 'Pull render measurement', project_root: project, kind: 'git' }], active_tab_id: 'pull-render', recent_projects: [] });
-  await json(path.join(state, 'projects', hash, 'workspace.json'), { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{
-    id: 'pm-reports', title: 'PM', preset: 'agent', geometry: { x: 970, y: 450, width: 440, height: 350 },
-    z_index: 1, status: 'stopped', session_id: 'pm-pull-render-fixture', agent_id: 'codex', persist: true }], next_z_index: 2 });
-  await mkdir(path.join(state, 'sessions'));
+  // Harness v5: no PM. The PM Reports surface was retired (8c69dd61c5); disabling PM
+  // auto-start keeps a resident PM agent out of both trees' measured load.
+  seedFixturePm(projectState);
+  // The before tree (046f94d660) predates the machine-state PM policy (373e96e7a8) and
+  // reads this opt-out from project-state/pm.json. A tree with the cutover exits during
+  // startup when that legacy file is present, so seed it only into a tree without it.
+  if (!existsSync(path.join(ROOT, 'crates/gwt/src/agents_migration.rs'))) {
+    await json(path.join(projectState, 'pm.json'), { settings: { auto_start: false } });
+  }
   const branch = 'develop';
-  await writeFile(path.join(state, 'sessions/pm-pull-render-fixture.toml'), `id = "pm-pull-render-fixture"\nworktree_path = ${JSON.stringify(project)}\nbranch = ${JSON.stringify(branch)}\nagent_id = { type = "Codex" }\nstatus = "Stopped"\ncreated_at = "2026-10-13T00:00:00Z"\nupdated_at = "2026-10-13T00:00:00Z"\nlast_activity_at = "2026-10-13T00:00:00Z"\n`);
   const workloadFile = path.join(home, 'fixed-task.cjs');
   await writeFile(workloadFile, WORKLOAD_SOURCE);
   const barrier = path.join(home, 'start.json');
@@ -602,7 +699,6 @@ async function run(options) {
       source_diff_sha256: createHash('sha256').update(sourceDiff.stdout).digest('hex'), source_dirty: sourceDiff.stdout.length > 0,
       host: hostname(), platform: process.platform, architecture: process.arch, profile: 'debug',
       binary_sha256: createHash('sha256').update(await readFile(gwt)).digest('hex'),
-      report_deadlines_ms: Array.from({ length: Math.ceil(options.seconds / 5) }, (_, index) => reportDeadlineOffsetMs(options.seconds, index)),
       workload_hash: createHash('sha256').update(WORKLOAD_SOURCE).digest('hex'), agentDir, barrier };
     manifest.fixture_hash = createHash('sha256').update(fixtureText).update(fixtureCommit).digest('hex');
     manifest.fixture_commit = fixtureCommit;
@@ -614,7 +710,7 @@ async function run(options) {
     const exitCode = await new Promise((resolve, reject) => {
       testChild = spawn('bash', [path.join(ROOT, 'scripts/run-visual-tests.sh'),
         'crates/gwt/playwright/tests/pull-render-performance.spec.ts', '--grep', 'real AgentBootstrap measurement',
-        '--headed', '--workers=1', '--retries=0', `--project=chromium-${options.theme}`, '--output', path.join(home, 'playwright')],
+        '--workers=1', '--retries=0', `--project=chromium-${options.theme}`, '--output', path.join(home, 'playwright')],
       { cwd: ROOT, detached: true, env: { ...process.env, GWT_PLAYWRIGHT_BASE_URL: url, GWT_PLAYWRIGHT_CHECK_HOME: home,
         GWT_PLAYWRIGHT_CHECKOUT_ROOT: ROOT, GWT_PLAYWRIGHT_PROJECT_ROOT: project, GWT_PULL_RENDER_MANIFEST: path.join(home, 'manifest.json') }, stdio: 'inherit' });
       testChild.once('error', reject); testChild.once('exit', code => resolve(code));
@@ -643,9 +739,11 @@ async function run(options) {
       report.ws_payload_reduction_bytes = baseline.ws_payload_bytes - report.ws_payload_bytes;
       report.ac17_pass = report.comparison_failures.length === 0;
     }
+    if (options.mode === 'soak') report.soak_plateau = soakPlateau(report);
     await json(out, report);
     if (options.mode === 'after' && !report.ac17_pass) throw new Error('AC-17 comparison failed; see metadata report');
-    console.log(JSON.stringify({ report: out, mode: options.mode, complete: report.complete, ac17_pass: report.ac17_pass }));
+    console.log(JSON.stringify({ report: out, mode: options.mode, complete: report.complete, ac17_pass: report.ac17_pass,
+      ...(report.soak_plateau ? { soak_plateau: report.soak_plateau } : {}) }));
   } finally {
     await cleanup();
     for (const [signal, handler] of signals) process.removeListener(signal, handler);

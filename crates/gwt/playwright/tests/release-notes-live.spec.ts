@@ -153,6 +153,7 @@ test.describe.serial("Release Notes window (live backend)", () => {
     await expect(
       window.locator(".release-notes-content h2"),
     ).toHaveText(`v${target}`);
+    await expect(items.nth(1)).toBeFocused();
   });
 
   test("rendered notes recover from an error without merge or develop-sync noise", async ({ page }) => {

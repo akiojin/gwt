@@ -20,6 +20,7 @@ function render(island, kind, panel, { view, error = null, send }) {
   mountIsland(island, panel, {
     store: mount.store,
     onSave: ids => mount.send({ kind, environment_ids: ids }),
+    onSaveDocker: (id, docker) => mount.send({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
     onManage: () => document.dispatchEvent(
       new document.defaultView.CustomEvent("environments:open", { detail: { view: "environments" } })),
   });

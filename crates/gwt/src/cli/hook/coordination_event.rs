@@ -58,10 +58,10 @@ fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
     match Session::load_and_migrate(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook coordination-event: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -299,13 +299,9 @@ fn resolve_issue_context_with_paths(
         .filter(|title| !title.is_empty())
         .map(str::to_string)
         .unwrap_or_default();
-    let is_spec = entry.as_ref().is_some_and(|entry| {
-        entry
-            .snapshot
-            .labels
-            .iter()
-            .any(|label| label == "gwt-spec")
-    });
+    let is_spec = entry
+        .as_ref()
+        .is_some_and(|entry| gwt_github::body::is_spec_body(&entry.snapshot.body));
 
     Some(IssueContext {
         number: issue_number,
@@ -425,13 +421,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache_root = dir.path().join("issue-cache");
         let cache = Cache::new(cache_root.clone());
-        cache
-            .write_snapshot(&sample_issue_snapshot(
-                1974,
-                "Coordination Domain — Shared Board",
-                vec!["gwt-spec"],
-            ))
-            .unwrap();
+        let mut entry = sample_issue_snapshot(1974, "Coordination Domain — Shared Board", vec![]);
+        entry.body = "<!-- gwt-spec id=1974 version=1 -->".into();
+        cache.write_snapshot(&entry).unwrap();
 
         let mut session = Session::new(dir.path(), "feature/spec-1974", AgentId::Codex);
         session.linked_issue_number = Some(1974);

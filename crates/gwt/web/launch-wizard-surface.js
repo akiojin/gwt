@@ -25,6 +25,7 @@ import {
   buildChoiceOrSelectField,
   buildReasoningField,
   buildToggleField,
+  ultrafastUnavailableReason,
 } from "/launch-controls.js";
 
 // SPEC-2359 W-24 (FR-572) / #3410: conversation history and Execution
@@ -2060,22 +2061,27 @@ export function createLaunchWizardSurface({
               grid.appendChild(fallback);
             }
             if (launchWizard.selected_agent_id === "codex" && launchWizard.show_codex_speed) {
+              const unavailable = ultrafastUnavailableReason(
+                launchWizard.codex_ultrafast_unavailable_reason,
+              );
+              const speeds = [
+                { value: "off", label: "Off" },
+                { value: "fast", label: "Fast" },
+              ];
+              // Keep a saved speed visible; the reason below says it is unavailable.
+              if (!unavailable || launchWizard.codex_speed === "ultrafast") {
+                speeds.push({ value: "ultrafast", label: "Ultrafast", disabled: Boolean(unavailable) });
+              }
               const speed = appendChoiceOrSelectField(
                 grid,
                 "Speed",
-                [
-                  { value: "off", label: "Off" },
-                  { value: "fast", label: "Fast" },
-                  { value: "ultrafast", label: "Ultrafast" },
-                ],
+                speeds,
                 launchWizard.codex_speed || "off",
                 (value) => sendWizardAction({ kind: "set_codex_speed", speed: value }),
               );
-              speed.appendChild(createNode(
-                "div",
-                "launch-field-help",
-                "Ultrafast requires GPT-6 Astra or GPT-6.1 Sol and Pro $500 or an eligible Enterprise / Edu plan with workspace access. Codex warns and omits unsupported tiers; check its launch output if the requested speed is unavailable.",
-              ));
+              if (unavailable) {
+                speed.appendChild(createNode("div", "launch-field-help", unavailable));
+              }
             }
             if (launchWizard.selected_agent_id === "claude" && launchWizard.show_fast_mode) {
               appendToggleField(

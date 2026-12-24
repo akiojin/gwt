@@ -2,11 +2,13 @@
 id: semantic-search-infrastructure
 title: セマンティック検索基盤 — ChromaDB・e5 埋込・index lifecycle・resource governance
 area: search
-version: 4
+version: 6
 revision: 1
 status: current
 depends_on: []
 issues:
+  - 8358
+  - 8653
   - 1939
 supersedes_issues:
   - 1939
@@ -393,7 +395,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-400**: `search-multi` のscope query exceptionは再度scope healthを確認する。storeが healthyならtop-level typed `SEARCH_FAILED`としてbounded/redacted errorを返し、missingまたは corruptが確認された場合だけscope stateへ分類する。query vector全体をdiagnosticへ展開しない。
 - **FR-401**: GUI Project Index searchはsurface-local latest-only single-flightを持つ。 request IDでcurrent responseだけを適用し、in-flight中の変更は最新signature 1件へ上書きし、 completion後に一度だけ送る。legacy wire shapeは変更しない。
 - **FR-402**: discussions semantic index は同じ日付付き proposal から複数 chunk を生成する場合、各 chunk に安定かつ一意な record ID を割り当てる。単一 chunk の既存 ID 形式は維持する。
-- **FR-403**: GUI hook front-door は managed hook assets と daemon endpoint の同期準備だけを行い、server listener / browser URL の公開前に Project Index bootstrap、GitHub Issue cache refresh、embedding repair を実行してはならない。Project Index startup は既存の background ProjectIndexBootstrapService を唯一の GUI owner とする。
+- **FR-403**: GUI 起動時は起動元・登録済み worktree の managed hook assets を整備せず、席の準備時に対象だけを整備する（裁定75、#8653）。daemon endpoint の所有権を維持し、server listener / browser URL の公開前に Project Index bootstrap、GitHub Issue cache refresh、embedding repair を実行してはならない。Project Index startup は既存の background ProjectIndexBootstrapService を唯一の GUI owner とする。
 - **FR-404**: Canonical semantic search with blocking automatic build disabled must enqueue host-coordinated repair for missing/corrupt targets before returning typed `INDEX_NOT_READY`. It must preserve the current single-heavy-owner and stale-while-revalidate contracts.
 - **FR-405**: Interactive search subprocesses must use the shared process lifecycle boundary with a 30-second deadline, captured output, no terminal forwarding, and process-tree termination/reaping on timeout or cancellation. Spawn, transport, timeout, and unstructured termination map to retryable `SEARCH_UNAVAILABLE`.
 - **FR-406**: Failure classification must parse structured stdout before stderr progress. `SEARCH_FAILED` is reserved for a structured, healthy-store, non-retryable query failure and must not queue repair.
@@ -493,7 +495,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **AC-056**: real runner smoke、Python focused/full、frontend focused/full、SPEC #3170 combined-load Playwrightとfresh GUI確認がPASSする。（原典 SC-056）
 - **AC-057**: 長い Discussion TODO 内に同一の見出しだけを持つ chunk が複数あっても Chroma upsert に duplicate ID を渡さず、discussions index の rebuild と search が成功する。（原典 SC-057）
 - **AC-058**: cold isolated HOME で remote Issue refresh が遅延しても、browser URL と HTTP 200 はその remote latency から独立して先に利用可能になる。（原典 SC-058）
-- **AC-059**: managed hook assets と daemon endpoint の front-door 契約、frontend-ready 後の background index status / refresh、remote failure の fail-open warning は維持される。（原典 SC-059）
+- **AC-059**: 席の準備がない GUI 起動では起動元を含めて hook の検査・生成・修復を行わない。hook 発火時の処理、明示修復、daemon endpoint の所有権、frontend-ready 後の background index status / refresh、remote failure の fail-open warning は維持される。（原典 SC-059）
 - **AC-060**: Given an Issue or SPEC scope is missing or corrupt and the caller disables blocking automatic build, when canonical semantic search runs, then coordinated repair is queued before typed retryable `INDEX_NOT_READY` is returned; the call does not wait for repair and does not report silent empty success.（原典 AS-19.1 (US-12)）
 - **AC-061**: Given the interactive runner cannot spawn, its transport is unavailable, it emits no structured terminal outcome, or it exceeds 30 seconds, when the attempt completes, then the entire process tree is terminated and reaped and the consumer receives typed retryable `SEARCH_UNAVAILABLE`. A healthy-store query failure remains typed non-retryable `SEARCH_FAILED` and never starts repair.（原典 AS-19.2 (US-12)）
 - **AC-062**: Given a runner exits non-zero after emitting progress on stderr and a structured diagnostic on stdout, when the result is classified, then structured stdout is authoritative and bounded backend diagnostics remain available for logs; progress text is not promoted into a user-facing protocol field.（原典 AS-19.3 (US-12)）
@@ -850,6 +852,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **#4205**：キャッシュ未同期の空 build を成功として公開せず、同じ読み取り snapshot から投入件数と fingerprint を生成する。再構築の実件数と期待件数を比較し、残る count_mismatch は失敗とする。同一状態での自動試行は1回を上限とし、手動 repair まで停止状態と理由を保持する。issues runner に実行時間の上限を設け、失敗や取消後も lease を返す。健全な manifest がある場合は incremental を選び embedding 再利用 helper へ接続する。受け入れは #4205 本文 AC-1〜6 とコメント 5611663823 の AC-7〜10。
 - **#4298（2026-09-14）**：core index watcher には production caller が無い（前提の明記）。macOS では worktree index watcher は native FSEvents stream に worktree-root target directory の除外を登録してから開始し、除外の install 失敗時は watcher 起動を失敗させる。diagnostics.cpu は host_cpu（fseventsd snapshot、sample_count、sample_interval_ms、任意 warning）を追加し、同一 PID が3回すべて有限 CPU 100 超の場合だけ warn する。Spotlight 除外は owner 管理の設定であり、README 英日両言語に案内を置く。受け入れは AC-1〜AC-4（AC-4 は #3882 へ移管された timing-test を除く新条件）。
 - **#4681**：watcher テストの OS 配送期限除去。target 除外は実 FSEvents API への root/target 除外登録成功と Start 前の順序を直接検証する。製品動作や timeout 延長は対象外。
+- **#8358**：OS が監視イベントを取りこぼしたときの扱い。index watcher は取りこぼし通知を受けると、パスの一覧ではなく全体の再走査を求める印を付けたバッチを1件返す。利用側は worktree 全体を走査し直す。macOS の native backend も同じ通知を上げる。取りこぼし通知を変更なしとして捨てない。
 - **#4698（normative）**：one-shot search の所要時間目標。Cold（公開 search attempt 全体）は1回25秒以下（`route:search`）、Warm（model 初期化時間を差し引いた残り）は1回8秒以下（`route:search.warm`）。runner の `search-multi` 成功 payload は加算 field `model_load_ms` を返し、旧 runner では warm sample を記録せず値を捏造しない。NFR-004 の foreground slot 取得 p95 2秒 / 最大5秒は別指標として維持する。受け入れは #4698 AC-1〜AC-5。
 - **#4861（normative）**：sentence-transformers を 5.6.0 に固定し、検索 runtime の最低 Python を 3.10 とする。bootstrap 候補から 3.9 を除外する。pin、bootstrap 判定、診断、境界テスト、README は同一配送とする。chromadb/portalocker pin、モデル ID/revision、既存 index 形式、検索意味論は変更しない。
 - **#4840（normative）**：background refresh の自己再投入禁止と有限資源契約。refresh 完了通知は read-only status projection のみを行い、startup bootstrap / new desired epoch / automatic repair を再投入しない。host refresh claim は同時1件、background claim は60秒 quantum を上限とし、background settle 後に claim 実行時間と同長の休止を設ける（長期占有率50%以下）。AC-9' として finite quantum は既存16-document cooperative checkpoint を主機構、Rust hard deadline を backstop とする。受け入れは #4840 AC-1〜6 / 8〜10（AC-7 / AC-11 は PM decision で取り下げ）。

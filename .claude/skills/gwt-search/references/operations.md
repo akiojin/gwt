@@ -89,7 +89,7 @@ JSON
 |----------------|-------|
 | omit `params.scopes` | All scopes merged (same default as the GUI search window) |
 | `"scopes":["specs"]` | SPEC Issues only |
-| `"scopes":["issues"]` | Plain GitHub Issues only (excludes `gwt-spec`) |
+| `"scopes":["issues"]` | Plain GitHub Issues only (excludes SPEC) |
 | `"scopes":["files"]` | Implementation files only |
 | `"scopes":["files_docs"]` | Project docs only |
 | `"scopes":["memory"]` | Post-mortem memory only |

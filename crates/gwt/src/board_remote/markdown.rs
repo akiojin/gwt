@@ -2,61 +2,18 @@
 //!
 //! Board post bodies are authored in Markdown (the canonical format). Each
 //! provider renders it differently:
-//! - Local web UI: [`markdown_to_html`] (sanitized HTML, same pipeline as the
-//!   Knowledge surface).
+//! - Local web UI: a typed node tree from [`super::markdown_tree`]
+//!   (SPEC #5016 AC-019); no HTML is built for the web UI.
 //! - Microsoft Teams: [`markdown_to_teams_html`] (HTML body; headings become
 //!   bold+`<br>` since Graph does not reliably render `<h1>`–`<h6>`).
 //! - Slack: [`markdown_to_slack_mrkdwn`] (mrkdwn; headings degrade to a bold
 //!   line since mrkdwn has no heading syntax).
 //!
-//! HTML output is sanitized with `ammonia` (XSS-safe) before it can reach the
-//! web UI or Teams.
+//! Teams HTML output is sanitized with `ammonia` (XSS-safe).
 
 use std::collections::HashSet;
 
 use pulldown_cmark::{html, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-
-/// Preserve each web surface's existing HTML and task-list contract.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MarkdownHtmlProfile {
-    Board,
-    Knowledge,
-    ReleaseNotes,
-}
-
-/// Render web Markdown through one parser and sanitizer pipeline.
-///
-/// Knowledge keeps task-list checkbox inputs. Release notes display raw HTML
-/// as literal text so commit messages cannot introduce markup or lose text.
-pub fn render_markdown_html(markdown: &str, profile: MarkdownHtmlProfile) -> String {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-
-    let parser = Parser::new_ext(markdown, options).map(|event| match (profile, event) {
-        (MarkdownHtmlProfile::ReleaseNotes, Event::Html(raw) | Event::InlineHtml(raw)) => {
-            Event::Text(raw)
-        }
-        (_, event) => event,
-    });
-    let mut raw_html = String::new();
-    html::push_html(&mut raw_html, parser);
-
-    let mut sanitizer = ammonia::Builder::default();
-    sanitizer.add_tags(["table", "thead", "tbody", "tr", "th", "td"]);
-    if profile == MarkdownHtmlProfile::Knowledge {
-        sanitizer
-            .add_tags(["input"])
-            .add_tag_attributes("input", ["checked", "disabled", "type"]);
-    }
-    sanitizer.clean(&raw_html).to_string()
-}
-
-/// Render Markdown to sanitized HTML for Board posts and reports.
-pub fn markdown_to_html(markdown: &str) -> String {
-    render_markdown_html(markdown, MarkdownHtmlProfile::Board)
-}
 
 /// Render Markdown to the limited HTML subset Microsoft Teams renders in a
 /// channel message body. Headings are rewritten to bold + line break because
@@ -278,44 +235,6 @@ fn collapse_blank_lines(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn html_renders_basics_and_sanitizes_xss() {
-        let html = markdown_to_html("# Title\n\n**bold** and *italic*\n\n- a\n- b");
-        assert!(html.contains("<h1>Title</h1>"), "{html}");
-        assert!(html.contains("<strong>bold</strong>"), "{html}");
-        assert!(html.contains("<em>italic</em>"), "{html}");
-        assert!(html.contains("<li>a</li>"), "{html}");
-
-        let dirty = markdown_to_html("<script>alert(1)</script>\n\n[x](javascript:alert(1))");
-        assert!(!dirty.contains("<script>"), "script stripped: {dirty}");
-        assert!(
-            !dirty.contains("href=\"javascript"),
-            "js scheme href stripped: {dirty}"
-        );
-
-        let tasks = markdown_to_html("- [x] Accepted item");
-        assert!(!tasks.contains("<input"), "Board inputs stripped: {tasks}");
-    }
-
-    #[test]
-    fn release_notes_html_keeps_raw_markup_literal() {
-        let markdown = concat!(
-            "- **gui:** Use `gwt` and [docs](https://example.com)\n",
-            "- payload <script>alert(1)</script> end\n\n",
-            "<div>raw block</div>\n",
-        );
-        let html = render_markdown_html(markdown, MarkdownHtmlProfile::ReleaseNotes);
-        assert!(html.contains("<strong>gui:</strong>"), "{html}");
-        assert!(html.contains("<code>gwt</code>"), "{html}");
-        assert!(html.contains("href=\"https://example.com\""), "{html}");
-        assert!(
-            html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
-            "raw inline HTML must remain visible: {html}"
-        );
-        assert!(html.contains("&lt;div&gt;raw block&lt;/div&gt;"), "{html}");
-        assert!(!html.contains("<script>"), "{html}");
-    }
 
     #[test]
     fn teams_html_maps_headings_to_bold_break_and_strips_h_tags() {

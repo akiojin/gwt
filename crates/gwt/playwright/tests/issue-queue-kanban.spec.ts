@@ -208,7 +208,7 @@ test("Issue #6994 merged work awaits measurement in Backlog with an explicit req
   await expect(badge).toHaveText("Awaiting measurement");
   await expect(badge).toHaveAttribute("data-issue-explanation", /Only measurement evidence remains/);
   await expect(waiting).toContainText(reason);
-  await expect(waiting).not.toContainText(/Needs human|Agent failed/);
+  await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed/);
   await expect(column(page, "queued").locator('[data-issue-number="6994"]')).toHaveCount(0);
   await waiting.locator('[data-action="requeue-issue"]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages
@@ -235,7 +235,7 @@ test("Issue #7536 merged work awaits external verification without taking attent
   await expect(badge).toHaveText("Awaiting verification");
   await expect(badge).toHaveAttribute("data-issue-explanation", /Only release, main or another host verification remains/);
   await expect(waiting).toContainText(reason);
-  await expect(waiting).not.toContainText(/Needs human|Agent failed|Old dispatch hold|Old steering request/);
+  await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed|Old dispatch hold|Old steering request/);
   await expect(page.locator(".knowledge-monitor-pill")).toHaveAttribute("title", /Awaiting attention 0/);
   await expect(column(page, "active").locator("h3")).toHaveText("Active · 0 issues");
   await expect(column(page, "queued").locator('[data-issue-number="7536"]')).toHaveCount(0);
@@ -256,7 +256,7 @@ test("Issue #6880 artifact diagnostics recover to queued without a requeue reque
   await page.evaluate(() => {
     const fixture = window as any;
     fixture.__queueActivity([]);
-    fixture.__queueSetEntries([{ number: 42, state: "open", labels: ["gwt-spec"], related_work_refs: [],
+    fixture.__queueSetEntries([{ number: 42, state: "open", labels: ["design"], related_work_refs: [],
       title: "Reposted multipart SPEC artifacts" }]);
   });
   const reasons: string[] = [];
@@ -315,7 +315,7 @@ test("Issue #6690 delivered open parent waits without an Agent failed badge", as
   const parent = column(page, "queued").locator('[data-issue-number="42"]');
   await expect(parent).toBeVisible();
   await expect(parent.locator(".knowledge-row-badge")).toHaveText("Queued");
-  await expect(parent).not.toContainText(/Agent failed|Agent error|Needs human/);
+  await expect(parent).not.toContainText(/Agent failed|Agent error|Needs (?:human|your attention)/);
   await expect(column(page, "done").locator('[data-issue-number="42"]')).toHaveCount(0);
   await parent.locator(".knowledge-row-select").click();
   await page.locator('.knowledge-detail-pane [data-issue-detail-view="output"]').click();
@@ -763,7 +763,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const issues = page.locator('.workspace-window[data-preset="issue"]');
   const root = issues.locator(".issue-bridge-root");
   const issuesRail = page.locator('.op-rail [data-surface="issues"]');
-  const settingsRail = page.locator('.op-rail [data-surface="settings"]');
+  const settingsTool = page.locator('#app-tools [data-surface="settings"]');
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const controls = settings.locator("[data-settings-issues-controls]");
   const candidates = settings.locator("[data-settings-candidates]");
@@ -788,7 +788,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const search = root.locator(".knowledge-search");
   await root.locator('[data-action="monitor-settings"]').click();
   await expect(settings).toBeVisible();
-  await expect(settingsRail).toHaveAttribute("aria-pressed", "true");
+  await expect(settingsTool).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator(".issue-bridge-root, .issue-queue-board, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("Issues execution settings");
@@ -816,7 +816,8 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   const left = page.getByRole("region", { name: "Left pane", exact: true });
   const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("settings");
+  await right.getByRole("combobox", { name: "Right pane surface" }).focus();
+  await settingsTool.click();
   await settings.locator('[data-settings-tab="issues"]').click();
   await expect(left).toHaveAttribute("data-surface", "issues");
   await expect(right).toHaveAttribute("data-surface", "settings");
@@ -846,7 +847,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(search).toHaveValue("First");
   await expect(issues.locator(".settings-tabs")).toHaveCount(0);
   await capture("issues-400");
-  await settingsRail.click();
+  await settingsTool.click();
   await expect(settings).toBeVisible();
   await expect(settings.locator(".issue-bridge-root")).toHaveCount(0);
   await settings.locator('[data-settings-tab="issues"]').click();
@@ -865,6 +866,50 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(root).toHaveAttribute("data-preview-hidden", "true");
   await expect(root.locator(".knowledge-detail-pane")).toBeHidden();
 });
+test("Issue #4777 a candidate saves Fast mode as the speed its own tool launches with", async ({ page }, info) => {
+  test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+  await page.locator('.issue-bridge-root [data-action="monitor-settings"]').click();
+  const candidates = page.locator('.workspace-window[data-preset="settings"] [data-settings-candidates]');
+  // The fixture answers the opening reads first; replace them only afterwards.
+  await expect(candidates.getByLabel("Agent Aster", { exact: true })).toBeVisible();
+  const reply = (profile: object, request_id?: number) => page.evaluate(({ profile, request_id }) => {
+    const agent = (id: string, name: string) => ({ id, name, is_custom: false, default_model: "", models: [],
+      session_modes: ["Normal"], supports_fast_mode: true, supports_skip_permissions: true });
+    (window as any).__queueEvent({ kind: "issue_monitor_profiles", request_id, project_root: "/fixture", profiles: [profile],
+      choices: { agents: [agent("codex", "Codex"), agent("claude", "Claude Code")], docker_services: [], default_docker_service: null } });
+  }, { profile, request_id });
+  const saves = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) => message.kind === "issue_monitor_profiles_set"));
+  await page.evaluate(() => {
+    const member = (agent_member_id: string, name: string, agent_id: string) =>
+      ({ agent_member_id, name, agent_id, provider: agent_id, assignment: null });
+    (window as any).__queueEvent({ kind: "agent_roster", roster: { project_key: (window as any).__queueWorkspace.tabs[0].project_key,
+      revision: 2, capacity: 2, past_contributors: [], by_session: {},
+      members: [member("queue-member", "Aster", "codex"), member("claude-member", "Cedar", "claude")] } });
+  });
+  const codex = { agent_member_id: "queue-member", agent_id: "codex", model: "gpt-6-sol", prefer_for: [], fast_mode: false, codex_speed: "off" };
+  await reply(codex);
+  const fast = candidates.locator('[data-profile-field="fast_mode"]');
+  await expect(fast).toBeEnabled();
+  await expect(fast).not.toBeChecked();
+  await fast.click();
+  await expect.poll(async () => (await saves()).length).toBe(1);
+  const first = (await saves())[0];
+  expect(first.profiles[0]).toMatchObject({ agent_id: "codex", codex_speed: "fast", fast_mode: false });
+  await fast.blur();
+  await reply({ ...codex, codex_speed: "fast" }, first.request_id);
+  await expect(candidates).toHaveAttribute("data-saving", "false");
+  await expect(fast).toBeChecked();
+  await fast.scrollIntoViewIfNeeded();
+  await info.attach("candidate-fast-mode", { body: await page.screenshot({ path: info.outputPath("candidate-fast-mode.png") }), contentType: "image/png" });
+
+  await candidates.locator('[data-profile-field="agent_member_id"]').selectOption("claude-member");
+  await expect.poll(async () => (await saves()).length).toBe(2);
+  const second = (await saves())[1].profiles[0];
+  expect(second).toMatchObject({ agent_member_id: "claude-member", agent_id: "claude" });
+  expect(Object.keys(second)).not.toEqual(expect.arrayContaining(["codex_speed"]));
+  expect(Object.keys(second)).not.toEqual(expect.arrayContaining(["fast_mode"]));
+});
+
 test("Issue #5321 preview keyboard focus opens and returns with Escape", async ({ page }) => {
   const select = row(page, 1).locator(".knowledge-row-select");
   const detail = page.locator(".knowledge-detail-pane");
@@ -1020,7 +1065,7 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(column(page, "backlog").locator("h3")).toHaveText("Backlog · 2");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle · 1 queued · 0 of 2 active");
-  await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs human");
+  await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs your attention");
   await expect(row(page, 42).locator('[data-key="reason"]')).toHaveText(reason);
   await row(page, 42).locator(".knowledge-row-select").click();
   await expect(page.locator(".knowledge-detail-title")).toHaveText("Decision issue 42");
@@ -1121,7 +1166,7 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
   await expect(activeMetric).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(row(page, 5).locator(".knowledge-row-badge")).toHaveText("Released");
   await expect(row(page, 5).locator('[data-key="closed"]')).toHaveCount(0);
-  await expect(row(page, 5)).not.toContainText(/Needs human|Session cleanup pending/);
+  await expect(row(page, 5)).not.toContainText(/Needs (?:human|your attention)|Session cleanup pending/);
   await row(page, 5).locator(".knowledge-row-badge").hover();
   await expect(popup).toContainText("confirmed delivery");
   await expect(popup).toContainText("GitHub issue may remain open");
@@ -1206,7 +1251,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
       unqueued_open_count:7,last_scan_at:"2026-10-25T00:00:00Z"});
     (window as any).__queueSetEntries([
       ...Array.from({length:7},(_,index)=>({number:index+100,title:`Backlog issue ${index+1}`,state:"open",labels:["bug"]})),
-      {number:3,title:"Operator queued issue",state:"open",labels:["gwt-spec"]},
+      {number:3,title:"Operator queued issue",state:"open",labels:["design"]},
       {number:4,title:"Auto-refilled issue",state:"open",labels:["bug"]},
       {number:5,title:"Running issue",state:"open",labels:[]},
       {number:6,title:"Completed issue",state:"closed",labels:[]},
@@ -1240,7 +1285,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
     await expect(row(page,number)).toHaveCSS("border-left-width","3px");
     expect(await row(page,number).locator(".knowledge-row-number").evaluate(node=>node.nextElementSibling?.className)).toBe("knowledge-row-title");
   }
-  await expect(row(page,3).locator(".issue-card-label")).toHaveText("gwt-spec");
+  await expect(row(page,3).locator(".issue-card-label")).toHaveText("design");
   await expect(row(page,5).locator(".issue-card-updated + .issue-agent-status")).toHaveCount(1);
   const theme=info.project.name.includes("light")?"light":"dark";
   await page.setViewportSize({width:1600,height:1400});
@@ -2050,7 +2095,8 @@ test("live launched state survives stale cache and retains full queue positions"
 test("an unfocused Issue window reflects a launch while animation frames are suspended", async ({ page }, info) => {
   await page.getByRole("button", { name: "Split view", exact: true }).click();
   const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox").selectOption("settings");
+  await right.getByRole("combobox").focus();
+  await page.locator('#app-tools [data-surface="settings"]').click();
   await right.locator(".workspace-window .titlebar").click();
   await expect(right.locator(".workspace-window")).toHaveClass(/focused/);
   await expect(page.locator('[data-id="tab-queue::issue-1"]')).not.toHaveClass(/focused/);

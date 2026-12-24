@@ -229,6 +229,8 @@ fn issue_3852_stop_close_requeue_launch_now_materializes_an_active_successor() {
         let launched = gwt::cli::run(
             &mut env,
             gwt::cli::CliCommand::Issue(gwt::cli::IssueCommand::MonitorLaunchNow {
+                reservation_id: None,
+                agent_member_id: None,
                 expected_queue_order: None,
                 project_root: Some(project),
                 expected_priority_order: None,
@@ -907,9 +909,9 @@ fn assert_monitor_fresh_terminal_predecessor_materializes_usable_successor_work(
             author_login: None,
             number,
             title: "SPEC: Monitor owner with remaining work".into(),
-            labels: vec!["gwt-spec".into()],
+            labels: vec!["design".into()],
             state: gwt::IssueMonitorIssueState::Open,
-            body: Some("## Acceptance Criteria\n- [ ] AC-1: remaining work\n".into()),
+            body: Some("<!-- gwt-spec id=42 version=1 -->\n## Acceptance Criteria\n- [ ] AC-1: remaining work\n".into()),
             url: None,
             readiness: gwt::IssueMonitorReadiness::ReadyWithOpenTasks,
             updated_at: Some("2026-08-13T00:01:00Z".into()),
@@ -6551,7 +6553,10 @@ fn app_runtime_monitor_plain_issue_resume_receives_delivery_prompt() {
             )
         });
     assert!(prompt.contains("against origin/develop"), "{prompt}");
-    assert!(!prompt.contains("close Issue #3165 and finish"), "{prompt}");
+    assert!(
+        !prompt.contains("certify Issue #3165 with issue.settle"),
+        "{prompt}"
+    );
     assert_owner_monitor_exact_resume(&owner, &pane, &fixture);
     close_test_owner_runtime(&mut fixture.runtime, &window_id);
 }

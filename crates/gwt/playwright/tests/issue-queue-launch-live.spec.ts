@@ -3327,6 +3327,8 @@ request.catch(() => {});
     test.setTimeout(1_500_000);
     const fixture = await startIssueQueueLaunchFixture(info, {
       autonomousMode: true, secondProject: { issueNumbers: [45] },
+      // Issue #8971: a native runner's HOME is not retained; keep every project's logs.
+      restoreDiagnostics: true,
       // Keep the ordinary retry path, with a wait short enough for a native CI host.
       monitorPreferences: { max_active_agents: 1, autonomous_tuning: { max_attempts: 3, stuck_timeout_secs: 1800,
         heartbeat_interval_secs: 120, merge_watch_timeout_secs: 3600, deliver_fix_loop_cap: 5,
@@ -3445,6 +3447,18 @@ request.catch(() => {});
       await info.attach(`shared-pool-${stage}-first-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
       await info.attach(`shared-pool-${stage}-second-${theme}`, { body: await secondPage.screenshot(), contentType: "image/png" });
     };
+    // Return the slot and keep the Issue held, so only the other project can take it.
+    const stopHeld = async (number: number, read: () => Promise<any>, project?: string) => {
+      const identity = (await status(project)).inbox.find((row: any) => row.issue_number === number);
+      const confirmation = (await read()).launch_confirmations[number];
+      const stopped = operationOutput("issue.monitor.stop", await fixture.operationAsync("issue.monitor.stop", {
+        number, reason: "Issue #7451 slot return", remove_from_queue: false, claim_id: identity.claim_id,
+        delivery_id: confirmation.delivery_id, window_id: identity.launched_window_id }, project));
+      expect(stopped).toMatchObject({ status: "stopped", removed_from_queue: false, runtime_stop: "requested" });
+      return { identity, stopped };
+    };
+    const heldIssue = async (number: number, read: () => Promise<any>) =>
+      (await read()).failed_issues?.find((entry: any) => entry.issue_number === number);
     let closeRequest: { windowId: string; at: string } | undefined;
     const closeResult = () => closeRequest
       ? fixture.ownerCloseResult(closeRequest.windowId, closeRequest.at)
@@ -3505,13 +3519,8 @@ request.catch(() => {});
       await shots("occupied");
 
       // 3. The original owner returns the slot; its Issue stays held.
-      const identity = (await status()).inbox.find((row: any) => row.issue_number === 43);
-      const confirmation = (await preferences()).launch_confirmations[43];
       mark("stop original owner");
-      const stopped = operationOutput("issue.monitor.stop", await fixture.operationAsync("issue.monitor.stop", {
-        number: 43, reason: "Issue #7451 slot return", remove_from_queue: false, claim_id: identity.claim_id,
-        delivery_id: confirmation.delivery_id, window_id: identity.launched_window_id }));
-      expect(stopped).toMatchObject({ status: "stopped", removed_from_queue: false, runtime_stop: "requested" });
+      const { identity, stopped } = await stopHeld(43, preferences);
       await waitForExit("original owner exited", sourceProcess);
       // Remove the exited diagnostic pane so only the hold keeps the Issue from relaunching.
       const windows = async () => JSON.parse(await readFile(join(fixture.home, ".gwt", "projects", firstKey, "workspace.json"), "utf8")).windows;
@@ -3527,7 +3536,7 @@ request.catch(() => {});
       });
       await expect.poll(async () => (await windows()).some((window: any) => window.session_id === source.gwt_session_id),
         { timeout: 30_000 }).toBe(false);
-      const hold = async () => (await preferences()).failed_issues?.find((entry: any) => entry.issue_number === 43);
+      const hold = () => heldIssue(43, preferences);
       await expect.poll(hold, { timeout: 30_000 }).toMatchObject({ message: "stopped: Issue #7451 slot return" });
 
       // 4. The second project is admitted by its own ordinary retry.
@@ -3544,7 +3553,6 @@ request.catch(() => {});
       expect(await hold(), "admitting the other project does not release the operator hold").toBeTruthy();
       await expect.poll(async () => (await activity(secondPage))?.agents?.map((agent: any) => agent.session_id),
         { timeout: 60_000 }).toEqual([other.gwt_session_id]);
-      const otherWindow = (await activity(secondPage)).agents[0].window_id;
       await shots("admitted");
 
       // 5. An explicit resume of the original owner waits for the slot too.
@@ -3566,9 +3574,14 @@ request.catch(() => {});
       expect(liveProcesses("second project still live", otherProcess)).toEqual([otherProcess]);
 
       // 6. The second project returns the slot and the original owner resumes.
-      mark("request second project exit");
-      await sendLiveGwtEvent(secondPage, { kind: "terminal_input", id: otherWindow, data: "GWT_FIXTURE_EXIT\r" });
+      // Issue #7608: a provider that exits by itself is retried, and its retry competes for
+      // the slot it just freed. The admission order is not promised, so hold the Issue.
+      await expect.poll(async () => !!(await secondPreferences()).launch_confirmations?.[45]?.delivery_id, { timeout: 30_000 }).toBe(true);
+      mark("stop second project");
+      await stopHeld(45, secondPreferences, fixture.second.project);
       await waitForExit("second project exited", otherProcess);
+      await expect.poll(() => heldIssue(45, secondPreferences), { timeout: 30_000 })
+        .toMatchObject({ message: "stopped: Issue #7451 slot return" });
       await expect.poll(() => fixture.launchIssues(), { timeout: 420_000,
         message: "the original owner resumes in the returned slot" }).toEqual([43, 45, 43]);
       const resumed = (await fixture.launches())[2];
@@ -3577,6 +3590,7 @@ request.catch(() => {});
       expect(await realpath(resumed.cwd), "the original owner continues in its saved worktree").toBe(await realpath(source.cwd));
       await expect.poll(() => inboxState(43), { timeout: 60_000 }).toBe("launched");
       expect(await hold()).toBeUndefined();
+      expect(await heldIssue(45, secondPreferences), "the second project's Issue stays held").toBeTruthy();
       expect(await fixture.launchIssues()).toEqual([43, 45, 43]);
       await shots("resumed");
       await info.attach("issue-7451-shared-pool", { body: JSON.stringify({

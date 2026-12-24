@@ -31,7 +31,7 @@ Ready for review only when all of the following are true:
 
 Before Ready PR creation or enabling auto-merge, compare the owner Issue's
 acceptance criteria with the fresh `verify.run` evidence. Update only proven
-AC checkboxes through `issue.edit` (`issue.spec.edit` for a `gwt-spec` owner),
+AC checkboxes through `issue.edit` (`issue.spec.edit` for a SPEC owner),
 then read the owner back to confirm the saved state. Leave unproven criteria
 unchecked, including delivery criteria until `origin/develop` contains the
 source. Keep the same launch active through merge and post-merge settlement;
@@ -43,8 +43,8 @@ this mechanically (SPEC-3248 P8b): non-draft `pr.create` and `pr.ready`
 refuse when the session's Execution Control Record is terminally blocked, or
 active without a fresh all-passing Verification Run Record (written by JSON
 operation `verify.run`). Run the pre-PR matrix through `verify.run` so the
-evidence exists before the Ready handoff. Draft PRs are prohibited; repair
-failed verification before creating a PR. For an inherited Draft, the
+evidence exists before the Ready handoff. Repair failed verification before
+creating a PR. For an inherited Draft without an active merge hold, the
 registered PM can call `pr.ready` against its exact verified head without
 being refused solely because another session owns the verification record.
 The target head, required CI, reviews, and measured UI evidence still apply.
@@ -59,8 +59,8 @@ results. Only the exact owning durable Session or the registered repository
 PM may call it. A PM nominates the producer's head; the PM worktree's local
 matrix cannot stand in for that head. Permission, measured UI evidence and
 the owner's explicit verification requests remain mandatory. Missing,
-failed, stale or unreadable CI refuses creation. Never use a Draft PR or a
-blanket Board waiver as this exit. Continue the existing auto-merge workflow
+failed, stale or unreadable CI refuses creation. Neither a Draft PR nor a
+blanket Board waiver satisfies this gate. Continue the existing auto-merge workflow
 for the resulting Ready PR.
 
 `gwt-verify` is a project-agnostic Generic Verification Contract: it
@@ -72,10 +72,11 @@ executed, and provides a 4-step 導線 + Check Items when the owner explicitly
 requests a human handoff. Project-local AGENTS.md / README testing
 instructions always take precedence over the generic matrix.
 
-Draft PRs are prohibited. Do not create or demote a PR to hold unfinished,
-partially verified, acceptance-incomplete, or blocker-bearing work. Repair the
-failure before creating a PR, or cut a smaller releaseable slice with a clear
-follow-up boundary. An inherited Draft is recovered through `pr.ready`.
+Create a Ready PR by default. For `akiojin` PRs, enable auto-merge at creation
+and keep it enabled. Use Draft only to pause merging. Wait for an
+explicit instruction to resume before applying `pr.ready` to a paused PR.
+A Draft PR is never a delivery outcome. Repair incomplete work before
+creation or cut a smaller releaseable slice with a clear follow-up boundary.
 
 The Ready PR Gate **fails** when any of:
 

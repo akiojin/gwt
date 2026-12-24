@@ -27,6 +27,9 @@ pub struct CodexModelRow {
     pub default_effort: String,
     /// Supported reasoning efforts in Codex's own order.
     pub efforts: Vec<String>,
+    /// Whether Codex offers Ultrafast for this model on the signed-in
+    /// account; `None` when Codex did not report its speeds.
+    pub ultrafast: Option<bool>,
 }
 
 const FULL_LADDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
@@ -115,6 +118,7 @@ pub fn snapshot_rows() -> Vec<CodexModelRow> {
                 description: (*description).to_string(),
                 default_effort: (*default).to_string(),
                 efforts: FULL_LADDER[..end].iter().map(|e| e.to_string()).collect(),
+                ultrafast: None,
             }
         })
         .collect()
@@ -139,6 +143,17 @@ struct CacheModel {
     visibility: String,
     #[serde(default)]
     priority: Option<i64>,
+    // Raw, so an unreadable speed never discards the models themselves.
+    #[serde(default)]
+    service_tiers: Option<serde_json::Value>,
+    /// The field Codex wrote before `service_tiers`.
+    #[serde(default)]
+    additional_speed_tiers: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct CacheServiceTier {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -174,6 +189,15 @@ pub fn parse_models_cache(body: &str) -> Option<Vec<CodexModelRow>> {
                 .filter(|level| efforts.contains(level))
                 .or_else(|| efforts.first().cloned())
                 .unwrap_or_default();
+            let ultrafast = match (model.service_tiers, model.additional_speed_tiers) {
+                (Some(tiers), _) => serde_json::from_value::<Vec<CacheServiceTier>>(tiers)
+                    .ok()
+                    .map(|tiers| tiers.iter().any(|tier| tier.id == "ultrafast")),
+                (None, Some(tiers)) => serde_json::from_value::<Vec<String>>(tiers)
+                    .ok()
+                    .map(|tiers| tiers.iter().any(|tier| tier == "ultrafast")),
+                (None, None) => None,
+            };
             CodexModelRow {
                 display_name: model
                     .display_name
@@ -183,6 +207,7 @@ pub fn parse_models_cache(body: &str) -> Option<Vec<CodexModelRow>> {
                 slug: model.slug,
                 default_effort,
                 efforts,
+                ultrafast,
             }
         })
         .collect();
@@ -229,6 +254,24 @@ pub fn cached_rows() -> Option<Arc<Vec<CodexModelRow>>> {
 /// The Codex model rows gwt offers: the cache when usable, else the snapshot.
 pub fn current_rows() -> Arc<Vec<CodexModelRow>> {
     cached_rows().unwrap_or_else(|| Arc::new(snapshot_rows()))
+}
+
+/// Why Ultrafast cannot be offered for `model`, or `None` when Codex reports
+/// it for the signed-in account (Issue #4777 AC-045). An empty `model` is
+/// unknown: Codex itself picks the model of a launch that names none.
+pub fn ultrafast_unavailable_reason(model: &str) -> Option<String> {
+    let rows = current_rows();
+    let row = rows.iter().find(|row| row.slug == model);
+    match row.and_then(|row| row.ultrafast) {
+        Some(true) => None,
+        Some(false) => Some(format!(
+            "Codex does not offer Ultrafast for {model} on this account."
+        )),
+        None => Some(
+            "Ultrafast availability is unknown because Codex has not reported it for this model."
+                .to_string(),
+        ),
+    }
 }
 
 /// Differences between the effective list, the bundled snapshot, and saved
@@ -592,6 +635,7 @@ mod tests {
                 description: String::new(),
                 default_effort: "medium".into(),
                 efforts: vec!["medium".into()],
+                ultrafast: None,
             })
             .collect()
     }

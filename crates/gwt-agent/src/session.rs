@@ -346,6 +346,11 @@ pub struct ExecutionAccount {
     /// `None` uses the tool's default credential home.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_home: Option<String>,
+    /// Opaque fingerprint of the provider account signed in when the
+    /// conversation started. It holds no token. `None` means the owner was
+    /// not confirmed, so the conversation is never resumed automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_identity: Option<String>,
 }
 
 /// Reason the account changed when starting a session again.
@@ -4938,6 +4943,7 @@ display_name = "Codex"
             account_id: "codex-2".into(),
             env_key: "CODEX_HOME".into(),
             credential_home: Some("/tmp/accounts/codex/codex-2".into()),
+            owner_identity: None,
         };
         let switch = AccountSwitch {
             from: "codex-1".into(),

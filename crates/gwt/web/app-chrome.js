@@ -9,7 +9,7 @@ import { agentAvatar } from "./agent-avatar.js";
 // A later slice puts a screen in the header by adding one row to
 // HEADER_DESTINATIONS (or HEADER_MENU) and passing a handler with the same id
 // from the page that owns the screen. Nothing else changes: the order is the
-// definition's order, and the header stays one sideways-scrolling row.
+// definition's order. The team entries stay visible while the other controls scroll.
 //
 // A destination with no handler is never hidden. It stays in place, disabled,
 // and says why (design item 80).
@@ -25,13 +25,13 @@ const COPY = {
   },
   notifications: {
     // Issue #8516: these are error notifications, unlike the strip's agent errors.
-    unread: (count, hasError) => `Notifications (${count} unread${hasError ? ", includes error notifications" : ""})`,
+    unread: (count, decisions, hasError) => `Notifications (${count} unread${decisions ? `, ${decisions} decision${decisions === 1 ? "" : "s"}` : ""}${hasError ? ", includes error notifications" : ""})`,
   },
   destinations: {
     pm: { label: "PM", title: "Project Manager" },
     notifications: { label: "Notifications", title: "Notifications" },
     projects: { label: "Projects", title: "Projects" },
-    agents: { label: "Agents", title: "Agent ledger: members, their order and Project Manager" },
+    agents: { label: "Agent roster", title: "Agent roster: members, their order and Project Manager on this device" },
     environments: { label: "Environments", title: "Execution environments: accounts, usage and limits" },
     menu: { label: "Menu ▾", title: "Menu" },
     settings: { label: "Settings", title: "Settings: agents, concurrency limit, and theme" },
@@ -40,19 +40,20 @@ const COPY = {
     needsProject: "Open a project to use this.",
     prefix: "Unavailable",
   },
-  footer: { pm: "PM", pmUnknown: "—" },
+  footer: { pm: "PM", pmUnknown: "—", connection: {
+    unavailable: "Not connected", connecting: "Connecting", connected: "Connected", disconnected: "Disconnected",
+  } },
 };
 
 // The tab row, in display order. `surface` marks the entry while that
 // surface is showing.
 const HEADER_DESTINATIONS = Object.freeze([
-  // Home is the conversation with the PM (Issue #7639).
-  { id: "pm", kind: "pm", surface: "home" },
   { id: "notifications", kind: "notifications" },
   { id: "projects", surface: "projects" },
-  { id: "agents", surface: "agents" },
   { id: "environments", surface: "environments" },
   { id: "menu", kind: "menu" },
+  { id: "pm", kind: "pm", surface: "home", pinned: true },
+  { id: "agents", surface: "agents", pinned: true },
 ]);
 
 // Entries of the header menu. Settings lives here, not in the tab row
@@ -76,6 +77,7 @@ function chromeView(state, handlers) {
       ? "" : COPY.unavailable.needsProject;
     return {
       id: destination.id,
+      pinned: Boolean(destination.pinned),
       kind: destination.kind || "screen",
       label: copy.label,
       title: reason || copy.title,
@@ -95,20 +97,22 @@ function chromeView(state, handlers) {
       if (avatar.imageUrl) view.avatarImage = avatar.imageUrl;
       view.count = waiting;
       if (!view.reason) {
-        view.title = `${COPY.pm.title}${pmName ? ` ${pmName}` : ""}: ${waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
+        view.title = `${COPY.pm.title}${pmName ? ` ${pmName}` : ""}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
         view.ariaLabel = view.title;
       }
     } else if (destination.kind === "notifications") {
       const unread = countOf(state.unread);
+      const decisions = countOf(state.unreadDecisions);
       // The notification drawer and its tests address the entry by this id.
       view.elementId = "op-notifications-button";
       view.controls = "notification-center";
       view.expanded = Boolean(state.notificationsOpen);
       view.unread = String(unread);
       view.hasError = Boolean(state.unreadHasError);
-      view.count = unread > BADGE_MAX ? `${BADGE_MAX}+` : unread;
+      // Issue #8522 (item 211): the number is the decisions; errors have their own mark.
+      view.count = decisions > BADGE_MAX ? `${BADGE_MAX}+` : decisions;
       if (!view.reason && unread) {
-        view.title = COPY.notifications.unread(unread, view.hasError);
+        view.title = COPY.notifications.unread(unread, decisions, view.hasError);
         view.ariaLabel = view.title;
       }
     } else if (destination.kind === "menu") {
@@ -120,7 +124,7 @@ function chromeView(state, handlers) {
     brand: COPY.brand,
     navLabel: COPY.navLabel,
     entries,
-    footer: { version: state.version, pm: `${COPY.footer.pm}: ${pmName || COPY.footer.pmUnknown}` },
+    footer: { connection: COPY.footer.connection[state.connection], version: state.version, pm: `${COPY.footer.pm}: ${pmName || COPY.footer.pmUnknown}` },
   };
 }
 
@@ -144,31 +148,33 @@ export function projectPm(roster, pmWindow) {
 // A page without a project passes none, which disables every such entry.
 export function createAppChrome({ document, handlers = {} }) {
   let state = {
-    pmName: "", pmAvatar: null, decisions: 0, unread: 0, unreadHasError: false, notificationsOpen: false, surface: null, version: "",
+    connection: "unavailable",
+    pmName: "", pmAvatar: null, decisions: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
     state = { ...state, ...patch };
     model.update(() => chromeView(state, handlers));
   };
-  const mount = (name, container) => {
-    mountIsland(name, container, { store: model, onChoose: id => handlers[id]?.() });
+  const mount = (name, container, props = {}) => {
+    mountIsland(name, container, { ...props, store: model, onChoose: id => handlers[id]?.() });
     return container;
   };
   return {
     // A page that ships the header and footer skeleton in its HTML mounts
     // only the parts that change.
-    mountNav: container => mount("app-header-nav", container),
+    mountNav: container => mount("app-header-nav", container, { teamHost: document.getElementById("app-head-team") }),
     mountFooterPm: container => mount("app-footer-pm", container),
     // Any other page gets the whole header and footer to place around its content.
     mountPage: () => ({
       header: mount("app-header", createDetachedIslandContainer(document)),
       footer: mount("app-footer", createDetachedIslandContainer(document)),
     }),
-    setPm: ({ name = "", decisions = 0, avatar = null } = {}) => set({ pmName: name, decisions, pmAvatar: avatar }),
-    setNotifications: ({ count = 0, hasError = false, open = false } = {}) =>
-      set({ unread: count, unreadHasError: hasError, notificationsOpen: open }),
+    setPm: ({ name = "", decisions = null, avatar = null } = {}) => set({ pmName: name, decisions, pmAvatar: avatar }),
+    setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
+      set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => set({ surface }),
+    setConnection: connection => set({ connection }),
     setVersion: version => set({ version: version || "" }),
   };
 }

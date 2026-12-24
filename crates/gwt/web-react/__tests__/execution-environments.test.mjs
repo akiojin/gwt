@@ -103,9 +103,9 @@ async function mount(reported, {
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(ExecutionEnvironments, {
     store: model,
-    renderAccountUsage: (element, provider, poolAccountId) => {
+    getAccountUsage: (provider, poolAccountId) => {
       calls.rendered.push(`${provider}:${poolAccountId}`);
-      element.textContent = `usage card for ${provider}:${poolAccountId}`;
+      return { account: { provider }, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
     },
     onNavigate: navigate,
     onOpenToolManagement: () => { calls.tools += 1; },
@@ -123,10 +123,35 @@ async function mount(reported, {
     onResumeNextPoolAccount: id => calls.pool.push(["resume", id]),
   })));
   const click = async element => { await act(async () => { element.click(); }); };
+  const change = async (select, value) => {
+    await act(async () => {
+      for (const option of select.options) option.selected = option.value === value;
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+  };
   const button = label => [...document.querySelectorAll("button")].find(item =>
     item.textContent.trim() === label || item.getAttribute("aria-label") === label);
-  return { document, model, calls, click, button, focused };
+  return { document, model, calls, click, change, button, focused };
 }
+
+test("Issue #8713 keeps the six tool sections in order and marks the parent of each detail", async () => {
+  const { document, model, calls, click } = await mount({ accounts: [] });
+  const nav = document.querySelector('nav[aria-label="Tool sections"]');
+  assert.ok(nav);
+  const items = [...nav.querySelectorAll("button")];
+  assert.deepEqual(items.map(item => item.textContent), ["Agents", "Tools", "Accounts", "Execution environments", "Distribution", "Hooks"]);
+  assert.equal(items[4].getAttribute("aria-disabled"), "true");
+  assert.match(items[4].title, /not available/i);
+  await click(items[1]);
+  assert.equal(calls.tools, 1);
+  await click(items[2]);
+  assert.equal(model.read().view.name, "accounts");
+  for (const name of ["account", "add", "edit", "delete", "environments"]) {
+    await act(async () => model.update(state => ({ ...state, view: { name, key: "missing" } })));
+    assert.deepEqual([...nav.querySelectorAll('[aria-current="page"]')].map(node => node.textContent),
+      [name === "account" ? "Accounts" : "Execution environments"]);
+  }
+});
 
 test("Copilot enrollment uses a masked token input instead of a login terminal", async () => {
   const { document, click, button, calls } = await mount({ accounts: [] }, {
@@ -270,13 +295,13 @@ test("every account row opens its detail and the detail hosts the usage card", a
 
   await click(button("Details for the Codex 1 account"));
   assert.equal(document.querySelector("h1").textContent, "Codex 1 account");
-  assert.equal(document.querySelector("[data-usage-slot]").textContent, "usage card for codex:codex");
+  assert.equal(document.querySelector("[data-usage-slot] .op-usage-card__name").textContent, "usage card for codex:codex");
   assert.ok(calls.rendered.includes("codex:codex"));
   assert.equal(document.querySelector("input[type=checkbox]"), null, "Codex usage has no opt-in");
 
   await click(button("← Accounts"));
   await click(button("Details for the Claude Code 1 account"));
-  assert.equal(document.querySelector("[data-usage-slot]").textContent, "usage card for claude_code:claude");
+  assert.equal(document.querySelector("[data-usage-slot] .op-usage-card__name").textContent, "usage card for claude_code:claude");
   await click(button("← Accounts"));
   await click(button("← Execution environments"));
   assert.equal(document.querySelector("h1").textContent, "Execution environments");
@@ -407,20 +432,54 @@ test("registering through a tool offers every tool and explains the ones that ca
 });
 
 // AC-3: the account's own tool has editable runtime options.
-test("runtime options of an account's own environment are edited and saved as they change", async () => {
+test("a saved Claude version stays editable without becoming a family suggestion (#8925)", async () => {
+  const saved = definition("claude", { runtime: { model: "claude-opus-4-8" } });
+  const { document, calls } = await mount({ accounts: [claude()] }, {
+    definitions: { ...definitionsOf(saved), model_choices: { claude: [
+      { label: "Default", value: "" }, { label: "Opus", value: "opus" },
+    ] } },
+    view: { name: "edit", key: "claude" },
+  });
+  const input = document.querySelector('input[placeholder="Tool default"]');
+  assert.equal(input.value, "claude-opus-4-8");
+  const list = document.getElementById(input.getAttribute("list"));
+  assert.deepEqual([...list.querySelectorAll("option")].map(option => option.value), ["opus"]);
+  assert.deepEqual(calls.updated, []);
+});
+
+// Issue #4777, agent-registry AC-027: Skip permissions and Fast mode are set on
+// the agent. A value saved here earlier is named and can only be cleared.
+test("an environment offers no agent setting and only clears one saved earlier", async () => {
+  const edit = async runtime => mount({ accounts: [claude()] }, {
+    definitions: definitionsOf(definition("claude", { runtime })), view: { name: "edit", key: "claude" },
+  });
+  const clearButton = document => [...document.querySelectorAll("button")].find(item => item.textContent === "Clear saved options");
+  const plain = await edit({ model: "opus", skip_permissions: false, fast_mode: false });
+  assert.equal(plain.document.querySelectorAll("input[type=checkbox]").length, 0);
+  assert.match(plain.document.body.textContent, /set on each agent/);
+  assert.equal(clearButton(plain.document), undefined);
+
+  const { document, click, calls } = await edit({ model: "opus", skip_permissions: true, fast_mode: true });
+  assert.equal(document.querySelectorAll("input[type=checkbox]").length, 0);
+  const hints = [...document.querySelectorAll(".exec-env__hint")].map(item => item.textContent);
+  // AC-PERM5: the whole sentences, so the form cannot promise other launches.
+  assert.ok(hints.includes("Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent."), hints.join("\n"));
+  assert.ok(hints.includes("Saved here earlier: Skip permissions, Fast mode. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode."), hints.join("\n"));
+  const fastOnly = await edit({ model: "opus", skip_permissions: false, fast_mode: true });
+  assert.match(fastOnly.document.body.textContent, /Saved here earlier: Fast mode\. An agent's own Speed overrides Fast mode\./);
+  await click(clearButton(document));
+  assert.deepEqual(calls.updated, [
+    ["claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } }],
+  ]);
+});
+
+test("an account's own environment edits its model and cannot be deleted here", async () => {
   const saved = definition("claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } });
-  const { document, click, calls } = await mount({ accounts: [claude()] }, {
+  const { document } = await mount({ accounts: [claude()] }, {
     definitions: definitionsOf(saved), view: { name: "edit", key: "claude" },
   });
   assert.equal(document.querySelector("h1").textContent, "Edit Claude Code 1");
-  assert.match(document.body.textContent, /take effect from the next session/);
-  const [skip, fast] = [...document.querySelectorAll("input[type=checkbox]")];
-  await click(fast);
-  await click(skip);
-  assert.deepEqual(calls.updated, [
-    ["claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: true } }],
-    ["claude", { runtime: { model: "opus", skip_permissions: true, fast_mode: false } }],
-  ]);
+  assert.equal(document.querySelector(".exec-env__lead").textContent, "Changes are saved as you make them. Running sessions are not affected.");
   const model = document.querySelector('input[placeholder="Tool default"]');
   assert.equal(model.value, "opus");
   const remove = [...document.querySelectorAll("button")].find(item => item.textContent === "Delete");
@@ -440,6 +499,41 @@ test("an environment through a tool that reads its own settings shows them read-
   assert.match(document.body.textContent, /reads these from its own settings file/);
   assert.match(document.body.textContent, /\/home\/\.hermes\/config\.yaml/);
   assert.match(document.querySelector("[data-used-by]").textContent, /Used by alpha \(priority 2\)/);
+});
+
+// Issue #4777, runtime-environment-model FR-024: where a session runs and the
+// Windows shell are set on the environment, whatever tool it goes through.
+test("an environment sets where it runs and its Windows shell without losing its other options", async () => {
+  const edit = (environment, supported) => mount({ accounts: [claude()] }, {
+    definitions: { ...definitionsOf(environment), windows_shell_supported: supported },
+    view: { name: "edit", key: environment.id },
+  });
+  const field = (document, label) => [...document.querySelectorAll('[aria-label="Where it runs"] label')]
+    .find(item => item.querySelector("span").textContent === label).querySelector("select");
+  const values = select => [...select.options].map(option => option.value);
+
+  const own = await edit(definition("claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false, windows_shell: "power_shell_7" } }), true);
+  assert.deepEqual(values(field(own.document, "Runs on")), ["", "Host", "Docker"]);
+  assert.equal(field(own.document, "Runs on").value, "");
+  assert.equal(field(own.document, "Windows shell").value, "power_shell_7");
+  await own.change(field(own.document, "Runs on"), "Docker");
+  assert.deepEqual(own.calls.updated, [["claude", { runtime: {
+    model: "opus", skip_permissions: false, fast_mode: false, windows_shell: "power_shell_7", runtime_target: "Docker",
+  } }]]);
+
+  const via = await edit(hermes({ runtime: { runtime_target: "Docker" } }), false);
+  assert.equal(field(via.document, "Runs on").value, "Docker");
+  assert.equal(field(via.document, "Windows shell").disabled, true, "only Windows has these shells");
+  const hints = document => [...document.querySelectorAll('[aria-label="Where it runs"] .exec-env__hint')].map(item => item.textContent);
+  // AC-RUN5: the whole sentences, so the form cannot promise other launches.
+  const scope = "These apply only when Issues starts an agent here. Launch Agent keeps its own choices.";
+  const runsOn = "An agent's own Runtime overrides Runs on. A project without a Docker setup runs on the host.";
+  assert.deepEqual(hints(own.document), [scope, runsOn, "Windows shell is used when the agent runs on the host."]);
+  assert.deepEqual(hints(via.document), [scope, runsOn, "Windows shell can be changed only on Windows."]);
+  await via.change(field(via.document, "Runs on"), "");
+  assert.deepEqual(via.calls.updated, [["claude:hermes", { runtime: {
+    model: null, skip_permissions: false, fast_mode: false, runtime_target: null,
+  } }]]);
 });
 
 // AC-4: the confirmation names the projects that use the environment.

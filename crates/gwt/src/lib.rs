@@ -8,6 +8,7 @@ pub mod agent_registry;
 pub mod agent_registry_import;
 pub mod agent_resource_policy;
 pub mod agents_migration;
+pub mod assignment_scope;
 pub mod docker_launch;
 pub mod launch_runtime;
 pub mod owner_recovery;
@@ -59,7 +60,9 @@ pub mod issue_monitor_review_check;
 pub mod issue_monitor_settlement;
 pub mod issue_monitor_worker;
 pub mod knowledge_bridge;
+mod launch_trace;
 pub mod launch_wizard;
+mod local_control;
 pub mod machine_agent_admission;
 pub mod machine_agent_settings;
 pub mod managed_assets;
@@ -198,16 +201,17 @@ pub use index_worker::{
 pub use issue_monitor::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs,
     append_issue_monitor_requeue_reason, bind_autonomous_handoff_delivery_target_from_prefs,
-    clear_issue_monitor_authority_fence, clear_wait_on_record, decide_merged_issue_settlement,
-    declare_wait_on_record, establish_issue_monitor_authority_fence, invalidate_wait_on_record,
-    is_auto_improve_candidate, is_legacy_git_launch_failure_for_project,
-    issue_monitor_authority_fence_path, issue_monitor_launch_delivery_requeue_reason,
-    issue_monitor_launch_plan, issue_monitor_launch_profile_pool_summary,
-    issue_monitor_launch_profile_summary, issue_monitor_launch_prompt,
-    issue_monitor_launch_prompt_for_base, issue_monitor_launch_prompt_with_requeue_reason,
-    issue_monitor_owner_branch_delivery, issue_monitor_prefs_path_for_repo_path,
-    load_issue_monitor_authority_fence, load_issue_monitor_prefs,
-    mark_autonomous_handoff_delivered_from_prefs,
+    claim_alongside_launch, clear_issue_monitor_authority_fence, clear_wait_on_record,
+    decide_merged_issue_settlement, declare_wait_on_record,
+    establish_issue_monitor_authority_fence, fail_launch_reservation,
+    fail_waiting_alongside_launch, invalidate_wait_on_record, is_auto_improve_candidate,
+    is_legacy_git_launch_failure_for_project, issue_monitor_authority_fence_path,
+    issue_monitor_launch_delivery_requeue_reason, issue_monitor_launch_plan,
+    issue_monitor_launch_profile_pool_summary, issue_monitor_launch_profile_summary,
+    issue_monitor_launch_prompt, issue_monitor_launch_prompt_for_base,
+    issue_monitor_launch_prompt_with_requeue_reason, issue_monitor_owner_branch_delivery,
+    issue_monitor_prefs_path_for_repo_path, load_issue_monitor_authority_fence,
+    load_issue_monitor_prefs, mark_autonomous_handoff_delivered_from_prefs,
     mark_autonomous_handoff_delivery_ambiguous_from_prefs, merge_issue_monitor_profiles_set,
     mutate_issue_monitor_prefs, mutate_issue_monitor_prefs_recovering,
     normalize_project_execution_environments, pending_autonomous_handoff_resumption_from_prefs,
@@ -215,7 +219,7 @@ pub use issue_monitor::{
     prepare_autonomous_handoff_delivery_from_prefs,
     preserve_answered_handoff_resume_strategy_from_prefs,
     record_autonomous_handoff_delivery_failure_from_prefs, record_autonomous_question_handoff,
-    save_issue_monitor_prefs, scan_issue_monitor_candidates,
+    refuse_issue_restores, save_issue_monitor_prefs, scan_issue_monitor_candidates,
     scan_issue_monitor_candidates_with_provenance, select_launch_profile,
     take_autonomous_resume_prompt_from_prefs, try_acquire_issue_monitor_local_fallback_lease,
     try_mutate_issue_monitor_prefs, try_mutate_issue_monitor_prefs_without_authority_fence,
@@ -241,27 +245,28 @@ pub use issue_monitor::{
     IssueMonitorProviderQuotaHoldClearOutcome, IssueMonitorProviderQuotaHoldEvidence,
     IssueMonitorProviderQuotaHoldRelease, IssueMonitorProviderQuotaPollerWindow,
     IssueMonitorProviderUsageLimitOutcome, IssueMonitorReadiness, IssueMonitorReleasedFailure,
-    IssueMonitorRequeueOutcome, IssueMonitorResumeWriterConflictOutcome, IssueMonitorScanDriver,
-    IssueMonitorScanDriverKind, IssueMonitorScanSummary, IssueMonitorStallReason,
-    IssueMonitorState, IssueMonitorStatusSource, IssueMonitorStatusView, IssueMonitorStopMismatch,
-    IssueMonitorStopOutcome, IssueMonitorStopTarget, IssueMonitorTerminalWindowFacts,
-    IssueMonitorUpdateDrain, IssueMonitorUpdateDrainControl, IssueMonitorUpdateDrainReason,
-    IssueMonitorWaitSummary, IssueMonitorWindowObservation, IssueMonitorWindowSnapshot,
-    IssueReadinessFailure, LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery,
-    MergedIssueSettlement, MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind,
-    PendingIssueMonitorEffect, ProjectExecutionEnvironment, AUTONOMOUS_WAIT_MAX_SECS,
-    IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS, LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
-    STRANDED_LAUNCHED_ROW_GRACE_SECS, UPDATE_DRAIN_RELEASE_OPERATION,
+    IssueMonitorRequeueOutcome, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait,
+    IssueMonitorResumeWriterConflictOutcome, IssueMonitorScanDriver, IssueMonitorScanDriverKind,
+    IssueMonitorScanSummary, IssueMonitorStallReason, IssueMonitorState, IssueMonitorStatusSource,
+    IssueMonitorStatusView, IssueMonitorStopMismatch, IssueMonitorStopOutcome,
+    IssueMonitorStopTarget, IssueMonitorTerminalWindowFacts, IssueMonitorUpdateDrain,
+    IssueMonitorUpdateDrainControl, IssueMonitorUpdateDrainReason, IssueMonitorWaitSummary,
+    IssueMonitorWindowObservation, IssueMonitorWindowSnapshot, IssueReadinessFailure,
+    LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement,
+    MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind, PendingIssueMonitorEffect,
+    ProjectExecutionEnvironment, AUTONOMOUS_WAIT_MAX_SECS, IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS,
+    LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION, STRANDED_LAUNCHED_ROW_GRACE_SECS,
+    UPDATE_DRAIN_RELEASE_OPERATION,
 };
 pub use knowledge_bridge::{
     load_knowledge_bridge, load_knowledge_bridge_detail, refresh_knowledge_bridge_cache,
-    search_knowledge_bridge, search_knowledge_bridge_outcome, set_knowledge_autonomous_target,
-    update_knowledge_phase, KnowledgeBridgeView, KnowledgeDetailSection, KnowledgeDetailView,
-    KnowledgeKind, KnowledgeListItem, KnowledgeRelatedAgentView, KnowledgeRelatedSessionView,
-    KnowledgeRelatedWorkView, KnowledgeSearchOutcome, KnowledgeSemanticRetry, KnowledgeWorkRefView,
+    search_knowledge_bridge, search_knowledge_bridge_outcome, KnowledgeBridgeView,
+    KnowledgeDetailSection, KnowledgeDetailView, KnowledgeKind, KnowledgeListItem,
+    KnowledgeRelatedAgentView, KnowledgeRelatedSessionView, KnowledgeRelatedWorkView,
+    KnowledgeSearchOutcome, KnowledgeSemanticRetry, KnowledgeWorkRefView,
 };
 pub use launch_wizard::{
-    agent_setup_affordance, build_agent_options, build_builtin_agent_options, has_gwt_spec_label,
+    agent_setup_affordance, build_agent_options, build_builtin_agent_options,
     knowledge_launch_target_branch_name, load_agent_options, AgentOption, AgentSetupAffordance,
     AgentSetupKind, DockerWizardContext, LaunchTargetKind, LaunchWizardAction,
     LaunchWizardAgentSetupView, LaunchWizardAssigneeCandidate, LaunchWizardAssigneeView,

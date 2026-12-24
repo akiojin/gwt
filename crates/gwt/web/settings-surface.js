@@ -29,6 +29,7 @@ import { renderCustomAgentEnvEditor } from "./custom-agent-env-editor.js";
 import { renderHookCenterPanel, hookRepairUnavailableReason } from "./hook-center-panel.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createRepositoryLabelChip } from "./ui-content.js";
+import { ultrafastUnavailableReason } from "./launch-controls.js";
 import { bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
 
@@ -370,8 +371,9 @@ function renderIssuesSettingsPanel(panel, options) {
   target.appendChild(help);
   target.appendChild(labels);
   const labelKey = name => name.replace(/[A-Z]/g, character => character.toLowerCase());
-  const selected = new Set(status?.allowed_labels || []);
-  const available = new Map((catalog.labels || []).map(label => [labelKey(label.name), label]));
+  const activeLabel = name => labelKey(name.trim()) !== "auto-merge";
+  const selected = new Set((status?.allowed_labels || []).filter(activeLabel));
+  const available = new Map((catalog.labels || []).filter(label => activeLabel(label.name)).map(label => [labelKey(label.name), label]));
   const names = [...available.values()].map(label => label.name)
     .concat([...selected].filter(name => !available.has(labelKey(name))));
   for (const name of names) {
@@ -549,24 +551,18 @@ export function renderMemberTuningControls(host, options) {
       input.addEventListener("input", event => edit(input.memberComposing || event.isComposing === true));
     }
     if (target?.canonical.role === "implementation") {
-      for (const [key, caption, choices] of [
-        ["runtime_target", "Runtime", [["", "Inherit launch runtime"], ["Host", "Host"], ["Docker", "Docker"]]],
-        ["skip_permissions", "Permissions", [["", "Inherit launch permissions"], ["false", "Require permission prompts"], ["true", "Skip permission prompts"]]],
-      ]) {
-        const label = document.createElement("label"); label.className = "settings-field";
-        const text = document.createElement("span"); text.textContent = caption;
-        const control = document.createElement("select"); control.className = "settings-select";
-        control.dataset.memberTuningField = key; control.setAttribute("aria-label", caption);
-        for (const [value, name] of choices) { const option = document.createElement("option"); option.value = value; option.textContent = name; control.append(option); }
-        control.addEventListener("change", () => {
-          if (!owns(control) || control.disabled || [...control.options].some(option => option.value === control.value && option.disabled)) return;
-          host.memberTuningOptions.onEdit({ [key]: control.value === "" ? null : key === "skip_permissions" ? control.value === "true" : control.value });
-        });
-        label.append(text, control); host.append(label);
-      }
+      const label = document.createElement("label"); label.className = "settings-field";
+      const text = document.createElement("span"); text.textContent = "Runtime";
+      const control = document.createElement("select"); control.className = "settings-select";
+      control.dataset.memberTuningField = "runtime_target"; control.setAttribute("aria-label", "Runtime");
+      for (const [value, name] of [["", "Inherit launch runtime"], ["Host", "Host"], ["Docker", "Docker"]]) { const option = document.createElement("option"); option.value = value; option.textContent = name; control.append(option); }
+      control.addEventListener("change", () => {
+        if (owns(control) && !control.disabled) host.memberTuningOptions.onEdit({ runtime_target: control.value || null });
+      });
+      label.append(text, control); host.append(label);
       const support = document.createElement("p"); support.className = "settings-help"; support.dataset.permissionsSupport = ""; support.setAttribute("role", "status"); host.append(support);
       const scope = document.createElement("p"); scope.className = "settings-help";
-      scope.textContent = "Saved member settings apply to new saved-profile candidate launches. Launch Agent uses its current form and keeps its prompt-free permission policy; Auto uses tier settings. Current work, history and resumed conversations keep their recorded settings. Inherit uses each route's existing defaults; Docker availability is checked at launch."; host.append(scope);
+      scope.textContent = "Saved member settings apply to new saved-profile candidate launches. Launch Agent uses its current form; Auto uses tier settings. Current work, history and resumed conversations keep their recorded settings. Inherit uses each route's existing defaults; Docker availability is checked at launch."; host.append(scope);
       const tools = document.createElement("button"); tools.type = "button"; tools.className = "wizard-button"; tools.dataset.action = "manage-tools"; tools.textContent = "Manage tools";
       tools.title = "Open supported tools to manage installation and updates.";
       tools.addEventListener("click", () => { if (owns(tools) && !tools.disabled) document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { target: "supported-agents" } })); });
@@ -581,9 +577,11 @@ export function renderMemberTuningControls(host, options) {
       const caption = document.createElement("span"); caption.textContent = "Speed";
       const speed = document.createElement("select"); speed.className = "settings-select";
       speed.dataset.memberTuningField = "speed"; speed.setAttribute("aria-label", "Speed");
-      setControlExplanation(speed, "Ultrafast requires an eligible Codex account and supported model. Provider warnings explain unavailable service tiers. Changes apply after restart.", "pm-speed");
+      setControlExplanation(speed, "Codex reports which speeds this account can use with each model. Changes apply after restart.", "pm-speed");
       speed.addEventListener("change", () => { if (owns(speed) && !speed.disabled) host.memberTuningOptions.onEdit({ speed: speed.value }); });
       label.append(caption, speed); host.append(label);
+      const support = document.createElement("p"); support.className = "settings-help"; support.setAttribute("role", "status");
+      support.dataset.ultrafastSupport = ""; host.append(support);
     }
     const modelUnavailable = document.createElement("p");
     modelUnavailable.className = "settings-help";
@@ -638,16 +636,15 @@ export function renderMemberTuningControls(host, options) {
     if (selectedTool) selectedTool.selected = true;
     tool.disabled = !target || !editable || !agentChoices.length;
     tool.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === "agent_id")));
-    for (const key of ["runtime_target", "skip_permissions"]) {
-      const control = host.querySelector(`[data-member-tuning-field="${key}"]`), value = target?.draft[key];
-      for (const option of control.options) option.disabled = key === "skip_permissions" && option.value === "true" && entry?.supports_skip_permissions !== true;
-      const selected = [...control.options].find(option => option.value === (value == null ? "" : String(value)));
-      if (selected) selected.selected = true;
-      control.disabled = !target || !editable;
-      control.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === key)));
-    }
+    const runtime = host.querySelector('[data-member-tuning-field="runtime_target"]');
+    const runtimeChoice = [...runtime.options].find(option => option.value === (target?.draft.runtime_target ?? ""));
+    if (runtimeChoice) runtimeChoice.selected = true;
+    runtime.disabled = !target || !editable;
+    runtime.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === "runtime_target")));
     const support = host.querySelector('[data-permissions-support]');
-    support.textContent = entry?.supports_skip_permissions === true ? "" : entry ? "This tool does not support skipping permission prompts. Use inherited settings or require prompts." : "Permission support is unavailable until the tool catalog loads. Inherited settings and required prompts remain available.";
+    support.textContent = entry?.supports_skip_permissions === true ? ""
+      : entry ? "This tool does not support skipping permission prompts, so a new session cannot start undelivered work on an Issue with it."
+        : "Whether this tool can skip permission prompts is unknown until the tool catalog loads.";
     support.hidden = !support.textContent;
   }
   const speed = host.querySelector('[data-member-tuning-field="speed"]');
@@ -657,12 +654,20 @@ export function renderMemberTuningControls(host, options) {
     speed.disabled = !target || !editable;
     const selected = agentId === "codex" ? target?.draft.codex_speed || ""
       : typeof target?.draft.fast_mode === "boolean" ? target.draft.fast_mode ? "fast" : "off" : "";
+    // Without a saved model this editor cannot tell which one Codex will use.
+    const unavailable = agentId !== "codex" ? "" : target?.draft.model
+      ? ultrafastUnavailableReason(entry?.models?.find(model => model.value === target.draft.model)?.ultrafast_unavailable_reason)
+      : "Choose a model to see whether Codex offers Ultrafast for it.";
     speed.replaceChildren();
-    for (const value of agentId === "codex" ? ["", "off", "fast", "ultrafast"] : ["", "off", "fast"]) {
+    // A saved Ultrafast stays visible when unavailable, but cannot be chosen.
+    for (const value of ["", "off", "fast", ...(agentId === "codex" && (!unavailable || selected === "ultrafast") ? ["ultrafast"] : [])]) {
       const option = document.createElement("option"); option.value = value;
-      option.textContent = value === "" ? "Agent Settings default" : value === "ultrafast" ? "Ultrafast" : value === "fast" ? "Fast" : "Off";
+      option.textContent = value === "" ? "Agent Settings default" : value === "ultrafast" ? unavailable ? "Ultrafast (unavailable)" : "Ultrafast" : value === "fast" ? "Fast" : "Off";
+      option.disabled = value === "ultrafast" && Boolean(unavailable);
       option.selected = value === selected; speed.append(option);
     }
+    const support = host.querySelector("[data-ultrafast-support]");
+    support.textContent = unavailable; support.hidden = !unavailable;
     speed.setAttribute("aria-invalid", String(!!target?.error && (!target.field || ["codex_speed", "fast_mode"].includes(target.field))));
   }
   const model = target?.draft.model;
@@ -787,6 +792,15 @@ export function renderAgentsSettingsPanel(panel, options) {
     if (next.runtime_inherit) next.runtime_target = profile.runtime_target || "Host";
     const member = availableMembers?.find(member => (member.member_id || member.agent_member_id) === next.agent_member_id);
     if (member) next.agent_id = member.agent_id;
+    // Issue #4777 AC-046: Codex launches from codex_speed, the other tools from
+    // fast_mode. Another member starts from its own saved speed, so none is sent.
+    const fast = row.querySelector('[data-profile-field="fast_mode"]'), fastChosen = Boolean(fast.dataset.profileEdited);
+    if (next.agent_member_id !== profile.agent_member_id && !fastChosen) {
+      delete next.codex_speed; delete next.fast_mode;
+    } else if (provider(next.agent_id) === "codex") {
+      if (fastChosen) next.codex_speed = fast.checked ? "fast" : "off";
+      next.fast_mode = false;
+    } else if (next.codex_speed) next.codex_speed = "off";
     if (repair && staleTool) {
       // Sparse writes otherwise inherit these settings from the old tool by member ID.
       Object.assign(next, { model: null, reasoning: null, version: null, session_mode: "Normal", fast_mode: false, codex_speed: "off" });
@@ -877,7 +891,8 @@ export function renderAgentsSettingsPanel(panel, options) {
     runtimeNote.setAttribute("role", "status"); row.append(runtimeNote);
     const shell = field(row, "Windows shell", "windows_shell", profile.windows_shell || "", "text", ["", "command_prompt", "windows_power_shell", "power_shell_7"]);
     const skip = field(row, "Skip permissions", "skip_permissions", profile.skip_permissions, "checkbox");
-    const fast = field(row, "Fast mode", "fast_mode", profile.fast_mode, "checkbox");
+    const fast = field(row, "Fast mode", "fast_mode", provider(profile.agent_id) === "codex"
+      ? ["fast", "ultrafast"].includes(profile.codex_speed) : profile.fast_mode, "checkbox");
     const tuning = document.createElement("section"); row.append(tuning);
     const syncTuning = () => {
       const memberId = agent.value, role = "implementation";
@@ -913,10 +928,10 @@ export function renderAgentsSettingsPanel(panel, options) {
         ? "Selected member is unavailable. Choose a registered member; no substitute will be launched."
         : !implementationEligible(member) ? "This member holds a Project Manager role and is unavailable for implementation launches." : "";
       memberStatus.hidden = !memberStatus.textContent;
+      if (changed === "agent_member_id") { fast.checked = false; delete fast.dataset.profileEdited; }
       if (!changed || agentChanged) {
         setChoices(mode, entry?.session_modes || ["Normal"], agentChanged ? "Normal" : mode.value);
         mode.disabled = !entry || entry.session_modes.length <= 1;
-        if (agentChanged) fast.checked = false;
         if (agentChanged && !entry?.supports_skip_permissions) skip.checked = false;
       }
       syncTuning();
@@ -971,6 +986,7 @@ export function switchSettingsTab(body, target, focus = false) {
   const showCandidates = target === "agents";
   if (showCandidates) target = "issues";
   body.dataset.settingsSection = target;
+  body.toolNavigation?.show(target === "supported-agents" ? "tools" : target === "hooks" ? "hooks" : null);
   const tabs = body.querySelectorAll(".settings-tab");
   tabs.forEach((tab) => {
     const isSelected = tab.dataset.settingsTab === target;
@@ -1031,6 +1047,7 @@ export function installSettingsOpenHandler(options) {
 }
 
 export function createSettingsSurface({
+  mountToolNavigation,
   send,
   createNode,
   focusWindowLocally,
@@ -1735,6 +1752,8 @@ export function createSettingsSurface({
       function disposeSettingsBody(body) {
         if (!body) return;
         body.settingsExplanations?.dispose();
+        body.toolNavigation?.unmount();
+        body.toolNavigation = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         for (const panel of body.querySelectorAll("[data-settings-candidates]")) {
@@ -1987,6 +2006,7 @@ export function createSettingsSurface({
         const layout = createDiv("settings-layout");
         layout.appendChild(tabs);
         layout.appendChild(bodyEl);
+        body.toolNavigation = mountToolNavigation?.(root);
         root.appendChild(toolbar);
         root.appendChild(layout);
         body.appendChild(root);
@@ -3152,7 +3172,6 @@ export function createSettingsSurface({
                   renderSettingsAgentList();
                 },
               });
-              editor.dataset.agentId = agent.id;
               section.appendChild(editor);
             }
             scroll.appendChild(section);

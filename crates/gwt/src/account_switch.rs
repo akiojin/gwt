@@ -12,6 +12,38 @@ use crate::{
     execution_environments::{self, Account, Store},
 };
 
+const CLAUDE_RESUME_OWNER_UNCONFIRMED: &str = "Cannot resume this Claude Code conversation because the signed-in account could not be confirmed as its owner.";
+const CLAUDE_RESUME_ACCOUNT_MISSING: &str =
+    "Cannot resume Claude Code without the original conversation account.";
+
+/// The account a saved Claude Code conversation was started with. A Claude
+/// conversation resumes only under that account, so a Session that never
+/// recorded it (Sessions saved before accounts were recorded) cannot resume.
+pub(crate) fn claude_conversation_account<'a>(
+    session: &'a Session,
+    env_key: &str,
+) -> Result<&'a ExecutionAccount, &'static str> {
+    session
+        .execution_account
+        .as_ref()
+        .filter(|account| account.env_key == env_key && !account.account_id.trim().is_empty())
+        .ok_or(CLAUDE_RESUME_ACCOUNT_MISSING)
+}
+
+/// Issue #8623: whether a saved Claude Code conversation can resume at all —
+/// its account was recorded and is still confirmed as the owner. Restart asks
+/// this before choosing Resume, so a conversation the launch would refuse
+/// starts as a new conversation instead of failing.
+pub(crate) fn claude_conversation_resumable(session: &Session) -> Result<(), &'static str> {
+    let env_key = account_homes::home_env_key(AgentId::ClaudeCode.command())
+        .ok_or(CLAUDE_RESUME_ACCOUNT_MISSING)?;
+    let account = claude_conversation_account(session, env_key)?;
+    if !account_homes::claude_conversation_owner_confirmed(account) {
+        return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED);
+    }
+    Ok(())
+}
+
 pub(crate) struct PoolAccountLaunch {
     pub(crate) account: ExecutionAccount,
     pub(crate) copilot: Option<VerifiedCopilot>,
@@ -83,13 +115,12 @@ pub(crate) fn pool_account_for_launch(
         && config.session_mode == gwt_agent::SessionMode::Resume
         && config.resume_session_id.is_some()
     {
-        let account = previous
-            .filter(|account| account.env_key == env_key && !account.account_id.trim().is_empty())
-            .filter(|_| {
-                predecessor.and_then(Session::exact_resume_session_id)
-                    == config.resume_session_id.as_deref()
+        let account = predecessor
+            .filter(|session| {
+                session.exact_resume_session_id() == config.resume_session_id.as_deref()
             })
-            .ok_or("Cannot resume Claude Code without the original conversation account.")?;
+            .ok_or(CLAUDE_RESUME_ACCOUNT_MISSING)
+            .and_then(|session| claude_conversation_account(session, env_key))?;
         if config
             .execution_account_id
             .as_ref()
@@ -97,6 +128,9 @@ pub(crate) fn pool_account_for_launch(
             || auth_override
         {
             return Err("Cannot resume a Claude Code conversation under another account.".into());
+        }
+        if !account_homes::claude_conversation_owner_confirmed(account) {
+            return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED.into());
         }
         Some(account)
     } else {
@@ -173,11 +207,10 @@ pub(crate) fn pool_account_for_launch(
         account_homes::prepare_claude_history(Path::new(home))
             .map_err(|error| format!("Could not isolate Claude Code history: {error}"))?;
     }
-    let account = ExecutionAccount {
-        account_id: account.id.clone(),
-        env_key: env_key.to_owned(),
-        credential_home: account.credential_home.clone(),
-    };
+    let owner_identity = (config.agent_id == AgentId::ClaudeCode)
+        .then(|| account_homes::claude_owner_identity(account.credential_home.as_deref()))
+        .flatten();
+    let account = execution_account_for_launch(account, env_key, owner_identity, resume_account)?;
     if let Some((key, value)) =
         account_homes::account_launch_env(tool, account.credential_home.as_deref().map(Path::new))
     {
@@ -193,6 +226,25 @@ pub(crate) fn pool_account_for_launch(
         config.env_vars.insert(key.to_owned(), value);
     }
     Ok(Some(PoolAccountLaunch { account, copilot }))
+}
+
+fn execution_account_for_launch(
+    account: &Account,
+    env_key: &str,
+    owner_identity: Option<String>,
+    resume_account: Option<&ExecutionAccount>,
+) -> Result<ExecutionAccount, String> {
+    if resume_account.is_some_and(|saved| {
+        !account_homes::claude_conversation_owner_matches(saved, owner_identity.as_deref())
+    }) {
+        return Err(CLAUDE_RESUME_OWNER_UNCONFIRMED.into());
+    }
+    Ok(ExecutionAccount {
+        account_id: account.id.clone(),
+        env_key: env_key.to_owned(),
+        credential_home: account.credential_home.clone(),
+        owner_identity,
+    })
 }
 
 fn choose_account<'a, T>(
@@ -358,6 +410,7 @@ mod tests {
             account_id: account.id.clone(),
             env_key: "CLAUDE_CONFIG_DIR".into(),
             credential_home: account.credential_home.clone(),
+            owner_identity: None,
         });
         let resume = |session: &Session, target: Option<&str>| {
             let mut config = crate::session_launch::launch_config_from_persisted_session(session);
@@ -387,6 +440,124 @@ mod tests {
             provider_conversation_availability(&previous),
             ProviderConversationAvailability::Foreign
         );
+    }
+
+    #[test]
+    fn claude_resume_requires_the_conversation_owner_in_the_default_home() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let default = home.path().join(".claude");
+        let projects = default.join("projects/repo");
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::write(
+            projects.join("conversation.jsonl"),
+            serde_json::json!({"cwd": home.path()}).to_string(),
+        )
+        .unwrap();
+        let sign_in = |account: &str, token: &str| {
+            std::fs::write(
+                home.path().join(".claude.json"),
+                serde_json::json!({"oauthAccount": {
+                    "accountUuid": account,
+                    "organizationUuid": "fixture-org",
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                default.join(".credentials.json"),
+                serde_json::json!({"claudeAiOauth": {"accessToken": token}}).to_string(),
+            )
+            .unwrap();
+        };
+        sign_in("fixture-account-a", "fixture-token-a1");
+
+        // A conversation started by account A records A as its owner.
+        let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
+        let launch = pool_account_for_launch(&mut config, None, home.path(), |_| {})
+            .unwrap()
+            .unwrap();
+        let mut previous = Session::new(home.path(), "develop", AgentId::ClaudeCode);
+        previous.agent_session_id = Some("conversation".into());
+        record_launch_account(&mut previous, None, Some(launch.account), None);
+        let owner = previous
+            .execution_account
+            .as_ref()
+            .and_then(|account| account.owner_identity.clone())
+            .expect("the conversation owner is recorded");
+        let stored = serde_json::to_string(&previous).unwrap();
+        for secret in ["fixture-account-a", "fixture-org", "fixture-token-a1"] {
+            assert!(!stored.contains(secret), "{secret} must not be stored");
+        }
+
+        let resume = |session: &Session| {
+            let mut config = crate::session_launch::launch_config_from_persisted_session(session);
+            pool_account_for_launch(&mut config, Some(session), home.path(), |_| {})
+                .map(|launch| launch.map(|launch| launch.account))
+        };
+        use crate::project_runtime::continuation::{
+            provider_conversation_availability, ProviderConversationAvailability,
+        };
+
+        // AC-2: a token refresh for the same account keeps the conversation.
+        sign_in("fixture-account-a", "fixture-token-a2");
+        let resumed = resume(&previous).unwrap().unwrap();
+        assert_eq!(resumed.owner_identity.as_deref(), Some(owner.as_str()));
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Present
+        );
+
+        // AC-1: account B signing in to the same home must not resume A's work.
+        sign_in("fixture-account-b", "fixture-token-b1");
+        let error = resume(&previous).unwrap_err();
+        for secret in ["fixture-account", "fixture-token", owner.as_str()] {
+            assert!(!error.contains(secret), "{secret} must not be shown");
+        }
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Foreign
+        );
+
+        // AC-3: a conversation without a confirmed owner is never resumed.
+        sign_in("fixture-account-a", "fixture-token-a3");
+        previous.execution_account.as_mut().unwrap().owner_identity = None;
+        assert!(resume(&previous).is_err());
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Foreign
+        );
+        previous.execution_account.as_mut().unwrap().owner_identity = Some(owner);
+        std::fs::remove_file(home.path().join(".claude.json")).unwrap();
+        assert!(resume(&previous).is_err());
+        assert_eq!(
+            provider_conversation_availability(&previous),
+            ProviderConversationAvailability::Foreign
+        );
+    }
+
+    #[test]
+    fn claude_resume_rejects_an_owner_change_at_final_capture() {
+        let mut store = Store::default();
+        let mut selected = store.register_account("claude").unwrap().clone();
+        let env_key = "CLAUDE_CONFIG_DIR";
+
+        for home in [None, Some("fixture-managed-home".into())] {
+            selected.credential_home = home;
+            let previous = execution_account_for_launch(
+                &selected,
+                env_key,
+                Some("fixture-owner-a".into()),
+                None,
+            )
+            .unwrap();
+            let capture =
+                |owner| execution_account_for_launch(&selected, env_key, owner, Some(&previous));
+
+            assert_eq!(capture(Some("fixture-owner-a".into())).unwrap(), previous);
+            assert!(capture(Some("fixture-owner-b".into())).is_err());
+            assert!(capture(None).is_err());
+        }
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub struct PmConversationMessage {
 pub struct PmConversationSnapshot {
     pub conversation_id: Option<String>,
     pub availability: PmConversationAvailability,
+    #[serde(serialize_with = "serialize_messages")]
     pub messages: Vec<PmConversationMessage>,
     pub detail: Option<String>,
 }
@@ -49,8 +50,34 @@ pub struct PmConversationSnapshot {
 pub struct HomeConversationPage {
     #[serde(flatten)]
     pub latest: PmConversationSnapshot,
+    #[serde(serialize_with = "serialize_messages")]
     pub older_messages: Vec<PmConversationMessage>,
     pub has_older: bool,
+}
+
+// The transcript stays text-only. Project and both Home pages share the
+// same wire projection, with typed Markdown only for assistant replies.
+fn serialize_messages<S: serde::Serializer>(
+    messages: &[PmConversationMessage],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use crate::board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock};
+
+    #[derive(Serialize)]
+    struct WireMessage<'a> {
+        #[serde(flatten)]
+        message: &'a PmConversationMessage,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text_tree: Option<Vec<MarkdownBlock>>,
+    }
+
+    serializer.collect_seq(
+        messages.iter().map(|message| WireMessage {
+            message,
+            text_tree: (message.role == PmConversationRole::Assistant)
+                .then(|| markdown_to_tree(&message.text)),
+        }),
+    )
 }
 
 mod claude;
@@ -683,7 +710,8 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
         PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE, PM_ESCALATION_PROMPT_PREFIX,
-        PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_STEERING_WAKE_CLAUSE,
+        PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE,
+        PM_STEERING_WAKE_CLAUSE,
     };
     let text = text.trim();
     // Provider task completion is delivered as a user-role message, but is
@@ -736,6 +764,8 @@ fn single_internal_prompt(text: &str) -> bool {
         return true;
     }
     if let Some(body) = text.strip_suffix(&suffix) {
+        let task_suffix = format!(" {PM_REQUEST_TASK_WAKE_CLAUSE}");
+        let body = body.strip_suffix(&task_suffix).unwrap_or(body);
         // Keep the exact historical form readable without broadening human matching.
         if body == PM_PERIODIC_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
         if let Some(reasons) = body.strip_prefix("[gwt] Monitor activity while the PM was idle (")

@@ -75,32 +75,24 @@ test("surface ownership retains authoritative roles and only routes the dedicate
   assert.equal(surfaceForWindow({ preset: "shell" }), "settings", "ordinary Shell has a rail host");
 });
 
-test("the PM sits alone above the rule, then the Surfaces group of Issues / Agents / Board / Settings", () => {
+test("Issue #8708 separates project navigation from application tools", () => {
   const { document } = parseHTML(html);
-  const children = Array.from(document.querySelector(".op-rail").children).filter(
-    (child) => child.tagName !== "#comment",
-  );
-  const [pmGroup, rule, surfacesGroup] = children;
-  assert.deepEqual(
-    Array.from(pmGroup.querySelectorAll("[data-surface]")).map((item) => item.id),
-    ["op-pm-entry"],
-  );
-  assert.ok(rule.classList.contains("op-rail__divider"));
-  assert.equal(surfacesGroup?.getAttribute("aria-label"), "Surfaces");
-  const pm = document.getElementById("op-pm-entry");
-  assert.equal(pm.dataset.surface, "pm");
-  assert.equal(pm.getAttribute("aria-pressed"), "false");
-  assert.ok(pm.querySelector("svg"), "the PM carries an SVG icon");
-  assert.equal(pm.querySelector(".op-rail__surface-label")?.textContent.trim(), "PM");
-  assert.equal(pm.classList.contains("op-rail__surface"), false, "the PM is not one of the surfaces");
+  const surfacesGroup = document.getElementById("op-rail");
+  assert.deepEqual(Array.from(surfacesGroup.querySelectorAll("button"), item =>
+    item.dataset.surface || item.dataset.cmd), ["themes", "issues", "agents", "board", "open-index"]);
+  const tools = document.getElementById("app-tools");
+  assert.deepEqual(Array.from(tools.querySelectorAll("button"), item =>
+    item.dataset.surface || item.dataset.cmd || item.id),
+    ["settings", "open-logs", "open-profile"]);
+  assert.equal(document.querySelector('#op-pm-entry, #op-pm-settings-button, [data-surface="pm"]'), null);
   const items = Array.from(surfacesGroup.querySelectorAll("[data-surface]"));
   assert.deepEqual(
     items.map((item) => item.dataset.surface),
-    ["themes", "issues", "agents", "board", "settings"],
+    ["themes", "issues", "agents", "board"],
   );
   assert.deepEqual(
     items.map((item) => item.querySelector(".op-rail__surface-label")?.textContent.trim()),
-    ["Themes", "Issues", "Agents", "Board", "Settings"],
+    ["Themes", "Issues", "Agent history", "Board"],
   );
   for (const item of items) {
     assert.equal(item.tagName, "BUTTON");
@@ -128,7 +120,7 @@ test("applySurfaceSelection presses exactly the selected surface", async () => {
   applySurfaceSelection(document, "agents");
   assert.deepEqual(pressed(), ["agents"]);
   applySurfaceSelection(document, "pm");
-  assert.deepEqual(pressed(), ["pm"]);
+  assert.deepEqual(pressed(), []);
   applySurfaceSelection(document, null);
   assert.deepEqual(pressed(), []);
 });
@@ -144,9 +136,6 @@ test("installSurfaceRail asks the host to open the clicked surface", async () =>
       .dispatchEvent(new window.Event("click", { bubbles: true }));
   }
   assert.deepEqual(opened, ["settings", "agents", "board", "issues"]);
-  // The PM keeps its own launcher wiring; the surface router never sees it.
-  document.getElementById("op-pm-entry").dispatchEvent(new window.Event("click", { bubbles: true }));
-  assert.deepEqual(opened, ["settings", "agents", "board", "issues"]);
 });
 
 test("the rail is 64px wide and turns into a top strip at 860px and below", () => {
@@ -154,7 +143,7 @@ test("the rail is 64px wide and turns into a top strip at 860px and below", () =
   const narrow = componentsCss.match(/@media \(max-width: 860px\) \{([\s\S]*?)\n\}/);
   assert.ok(narrow, "expected a max-width: 860px block in components.css");
   assert.match(narrow[1], /grid-template-areas:[\s\S]*"rail"/);
-  assert.match(narrow[1], /\.op-rail \{[^}]*flex-direction: row;/);
+  assert.match(narrow[1], /\.workspace-tools \{[^}]*flex-direction: row;/);
 });
 
 test("the selected surface is marked by a 2px accent edge, not only by color", () => {

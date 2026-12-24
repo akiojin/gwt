@@ -149,8 +149,11 @@ pub(crate) fn execution_environments_view(
                         name: store
                             .environment(&entry.environment_id)
                             .map(|environment| environment.name.clone()),
+                        docker_service: entry.docker_service.clone(),
+                        docker_lifecycle_intent: entry.docker_lifecycle_intent,
                     })
                     .collect(),
+                docker_services: Vec::new(),
             },
         );
     let (pm_saved, pm_list) = store.pm_list();
@@ -163,12 +166,25 @@ pub(crate) fn execution_environments_view(
                 tool: environment.via_tool.clone(),
                 tool_name: tool_name(&environment.via_tool),
                 name: Some(environment.name.clone()),
+                docker_service: None,
+                docker_lifecycle_intent: None,
             })
             .collect(),
     };
     ExecutionEnvironmentsView {
+        model_choices: ["claude", "codex"]
+            .into_iter()
+            .filter(|tool| store.environments.iter().any(|env| env.via_tool == *tool))
+            .map(|tool| {
+                (
+                    tool.to_owned(),
+                    gwt::launch_wizard::model_choices_for_tool(tool),
+                )
+            })
+            .collect(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
+        windows_shell_supported: cfg!(windows),
         pool_providers: Vec::new(),
         active_sessions: Vec::new(),
         accounts: store
@@ -336,6 +352,12 @@ pub(crate) fn project_list_for_ids(
                 .into(),
         );
     }
+    let listed = |id: &String| {
+        current
+            .iter()
+            .find(|entry| entry.environment_id == *id)
+            .cloned()
+    };
     let list = environment_ids
         .iter()
         .map(|id| {
@@ -344,13 +366,9 @@ pub(crate) fn project_list_for_ids(
                 .map(|environment| ProjectExecutionEnvironment {
                     environment_id: environment.id.clone(),
                     tool: environment.via_tool.clone(),
+                    ..listed(id).unwrap_or_default()
                 })
-                .or_else(|| {
-                    current
-                        .iter()
-                        .find(|entry| entry.environment_id == *id)
-                        .cloned()
-                })
+                .or_else(|| listed(id))
                 .ok_or_else(|| {
                     "An execution environment on the list no longer exists. Reload and try again."
                         .to_string()
@@ -365,6 +383,26 @@ pub(crate) fn project_list_for_ids(
         );
     }
     Ok(normalized)
+}
+
+/// `list` with the given Docker values of one entry replaced.
+pub(crate) fn project_list_with_docker(
+    mut list: Vec<ProjectExecutionEnvironment>,
+    environment_id: &str,
+    docker_service: Option<Option<String>>,
+    docker_lifecycle_intent: Option<Option<gwt_agent::DockerLifecycleIntent>>,
+) -> Result<Vec<ProjectExecutionEnvironment>, String> {
+    let entry = list
+        .iter_mut()
+        .find(|entry| entry.environment_id == environment_id)
+        .ok_or("This execution environment is no longer on the list. Reload and try again.")?;
+    if let Some(service) = docker_service {
+        entry.docker_service = service;
+    }
+    if let Some(lifecycle) = docker_lifecycle_intent {
+        entry.docker_lifecycle_intent = lifecycle;
+    }
+    Ok(gwt::normalize_project_execution_environments(list))
 }
 
 /// Each project's list once `environment_ids` are deleted, for the projects
@@ -472,6 +510,10 @@ impl AppRuntime {
                         }
                     },
                 );
+                if let Some(project) = view.project.as_mut() {
+                    project.docker_services =
+                        super::wizard::project_docker_services(Path::new(&project.project_root));
+                }
                 let unknown_via_sessions = |ids: &[String]| {
                     let mut titles: Vec<_> = active
                         .iter()
@@ -839,6 +881,24 @@ impl AppRuntime {
                 }
                 None => Err("Open a project to change its execution environments.".into()),
             },
+            FrontendEvent::SetProjectEnvironmentDocker {
+                environment_id,
+                docker_service,
+                docker_lifecycle_intent,
+            } => match context {
+                Some(context) => self.change_project_execution_environments(
+                    &context.project_root,
+                    |_, current| {
+                        project_list_with_docker(
+                            current,
+                            &environment_id,
+                            docker_service,
+                            docker_lifecycle_intent,
+                        )
+                    },
+                ),
+                None => Err("Open a project to change its execution environments.".into()),
+            },
             FrontendEvent::SetPmExecutionEnvironments { environment_ids } => {
                 environments::mutate(|store| Ok(store.set_pm_list(&environment_ids)?))
                     .map(|_| ())
@@ -1082,14 +1142,26 @@ impl AppRuntime {
         project_root: &Path,
         environment_ids: &[String],
     ) -> Result<(), String> {
+        self.change_project_execution_environments(project_root, |store, current| {
+            project_list_for_ids(store, &current, environment_ids)
+        })
+    }
+
+    fn change_project_execution_environments(
+        &self,
+        project_root: &Path,
+        change: impl FnOnce(
+            &Store,
+            Vec<ProjectExecutionEnvironment>,
+        ) -> Result<Vec<ProjectExecutionEnvironment>, String>,
+    ) -> Result<(), String> {
         let store = environments::load().map_err(|error| error.to_string())?;
         let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
             project_root,
         ))
         .map_err(|error| error.to_string())?;
         let (_, current) = environments::project_list(&store, &prefs);
-        let list = project_list_for_ids(&store, &current, environment_ids)?;
-        self.save_project_execution_environments(project_root, list)
+        self.save_project_execution_environments(project_root, change(&store, current)?)
     }
 
     fn set_agent_execution_environments(
@@ -1213,6 +1285,7 @@ mod tests {
             .map(|(environment_id, tool)| ProjectExecutionEnvironment {
                 environment_id: environment_id.to_string(),
                 tool: tool.to_string(),
+                ..Default::default()
             })
             .collect();
         KnownProject {
@@ -1237,6 +1310,23 @@ mod tests {
             },
             &|account| (account.tool != "grok").then_some(account.tool == "claude"),
         )
+    }
+
+    #[test]
+    fn runtime_model_choices_follow_the_launch_catalog_per_tool() {
+        let choices = view(&[], None).model_choices;
+        assert_eq!(
+            choices["claude"]
+                .iter()
+                .map(|row| row.value.as_str())
+                .collect::<Vec<_>>(),
+            ["", "opus", "fable", "sonnet", "haiku"]
+        );
+        assert_eq!(
+            choices["codex"],
+            gwt::launch_wizard::model_choices_for_tool("codex")
+        );
+        assert!(!choices.contains_key("hermes"));
     }
 
     // Issue #7841 AC-1: each account says whether it is signed in, and says
@@ -1453,6 +1543,7 @@ mod tests {
         let current = vec![ProjectExecutionEnvironment {
             environment_id: "my-agent".into(),
             tool: "my-agent".into(),
+            ..Default::default()
         }];
         let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
         let save = |list: &[&str]| project_list_for_ids(&store, &current, &ids(list));
@@ -1464,6 +1555,62 @@ mod tests {
         assert!(save(&[]).unwrap_err().contains("at least one"));
         assert!(save(&["gone"]).unwrap_err().contains("no longer exists"));
         assert!(save(&["codex", "codex"]).unwrap_err().contains("same tool"));
+    }
+
+    /// Issue #4777 AC-DK1 and AC-DK2.
+    #[test]
+    fn a_projects_docker_values_belong_to_their_entry() {
+        use gwt_agent::DockerLifecycleIntent::Restart;
+        let store = store();
+        let current = project("saved", &[], &[("claude", "claude"), ("codex", "codex")])
+            .prefs
+            .execution_environments;
+        let docker = |list: &[ProjectExecutionEnvironment]| -> Vec<_> {
+            list.iter()
+                .map(|entry| {
+                    (
+                        entry.environment_id.clone(),
+                        entry.docker_service.clone(),
+                        entry.docker_lifecycle_intent,
+                    )
+                })
+                .collect()
+        };
+        let set = |list, id: &str, service: Option<&str>, lifecycle| {
+            project_list_with_docker(list, id, Some(service.map(str::to_string)), Some(lifecycle))
+        };
+        let saved = set(current.clone(), "codex", Some("app"), Some(Restart)).unwrap();
+        let claude = ("claude".to_string(), None, None);
+        let codex = ("codex".to_string(), Some("app".to_string()), Some(Restart));
+        assert_eq!(docker(&saved), [claude.clone(), codex.clone()]);
+
+        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
+        for (order, expected) in [
+            (vec!["codex", "claude"], vec![codex.clone(), claude.clone()]),
+            (
+                vec!["codex", "claude:hermes"],
+                vec![codex.clone(), ("claude:hermes".into(), None, None)],
+            ),
+        ] {
+            let list = project_list_for_ids(&store, &saved, &ids(&order)).unwrap();
+            assert_eq!(docker(&list), expected);
+        }
+
+        // A lifecycle has no meaning without a service.
+        let cleared = set(saved, "codex", None, Some(Restart)).unwrap();
+        assert_eq!(docker(&cleared), docker(&current));
+        assert!(set(current.clone(), "gone", Some("app"), None)
+            .unwrap_err()
+            .contains("no longer"));
+
+        // Lists saved before these values existed read and write unchanged.
+        let old = serde_json::json!([
+            {"environment_id": "claude", "tool": "claude"},
+            {"environment_id": "codex", "tool": "codex"},
+        ]);
+        let read: Vec<ProjectExecutionEnvironment> = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(read, current);
+        assert_eq!(serde_json::to_value(&read).unwrap(), old);
     }
 
     #[test]

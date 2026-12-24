@@ -33,6 +33,40 @@ test.describe("Execution environments", () => {
   }
   const surface = (page: any) => page.locator(".exec-env");
 
+  test("Issue #8713 shares six tool sections across the ledger, settings and environment screens", async ({ page }, info) => {
+    const errors = captureUsageErrors(page);
+    await open(page, true);
+    await page.locator('[data-destination="environments"]').click();
+    const nav = page.getByRole("navigation", { name: "Tool sections" });
+    const current = async (label: string) => {
+      await expect(nav).toHaveCount(1);
+      await expect(nav.locator("button")).toHaveText(["Agents", "Tools", "Accounts", "Execution environments", "Distribution", "Hooks"]);
+      await expect(nav.locator('[aria-current="page"]')).toHaveText(label);
+    };
+    await current("Execution environments");
+    await expect(nav.getByText("Distribution")).toBeDisabled();
+    await nav.getByText("Accounts").click();
+    await current("Accounts");
+    await nav.getByText("Agents").click();
+    await current("Agents");
+    await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
+    await nav.getByText("Tools", { exact: true }).click();
+    await current("Tools");
+    await expect(page.locator('[data-settings-tab="supported-agents"]')).toHaveAttribute("aria-selected", "true");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await nav.getByText("Hooks").click();
+    await current("Hooks");
+    await expect(page.locator('[data-settings-tab="hooks"]')).toHaveAttribute("aria-selected", "true");
+    await expect(nav.getByText("Hooks")).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath("tool-sections-390.png") });
+    await nav.getByText("Execution environments").click();
+    await current("Execution environments");
+    await page.locator('#op-rail [data-surface="agents"]').click();
+    await expect(page.locator('.agents-surface[data-view="project"]')).toBeVisible();
+    await expect(nav).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("the top bar opens the screen and every environment's state is visible (AC-1)", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page);
@@ -291,6 +325,8 @@ test.describe("Execution environment definitions", () => {
     await expect(settings).toContainText("zai");
     await expect(settings).toContainText("glm-4.6");
     await expect(settings).toContainText("reads these from its own settings file");
+    // Issue #4777: where it runs is gwt's own option, whatever the tool.
+    await expect(surface(page).getByLabel("Runs on")).toBeEnabled();
     await page.screenshot({ path: info.outputPath("environment-read-only.png"), fullPage: true });
 
     // Once a project lists it, the confirmation names that project.
@@ -311,6 +347,25 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
+  test("#8925 suggests Claude families and keeps Codex versions separate", async ({ page }) => {
+    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+    await open(page);
+    await page.locator('.app-head [data-destination="environments"]').click();
+    const editor = surface(page);
+    for (const [name, expected] of [
+      ["Claude Code 1", ["opus", "fable", "sonnet", "haiku"]],
+      ["Codex 1", ["gpt-6.3-astra", "gpt-6.2-astra"]],
+    ] as const) {
+      await editor.getByRole("button", { name: `Edit ${name}` }).click();
+      const input = editor.getByLabel("Model", { exact: true });
+      await expect(input).toBeVisible();
+      expect(await input.evaluate((node: HTMLInputElement) =>
+        Array.from(node.list?.options ?? [], option => option.value))).toEqual(expected);
+      await editor.getByRole("button", { name: "← Execution environments" }).click();
+    }
+    expect(await sent(page, "update_execution_environment")).toEqual([]);
+  });
+
   test("runtime options of an account's own environment are saved as they change (AC-3)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
@@ -318,28 +373,57 @@ test.describe("Execution environment definitions", () => {
     await page.locator('.app-head [data-destination="environments"]').click();
     await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Edit Claude Code 1" })).toBeFocused();
-    await expect(surface(page)).toContainText("take effect from the next session");
+    await expect(surface(page)).toContainText("Changes are saved as you make them. Running sessions are not affected.");
 
-    const fast = surface(page).getByRole("checkbox", { name: "Fast mode" });
-    await fast.click();
-    await expect(surface(page).getByRole("status")).toHaveText("Saved");
-    await expect(fast).toBeChecked();
+    // Issue #4777: Fast mode is set on the agent.
+    await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
+    await expect(surface(page)).toContainText("Fast mode is set on each agent.");
+    await expect(surface(page).getByRole("button", { name: "Clear saved options" })).toHaveCount(0);
     const model = surface(page).getByLabel("Model");
     await model.fill("sonnet");
     await model.press("Enter");
     await expect(surface(page).getByRole("status")).toHaveText("Saved");
     expect(await sent(page, "update_execution_environment")).toEqual([
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: null, skip_permissions: false, fast_mode: true } },
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: true } },
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: false } },
     ]);
     await expect(surface(page).getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
+    // Issue #4777: where it runs is saved with the environment.
+    await expect(surface(page).getByLabel("Windows shell")).toBeDisabled();
+    await surface(page).getByLabel("Runs on").selectOption("Docker");
+    await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
+    await expect(surface(page).getByRole("status")).toHaveText("Saved");
+    expect((await sent(page, "update_execution_environment")).at(-1)).toEqual(
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: false, runtime_target: "Docker" } },
+    );
+    await surface(page).getByLabel("Windows shell").scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("environment-edit.png"), fullPage: true });
 
     // The saved values are what the screen shows when it is opened again.
     await surface(page).getByRole("button", { name: "← Execution environments" }).click();
     await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
     await expect(surface(page).getByLabel("Model")).toHaveValue("sonnet");
-    await expect(surface(page).getByRole("checkbox", { name: "Fast mode" })).toBeChecked();
+    await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  test("#4777 agent settings saved on an environment earlier are named and can be cleared", async ({ page }, info) => {
+    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+    const errors = captureUsageErrors(page);
+    await open(page);
+    await page.evaluate(() => (window as any).__setEnvironmentRuntime("claude", { model: "opus", skip_permissions: true, fast_mode: true }));
+    await page.locator('.app-head [data-destination="environments"]').click();
+    await surface(page).getByRole("button", { name: "Edit Claude Code 1" }).click();
+    await expect(surface(page).getByRole("checkbox")).toHaveCount(0);
+    await expect(surface(page)).toContainText("Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
+    await expect(surface(page)).toContainText("Saved here earlier: Skip permissions, Fast mode. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode.");
+    await page.screenshot({ path: info.outputPath("environment-saved-earlier.png"), fullPage: true });
+    await surface(page).getByRole("button", { name: "Clear saved options" }).click();
+    await expect(surface(page).getByRole("status")).toHaveText("Saved");
+    await expect(surface(page)).not.toContainText("Saved here earlier");
+    await expect(surface(page).getByLabel("Model")).toHaveValue("opus");
+    expect(await sent(page, "update_execution_environment")).toEqual([
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "opus", skip_permissions: false, fast_mode: false } },
+    ]);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -377,6 +461,44 @@ test.describe("Execution environment definitions", () => {
 
     await list.getByRole("button", { name: "Manage execution environments" }).click();
     await expect(page.locator(".exec-env").getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  // Issue #4777 AC-DK1: the same Docker fields on both screens.
+  test("a project sets the Docker service and lifecycle of an environment (Issue #4777)", async ({ page }, info) => {
+    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+    const errors = captureUsageErrors(page);
+    await open(page, true);
+    await page.locator('[data-settings-tab="issues"]').click();
+    const settings = page.locator("[data-settings-environments]");
+    const service = settings.getByLabel("Docker service for Codex 1");
+    const lifecycle = settings.getByLabel("Docker lifecycle for Codex 1");
+    await expect(lifecycle).toBeDisabled();
+    await service.selectOption("db");
+    await expect(lifecycle).toBeEnabled();
+    await lifecycle.selectOption("Recreate");
+    await expect(lifecycle).toHaveValue("Recreate");
+    await settings.getByRole("button", { name: "Move down Codex 1" }).click();
+    await expect(settings.locator(".project-environments__name")).toHaveText(["1. Claude Code 1", "2. Codex 1"]);
+    await expect(service).toHaveValue("db");
+    await service.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("project-docker-settings.png"), fullPage: true });
+
+    await settings.getByRole("button", { name: "Manage execution environments" }).click();
+    const list = surface(page).locator('[data-environment-list="project"]');
+    await expect(list.getByLabel("Docker service for Codex 1")).toHaveValue("db");
+    await list.getByLabel("Docker service for Codex 1").selectOption("");
+    await expect(list.getByLabel("Docker lifecycle for Codex 1")).toBeDisabled();
+    await list.getByLabel("Docker service for Claude Code 1").selectOption("app");
+    await expect(list.getByLabel("Docker lifecycle for Claude Code 1")).toBeEnabled();
+    expect(await sent(page, "set_project_environment_docker")).toEqual([
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: "db" },
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_lifecycle_intent: "Recreate" },
+      { kind: "set_project_environment_docker", environment_id: "codex", docker_service: null },
+      { kind: "set_project_environment_docker", environment_id: "claude", docker_service: "app" },
+    ]);
+    await list.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("project-docker-environments.png"), fullPage: true });
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -603,6 +725,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       ],
       saved: false,
       list: ["codex", "claude"],
+      docker: {} as Record<string, any>,
       pmSaved: false,
       pmList: ["claude", "codex"],
     };
@@ -627,6 +750,10 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       return {
         kind: "execution_environments",
         view: {
+          model_choices: {
+            claude: ["", "opus", "fable", "sonnet", "haiku"].map(value => ({ value, label: value || "Default" })),
+            codex: ["gpt-6.3-astra", "gpt-6.2-astra"].map(value => ({ value, label: value })),
+          },
           accounts: environmentState.accounts,
           environments,
           via_options: environmentState.accounts.flatMap(account => ["hermes", "openclaw", "opencode"].map(tool => {
@@ -645,10 +772,11 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
             }),
           },
           project: {
-            project_root: "/fixture", saved: environmentState.saved,
+            project_root: "/fixture", saved: environmentState.saved, docker_services: ["app", "db"],
             entries: environmentState.list.map(id => {
               const environment = environmentState.environments.find(item => item.id === id)!;
-              return { environment_id: id, tool: environment.via_tool, tool_name: TOOL_NAMES[environment.via_tool], name: environment.name };
+              return { environment_id: id, tool: environment.via_tool, tool_name: TOOL_NAMES[environment.via_tool], name: environment.name,
+                ...environmentState.docker[id] };
             }),
           },
         },
@@ -690,6 +818,15 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           break;
         case "set_project_execution_environments":
           environmentState.list = message.environment_ids;
+          environmentState.saved = true;
+          break;
+        case "set_project_environment_docker":
+          environmentState.docker[message.environment_id] = {
+            ...environmentState.docker[message.environment_id],
+            ...("docker_service" in message ? { docker_service: message.docker_service ?? undefined } : {}),
+            ...("docker_lifecycle_intent" in message ? { docker_lifecycle_intent: message.docker_lifecycle_intent ?? undefined } : {}),
+            ...(message.docker_service === null ? { docker_lifecycle_intent: undefined } : {}),
+          };
           environmentState.saved = true;
           break;
         default:
@@ -769,6 +906,9 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       environmentState.list = ids;
       environmentState.saved = true;
       socketRef?.emit(environmentsView());
+    };
+    (window as any).__setEnvironmentRuntime = (id: string, runtime: unknown) => {
+      environmentState.environments.find(item => item.id === id)!.runtime = runtime;
     };
     (window as any).__emitWorkspaceStateNotice = (notice: unknown) => {
       socketRef?.emit({ kind: "workspace_state_notice", notice });

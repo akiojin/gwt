@@ -427,10 +427,10 @@ test.describe("Issue #5322 Settings", () => {
         await editNumber(issues.getByLabel("Refill limit", { exact: true }), "5");
         await expect.poll(async () => (await readPreferences(a)).terminal_queue_auto_refill_limit).toBe(5);
         const labels = issues.getByRole("group", { name: "Allowed labels", exact: true });
-        await expect(labels.getByRole("checkbox", { name: "auto-merge", exact: true })).toBeChecked();
+        await expect(labels.getByRole("checkbox", { name: "auto-merge", exact: true })).toHaveCount(0);
         await labels.getByRole("checkbox", { name: "bug", exact: true }).click();
         await expect(labels.getByRole("checkbox", { name: "bug", exact: true })).toBeEnabled();
-        await expect.poll(async () => (await readPreferences(a)).allowed_labels).toEqual(["auto-merge", "bug"]);
+        await expect.poll(async () => (await readPreferences(a)).allowed_labels).toEqual(["bug"]);
         await expect(autonomous(pageB)).not.toBeChecked();
         await expect(issuesB.getByLabel("Max active", { exact: true })).toHaveCount(0);
         await expect(issuesB.getByRole("group", { name: "Allowed labels", exact: true })
@@ -587,7 +587,7 @@ test.describe("Issue #5322 Settings", () => {
         await expect(issues.getByLabel("Max active", { exact: true })).toHaveCount(0);
         await expect(issues.getByRole("checkbox", { name: "Auto-refill", exact: true })).toBeChecked();
         await expect(issues.getByLabel("Refill limit", { exact: true })).toHaveValue("5");
-        await expect(labels.getByRole("checkbox", { name: "auto-merge", exact: true })).toBeChecked();
+        await expect(labels.getByRole("checkbox", { name: "auto-merge", exact: true })).toHaveCount(0);
         await expect(labels.getByRole("checkbox", { name: "bug", exact: true })).toBeChecked();
         await expect(issues.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-state]')).toHaveText("Stopped");
         await openSettings(page, "agents");
@@ -615,7 +615,7 @@ test.describe("Issue #5322 Settings", () => {
         expect(await readFile(machineFile, "utf8")).toBe(machineBefore);
         for (const section of ["issues", "agents", "system"]) await screenshot(page, section, info);
         // The retained roster operation remains available outside Project settings.
-        await page.locator('.op-rail [data-surface="agents"]').click();
+        await page.locator('.app-head [data-destination=agents]').click();
         const roster = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
           .findLast(({ payload }: any) => payload.kind === "agent_roster")?.payload.roster);
         await expect.poll(async () => (await roster())?.revision).not.toBeUndefined();

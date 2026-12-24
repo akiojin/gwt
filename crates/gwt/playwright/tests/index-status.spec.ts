@@ -483,7 +483,12 @@ test.describe("Project Index status surface", () => {
     await expect(summary).toContainText("Ready 1/9", { timeout: 10_000 });
   });
 
-  test("Index window Health scope-row Rebuild all dispatches without worktree_hash", async ({ page }) => {
+  test("Index window Health scope-row Rebuild all dispatches without worktree_hash", async ({ page }, info) => {
+    const errors: string[] = [];
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    page.on("pageerror", error => errors.push(error.message));
+    const theme = info.project.name.endsWith("light") ? "light" : "dark";
+    await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
     await installEmbeddedRoutes(page);
     await installIndexStatusBackend(page, {
       state: "repair_required",
@@ -505,6 +510,15 @@ test.describe("Project Index status surface", () => {
     // The scope-row Rebuild button lives in the row header (`th`),
     // distinct from the per-cell Rebuild button inside `td`.
     const rebuildAll = issuesRow.locator(".settings-index-rebuild-all[data-scope='issues']");
+    await rebuildAll.focus();
+    await page.evaluate(payload => window.__gwtFixtureWebSocket.emit(payload), {
+      kind: "project_index_status", project_root: "/fixture",
+      status: { state: "ready", scopes: { issues: { healthy: true, document_count: 23 } }, worktrees: {} },
+    });
+    await expect(issuesRow).toContainText("23 docs");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(rebuildAll).toBeFocused();
+    await page.screenshot({ path: info.outputPath("index-rebuild-focus.png") });
     await rebuildAll.click();
 
     const lastRebuild = await page.evaluate(() => {
@@ -529,6 +543,7 @@ test.describe("Project Index status surface", () => {
     // Repo-shared scopes (`issues`, `specs`) must NOT carry a worktree_hash
     // since they are not per-worktree.
     expect(lastRebuild).not.toHaveProperty("worktree_hash");
+    expect(errors, "zero console/page errors").toEqual([]);
   });
 
   test("Index window Health renders the memory scope row and dispatches rebuild_index_cell (SPEC-2805)", async ({

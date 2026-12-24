@@ -24,7 +24,10 @@ pub(super) enum PmRequestTaskOperation {
         request: gwt::protocol::PmRequestTaskUserRequest,
         task_key: Option<String>,
     },
-    Update(gwt::protocol::PmRequestTaskUpdateRequest),
+    Update {
+        request: gwt::protocol::PmRequestTaskUpdateRequest,
+        task_key: Option<String>,
+    },
     Complete {
         request: gwt::protocol::PmRequestTaskCompleteRequest,
         task_key: Option<String>,
@@ -209,7 +212,11 @@ fn request_task_result(
             };
             (request, action)
         }
-        PmRequestTaskOperation::Update(request) => {
+        PmRequestTaskOperation::Update {
+            mut request,
+            task_key,
+        } => {
+            request.task.id = resolve_request_task_id(store, request.task.id, task_key)?;
             let task_id = request.task.id.clone();
             let receipt = store.apply(
                 &Actor {
@@ -403,7 +410,6 @@ impl AppRuntime {
                     request_id,
                     version: None,
                     snapshot: version.is_none(),
-                    reports: Vec::new(),
                     current: None,
                     error: Some("This window has no registered PM.".to_owned()),
                     current_error: None,
@@ -442,11 +448,6 @@ impl AppRuntime {
                 request_id,
                 version: Some(next_version),
                 snapshot: version.is_none(),
-                reports: data
-                    .reports
-                    .into_iter()
-                    .map(gwt::protocol::PmReportView::from)
-                    .collect(),
                 current: data.current.map(Box::new),
                 error: data.error,
                 current_error: data.current_error,

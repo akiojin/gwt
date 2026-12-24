@@ -107,6 +107,43 @@ test.describe("Launch Wizard — retired model fallback notice", () => {
 
   }
 
+  test("Issue #4777 offers Ultrafast only when Codex reports it for the model", async ({ page }, testInfo) => {
+    const browserErrors = collectBrowserErrors(page);
+    await installEmbeddedRoutes(page);
+    await installWorkspaceFixture(page);
+    await page.goto(APP_URL);
+    await keepLaunchWizardModalVisible(page);
+    await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
+    const modal = page.locator("#wizard-modal");
+    const speed = modal.getByRole("radiogroup", { name: "Speed", exact: true });
+    const reason = "Codex does not offer Ultrafast for gpt-6.1-sol on this account.";
+    const wizard = { ...CODEX_WIZARD, model_fallback_notice: null, show_codex_speed: true, codex_speed: "off" };
+
+    await injectWizard(page, { ...wizard, codex_ultrafast_unavailable_reason: reason });
+    await expect(speed.getByRole("radio")).toHaveText(["Off", "Fast"]);
+    await expect(modal.getByText(reason)).toBeVisible();
+    await modal.getByText(reason).scrollIntoViewIfNeeded();
+    await testInfo.attach(`ultrafast-unavailable-${testInfo.project.name}`, {
+      body: await modal.screenshot(), contentType: "image/png",
+    });
+
+    await injectWizard(page, { ...wizard, codex_speed: "ultrafast", codex_ultrafast_unavailable_reason: reason });
+    await expect(speed.getByRole("radio")).toHaveText(["Off", "Fast", "Ultrafast"]);
+    await expect(speed.locator('[data-value="ultrafast"]')).toHaveAttribute("aria-checked", "true");
+    await expect(speed.locator('[data-value="ultrafast"]')).toHaveAttribute("aria-disabled", "true");
+    await speed.locator('[data-value="ultrafast"]').click({ force: true });
+    expect(await page.evaluate(() => sentWizardActions())).toEqual([]);
+    // A focused control holds back re-rendering.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+
+    await injectWizard(page, { ...wizard, codex_ultrafast_unavailable_reason: null });
+    await expect(modal.getByText(reason)).toHaveCount(0);
+    await speed.locator('[data-value="ultrafast"]').click();
+    await expect.poll(() => page.evaluate(() => sentWizardActions()))
+      .toContainEqual({ kind: "set_codex_speed", speed: "ultrafast" });
+    expect(browserErrors).toEqual([]);
+  });
+
   test("renders nothing extra when no model was dropped", async ({ page }) => {
     const browserErrors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);

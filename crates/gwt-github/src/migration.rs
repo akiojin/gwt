@@ -22,7 +22,7 @@
 //! ```text
 //! specs/
 //!   SPEC-1/
-//!     metadata.json      # { id, title, status, phase }
+//!     metadata.json      # { id, title, status }
 //!     spec.md
 //!     plan.md            # optional
 //!     tasks.md           # optional
@@ -48,19 +48,6 @@ use crate::{
     cache::Cache, client::IssueClient, sections::SectionName, spec_ops::SpecOps, SpecOpsError,
 };
 
-/// Mapping of legacy `status` field values in `metadata.json` to the canonical
-/// `phase/*` labels used by SPEC-12.
-fn map_status_to_phase(status: &str) -> &'static str {
-    match status.to_ascii_lowercase().as_str() {
-        "draft" | "specify" => "phase/draft",
-        "planning" | "plan" => "phase/planning",
-        "in-progress" | "implementation" => "phase/implementation",
-        "review" => "phase/review",
-        "closed" | "done" => "phase/done",
-        _ => "phase/draft",
-    }
-}
-
 /// Canonical set of section file names read from a legacy SPEC directory.
 const SECTION_FILES: &[(&str, &str)] = &[
     ("spec", "spec.md"),
@@ -81,8 +68,6 @@ pub struct PlanEntry {
     pub source_path: PathBuf,
     /// Title that will be submitted to GitHub.
     pub title: String,
-    /// phase/* label derived from metadata.json status.
-    pub phase_label: String,
     /// Raw section contents to be uploaded.
     pub sections: BTreeMap<SectionName, String>,
 }
@@ -118,8 +103,6 @@ pub enum MigrationError {
 struct LegacyMetadata {
     #[serde(default)]
     title: Option<String>,
-    #[serde(default)]
-    status: Option<String>,
 }
 
 /// Scan `specs_dir` and produce a plan without touching the network.
@@ -181,7 +164,6 @@ pub fn plan(specs_dir: &Path) -> Result<MigrationReport, MigrationError> {
             .strip_prefix("gwt-spec: ")
             .map(String::from)
             .unwrap_or(raw_title);
-        let phase_label = map_status_to_phase(meta.status.as_deref().unwrap_or("draft"));
 
         let mut sections: BTreeMap<SectionName, String> = BTreeMap::new();
         for (name, filename) in SECTION_FILES {
@@ -235,8 +217,7 @@ pub fn plan(specs_dir: &Path) -> Result<MigrationReport, MigrationError> {
         report.entries.push(PlanEntry {
             source: source.clone(),
             source_path: dir,
-            title: format!("gwt-spec: {title}"),
-            phase_label: phase_label.to_string(),
+            title: format!("SPEC: {title}"),
             sections,
         });
     }
@@ -259,15 +240,10 @@ pub fn execute<C: IssueClient>(
     let ops = SpecOps::new(client, cache);
     let mut results = Vec::with_capacity(report.entries.len());
     for entry in &report.entries {
-        match ops.create_spec(
-            &entry.title,
-            entry.sections.clone(),
-            std::slice::from_ref(&entry.phase_label),
-        ) {
+        match ops.create_spec(&entry.title, entry.sections.clone(), &[]) {
             Ok(snapshot) => results.push(Ok(MigratedSpec {
                 source: entry.source.clone(),
                 new_issue_number: snapshot.number.0,
-                phase_label: entry.phase_label.clone(),
             })),
             Err(e) => results.push(Err((entry.source.clone(), e))),
         }
@@ -280,7 +256,6 @@ pub fn execute<C: IssueClient>(
 pub struct MigratedSpec {
     pub source: String,
     pub new_issue_number: u64,
-    pub phase_label: String,
 }
 
 #[cfg(test)]
@@ -333,8 +308,7 @@ mod tests {
         let report = plan(&specs).unwrap();
         assert_eq!(report.entries.len(), 2);
         assert_eq!(report.entries[0].source, "SPEC-1");
-        assert_eq!(report.entries[0].title, "gwt-spec: Terminal emulation");
-        assert_eq!(report.entries[0].phase_label, "phase/done");
+        assert_eq!(report.entries[0].title, "SPEC: Terminal emulation");
         assert!(report.entries[0]
             .sections
             .contains_key(&SectionName("spec".to_string())));
@@ -342,7 +316,6 @@ mod tests {
             .sections
             .contains_key(&SectionName("tasks".to_string())));
         assert_eq!(report.entries[1].source, "SPEC-2");
-        assert_eq!(report.entries[1].phase_label, "phase/implementation");
     }
 
     #[test]
@@ -441,7 +414,6 @@ mod tests {
         }
         let first = results[0].as_ref().unwrap();
         assert_eq!(first.source, "SPEC-1");
-        assert_eq!(first.phase_label, "phase/draft");
         assert!(first.new_issue_number >= 1);
     }
 }

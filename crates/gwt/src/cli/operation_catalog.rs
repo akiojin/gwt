@@ -402,6 +402,19 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &["issue.linked-prs"],
     },
     Operation {
+        name: "issue.monitor.assignment.read",
+        aliases: &[],
+    },
+    // Only the registered PM releases a member or writes areas.
+    Operation {
+        name: "issue.monitor.assignment.release",
+        aliases: &[],
+    },
+    Operation {
+        name: "issue.monitor.assignment.set_scope",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.monitor.config.set",
         aliases: &["issue.monitor.config-set"],
     },
@@ -567,6 +580,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "issue.settle",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.spec.audit",
         aliases: &[],
     },
@@ -616,6 +633,26 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "memory.add",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.disable",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.list_devices",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.restore_disabled",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.revoke",
+        aliases: &[],
+    },
+    Operation {
+        name: "mobile.status",
         aliases: &[],
     },
     Operation {

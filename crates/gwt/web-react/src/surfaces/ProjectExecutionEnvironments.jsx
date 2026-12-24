@@ -56,7 +56,42 @@ export function addableEnvironments(view, copy = PROJECT) {
     });
 }
 
-function Row({ entry, index, ids, copy, onSave }) {
+const OWN_SETTING = ["", "Each launch candidate's own setting"];
+const DOCKER_LIFECYCLES = [
+  OWN_SETTING, ["Start", "Start if needed, then launch"], ["Restart", "Restart, then launch"], ["Recreate", "Recreate, then launch"],
+];
+
+// Issue #4777: a Docker service belongs to one project, so it is chosen on
+// that project's list and not on the shared execution environment. A change
+// names only its own value: this screen may show an old value of the other one.
+function DockerFields({ entry, name, services, onSaveDocker }) {
+  const service = entry.docker_service || "";
+  const lifecycle = entry.docker_lifecycle_intent || "";
+  const known = !service || services.includes(service);
+  const field = (label, value, options, disabled, change) => (
+    <label className="settings-field">
+      <span>{label}</span>
+      <select className="settings-select" aria-label={`${label} for ${name}`} value={value} disabled={disabled}
+        onChange={event => change(event.target.value || null)}>
+        {options.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+      </select>
+    </label>
+  );
+  return (
+    <div className="project-environments__docker">
+      {field("Docker service", service, [
+        OWN_SETTING,
+        ...(known ? [] : [[service, `${service} (not in this project's Docker setup)`]]),
+        ...services.map(id => [id, id]),
+      ], false, next => onSaveDocker(entry.environment_id, { docker_service: next }))}
+      {field("Docker lifecycle", lifecycle, DOCKER_LIFECYCLES, !service, next => onSaveDocker(entry.environment_id, {
+        docker_lifecycle_intent: next,
+      }))}
+    </div>
+  );
+}
+
+function Row({ entry, index, ids, copy, onSave, docker }) {
   const last = index === ids.length - 1;
   const only = ids.length === 1;
   const move = offset => () => {
@@ -82,6 +117,7 @@ function Row({ entry, index, ids, copy, onSave }) {
           onClick={() => onSave(ids.filter(id => id !== entry.environment_id))}>Remove</button>
       </div>
       {only ? <p className="settings-help project-environments__reason" id={reasonId}>{copy.removeLastReason}</p> : null}
+      {docker ? <DockerFields entry={entry} name={name} {...docker} /> : null}
     </li>
   );
 }
@@ -120,10 +156,12 @@ function Add({ view, ids, copy, onSave }) {
   );
 }
 
-function EnvironmentList({ copy, view, error, onSave, onManage }) {
+function EnvironmentList({ copy, view, error, onSave, onSaveDocker, onManage }) {
   const list = view?.[copy.id] || null;
   const entries = list?.entries || [];
   const ids = entries.map(entry => entry.environment_id);
+  const services = list?.docker_services || [];
+  const docker = services.length > 0 || entries.some(entry => entry.docker_service) ? { services, onSaveDocker } : null;
   return (
     <fieldset className="settings-section project-environments" data-environment-list={copy.id}>
       <legend>{copy.legend}</legend>
@@ -135,9 +173,15 @@ function EnvironmentList({ copy, view, error, onSave, onManage }) {
         <>
           <ol className="project-environments__list" aria-label={copy.listLabel}>
             {entries.map((entry, index) => (
-              <Row key={entry.environment_id} entry={entry} index={index} ids={ids} copy={copy} onSave={onSave} />
+              <Row key={entry.environment_id} entry={entry} index={index} ids={ids} copy={copy} onSave={onSave} docker={docker} />
             ))}
           </ol>
+          {docker ? (
+            <p className="settings-help" data-docker-help="">
+              Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. Launch Agent
+              keeps its own choices. Choose a service to set its lifecycle.
+            </p>
+          ) : null}
           {list.saved ? null : <p className="settings-help">{copy.unsaved}</p>}
           <Add view={view} ids={ids} copy={copy} onSave={onSave} />
           {onManage ? (
@@ -152,19 +196,19 @@ function EnvironmentList({ copy, view, error, onSave, onManage }) {
   );
 }
 
-function StoredList({ copy, store, onSave, onManage }) {
+function StoredList({ copy, store, onSave, onSaveDocker, onManage }) {
   const { view = null, error = null } = useStoreSelector(store, selectModel) || {};
-  return <EnvironmentList copy={copy} view={view} error={error} onSave={onSave} onManage={onManage} />;
+  return <EnvironmentList copy={copy} view={view} error={error} onSave={onSave} onSaveDocker={onSaveDocker} onManage={onManage} />;
 }
 
-export function ProjectExecutionEnvironments({ store, onSave = () => {}, onManage = () => {} }) {
-  return <StoredList copy={PROJECT} store={store} onSave={onSave} onManage={onManage} />;
+export function ProjectExecutionEnvironments({ store, onSave = () => {}, onSaveDocker = () => {}, onManage = () => {} }) {
+  return <StoredList copy={PROJECT} store={store} onSave={onSave} onSaveDocker={onSaveDocker} onManage={onManage} />;
 }
 
 // Issue #7648 AC-6: the same list on the Execution environments screen, drawn
 // from that screen's own view. It has no "Manage" link: it is already there.
-export function ProjectPriorityList({ view, onSave = () => {} }) {
-  return <EnvironmentList copy={PROJECT} view={view} error={null} onSave={onSave} onManage={null} />;
+export function ProjectPriorityList({ view, onSave = () => {}, onSaveDocker = () => {} }) {
+  return <EnvironmentList copy={PROJECT} view={view} error={null} onSave={onSave} onSaveDocker={onSaveDocker} onManage={null} />;
 }
 
 // Issue #7732 (SPEC #7007 items 194 and 233): the Project Manager's own

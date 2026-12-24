@@ -19,11 +19,11 @@ import { gotoLiveGwt } from './_helpers/live-gwt';
 
 const QUESTIONS = ['Which storage should the queue use?', 'Where should the task list live?', 'Should the release wait?'];
 
-// The project page's surfaces, opened from the rail, and what each shows.
+// The project page's surfaces, opened from the project rail and App tools, and what each shows.
 const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="themes"]', /Themes/],
   ['[data-surface="issues"]', /Issues/i],
-  ['[data-surface="agents"]', /Agent history & plans/],
+  ['[data-surface="agents"]', /Agent history/],
   ['[data-surface="board"]', /Board/i],
   ['[data-surface="settings"]', /Settings/i],
   ['[data-cmd="open-logs"]', /Logs/i],
@@ -31,9 +31,9 @@ const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-cmd="open-profile"]', /Environment variables/i],
 ];
 
-// The shared header (Issue #7740) on every page; its first entry is the PM.
-const appNav = (page: Page) => page.getByRole('navigation', { name: 'App', exact: true });
-const pmEntry = (page: Page) => appNav(page).getByRole('button').first();
+// The PM and Agent roster are pinned outside the App navigation.
+const appHeader = (page: Page) => page.locator('.app-head');
+const pmEntry = (page: Page) => appHeader(page).locator('[data-destination="pm"]');
 
 test.describe('T-036 v3 regression (isolated checkout)', () => {
   test.skip(process.env.GWT_PLAYWRIGHT_TASK_EXPERIENCE !== '1', 'requires checkout binaries (target/debug/gwt, gwtd)');
@@ -192,7 +192,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       }));
 
       // Header destinations on the page at `/`.
-      await appNav(page).getByRole('button', { name: 'Projects', exact: true }).click();
+      await appHeader(page).getByRole('button', { name: 'Projects', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Projects', level: 1 })).toBeVisible();
       await expectWaiting(1);
 
@@ -219,9 +219,9 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       }
 
       // Header destinations on the project page.
-      const header = appNav(project);
-      await header.getByRole('button', { name: 'Agents', exact: true }).click();
-      await expect(project.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
+      const header = appHeader(project);
+      await header.getByRole('button', { name: 'Agent roster', exact: true }).click();
+      await expect(project.getByRole('heading', { name: 'Agent roster', exact: true })).toBeVisible();
       const registeredMembers = project.getByRole('meter', { name: 'Registered members', exact: true });
       await expect(registeredMembers).toBeVisible();
       await compare(project, 'agent-ledger', 'agents', 'agents-ledger');
@@ -258,10 +258,10 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await compare(project, 'notifications', 'notifications', 'notifications-main');
       await project.keyboard.press('Escape');
 
-      // Every surface of the project page, from the rail.
+      // Every surface of the project page, from the project rail and App tools.
       const mockScreens = ['g-tasks', 'g-issues', 'g-agents', 'g-board', 'g-settings', 'g-logs', 'g-index', 'profile-main'];
       for (const [index, [selector, content]] of RAIL_SURFACES.entries()) {
-        await project.locator(`.op-rail ${selector}`).click();
+        await project.locator(`.workspace-tools ${selector}`).click();
         await expect(project.locator('.surface-area'), selector).toContainText(content);
         const mockScreen = mockScreens[index];
         if (mockScreen === 'g-board') {
@@ -281,8 +281,8 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(project.locator('.op-rail [data-surface="works"]')).toHaveCount(0);
 
       // The PM view (design decision 29) is retired: no PM chat window, no
-      // tab of it, and the rail's PM entry opens the Agents ledger.
-      await project.locator('#op-pm-entry').click();
+      // tab of it, and the header opens the Agent roster.
+      await project.locator('.app-head [data-destination=agents]').click();
       await expect(registeredMembers).toBeVisible();
       await expect(project.locator('.pm-chat')).toHaveCount(0);
       await expect(project.getByRole('tab', { name: /^(Reports|Chat|Log|Progress|Decide)$/ })).toHaveCount(0);

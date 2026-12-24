@@ -402,6 +402,13 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await panel.getByLabel("Environment value", { exact: true }).evaluate(input => {
         (window as any).__customAgentReconnectDraft = input;
       });
+      await panel.getByRole("button", { name: "Add environment row" }).click();
+      const rows = panel.locator('[data-role="custom-agent-env-row"]');
+      await expect(rows).toHaveCount(2);
+      await rows.last().getByLabel("Environment key").fill("TEMPORARY");
+      await rows.last().getByRole("button", { name: "Remove environment row" }).click();
+      await expect(rows).toHaveCount(1);
+      await info.attach(`custom-agent-env-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
       recoverCatalog = true;
       await page.evaluate(() => {
         const socket = (window as any).__gwtPlaywrightSockets.findLast((socket: WebSocket) =>

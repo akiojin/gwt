@@ -60,6 +60,9 @@ function pastedBodyVisible(contents: string, canary: string) {
 async function text(page: Page, id: string, maxLines = 150) {
   return page.evaluate(({ id, maxLines }) => (window as any).__gwtTerminalTestApi.bufferText(id, maxLines), { id, maxLines });
 }
+function pmTerminal(page: Page, id: string) {
+  return page.locator(`.workspace-window[data-id="${id}"] .terminal-root`);
+}
 async function composer(page: Page, id: string) {
   const contents = await text(page, id);
   return contents.slice(contents.lastIndexOf('›'));
@@ -145,9 +148,9 @@ test.describe('Windows real PM wake submission', () => {
             await new Promise(resolve => setTimeout(resolve, 200));
           }
         })();
-        await page.locator('#op-pm-entry').click();
-        await page.getByRole('button', { name: 'Execution log', exact: true }).click();
-        await expect(page.locator('.pm-conversation-log')).toBeVisible();
+        await page.locator('.app-head [data-destination=agents]').click();
+        await page.getByRole('button', { name: 'Open PM terminal', exact: true }).click();
+        await expect(pmTerminal(page, id)).toBeVisible();
         await expect.poll(() => composer(page, id), { timeout: 60_000 }).toMatch(/Ask Codex|Trust and continue/);
         // Trust only the fixture whose source and generated hooks this wrapper
         // created. This is a one-time provider setup screen, never a wake retry.
@@ -180,8 +183,7 @@ test.describe('Windows real PM wake submission', () => {
               row.payload.kind === 'window_state' && row.payload.window_id === id)?.payload.state === 'idle', id,
             { timeout: 90_000 });
             session = (await json(join(STATE, 'agents.json'))).registration.session_id;
-            await page.getByRole('button', { name: 'Execution log', exact: true }).click();
-            await expect(page.locator('.pm-conversation-log')).toBeVisible();
+            await expect(pmTerminal(page, id)).toBeVisible();
             await expect.poll(() => composer(page, id), { timeout: 30_000 }).toContain('Ask Codex');
             // Only the periodic case needs standing work. The signal producer
             // supplies its own inbox, so prevent an unrelated periodic wake
@@ -390,7 +392,7 @@ test.describe('Windows real PM wake submission', () => {
             nativePromptMatches: await matching(), providerTurn, providerStarted: await providerEvents('task_started'),
             observedAt: new Date().toISOString() });
           await writeFile(join(HOME, `wake-evidence-${theme}.json`), JSON.stringify(evidence, null, 2));
-          await expect(page.locator('.pm-conversation-log')).toBeVisible();
+          await expect(pmTerminal(page, id)).toBeVisible();
           await page.screenshot({ path: join(HOME, `wake-${kind}-${theme}.png`) });
           console.log(`Real ${kind} wake acknowledged once (${theme}, operation ${verified.operation_id})`);
           expect((await json(join(STATE, 'issue-monitor.json'))).autonomous_mode).toBe(false);

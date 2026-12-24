@@ -1,8 +1,8 @@
 // Own the imperative mount boundary between the legacy shell and a React root.
-export function createIslandContainer(parent) {
+export function createIslandContainer(parent, before = null) {
   const container = parent.ownerDocument.createElement("div");
   container.className = "react-island";
-  parent.appendChild(container);
+  parent.insertBefore(container, before);
   return container;
 }
 
@@ -12,4 +12,37 @@ export function createDetachedIslandContainer(document) {
   const container = document.createElement("div");
   container.className = "react-island";
   return container;
+}
+
+export function removeIslandContainer(container) {
+  container.remove();
+}
+
+// The live region and the update CTA must remain siblings in the notice stack.
+export function createToastRegion(parent, { className, ariaRole, ariaLive, ariaLabel, styleText, styleMarker }) {
+  ensureIslandStyle(parent, styleText, styleMarker);
+  const region = parent.ownerDocument.createElement("aside");
+  region.className = className;
+  region.setAttribute("role", ariaRole);
+  region.setAttribute("aria-live", ariaLive);
+  if (ariaLabel) region.setAttribute("aria-label", ariaLabel);
+  parent.appendChild(region);
+  return region;
+}
+
+function ensureIslandStyle(root, styleText, styleMarker) {
+  if (!styleText) {
+    return;
+  }
+  const owner = root.ownerDocument;
+  const head = owner.head || owner.body || root;
+  if (styleMarker && head.querySelector?.(`style[${styleMarker}]`)) {
+    return;
+  }
+  const style = owner.createElement("style");
+  if (styleMarker) {
+    style.setAttribute(styleMarker, "true");
+  }
+  style.textContent = styleText;
+  head.appendChild(style);
 }

@@ -30,17 +30,10 @@ const componentsCss = readFileSync(
 
 const CANONICAL_PHASES = [
   "backlog",
-  "draft",
-  "planning",
-  "implementation",
-  "review",
   "done",
 ];
 
-test("renderKnowledgeBridge emits all six Kanban columns by data-phase", () => {
-  // The renderer must create one .kanban-column per canonical phase plus
-  // Backlog. We assert the renderer mentions each data-phase value so the
-  // skeleton is complete; missing one would lose a whole pipeline stage.
+test("SPEC board shows only open and closed work", () => {
   for (const phase of CANONICAL_PHASES) {
     const pattern = new RegExp(`data-phase=\\\\?"${phase}\\\\?"`);
     assert.match(
@@ -61,7 +54,7 @@ test("Kanban toolbar exposes Hide done toggle id", () => {
   );
 });
 
-test("Knowledge windows install periodic cache-first refresh for external phase changes", () => {
+test("Knowledge windows install periodic cache-first refresh for external state changes", () => {
   assert.match(
     appSource,
     /KNOWLEDGE_AUTO_REFRESH_INTERVAL_MS/,
@@ -149,28 +142,8 @@ test("Kanban removes legacy open and closed list scope controls", () => {
   );
 });
 
-test("renderKnowledgeBridge groups entries into kanban columns by phase", () => {
-  // The renderer must use the shared effective lifecycle helper to assign
-  // cards to columns, including the "backlog" fallback for entries with no
-  // canonical phase.
-  assert.match(
-    appSource,
-    /function effectiveKnowledgePhase[\s\S]{0,600}?"backlog"/,
-    "expected app.js to fall back to 'backlog' in effectiveKnowledgePhase",
-  );
-  assert.match(
-    appSource,
-    /\.kanban-column\[data-phase=/,
-    "expected app.js to look up kanban column by data-phase",
-  );
-});
-
 test("Plain (non-spec) entries fall into the Backlog column", () => {
-  // Plain GitHub Issues (no gwt-spec label, is_spec=false) carry no phase
-  // labels at all and must land in Backlog with a (plain) marker.
-  assert.match(
-    appSource,
-    /entry\.is_spec\s*===\s*false/,
+  assert.match(appSource, /entry\.is_spec\s*===\s*false/,
     "expected app.js to branch on entry.is_spec === false for plain issues",
   );
   assert.match(
@@ -181,9 +154,6 @@ test("Plain (non-spec) entries fall into the Backlog column", () => {
 });
 
 test("Closed issues land in the Done column", () => {
-  // closed Issues carry GitHub state == "closed" but may have no phase/done
-  // label or a stale non-done phase. The effective lifecycle helper must
-  // promote them to the Done column under one header.
   assert.match(
     appSource,
     /entry\?\.state === "closed"/,
@@ -294,55 +264,6 @@ test("components.css declares column and card classes", () => {
   );
 });
 
-test("Kanban cards declare warning indicator hook for unknown phase", () => {
-  // Issues with phase/legacy or multiple canonical labels expose
-  // has_unknown_phase = true. The renderer must surface a visual warning
-  // so users notice malformed metadata.
-  assert.match(
-    appSource,
-    /has_unknown_phase/,
-    "expected app.js to honor entry.has_unknown_phase",
-  );
-});
-
-// SPEC-2017 US-10: plain Issue cards must surface a (plain) chip and
-// stay non-draggable. The renderer derives both off entry.is_spec ===
-// false and never lets a plain Issue acquire phase metadata.
-test("Plain and closed Issue cards declare non-draggable constraints", () => {
-  // is_spec=false or state=closed cards must stay clickable but cannot be
-  // dragged into lifecycle columns because that would write invalid phase
-  // metadata for the card's source of truth.
-  assert.match(
-    appSource,
-    /const isPlain = entry\.is_spec === false/,
-    "expected renderKanbanCard to derive isPlain from is_spec",
-  );
-  assert.match(
-    appSource,
-    /const isClosed = String\(entry\?\.state \|\| ""\)\.toLowerCase\(\) === "closed"/,
-    "expected renderKanbanCard to derive isClosed from state",
-  );
-  assert.match(
-    appSource,
-    /card\.draggable\s*=\s*!isPlain && !isClosed/,
-    "expected card.draggable to require both not plain and not closed",
-  );
-  assert.match(
-    appSource,
-    /if \(!isPlain && !isClosed\)/,
-    "expected D&D handlers to be skipped for closed cards",
-  );
-  assert.match(
-    appSource,
-    /kanban-card-chip--plain[\s\S]{0,200}?\(plain\)/,
-    "expected the (plain) chip to use the kanban-card-chip--plain class",
-  );
-});
-
-// SPEC-2017 US-11 follow-up: closed Issue routing into the Done column must
-// be reflected as the card's primary lifecycle label. GitHub state is a data
-// source, not the user-facing Kanban vocabulary, so closed cards should not
-// render a primary CLOSED chip next to the DONE column heading.
 test("Closed Issue cards land in Done with a lifecycle phase chip", () => {
   assert.match(
     appSource,
@@ -361,46 +282,6 @@ test("Closed Issue cards land in Done with a lifecycle phase chip", () => {
   );
 });
 
-test("Knowledge detail hides raw phase labels from primary chips", () => {
-  assert.match(
-    appSource,
-    /visibleKnowledgeLabels/,
-    "expected Knowledge detail labels to be filtered through a display helper",
-  );
-  assert.match(
-    appSource,
-    /!isKnowledgePhaseLabel\(label\)/,
-    "expected raw phase/* labels to be excluded from primary label chips",
-  );
-  assert.match(
-    appSource,
-    /staleKnowledgePhaseWarning/,
-    "expected stale closed-vs-phase metadata to be downgraded to a warning",
-  );
-});
-
-test("Knowledge lifecycle parsing is exact and nullable-safe", () => {
-  const canonicalBody = appSource.match(
-    /function canonicalKnowledgePhase\(phase\) \{[\s\S]*?\n      \}/,
-  )?.[0];
-  assert.ok(canonicalBody, "expected canonicalKnowledgePhase helper");
-  assert.doesNotMatch(
-    canonicalBody,
-    /toLowerCase/,
-    "canonical phase parsing must stay case-sensitive",
-  );
-  assert.match(
-    canonicalBody,
-    /KNOWLEDGE_PHASES\.has\(value\)/,
-    "expected canonical phase parsing to require exact phase keys",
-  );
-  assert.match(
-    appSource,
-    /Array\.isArray\(labels\)/,
-    "expected label helpers to normalize nullable or non-array labels",
-  );
-});
-
 test("Kanban drawer uses the same display labels as the detail pane", () => {
   const drawerStart = appSource.indexOf("function renderKanbanDrawerBody()");
   // SPEC-3064 Phase 3 (E6d): the drawer renderer lives at the top of the
@@ -416,17 +297,7 @@ test("Kanban drawer uses the same display labels as the detail pane", () => {
   assert.match(
     drawerBody,
     /visibleKnowledgeLabels/,
-    "expected drawer labels to hide raw phase/* labels",
-  );
-  assert.match(
-    drawerBody,
-    /staleKnowledgePhaseWarning/,
-    "expected drawer to surface stale closed-vs-phase metadata",
-  );
-  assert.match(
-    drawerBody,
-    /kanban-card-chip kanban-card-chip--warning/,
-    "expected drawer stale phase warning to use the warning chip class",
+    "expected shared label rendering",
   );
 });
 
@@ -466,7 +337,8 @@ test("Kanban card click uses targeted Issue/SPEC selection", () => {
 test("Knowledge detail pane renders section bodies through sanitized Markdown helper", () => {
   assert.match(
     appSource,
-    /content: \{ type: "markdown"/,
+    // SPEC #5016 AC-019: sections carry the host's typed Markdown tree.
+    /content: \{ type: "markdown_tree", nodes: /,
     "expected a shared Markdown body helper for Knowledge detail sections",
   );
   assert.match(

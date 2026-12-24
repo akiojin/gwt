@@ -31,16 +31,17 @@ async function fixture(telemetry = null, initialCatalog = catalog(windows), prev
   const runtimes = new Map(), mounts = [], layouts = [], previews = new Set(), previewMounts = [], selected = [], focused = [];
   const systemSettingsModel = createUiStateStore({ worksPreviewLines: 3 }, options);
   const summaryModel = createUiStateStore({ running: 0, block: 0, idle: 0, error: 0 }, options);
-  const surface = createWorksSurface({ projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
+  const workProjectionModel = createUiStateStore({ projection: { active_works: [] } }, options);
+  const surface = createWorksSurface({ workProjectionModel, onOpenBoard() {}, projectKey: observed ? "project" : undefined, document, windowCatalogModel, activityModel, rosterModel, systemSettingsModel, summaryModel,
     windowDisplayTitle: w => `${w.agent_name || w.title || "Agent"}${w.dynamic_title ? ` — ${w.dynamic_title}` : ""}`,
     mountTerminal(id, root, options) { let input = runtimes.get(id); if (!input) { input = document.createElement("textarea"); input.className = "xterm"; runtimes.set(id, input); } root.appendChild(input); mounts.push({ id, root, readOnly: options?.readOnly }); },
     onRevokeTerminal(id, root) { revocations.push({ id, root }); },
     mountPreview(id, root, options) { if (!previewAvailable()) return () => {}; const pre = document.createElement("pre"); pre.textContent = `${id} output`; root.appendChild(pre); previews.add(pre); previewMounts.push({ id, root, lines: options?.tailLines }); return () => { previews.delete(pre); pre.remove(); }; },
-    onFocus: id => focused.push(id), onLayout() { layouts.push(true); }, onSelectMember: id => selected.push(id), onSelectReview: target => selected.push(target), getTelemetry: () => telemetry,
+    onFocus: id => focused.push(id), onLayout() { layouts.push(true); }, onSelectMember: id => selected.push(id), onSelectReview: target => selected.push(target), onSelectPm: target => selected.push(target), getTelemetry: () => telemetry,
   });
   document.querySelector("main").append(surface.element); surface.sync();
   const flush = () => { for (const frame of [...frames]) { frames.delete(frame); frame(); } };
-  return { activity, revocations, surface, document, window, windowCatalogModel, activityModel, rosterModel, summaryModel, frames, flush, runtimes, mounts, layouts, previews, previewMounts, systemSettingsModel, selected, focused };
+  return { workProjectionModel, activity, revocations, surface, document, window, windowCatalogModel, activityModel, rosterModel, summaryModel, frames, flush, runtimes, mounts, layouts, previews, previewMounts, systemSettingsModel, selected, focused };
 }
 
 
@@ -152,10 +153,14 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   // SPEC #5016 AC-HS1: the heading reads the server summary, not the listed rows.
   summaryModel.update(() => ({ running: 5, block: 2, idle: 1, error: 0 })); flush();
   assert.deepEqual(["running", "block", "idle", "error"].map(key => surface.element.querySelector(`[data-count="${key}"]`).textContent), ["5", "2", "1", "0"]);
-  assert.match(surface.element.querySelector(".works-counts").textContent, /RUNNING 5\s*BLOCK 2\s*IDLE 1\s*ERROR 0/);
+  assert.deepEqual(
+    [...surface.element.querySelectorAll(".works-counts .work-count-card")].map(card => card.textContent.trim()),
+    ["Running 5", "Blocked 2", "Idle 1", "Agent errors 0"],
+  );
   assert.match(surface.element.textContent, /Today.*Input.*Cache.*Output/s);
-  assert.equal(surface.element.querySelector('[data-metric="today-cost"], [data-metric="today-landed"]'), null);
-  assert.doesNotMatch(surface.element.querySelector(".works-today").textContent, /Cost|Landed PRs/);
+  assert.equal(surface.element.querySelector('[data-metric="today-cost"]'), null);
+  assert.equal(surface.element.querySelector('[data-metric="today-landed"]')?.textContent, "—");
+  assert.doesNotMatch(surface.element.querySelector(".works-today").textContent, /Cost/);
   assert.equal(surface.element.querySelector('[data-metric="today-total"]')?.textContent, "—");
   assert.match(surface.element.querySelector('[data-availability="today"]')?.textContent || "", /No data/);
   assert.match(surface.element.querySelector('[data-availability="fleet"]')?.textContent || "", /No data/);
@@ -166,6 +171,14 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   assert.equal(rows[0].querySelector(".window-role-badge").textContent, "PM");
   assert.equal(rows[0].querySelector(".work-purpose").textContent, "Coordinate the current project work");
   assert.equal(rows[0].querySelector(".work-identity").textContent, "PM · claude");
+  assert.match(rows[0].textContent, /Next —.*User action —/s);
+  assert.doesNotMatch(rows[1].textContent, /User action/);
+  for (const action of ["Confirm scope", null]) {
+    activityModel.update(old => ({ ...old, agents: live.map(agent => agent.is_pm
+      ? { ...agent, next_trigger: "Next scan", user_action: action } : agent) })); flush();
+    assert.equal(rows[0].querySelector('[data-stat="next"]').textContent, "Next scan");
+    assert.equal(rows[0].querySelector('[data-stat="action"]').textContent, action ?? "None");
+  }
   rows[1].querySelector(".work-member").click();
   assert.deepEqual(selected, ["m1"]);
   assert.equal(document.querySelectorAll(".work-runtime-cache textarea").length, 2, "list hosts fit the existing native runtimes without accepting input");
@@ -174,6 +187,32 @@ test("Works joins exact local-live sessions, places PM first and keeps unknown t
   assert.equal(surface.element.querySelector(".works-empty").textContent, "Local agent activity is unavailable.");
   assert.equal(surface.element.querySelector('[data-count="running"]').textContent, "5", "an unavailable census does not hide the server summary");
   surface.dispose();
+  assert.equal(surface.element.querySelectorAll(".works-empty").length, 0, "dispose releases the empty state");
+  for (const row of rows) assert.equal(row.parentNode, null, "removed rows release their entire subtree from the list");
+  assert.equal(surface.element.querySelector(".works-heading").childElementCount, 0, "dispose unmounts the Works heading");
+});
+
+test("Works distinguishes a measured zero landed count from unknown", async () => {
+  const telemetry = { landed: 0 };
+  const f = await fixture(telemetry);
+  assert.equal(f.surface.element.querySelector('[data-metric="today-landed"]')?.textContent, "0");
+  telemetry.landed = null; f.surface.sync(false);
+  assert.equal(f.surface.element.querySelector('[data-metric="today-landed"]')?.textContent, "—");
+  f.surface.dispose();
+});
+
+test("Works links only the live PM incarnation to its dedicated Agents row", async () => {
+  const f = await fixture();
+  const name = f.surface.element.querySelector('[data-window-id="pm"].work-row button.work-name');
+  assert.ok(name, "the PM name links to Agents without a roster membership");
+  name.click();
+  assert.deepEqual(f.selected, [{ ...live[1], projectKey: undefined, hostId: undefined }]);
+  f.activityModel.update(() => ({ agents: live, count: null }));
+  name.click();
+  f.activityModel.update(() => ({ agents: [{ ...live[1], runtime_incarnation: 3 }], count: 1 }));
+  name.click();
+  assert.equal(f.selected.length, 1, "unknown activity and replaced runtimes reject stale clicks");
+  f.surface.dispose();
 });
 
 test("Works review names return the exact live review to Agents without inventing a member", async () => {
@@ -208,6 +247,7 @@ test("Works review names return the exact live review to Agents without inventin
   f.flush();
   assert.ok(!f.surface.element.querySelector(".works-full button.work-name"));
   f.surface.dispose();
+  assert.equal(f.surface.element.querySelector(".works-full-header").childElementCount, 0, "dispose releases the entire terminal header");
 });
 
 test("Works keeps stable member order after PM when census arrival order changes", async () => {
@@ -217,7 +257,15 @@ test("Works keeps stable member order after PM when census arrival order changes
   f.windowCatalogModel.update(() => ({ catalog: catalog([...windows, two], 2) }));
   f.activityModel.update(() => ({ agents: [{ window_id: "two", session_id: "s2", runtime_incarnation: 3 }, ...live], count: 3 })); f.flush();
   assert.deepEqual([...f.surface.element.querySelectorAll(".work-row")].map(row => row.dataset.windowId), ["pm", "one", "two"]);
+  const list = f.surface.element.querySelector(".works-list");
+  const one = list.children[1], tail = one.querySelector(".work-tail"), output = tail.querySelector("pre");
+  const mounts = f.previewMounts.length;
+  f.rosterModel.update(state => ({ ...state, members: [...state.members].reverse() })); f.flush();
+  assert.deepEqual([...list.children].map(row => row.dataset.windowId), ["pm", "two", "one"]);
+  assert.ok(output && list.children[2] === one && one.querySelector(".work-tail") === tail && tail.querySelector("pre") === output);
+  assert.equal(f.previewMounts.length, mounts);
   f.surface.dispose();
+  assert.equal(list.childElementCount, 0, "unmount releases entire rows including output hosts");
 });
 
 test("Works retains live rows across partial catalogs without granting terminal access", async () => {
@@ -542,16 +590,30 @@ test("Works reuses unchanged sparklines but redraws changed buckets and shared s
     { clears: 0, nodes: 0, mounts: 0, layouts: 0, pending: 0 }, "same data must not rebuild the SVG trees");
   const row = id => f.surface.element.querySelector(`[data-window-id="${id}"] svg`);
   const beforeOne = row("one").innerHTML, beforePm = row("pm").innerHTML;
+  const host = f.document.createElement("aside");
+  f.surface.setPreviewHost(host);
+  const preview = host.querySelector('[data-window-id="one"] svg');
+  const previewPoint = preview.querySelector("circle");
+  const side = row("one").parentElement;
+  const point = row("one").querySelector("circle");
+  const fleet = f.surface.element.querySelector(".works-fleet svg").innerHTML;
   telemetry.by_window.one.tokens_per_minute[0] = 2;
   f.surface.sync(false);
   assert.notEqual(row("one").innerHTML, beforeOne, "changed measurements redraw");
   assert.notEqual(row("pm").innerHTML, beforePm, "an unchanged row follows the shared scale");
-  assert.equal(clears, 2, "the fleet graph is independent of the row scale");
+  assert.equal(f.surface.element.querySelector(".works-fleet svg").innerHTML, fleet, "the fleet graph is independent of the row scale");
+  assert.ok(row("one").querySelector("circle") === point, "update the measured minute in place");
+  assert.equal(clears, 0);
+  assert.ok(preview.querySelector("circle") === previewPoint);
+  assert.equal(preview.innerHTML, row("one").innerHTML);
   telemetry.by_window.one.tokens_per_minute[0] = null;
   f.surface.sync(false);
   assert.equal(row("one").dataset.knownCount, "29", "missing buckets remain visible as gaps");
   assert.equal(row("one").querySelectorAll("circle").length, 29);
+  assert.equal(preview.dataset.knownCount, "29");
   f.surface.dispose();
+  assert.equal(f.surface.element.querySelectorAll(".work-spark").length, 0);
+  assert.equal(host.childElementCount, 0);
 });
 
 test("Works does not reclaim a terminal while its surface is hidden", async () => {
@@ -573,7 +635,26 @@ test("Works read-only split preview follows selection and releases its output su
   assert.equal(host.querySelectorAll(".work-row").length, 2);
   const output = host.querySelector('[data-window-id="one"] .terminal-text-preview, [data-window-id="one"] pre');
   const mounts = f.previewMounts.length;
+  const board = '[data-window-id="one"] .work-board';
+  assert.equal(host.querySelector(board).hidden, true);
+  f.workProjectionModel.update(() => ({ projection: { active_works: [{ id: "work", agents: [live[0]] }] } }));
+  f.flush();
+  assert.equal(f.surface.element.querySelector(board).hidden, false);
+  assert.equal(host.querySelector(board).hidden, false);
+  for (const button of host.querySelectorAll(".work-row button")) {
+    assert.equal(button.disabled, true);
+    assert.equal(button.getAttribute("tabindex"), "-1");
+  }
+  const note = host.querySelector(".surface-readonly-note");
+  const previewOverview = host.querySelector(".works-overview");
+  const listHeading = host.querySelector(".works-heading");
+  f.summaryModel.update(() => ({ running: 5, block: 2, idle: 1, error: 0, stuck: "Waiting for review" }));
+  f.flush();
+  assert.equal(listHeading.textContent, f.surface.element.querySelector(".works-heading").textContent);
+  assert.equal(listHeading.querySelector('[data-count="block"]').parentElement.title, "Waiting for review");
   for (let index = 0; index < 3; index++) f.surface.sync();
+  assert.ok(host.querySelector(".works-overview") === previewOverview, "sync retains the preview overview");
+  assert.ok(host.querySelector(".works-heading") === listHeading);
   assert.ok(host.querySelector('[data-window-id="one"] pre') === output,
     "same-identity activation must retain the already displayed preview");
   f.windowCatalogModel.update(() => ({ catalog: catalog(windows.map(window =>
@@ -583,12 +664,23 @@ test("Works read-only split preview follows selection and releases its output su
     "metadata updates must preserve the subscribed output node");
   assert.equal(f.previewMounts.length, mounts, "retained output must keep its existing subscription");
   f.surface.openWork("one");
+  assert.ok(host.querySelector(".surface-readonly-note") === note, "switching retains the read-only notice");
+  assert.equal(previewOverview.querySelector(".works-list"), null, "switching releases the React list");
+  assert.equal(listHeading.childElementCount, 0, "switching to the terminal releases the list heading");
   assert.match(host.textContent, /Read-only preview/);
   assert.equal(host.querySelector("textarea"), null);
+  const heading = host.querySelector(".works-full-header");
+  assert.equal(heading.textContent, f.surface.element.querySelector(".works-full-header").textContent);
+  for (const button of heading.querySelectorAll("button")) {
+    assert.equal(button.disabled, true);
+    assert.equal(button.getAttribute("tabindex"), "-1");
+  }
   const fullOutput = host.querySelector(".works-preview-output pre");
   f.surface.sync();
   assert.ok(host.querySelector(".works-preview-output pre") === fullOutput);
+  assert.ok(host.querySelector(".works-full-header") === heading);
   f.surface.setPreviewHost(null); assert.equal(host.childNodes.length, 0);
+  assert.equal(heading.childElementCount, 0, "detaching the preview releases the React header");
   f.surface.dispose(); assert.equal(f.previews.size, 0);
   let ready = false;
   const cold = await fixture(null, catalog(windows), () => ready);
@@ -597,7 +689,9 @@ test("Works read-only split preview follows selection and releases its output su
   assert.equal(coldHost.querySelectorAll("pre").length, 0);
   ready = true; cold.surface.sync();
   assert.match(coldHost.textContent, /one output/, "an unavailable first mount must recover for the same identity");
+  const coldHeading = coldHost.querySelector(".works-heading");
   cold.surface.dispose(); assert.equal(cold.previews.size, 0);
+  assert.equal(coldHeading.childElementCount, 0);
 });
 
 test("Works and Agents CSS uses Operator tokens, responsive wrapping and an in-surface full view", () => {
@@ -672,8 +766,8 @@ test("Works app revocation downgrades only its existing exact-root runtime synch
   const terminalMap = new Map([["one", runtime]]);
   const previous = new Map([["one", { runtime, root, container: null, identity }]]);
   const surface = { nativeIdentity: (_id, candidate) => candidate === root ? identity : null };
-  const revoke = new Function("terminalMap", "worksPreviousHosts", "worksSurface", "windowMap", "attachTerminalContainerBindings", "scheduleInitialFitHandshake", "requestAnimationFrame", "scheduleTerminalFit",
-    Object.entries(definitions).filter(([key]) => key !== "callback").map(([, value]) => value).join("\n") + `\nreturn ${definitions.callback};`)(terminalMap, previous, surface, new Map(),
+  const revoke = new Function("currentNativeWindow", "terminalMap", "worksPreviousHosts", "worksSurface", "windowMap", "attachTerminalContainerBindings", "scheduleInitialFitHandshake", "requestAnimationFrame", "scheduleTerminalFit",
+    Object.entries(definitions).filter(([key]) => key !== "callback").map(([, value]) => value).join("\n") + `\nreturn ${definitions.callback};`)(() => null, terminalMap, previous, surface, new Map(),
     (_id, host, _terminal, options) => { assert.ok(host === root); events.push(options.readOnly ? "readonly bindings" : "interactive bindings"); return () => {}; },
     () => events.push("handshake"), callback => frames.push(callback), () => events.push("fit"));
   revoke("missing", root, identity);
@@ -723,6 +817,7 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     nativeIdentity: { projectKey: "project", window_id: "one", session_id: "s1", hostId: "host" }, cleanup() { events.push("cleanup"); } };
   const terminalMap = new Map([["one", runtime]]), windowMap = new Map([["one", shell]]), noop = () => {};
   const env = { document, routeProjectKey: "project", appState: initial, worksHost: document.querySelector("main"), worksSurface: null,
+    landedMetric: { clear: noop, request: noop },
     worksPreviousHosts: previous, terminalMap, windowMap, windowCatalogModel: catalog, agentActivityModel: activity.model, focusedId: null,
     reconcilingWindowCatalog: false, workspaceRenderSync: createWorkspaceRenderSync({ onDegraded: errors => failures.push(...errors.map(item => String(item.error))) }),
     traceMeasure: (_kind, _meta, run) => run(), UI_TRACE_EVENT: { renderWorkspace: "workspace", renderAppState: "app" },
@@ -732,6 +827,7 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     agentAttentionToaster: { forgetWindow: noop }, alertsToasts: { dismiss: noop }, settingsNavigationModel: createUiStateStore({}),
     terminalOutputBatcher: outputBatcher || { clear: id => events.push(`clear:${id}`) }, disposeProfileWindow: noop, disposeIndexSearchWindow: noop,
     clearKnowledgeBridgeState: noop, workspaceOverviewSurface: { deleteState: noop }, clearBranchCleanupForWindow: noop,
+    agentKanbanSurface: { dispose: noop },
     pmSettingsPanel: { unmount: noop }, disposeSettingsBody: noop, ensureWindow: noop, recomputeOperatorTelemetry: noop,
     cleanupTextPreviews: noop, resumeKnowledgeEventRefresh: noop, attachTerminalContainerBindings: (_id, _root, _terminal, options) => { events.push(options.readOnly ? "readonly" : "interactive"); return noop; },
     scheduleInitialFitHandshake: noop, requestAnimationFrame: callback => frames.push(callback), scheduleTerminalFit: noop,
@@ -821,6 +917,34 @@ test("Works actual native release returns a same-Session diagnostic owner readon
   f.dispose();
 });
 
+
+test("Works returns a previously undocked terminal to its current Kanban card", async () => {
+  const f = await nativeLifetimeFixture();
+  try {
+    const worksRoot = f.runtime.terminalContainer;
+    f.api.leave();
+    assert.ok(f.runtime.terminalContainer === f.original);
+    const board = f.env.document.createElement("article");
+    board.innerHTML = '<article class="agent-kanban-card" data-window-id="one"><div class="terminal-root"></div></article>';
+    f.shell.after(board);
+    f.windowMap.set("board", board);
+    const cardRoot = board.querySelector(".terminal-root");
+    const workspace = f.initial.tabs[0].workspace;
+    workspace.windows = [{ ...windows[0], placement: { kind: "agent_kanban", board_id: "board", lane_id: "active" } }];
+    f.api.create("one", cardRoot);
+    assert.ok(f.runtime.terminalContainer === cardRoot);
+    f.api.enter();
+    assert.ok(f.runtime.terminalContainer === worksRoot);
+    f.api.leave();
+    assert.ok(f.runtime.terminalContainer === cardRoot, "departure must restore the card without another render");
+    assert.ok(cardRoot.contains(f.runtime.terminal.element));
+    f.api.enter();
+    board.querySelector(".agent-kanban-card").dataset.windowId = "other";
+    f.api.leave();
+    assert.ok(f.runtime.terminalContainer === worksRoot, "a recycled card cannot receive another agent's terminal");
+    assert.equal(f.runtime.readOnly, true);
+  } finally { f.dispose(); }
+});
 
 test("Works ordinary surface departure keeps unavailable native ownership readonly and restores only fresh exact hosts", async () => {
   const f = await nativeLifetimeFixture();

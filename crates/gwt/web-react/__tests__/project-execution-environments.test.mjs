@@ -34,15 +34,23 @@ async function mount(current, error = null, Component = ProjectExecutionEnvironm
   globalThis.window = window;
   const store = createUiStateStore({ view: current, error }, { scheduleFrame: callback => { callback(); return () => {}; } });
   const saved = [];
+  const docker = [];
   let managed = 0;
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(Component, {
-    store, onSave: ids => saved.push(ids), onManage: () => { managed += 1; },
+    store, onSave: ids => saved.push(ids), onSaveDocker: (id, change) => docker.push([id, change]), onManage: () => { managed += 1; },
   })));
   const button = label => [...document.querySelectorAll("button")].find(item =>
     item.textContent.trim() === label || item.getAttribute("aria-label") === label);
   const click = async element => { await act(async () => { element.click(); }); };
-  return { document, store, saved, button, click, managed: () => managed };
+  const change = async (label, value) => {
+    const select = document.querySelector(`select[aria-label="${label}"]`);
+    await act(async () => {
+      [...select.options].find(option => option.value === value).selected = true;
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+  };
+  return { document, store, saved, docker, button, click, change, managed: () => managed };
 }
 
 test("the list shows each environment with its priority and saves a new order", async () => {
@@ -109,6 +117,55 @@ test("a list that was never saved says so, and a tool without an environment kee
   assert.match(document.body.textContent, /This is the order the project launches with today\./);
   assert.match(document.body.textContent, /2\. my-agent \(not registered as an execution environment\)/);
   assert.doesNotMatch((await mount(view(["claude"]))).document.body.textContent, /launches with today/);
+});
+
+// Issue #4777 AC-DK1 and AC-DK4: the Docker service differs by project, so it
+// is chosen on the project's own list.
+const DOCKER_HELP = "Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. "
+  + "Launch Agent keeps its own choices. Choose a service to set its lifecycle.";
+const options = select => [...select.querySelectorAll("option")].map(option => [option.getAttribute("value"), option.textContent]);
+
+test("a project with a Docker setup sets the service and lifecycle of each environment", async () => {
+  const current = view(["claude", "codex"]);
+  current.project.docker_services = ["web", "db"];
+  Object.assign(current.project.entries[1], { docker_service: "db", docker_lifecycle_intent: "Recreate" });
+  const { document, docker, saved, change } = await mount(current);
+  const field = label => document.querySelector(`select[aria-label="${label}"]`);
+  const own = ["", "Each launch candidate's own setting"];
+  assert.deepEqual(options(field("Docker service for Claude Code 1")), [own, ["web", "web"], ["db", "db"]]);
+  assert.deepEqual(options(field("Docker lifecycle for Codex 1")), [own, ["Start", "Start if needed, then launch"],
+    ["Restart", "Restart, then launch"], ["Recreate", "Recreate, then launch"]]);
+  assert.equal(field("Docker lifecycle for Claude Code 1").hasAttribute("disabled"), true);
+  assert.equal(field("Docker lifecycle for Codex 1").hasAttribute("disabled"), false);
+  assert.equal(document.querySelector("[data-docker-help]").textContent, DOCKER_HELP);
+
+  await change("Docker service for Claude Code 1", "web");
+  await change("Docker service for Codex 1", "web");
+  await change("Docker lifecycle for Codex 1", "Restart");
+  await change("Docker lifecycle for Codex 1", "");
+  await change("Docker service for Codex 1", "");
+  // AC-DKS1: the store never changed here, so each change names only its own value.
+  assert.deepEqual(docker, [
+    ["claude", { docker_service: "web" }],
+    ["codex", { docker_service: "web" }],
+    ["codex", { docker_lifecycle_intent: "Restart" }],
+    ["codex", { docker_lifecycle_intent: null }],
+    ["codex", { docker_service: null }],
+  ]);
+  assert.deepEqual(saved, []);
+});
+
+test("Docker fields are hidden without a Docker setup, and a service that is gone is named", async () => {
+  const plain = await mount(view(["claude"]));
+  assert.equal(plain.document.querySelector('select[aria-label^="Docker"]'), null);
+  assert.equal(plain.document.querySelector("[data-docker-help]"), null);
+
+  const gone = view(["claude", "codex"]);
+  Object.assign(gone.project.entries[0], { docker_service: "old" });
+  const { document } = await mount(gone);
+  assert.deepEqual(options(document.querySelector('select[aria-label="Docker service for Claude Code 1"]'))[1],
+    ["old", "old (not in this project's Docker setup)"]);
+  assert.ok(document.querySelector("[data-docker-help]"));
 });
 
 test("loading, no project and a refused save are each told apart", async () => {

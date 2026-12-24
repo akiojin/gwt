@@ -5,7 +5,6 @@
 //
 // deps:
 // - send(message): forward a frontend event over the WebSocket bridge.
-// - createNode(tag, className, textContent): shared DOM helper.
 // - windowMap: workspace window element map owned by app.js.
 // - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
 // - branchCleanupModal / branchCleanupDialog: modal chrome elements owned
@@ -24,7 +23,6 @@ import {
 
 export function createBranchesCleanupSurface({
   send,
-  createNode,
   windowMap,
   focusWindowLocally,
   sendWindowFocus,
@@ -930,7 +928,6 @@ export function createBranchesCleanupSurface({
           windowId,
           state,
           selectedEntries,
-          createNode,
           resultSummary: branchCleanupResultSummary,
           mergeTargetText: cleanupMergeTargetText,
           riskLabels: cleanupRiskLabels,
@@ -939,11 +936,13 @@ export function createBranchesCleanupSurface({
           onDeleteRemoteToggle: (checked) => {
             if (state) {
               state.cleanupModal.deleteRemote = checked;
+              renderBranchCleanupModal();
             }
           },
           onForceFilesystemDeleteToggle: (checked) => {
             if (state) {
               state.cleanupModal.forceFilesystemDelete = checked;
+              renderBranchCleanupModal();
             }
           },
         });

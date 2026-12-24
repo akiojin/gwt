@@ -6,7 +6,7 @@ import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 
 test.skip(process.env.GWT_PLAYWRIGHT_REMOTE_COMMAND_RECOVERY !== "1",
   "requires checkout binaries and the isolated real owner/provider fixture");
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 
 type WindowView = { id: string; preset: string; session_id?: string; status: string };
 

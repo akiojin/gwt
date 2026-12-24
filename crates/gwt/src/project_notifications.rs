@@ -12,7 +12,7 @@ use std::{
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::WindowProcessStatus;
+use crate::{issue_monitor::MonitorNotificationTransition, WindowProcessStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,11 +25,47 @@ pub enum NotificationPermission {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum NotificationCategory {
+pub enum NotificationTransition {
     Stopped,
     Interrupted,
     Error,
     NeedsHuman,
+}
+
+/// What a notice asks of the user: a decision, or to read a completion report
+/// or other information. The producer decides it (Issue #8522, SPEC #3206
+/// FR-022); every surface shows this value and never infers one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationCategory {
+    Decision,
+    Report,
+    Info,
+}
+
+impl From<NotificationTransition> for NotificationCategory {
+    fn from(transition: NotificationTransition) -> Self {
+        match transition {
+            NotificationTransition::NeedsHuman => Self::Decision,
+            NotificationTransition::Stopped => Self::Report,
+            NotificationTransition::Interrupted | NotificationTransition::Error => Self::Info,
+        }
+    }
+}
+
+impl NotificationCategory {
+    /// The category of an Issues notice: a typed NeedsHuman transition waits
+    /// for the user at any level, and `done` reports finished work.
+    pub fn for_monitor_notice(
+        level: &str,
+        transition: Option<MonitorNotificationTransition>,
+    ) -> Self {
+        match (transition, level) {
+            (Some(MonitorNotificationTransition::NeedsHuman), _) => Self::Decision,
+            (None, "done") => Self::Report,
+            (None, _) => Self::Info,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -38,7 +74,11 @@ pub struct NotificationIntent {
     #[serde(serialize_with = "serialize_project_key")]
     pub project_key: ProjectKey,
     pub window_id: Option<String>,
-    pub category: NotificationCategory,
+    /// On the wire this is `category`: pages opened before an update match it
+    /// against these four values, so its name and values never change.
+    #[serde(rename = "category")]
+    pub transition: NotificationTransition,
+    pub notice_category: NotificationCategory,
     pub title: String,
     pub body: String,
     #[serde(skip)]
@@ -121,22 +161,22 @@ impl NotificationIntent {
         project_key: ProjectKey,
         generation: u64,
         window_id: Option<String>,
-        category: NotificationCategory,
+        transition: NotificationTransition,
     ) -> Self {
-        let (title, body) = match category {
-            NotificationCategory::Stopped => (
+        let (title, body) = match transition {
+            NotificationTransition::Stopped => (
                 "gwt — Agent stopped",
                 "An agent stopped after running for at least five minutes.",
             ),
-            NotificationCategory::Interrupted => (
+            NotificationTransition::Interrupted => (
                 "gwt — Agent interrupted",
                 "An agent was interrupted after running for at least five minutes.",
             ),
-            NotificationCategory::Error => (
+            NotificationTransition::Error => (
                 "gwt — Agent error",
                 "An agent stopped with an error after running for at least five minutes.",
             ),
-            NotificationCategory::NeedsHuman => {
+            NotificationTransition::NeedsHuman => {
                 ("gwt — Attention needed", "An agent needs your attention.")
             }
         };
@@ -144,7 +184,8 @@ impl NotificationIntent {
             transition_id: uuid::Uuid::new_v4().to_string(),
             project_key,
             window_id,
-            category,
+            transition,
+            notice_category: transition.into(),
             title: title.to_owned(),
             body: body.to_owned(),
             generation,
@@ -224,11 +265,11 @@ impl NotificationCoordinator {
             && history.running_since.is_some_and(|since| {
                 now.saturating_duration_since(since) >= Duration::from_secs(300)
             });
-        let category = if qualified {
+        let transition = if qualified {
             match status {
-                WindowProcessStatus::Stopped => Some(NotificationCategory::Stopped),
-                WindowProcessStatus::Interrupted => Some(NotificationCategory::Interrupted),
-                WindowProcessStatus::Error => Some(NotificationCategory::Error),
+                WindowProcessStatus::Stopped => Some(NotificationTransition::Stopped),
+                WindowProcessStatus::Interrupted => Some(NotificationTransition::Interrupted),
+                WindowProcessStatus::Error => Some(NotificationTransition::Error),
                 _ => None,
             }
         } else {
@@ -240,12 +281,12 @@ impl NotificationCoordinator {
             history.running_since = Some(now);
         }
         history.status = status;
-        if let Some(category) = category {
+        if let Some(transition) = transition {
             self.pending.push_back(NotificationIntent::new(
                 key.clone(),
                 generation,
                 Some(window_id.to_owned()),
-                category,
+                transition,
             ));
         }
     }
@@ -263,7 +304,7 @@ impl NotificationCoordinator {
                 key.clone(),
                 generation,
                 None,
-                NotificationCategory::NeedsHuman,
+                NotificationTransition::NeedsHuman,
             ));
         }
     }
@@ -381,6 +422,39 @@ mod tests {
         }
     }
 
+    /// Issue #8522: a page opened before an update keeps matching `category`
+    /// against the four transitions, so that field never changes meaning. The
+    /// frontend tests feed this same fixture to the previous and current client.
+    #[test]
+    fn intent_wire_form_keeps_category_for_pages_opened_before_an_update() {
+        let (mut coordinator, key, now) = setup();
+        for (window_id, status) in [
+            ("agent-stopped", WindowProcessStatus::Stopped),
+            ("agent-interrupted", WindowProcessStatus::Interrupted),
+            ("agent-error", WindowProcessStatus::Error),
+        ] {
+            coordinator.observe_runtime(&key, 1, window_id, 1, WindowProcessStatus::Running, now);
+            let ended = now + Duration::from_secs(300);
+            coordinator.observe_runtime(&key, 1, window_id, 1, status, ended);
+        }
+        coordinator.observe_needs_human(&key, 1, "issue-8522");
+        let mut wire = serde_json::to_value(coordinator.drain_intents()).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../web/__tests__/fixtures/project-notification-intents.json"
+        ))
+        .unwrap();
+        // The transition id is random; every other field is the contract.
+        for (intent, expected) in wire
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(expected.as_array().unwrap())
+        {
+            intent["transition_id"] = expected["transition_id"].clone();
+        }
+        assert_eq!(wire, expected);
+    }
+
     #[test]
     fn running_five_minutes_qualifies_stopped_error_and_interrupted_once() {
         let (mut coordinator, key, now) = setup();
@@ -444,11 +518,14 @@ mod tests {
         }
         let intents = coordinator.drain_intents();
         assert_eq!(intents.len(), 3);
-        assert_eq!(intents[0].category, NotificationCategory::Stopped);
-        assert_eq!(intents[1].category, NotificationCategory::Error);
+        assert_eq!(intents[0].transition, NotificationTransition::Stopped);
+        assert_eq!(intents[0].notice_category, NotificationCategory::Report);
+        assert_eq!(intents[1].transition, NotificationTransition::Error);
+        assert_eq!(intents[1].notice_category, NotificationCategory::Info);
         assert_ne!(intents[0].transition_id, intents[1].transition_id);
         let wire = serde_json::to_value(&intents[2]).unwrap();
         assert_eq!(wire["category"], "interrupted");
+        assert_eq!(wire["notice_category"], "info");
         assert_eq!(wire["window_id"], "interrupted");
         assert_eq!(wire["title"], "gwt — Agent interrupted");
         assert_eq!(
@@ -555,6 +632,7 @@ mod tests {
         let wire = serde_json::to_value(&intent).unwrap();
         assert_eq!(wire["project_key"], key.as_str());
         assert_eq!(wire["category"], "needs_human");
+        assert_eq!(wire["notice_category"], "decision");
         assert!(wire["window_id"].is_null());
         assert!(wire.get("generation").is_none());
         assert_eq!(intent.title, "gwt — Attention needed");

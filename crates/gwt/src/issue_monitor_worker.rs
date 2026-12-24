@@ -283,6 +283,19 @@ pub(crate) fn fetch_linked_prs_bulk_for_monitor(
     )
 }
 
+/// Issue #8651 PR 3a: the working-set reader's linked-PR evidence for
+/// `repository` (`owner/repo`), through the same per-Issue read cache.
+pub(crate) fn fetch_linked_prs_for_working_set(
+    repository: &str,
+    numbers: &[u64],
+) -> Result<BTreeMap<u64, Vec<crate::cli::LinkedPrSummary>>, String> {
+    let (owner, repo) = repository
+        .split_once('/')
+        .ok_or_else(|| format!("not an owner/repo slug: {repository}"))?;
+    fetch_linked_prs_bulk_for_monitor(owner, repo, numbers, |_, _| {})
+        .map_err(|error| error.to_string())
+}
+
 /// Injectable core of [`fetch_linked_prs_bulk_for_monitor`].
 fn fetch_linked_prs_bulk_for_monitor_with<F>(
     owner: &str,
@@ -523,6 +536,266 @@ pub struct IssueMonitorDaemonPayload {
     pub payload: Value,
 }
 
+/// One immutable selection. Keep the exact rows through the prefs transaction
+/// so an unrelated publication cannot invalidate an otherwise current claim.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct CandidateSnapshot {
+    pub generation: u64,
+    pub repository: String,
+    pub queue: Vec<u64>,
+    pub rows: BTreeMap<u64, crate::issue_cache::MonitorWorkingSetRow>,
+    pub confirmed: BTreeSet<u64>,
+    pub deferred: Option<u64>,
+}
+
+impl CandidateSnapshot {
+    fn valid(
+        row: &crate::issue_cache::MonitorWorkingSetRow,
+        number: u64,
+        prefs: &crate::IssueMonitorPrefs,
+        version: &str,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> bool {
+        let (Some(launch), Some(linked)) = (&row.evidence.launch, &row.evidence.linked_prs) else {
+            return false;
+        };
+        let v = &launch.value;
+        let issue = &v.issue;
+        row.number == number
+            && issue.number == number
+            && issue.updated_at.as_ref() == Some(&row.updated_at)
+            && issue.title == row.title
+            && issue.labels == row.labels
+            && (issue.body.as_deref().unwrap_or_default() == row.body
+                || (is_spec_candidate(issue)
+                    && issue.body.as_deref().is_some_and(|b| {
+                        b.strip_prefix(&row.body)
+                            .is_some_and(|rest| rest.starts_with("\n\n"))
+                    })))
+            && row.open == (issue.state == IssueMonitorIssueState::Open)
+            && launch.is_current(&row.updated_at, now)
+            && linked.is_current(&row.updated_at, now)
+            && v.queue_version == version
+            && v.authority == prefs.effect_authority_epoch
+            && v.completed == linked_pr_completion_is_fresh_for_issue(issue, &linked.value)
+            && (!row.open
+                || !row.labels.iter().any(|l| l.eq_ignore_ascii_case("urgent"))
+                || v.urgent.is_some())
+            && (!prefs.autonomous_mode
+                || !row.open
+                || v.completed
+                || v.hold.is_some()
+                || v.protection.is_some())
+    }
+
+    pub(crate) fn read(
+        project_root: &std::path::Path,
+        owner: &str,
+        repo: &str,
+        monitor: &IssueMonitorState,
+    ) -> Self {
+        let root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)
+            .unwrap_or_else(|| crate::issue_cache::issue_cache_root_for_repo_slug(owner, repo));
+        let set = crate::issue_cache::load_monitor_working_set(&root, &format!("{owner}/{repo}"));
+        let targets = monitor.monitor_working_set_targets(&crate::process::current_hostname());
+        Self::select(
+            set.as_ref(),
+            &targets,
+            &monitor.prefs(),
+            gwt_core::timestamp::UtcTimestamp::now(),
+        )
+    }
+
+    pub fn select(
+        set: Option<&crate::issue_cache::MonitorWorkingSet>,
+        targets: &crate::issue_cache::MonitorWorkingSetTargets,
+        prefs: &crate::IssueMonitorPrefs,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> Self {
+        use crate::issue_cache::MonitorWorkingSetScope;
+        let mut result = Self::default();
+        let Some(set) = set.filter(|s| s.queue == targets.queue && s.generation > 0) else {
+            result.deferred = targets.head.first().copied();
+            return result;
+        };
+        result.generation = set.generation;
+        result.repository = set.repository.clone();
+        result.queue = set.queue.clone();
+        let version = working_set_queue_version(prefs);
+        for number in &targets.head {
+            let Some(row) = set.rows.get(number).filter(|row| {
+                row.scope == MonitorWorkingSetScope::Head
+                    && Self::valid(row, *number, prefs, &version, now)
+            }) else {
+                result.deferred = Some(*number);
+                break;
+            };
+            result.rows.insert(*number, row.clone());
+            if row.open
+                && row
+                    .evidence
+                    .launch
+                    .as_ref()
+                    .is_some_and(|e| e.value.hold.is_none() && !e.value.completed)
+            {
+                result.confirmed.insert(*number);
+            }
+        }
+        for number in targets.active.iter().chain(
+            set.rows
+                .iter()
+                .filter_map(|(n, r)| (r.scope == MonitorWorkingSetScope::Named).then_some(n)),
+        ) {
+            if let Some(row) = set.rows.get(number).filter(|r| {
+                matches!(
+                    r.scope,
+                    MonitorWorkingSetScope::Active | MonitorWorkingSetScope::Named
+                ) && Self::valid(r, *number, prefs, &version, now)
+            }) {
+                result.rows.insert(*number, row.clone());
+            }
+        }
+        result
+    }
+
+    pub fn current_for(
+        &self,
+        set: &crate::issue_cache::MonitorWorkingSet,
+        prefs: &crate::IssueMonitorPrefs,
+        number: u64,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> bool {
+        // A fresh release can make an earlier row eligible even though the
+        // proposed row is unchanged. Replan instead of minting a claim here.
+        let version = working_set_queue_version(prefs);
+        for predecessor in self.queue.iter().take_while(|n| **n != number) {
+            let Some(old) = self
+                .rows
+                .get(predecessor)
+                .filter(|row| row.scope == crate::issue_cache::MonitorWorkingSetScope::Head)
+            else {
+                continue;
+            };
+            let Some(row) = set.rows.get(predecessor) else {
+                return false;
+            };
+            if row.scope != old.scope || !Self::valid(row, *predecessor, prefs, &version, now) {
+                return false;
+            }
+            if row.open
+                && row
+                    .evidence
+                    .launch
+                    .as_ref()
+                    .is_some_and(|p| !p.value.completed && p.value.hold.is_none())
+                && (!self.confirmed.contains(predecessor) || old != row)
+            {
+                return false;
+            }
+        }
+        set.repository == self.repository
+            && set.generation >= self.generation
+            && set.queue == self.queue
+            && self.confirmed.contains(&number)
+            && self.rows.get(&number).is_some_and(|row| {
+                set.rows.get(&number) == Some(row)
+                    && Self::valid(row, number, prefs, &working_set_queue_version(prefs), now)
+            })
+    }
+
+    pub fn loaded(&self, monitor: &mut IssueMonitorState) -> LoadedIssueMonitorCandidates {
+        let mut loaded = LoadedIssueMonitorCandidates {
+            issues: Vec::new(),
+            open_pr_observations: BTreeMap::new(),
+            open_pr_observed_at: None,
+            linked_prs: BTreeMap::new(),
+            urgent_assignments: BTreeMap::new(),
+            source: IssueMonitorCandidateSource::LiveIncomplete,
+            live_error: None,
+            readiness_failures: Vec::new(),
+            issue_parents: BTreeMap::new(),
+        };
+        for number in self
+            .queue
+            .iter()
+            .filter(|n| self.rows.contains_key(n))
+            .chain(self.rows.keys().filter(|n| !self.queue.contains(n)))
+        {
+            let row = &self.rows[number];
+            let (Some(launch), Some(linked)) = (&row.evidence.launch, &row.evidence.linked_prs)
+            else {
+                continue;
+            };
+            let evidence = &launch.value;
+            monitor.reconcile_open_pr_holds(
+                &[(*number, evidence.hold.clone())].into(),
+                &launch.fetched_at,
+            );
+            loaded.issues.push(evidence.issue.clone());
+            loaded.linked_prs.insert(*number, linked.value.clone());
+            if let Some(assignment) = &evidence.urgent {
+                loaded
+                    .urgent_assignments
+                    .insert(*number, assignment.clone());
+            }
+        }
+        loaded
+    }
+
+    pub fn has_active(&self) -> bool {
+        self.rows
+            .values()
+            .any(|r| r.scope == crate::issue_cache::MonitorWorkingSetScope::Active)
+    }
+
+    pub fn reconcile_merges(
+        &self,
+        monitor: &mut IssueMonitorState,
+    ) -> IssueMonitorMergeReconciliation {
+        let deliveries = self
+            .rows
+            .values()
+            .filter_map(|r| r.evidence.launch.as_ref()?.value.delivery.clone())
+            .collect::<BTreeMap<_, _>>();
+        let branches = deliveries.keys().cloned().collect();
+        monitor.record_merged_deliveries(&deliveries);
+        let mut merged = monitor.reconcile_merged_branches(&branches);
+        for issue in monitor.untracked_merged_branch_candidates(&branches) {
+            if self
+                .rows
+                .get(&issue.number)
+                .and_then(|row| row.evidence.launch.as_ref())
+                .is_some_and(|l| l.value.completed)
+                && monitor.record_untracked_completion(issue.number)
+            {
+                merged.push(issue.number);
+            }
+        }
+        IssueMonitorMergeReconciliation { merged, deliveries }
+    }
+
+    pub fn apply_eligibility(
+        &self,
+        monitor: &mut IssueMonitorState,
+        issues: &[IssueMonitorIssue],
+        now: &str,
+    ) {
+        if !monitor.config.enabled || !monitor.autonomous_mode() {
+            return;
+        }
+        for issue in autonomous_eligibility_candidates(monitor, issues, now) {
+            if let Some((_, protection)) = self
+                .rows
+                .get(&issue.number)
+                .and_then(|r| r.evidence.launch.as_ref())
+                .and_then(|l| l.value.protection.as_ref())
+            {
+                monitor.prepare_autonomous_candidate(issue, protection, now);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedIssueMonitorCandidates {
     pub issues: Vec<IssueMonitorIssue>,
@@ -565,6 +838,9 @@ impl LoadedIssueMonitorCandidates {
 pub enum IssueMonitorScanStage {
     RemoteResolution,
     CandidateLoad,
+    /// Issue #8651: the local reconciliation of loaded candidates into the
+    /// Monitor state, bounded by the shared pre-launch deadline.
+    CandidateReconciliation,
     MergeReconciliation,
     DefaultBaseBranch,
     BranchProtection,
@@ -587,6 +863,7 @@ impl IssueMonitorScanStage {
         match self {
             Self::RemoteResolution => "remote-resolution",
             Self::CandidateLoad => "candidate-load",
+            Self::CandidateReconciliation => "candidate-reconciliation",
             Self::MergeReconciliation => "merge-reconciliation",
             Self::DefaultBaseBranch => "default-base-branch",
             Self::BranchProtection => "branch-protection",
@@ -770,14 +1047,105 @@ pub fn issue_monitor_readback_budget() -> std::time::Duration {
     ISSUE_MONITOR_READBACK_BUDGET
 }
 
+thread_local! {
+    static PRELAUNCH_DEADLINE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Issue #8651 (FR-8651-1): the shared deadline of every stage before launch
+/// preparation — the scan deadline minus [`ISSUE_MONITOR_LAUNCH_RESERVE`].
+///
+/// Entering it bounds the ambient operation deadline, so process waits, lock
+/// waits and readbacks in these stages stop before they consume the reserve.
+/// While it is active the reserve is already held back, so the per-readback
+/// helpers below must not subtract it a second time.
+pub(crate) struct ScopedPrelaunchDeadline {
+    previous: Option<std::time::Instant>,
+    _deadline: Option<gwt_core::operation_deadline::ScopedOperationDeadline>,
+}
+
+impl ScopedPrelaunchDeadline {
+    pub(crate) fn enter() -> Self {
+        // A nested scope reuses the outer one: subtracting the reserve again
+        // would hold back twice the launch reserve.
+        // A scan whose whole remaining budget does not exceed the reserve
+        // cannot hold it back without starving every earlier stage, so it
+        // keeps the historical single deadline.
+        let deadline = PRELAUNCH_DEADLINE.with(std::cell::Cell::get).or_else(|| {
+            gwt_core::operation_deadline::current()
+                .filter(|scan_deadline| {
+                    scan_deadline.saturating_duration_since(gwt_core::operation_deadline::now())
+                        > ISSUE_MONITOR_LAUNCH_RESERVE
+                })
+                .map(|scan_deadline| scan_deadline - ISSUE_MONITOR_LAUNCH_RESERVE)
+        });
+        Self {
+            previous: PRELAUNCH_DEADLINE.with(|current| current.replace(deadline)),
+            _deadline: deadline.map(gwt_core::operation_deadline::ScopedOperationDeadline::enter),
+        }
+    }
+
+    /// Whether the shared pre-launch deadline has been reached.
+    pub(crate) fn expired(&self) -> bool {
+        prelaunch_deadline_reached()
+    }
+}
+
+impl Drop for ScopedPrelaunchDeadline {
+    fn drop(&mut self) {
+        PRELAUNCH_DEADLINE.with(|current| current.set(self.previous));
+    }
+}
+
+/// The part of the ambient deadline a readback must still leave for launch.
+/// Zero inside [`ScopedPrelaunchDeadline`], whose deadline already holds the
+/// reserve back.
+fn launch_reserve_to_hold() -> std::time::Duration {
+    if PRELAUNCH_DEADLINE.with(std::cell::Cell::get).is_some() {
+        std::time::Duration::ZERO
+    } else {
+        ISSUE_MONITOR_LAUNCH_RESERVE
+    }
+}
+
 /// Whether the scan still has budget to start another per-candidate readback
 /// and leave the launch stage something to run on. An absent ambient deadline
 /// (direct callers, tests) imposes no limit of its own.
 pub(crate) fn readback_fan_out_has_budget() -> bool {
     gwt_core::operation_deadline::current().is_none_or(|deadline| {
         deadline.saturating_duration_since(gwt_core::operation_deadline::now())
-            > ISSUE_MONITOR_LAUNCH_RESERVE
+            > launch_reserve_to_hold()
     })
+}
+
+/// Issue #8651 (FR-8651-4): time one part of candidate reconciliation, with the
+/// budget left after it, so a slow reconciliation can be attributed.
+pub(crate) fn time_candidate_reconciliation_step<T>(
+    step: &'static str,
+    operation: impl FnOnce() -> T,
+) -> T {
+    let started = std::time::Instant::now();
+    let value = operation();
+    tracing::info!(
+        target: "gwt.issue_monitor.scan",
+        stage = "candidate-reconciliation",
+        step,
+        state = "finished",
+        duration_ms = started.elapsed().as_secs_f64() * 1_000.0,
+        remaining_budget_ms = ?gwt_core::operation_deadline::current().map(|deadline|
+            deadline.saturating_duration_since(gwt_core::operation_deadline::now()).as_millis()),
+        "Issues candidate reconciliation step"
+    );
+    value
+}
+
+/// Whether a daemon scan's shared pre-launch deadline has been reached.
+/// Always false outside [`ScopedPrelaunchDeadline`], so GUI callers of the
+/// shared reconciliation keep their behavior.
+pub(crate) fn prelaunch_deadline_reached() -> bool {
+    PRELAUNCH_DEADLINE
+        .with(std::cell::Cell::get)
+        .is_some_and(|deadline| gwt_core::operation_deadline::now() >= deadline)
 }
 
 pub fn ensure_scan_deadline(stage: IssueMonitorScanStage) -> Result<(), IssueMonitorScanFailure> {
@@ -805,14 +1173,15 @@ where
     let now = gwt_core::operation_deadline::now();
     let mut deadline = now + issue_monitor_readback_budget();
     if let Some(scan_deadline) = gwt_core::operation_deadline::current() {
+        let reserve = launch_reserve_to_hold();
         let available = scan_deadline.saturating_duration_since(now);
-        if available <= ISSUE_MONITOR_LAUNCH_RESERVE {
+        if available <= reserve {
             return Err(IssueMonitorScanFailure::new(
                 stage,
                 "scan budget reserved for the launch stage",
             ));
         }
-        deadline = deadline.min(scan_deadline - ISSUE_MONITOR_LAUNCH_RESERVE);
+        deadline = deadline.min(scan_deadline - reserve);
     }
     let _budget = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
     run_scan_stage(stage, operation)
@@ -897,6 +1266,48 @@ impl Drop for IssueMonitorScanTiming {
         self.record(self.phase, self.phase_started.elapsed());
         self.record("total", self.started.elapsed());
     }
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static CANDIDATE_RECONCILIATION_PROBE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Issue #8651: stand in for reconciliation I/O that runs until its deadline.
+/// Restores the preceding probe on drop. Its only caller is the Unix-only
+/// daemon server test module, so it is gated the same way (Issue #8658):
+/// a plain `#[cfg(test)]` leaves it dead code in the Windows lib test build.
+#[cfg(all(test, unix))]
+pub(crate) struct ScopedCandidateReconciliationProbe {
+    previous: Option<Box<dyn FnMut()>>,
+}
+
+#[cfg(all(test, unix))]
+impl ScopedCandidateReconciliationProbe {
+    pub(crate) fn set(probe: impl FnMut() + 'static) -> Self {
+        Self {
+            previous: CANDIDATE_RECONCILIATION_PROBE
+                .with(|current| current.replace(Some(Box::new(probe)))),
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for ScopedCandidateReconciliationProbe {
+    fn drop(&mut self) {
+        CANDIDATE_RECONCILIATION_PROBE.with(|current| current.replace(self.previous.take()));
+    }
+}
+
+/// Test seam inside candidate reconciliation. A no-op outside tests.
+pub(crate) fn candidate_reconciliation_io_probe() {
+    #[cfg(all(test, unix))]
+    CANDIDATE_RECONCILIATION_PROBE.with(|current| {
+        if let Some(probe) = current.borrow_mut().as_mut() {
+            probe();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1048,9 +1459,20 @@ fn project_execution_observations(
         diagnose_owner, ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind,
     };
     let sessions_dir = gwt_core::paths::gwt_sessions_dir();
-    let worktrees = gwt_git::worktree::WorktreeManager::new(project_root)
-        .list()
-        .unwrap_or_default();
+    // The execution ledger is keyed by the repository, not the layout
+    // directory containing it. Never pick a child of an ambiguous layout.
+    let identity = gwt_core::repo_hash::detect_repo_identity(project_root);
+    let project_root = match identity.as_ref().map(|value| &value.source) {
+        Some(gwt_core::repo_hash::RepoIdentitySource::NestedBareRepository(path)) => path.as_path(),
+        _ => project_root,
+    };
+    // Listing checks every linked worktree's metadata and can contend
+    // with other observers. Only owners without an exact path need it.
+    let worktrees = std::cell::LazyCell::new(|| {
+        gwt_git::worktree::WorktreeManager::new(project_root)
+            .list()
+            .unwrap_or_default()
+    });
     let normalized = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     issue_numbers
         .iter()
@@ -1082,12 +1504,17 @@ fn project_execution_observations(
                 .as_deref()
                 .map(Path::new)
                 .or_else(|| {
+                    if inventory.sessions.is_empty()
+                        && inventory.uncertainties.is_empty()
+                        && diagnosis.ecr_status != Some(ExecutionControlStatus::Active)
+                        && !diagnosis.ecr_settled_by_host_reaper
+                    {
+                        return None;
+                    }
+                    let branch = format!("work/issue-{issue_number}");
                     worktrees
                         .iter()
-                        .find(|worktree| {
-                            worktree.branch.as_deref()
-                                == Some(&format!("work/issue-{issue_number}"))
-                        })
+                        .find(|worktree| worktree.branch.as_deref() == Some(branch.as_str()))
                         .map(|worktree| worktree.path.as_path())
                 });
             // A bound row can retain its slot before launch admission runs.
@@ -1262,6 +1689,7 @@ pub(crate) fn refresh_issue_monitor_execution_observations_with_panes(
         panes,
     );
     apply_process_holds(monitor, &settlements);
+    monitor.observe_restore_candidates(project_root);
     settlements
 }
 
@@ -1658,7 +2086,7 @@ pub fn reconcile_issue_monitor_windows_with_observations(
 ) -> crate::IssueMonitorIdleReconciliation {
     apply_process_holds(monitor, settlements);
     monitor.reconcile_observed_launch_bindings(live_launch_owners, observed_at, now);
-    monitor.reconcile_cancelled_claim_phases(settlements, now);
+    monitor.reconcile_cancelled_claim_phases(settlements, observed_at, now);
     monitor.recover_stuck_autonomous(now);
     // Issue #7688: a scan with no canvas still ends an unspawned review.
     monitor.expire_unbound_review_reservations(now);
@@ -1694,6 +2122,7 @@ pub fn issue_monitor_daemon_payloads(
                     "linked_issue_kind": request.linked_issue_kind,
                     "delivery_id": delivery_id,
                     "launch_session_strategy": request.launch_session_strategy,
+                    "reservation_id": request.reservation_id,
                 }),
             });
             if request.delivery_id.is_none() {
@@ -1904,7 +2333,7 @@ fn cached_readiness_failures(
         .collect()
 }
 
-/// The legacy empty section index (SPEC #2780): a `gwt-spec` body whose index
+/// The legacy empty section index (SPEC #2780): a SPEC body whose index
 /// map is the JSON literal `{}`.
 ///
 /// The SPEC parser reads this as a malformed entry rather than as "no
@@ -1920,11 +2349,11 @@ fn body_declares_an_empty_section_index(body: &str) -> bool {
         .any(|(entries, _)| entries.trim() == "{}")
 }
 
-/// Issue #4436 AC-3: whether a `gwt-spec` labelled Issue actually carries a
+/// Issue #4436 AC-3: whether a SPEC labelled Issue actually carries a
 /// SPEC the readiness classifier can read.
 ///
 /// The legacy create-body transport produced Issues whose body header says
-/// `gwt-spec` but which declare no sections — no `spec`, no `plan`, no
+/// SPEC but which declare no sections — no `spec`, no `plan`, no
 /// `tasks`, and nothing `issue.spec.section` can return. Such an Issue can
 /// never become launch-ready through the structured path, so classifying it as
 /// `NotReady` parked it silently and forever. Its body is still a perfectly
@@ -1976,10 +2405,7 @@ where
     let mut refresh_count = 0;
 
     for issue in issues {
-        let is_spec = issue
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+        let is_spec = gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default());
         if !is_spec {
             candidates.push(issue_monitor_candidate(
                 issue,
@@ -2080,18 +2506,14 @@ where
                 }
             }
         };
-        // Issue #4436 AC-3: a `gwt-spec` Issue with an empty section index has
+        // Issue #4436 AC-3: a SPEC Issue with an empty section index has
         // no structured artifacts to classify and never will, so it is read as
         // the plain Issue its body already is instead of being parked as
         // `NotReady` with nothing to fix.
         let current_is_spec = cache_matches_live
-            || entry.as_ref().is_none_or(|entry| {
-                entry
-                    .snapshot
-                    .labels
-                    .iter()
-                    .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-            });
+            || entry
+                .as_ref()
+                .is_none_or(|entry| gwt_github::body::is_spec_body(&entry.snapshot.body));
         let degraded_to_plain = entry.as_ref().is_some_and(spec_cache_entry_has_no_sections);
         let readiness = match entry.as_ref() {
             Some(_) if !current_is_spec || degraded_to_plain => {
@@ -2108,7 +2530,7 @@ where
         if degraded_to_plain {
             tracing::warn!(
                 issue = issue.number,
-                "gwt-spec Issue has no SPEC sections; evaluating its body as a plain Issue"
+                "SPEC Issue has no SPEC sections; evaluating its body as a plain Issue"
             );
         }
         let candidate = match entry {
@@ -2373,6 +2795,146 @@ fn load_open_pr_launch_observations(
         }
     }
     (observations, Some(observed_at), linked)
+}
+
+pub(crate) fn working_set_queue_version(prefs: &crate::IssueMonitorPrefs) -> String {
+    use sha2::{Digest, Sha256};
+    let host = crate::process::current_hostname();
+    let entries = prefs.terminal_queues.get(&host).map(|q| &q.entries);
+    format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::json!([
+                host,
+                entries,
+                prefs.priority_order,
+                prefs.autonomous_mode,
+                prefs.agent_registry_revision
+            ])
+            .to_string()
+        )
+    )
+}
+
+/// The reader owns all external observations. Never turn a missing timeline,
+/// unreadable assignment or inconsistent PR state into permission to launch.
+pub(crate) fn read_launch_evidence(
+    root: &Path,
+    repository: &str,
+    snapshot: gwt_github::IssueSnapshot,
+    prs: &[crate::cli::LinkedPrSummary],
+    prefs: &crate::IssueMonitorPrefs,
+    branches: &gwt_git::pr_status::OpenPrInventory,
+) -> Result<crate::issue_cache::MonitorLaunchEvidence, String> {
+    let number = snapshot.number.0;
+    let is_open = snapshot.state == IssueState::Open;
+    let issue = if gwt_github::body::is_spec_body(&snapshot.body) {
+        let comments = snapshot
+            .comments
+            .iter()
+            .map(|c| gwt_github::body::Comment {
+                id: c.id.0,
+                body: c.body.clone(),
+            })
+            .collect::<Vec<_>>();
+        let spec_body =
+            gwt_github::SpecBody::parse(&snapshot.body, &comments).map_err(|e| e.to_string())?;
+        cached_issue_monitor_candidate(CacheEntry {
+            snapshot,
+            spec_body,
+            spec_parse_error: None,
+        })
+    } else {
+        IssueMonitorIssue {
+            number,
+            author_login: snapshot.author_login,
+            title: snapshot.title,
+            labels: snapshot.labels,
+            state: if is_open {
+                IssueMonitorIssueState::Open
+            } else {
+                IssueMonitorIssueState::Closed
+            },
+            body: Some(snapshot.body),
+            url: None,
+            updated_at: Some(snapshot.updated_at.0),
+            readiness: IssueMonitorReadiness::NotApplicable,
+        }
+    };
+    let urgent = if is_open
+        && issue
+            .labels
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("urgent"))
+    {
+        let (owner, repo) = repository.split_once('/').ok_or("invalid repository")?;
+        Some(
+            gwt_github::client::http::HttpIssueClient::from_runtime_environment(owner, repo)
+                .map_err(|e| e.to_string())?
+                .fetch_label_assignment(IssueNumber(number), "urgent")
+                .map_err(|e| e.to_string())?
+                .ok_or("unobserved urgent assignment")?,
+        )
+    } else {
+        None
+    };
+    let mut open = prs
+        .iter()
+        .filter(|pr| pr.will_close_target && pr.state.eq_ignore_ascii_case("OPEN"))
+        .map(|pr| pr.number)
+        .collect::<BTreeSet<_>>();
+    let branch = crate::issue_monitor::issue_monitor_launch_plan(&issue).branch_name;
+    open.extend(branches.numbers_by_branch.get(&branch).copied());
+    let mut related = open.clone();
+    if let Some(hold) = prefs
+        .open_pr_observations
+        .get(&number)
+        .and_then(|o| o.hold.as_ref())
+    {
+        related.insert(hold.pr_number);
+    }
+    let mut readbacks = BTreeMap::new();
+    for pr in &related {
+        let lifecycle = fetch_pr_lifecycle_for_monitor(root, *pr).map_err(|e| e.to_string())?;
+        let is_open = lifecycle.0 == gwt_git::pr_status::PrState::Open;
+        if (!is_open && open.contains(pr))
+            || prs
+                .iter()
+                .any(|p| p.number == *pr && p.state.eq_ignore_ascii_case("OPEN") != is_open)
+        {
+            return Err(format!("conflicting lifecycle for PR #{pr}"));
+        }
+        readbacks.insert(*pr, lifecycle);
+    }
+    let hold = collect_open_pr_launch_observations(
+        &[(number, (related.into_iter().collect(), true))].into(),
+        |pr| {
+            readbacks
+                .remove(&pr)
+                .ok_or_else(|| "missing lifecycle".into())
+        },
+    )
+    .remove(&number)
+    .ok_or("unobserved hold")?;
+    let completed = linked_pr_completion_is_fresh_for_issue(&issue, prs);
+    let protection = if prefs.autonomous_mode && is_open && !completed && hold.is_none() {
+        let base = try_resolve_default_base_branch(root).map_err(|e| e.to_string())?;
+        let status = fetch_branch_protection_for_monitor(root, repository, &base)
+            .map_err(|e| e.to_string())?;
+        Some((base, status))
+    } else {
+        None
+    };
+    Ok(crate::issue_cache::MonitorLaunchEvidence {
+        delivery: None,
+        issue,
+        completed,
+        hold,
+        urgent,
+        protection,
+        authority: prefs.effect_authority_epoch,
+        queue_version: working_set_queue_version(prefs),
+    })
 }
 
 fn collect_open_pr_launch_observations(
@@ -2698,12 +3260,10 @@ fn cache_live_plain_issue_sources(
     issues: &[gwt_git::issue::Issue],
 ) -> Result<(), String> {
     let cache = Cache::new(cache_root.to_path_buf());
-    for issue in issues.iter().filter(|issue| {
-        !issue
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-    }) {
+    for issue in issues
+        .iter()
+        .filter(|issue| !gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default()))
+    {
         let number = IssueNumber(issue.number);
         let generation = cache
             .current_generation(number)
@@ -2848,10 +3408,10 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
             monitor.reconcile_provider_account("claude", &account_id, now);
         }
     }
-    if loaded.source != IssueMonitorCandidateSource::Cache {
+    if loaded.source != IssueMonitorCandidateSource::Cache && monitor.candidate_snapshot.is_none() {
         monitor.observe_issue_parents(&loaded.issue_parents);
     }
-    let summary =
+    let summary = time_candidate_reconciliation_step("candidate-reflection", || {
         crate::issue_monitor::scan_issue_monitor_candidates_for_project_tab_with_provenance(
             monitor,
             &loaded.issues,
@@ -2859,7 +3419,13 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
             repo_path,
             expected_project_tab_id,
             now,
-        );
+        )
+    });
+    // Issue #8651 (FR-8651-2): a reconciliation past its deadline is discarded
+    // by the scan, so spending more of the launch reserve on it gains nothing.
+    if prelaunch_deadline_reached() {
+        return summary;
+    }
     for (number, assignment) in &loaded.urgent_assignments {
         let revision = loaded
             .issues
@@ -2868,28 +3434,35 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
             .and_then(|issue| issue.updated_at.as_deref());
         monitor.record_urgent_assignment(*number, revision, assignment);
     }
-    if let Err(error) = monitor.synchronize_agent_issue_schedule(repo_path) {
+    if let Err(error) = time_candidate_reconciliation_step("agent-schedule", || {
+        monitor.synchronize_agent_issue_schedule(repo_path)
+    }) {
         monitor.record_scan_error(now, format!("Agent schedule refresh failed: {error}"));
+    }
+    if prelaunch_deadline_reached() {
+        return summary;
     }
     // Issue #3964 AC-1: every scan — daemon or GUI fallback — asks the owner
     // ledger whether a generation-conflict hold still protects anything. The
     // reaper released 29 of the 45 stranded production generations and their
     // rows stayed `agent_failed` regardless, because nothing told the monitor.
-    monitor.release_stranded_generation_failures(now, |issue_number| {
-        match crate::cli::execution_state::owner_generation_hold_for_project(
-            repo_path,
-            issue_number,
-        ) {
-            Ok(hold) => hold,
-            Err(error) => {
-                tracing::debug!(
-                    issue = issue_number,
-                    %error,
-                    "owner generation ledger could not be read; the hold stays in place"
-                );
-                None
+    time_candidate_reconciliation_step("generation-hold", || {
+        monitor.release_stranded_generation_failures(now, |issue_number| {
+            match crate::cli::execution_state::owner_generation_hold_for_project(
+                repo_path,
+                issue_number,
+            ) {
+                Ok(hold) => hold,
+                Err(error) => {
+                    tracing::debug!(
+                        issue = issue_number,
+                        %error,
+                        "owner generation ledger could not be read; the hold stays in place"
+                    );
+                    None
+                }
             }
-        }
+        })
     });
     // Issue #4436 AC-2: a readiness read that could not be completed belongs to
     // the Issue it happened on, not to the whole pass.
@@ -2903,6 +3476,33 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
         monitor.record_scan_error(now, message);
     }
     summary
+}
+
+/// Issue #8651 (FR-8651-3): after a discarded reconciliation, the candidates
+/// that may still authorize a claim — those whose row in this pass's Live list
+/// is the revision the previous reconciliation already applied. A previous
+/// `Open` alone never qualifies, and a Cache pass confirms nothing.
+pub fn revision_confirmed_candidates(
+    monitor: &IssueMonitorState,
+    loaded: &LoadedIssueMonitorCandidates,
+) -> std::collections::BTreeSet<u64> {
+    if loaded.source != IssueMonitorCandidateSource::Live {
+        return std::collections::BTreeSet::new();
+    }
+    loaded
+        .issues
+        .iter()
+        .filter(|live| {
+            live.state == IssueMonitorIssueState::Open
+                && live.updated_at.is_some()
+                && monitor.inbox_item(live.number).is_some_and(|item| {
+                    item.issue.updated_at == live.updated_at
+                        && item.issue.state == live.state
+                        && item.issue.labels == live.labels
+                })
+        })
+        .map(|live| live.number)
+        .collect()
 }
 
 /// Issue #3933 AC-2 (review follow-up): read one candidate's authoritative state
@@ -2936,11 +3536,7 @@ fn try_refresh_issue_monitor_candidate_number(
     // it. A fresh revision must carry fresh launch prerequisites as well:
     // retaining old labels/readiness can bypass a newly added hold or missing
     // plan/tasks, while an old body feeds stale acceptance to the gate.
-    let is_spec = entry
-        .snapshot
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+    let is_spec = gwt_github::body::is_spec_body(&entry.snapshot.body);
     let readiness = if is_spec && !spec_cache_entry_has_no_sections(&entry) {
         spec_cache_entry_readiness(&entry)
     } else {
@@ -2987,19 +3583,13 @@ fn refresh_issue_monitor_candidate_cache_entry(
     })
 }
 
-fn refresh_saved_switch_blockers(
-    repo_path: &Path,
-    owner: &str,
-    repo: &str,
-    prefs: &crate::IssueMonitorPrefs,
-    issues: &mut Vec<IssueMonitorIssue>,
-) {
+pub(crate) fn saved_switch_blockers(prefs: &crate::IssueMonitorPrefs) -> BTreeSet<u64> {
     use crate::issue_monitor::AgentSwitchStage;
     if !prefs.enabled {
-        return;
+        return BTreeSet::new();
     }
     let host = crate::process::current_hostname();
-    let blockers: BTreeSet<_> = prefs
+    prefs
         .agent_switch_intents
         .values()
         .filter(|intent| {
@@ -3011,7 +3601,17 @@ fn refresh_saved_switch_blockers(
         })
         .filter_map(|intent| intent.resume_condition.as_ref())
         .flat_map(|condition| condition.blocker_numbers.iter().copied())
-        .collect();
+        .collect()
+}
+
+fn refresh_saved_switch_blockers(
+    repo_path: &Path,
+    owner: &str,
+    repo: &str,
+    prefs: &crate::IssueMonitorPrefs,
+    issues: &mut Vec<IssueMonitorIssue>,
+) {
+    let blockers = saved_switch_blockers(prefs);
     // Closed blockers disappear from the open listing. Read the exact Issue
     // through the existing cache refresh path even when no claim slot is free.
     // In the cache fallback an old closure cannot stand in for this read.
@@ -3065,7 +3665,7 @@ pub struct LinkedPrProbeBatch {
 }
 
 impl LinkedPrProbeBatch {
-    /// Reuse complete timelines from this scan and read missing gwt-spec Issues in bulk.
+    /// Reuse complete timelines from this scan and read missing SPEC Issues in bulk.
     pub fn prefetch<'a>(
         owner: &str,
         repo: &str,
@@ -3174,10 +3774,7 @@ impl LinkedPrProbeBatch {
 }
 
 fn is_spec_candidate(issue: &IssueMonitorIssue) -> bool {
-    issue
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
+    gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default())
 }
 
 fn spec_completion_is_possible(issue: &IssueMonitorIssue) -> bool {
@@ -3267,10 +3864,7 @@ pub fn try_issue_completed_by_merged_pr_classified(
     repo: &str,
     issue: &IssueMonitorIssue,
 ) -> Result<bool, IssueMonitorCompletionProbeFailure> {
-    let is_spec = issue
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+    let is_spec = gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default());
     if !is_spec {
         return Ok(issue.state == IssueMonitorIssueState::Closed);
     }
@@ -3291,10 +3885,7 @@ pub fn linked_pr_completion_is_fresh_for_issue(
     issue: &IssueMonitorIssue,
     prs: &[crate::cli::LinkedPrSummary],
 ) -> bool {
-    let is_spec = issue
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+    let is_spec = gwt_github::body::is_spec_body(issue.body.as_deref().unwrap_or_default());
     if !is_spec {
         return issue.state == IssueMonitorIssueState::Closed;
     }
@@ -3538,10 +4129,12 @@ pub fn prune_delivered_work_branches_with<E: gwt_git::merged_branch_prune::Prune
 pub fn propose_merged_issue_settlements(
     monitor: &mut IssueMonitorState,
     deliveries: &BTreeMap<String, crate::MergedIssueDelivery>,
+    project_root: &Path,
 ) -> Vec<u64> {
     if !monitor.config.enabled || deliveries.is_empty() {
         return Vec::new();
     }
+    monitor.refresh_newly_certified_issues(project_root);
     let auto_close = monitor.auto_close_merged_issues_enabled();
     let mut proposed = Vec::new();
     for (issue, delivery) in monitor.merged_issue_settlement_candidates(deliveries) {
@@ -3736,8 +4329,7 @@ fn autonomous_eligibility_candidates<'a>(
 ///   bind it (`begin_review`) and emit a `review_dispatch` so the GUI spawns the
 ///   independent review agent.
 /// - **Reviewing** → once the verdict has arrived, assemble the strong-gate
-///   inputs and route: `Deliver` arms the auto-merge (after minting an audit
-///   token); `Remediate` re-queues (bounded); `Escalate` → NeedsHuman; `WaitForCi`
+///   inputs and route: `Deliver` starts the merge watch, `WaitForCi`
 ///   waits.
 /// - **Delivering** → watch for the merge; on merge verify `merged_sha ==
 ///   reviewed_sha` (TOCTOU layer-4) before completing, else escalate. An
@@ -3811,9 +4403,6 @@ pub(crate) fn try_advance_autonomous_in_flight_with_inventory(
         &mut degradations,
         previously_read,
     );
-    if let Some(inventory) = &open_prs {
-        hold_unreviewed_auto_merges(monitor, inventory);
-    }
     let open_prs = open_prs.map(|inventory| inventory.numbers_by_branch);
     for issue_number in in_flight {
         // The branch this candidate's readbacks are about, named up front so a
@@ -3861,38 +4450,6 @@ pub(crate) fn try_advance_autonomous_in_flight_with_inventory(
         }
     }
     Ok(degradations)
-}
-
-/// Issue #7697: disarm every auto-merge the inventory shows on a PR whose
-/// head the monitor has not passed. The PR is the one bound to the review, or
-/// the open PR of the launch branch while the review is still to be dispatched.
-fn hold_unreviewed_auto_merges(
-    monitor: &mut IssueMonitorState,
-    inventory: &gwt_git::pr_status::OpenPrInventory,
-) {
-    for issue_number in monitor.autonomous_in_flight_issues() {
-        let Some(record) = monitor.autonomous_record(issue_number) else {
-            continue;
-        };
-        let pr = match record.phase {
-            crate::AutonomousPhase::Reviewing => record.pr_number,
-            _ => monitor
-                .inbox_item(issue_number)
-                .and_then(|item| item.launch_plan.as_ref())
-                .and_then(|plan| inventory.numbers_by_branch.get(&plan.branch_name))
-                .copied(),
-        };
-        let Some(pr) = pr.filter(|pr| inventory.auto_merge_requested.contains(pr)) else {
-            continue;
-        };
-        if monitor.hold_auto_merge_until_review_pass(issue_number, pr) {
-            tracing::warn!(
-                issue = issue_number,
-                pr,
-                "Issues: auto-merge was requested before the independent review passed; disarming"
-            );
-        }
-    }
 }
 
 /// The launch branch a candidate's readbacks address, falling back to the issue
@@ -4036,6 +4593,56 @@ fn prepare_failed_ci_reruns(
     waiting
 }
 
+fn unread_acceptance_criteria(issue_number: u64) -> IssueMonitorScanFailure {
+    IssueMonitorScanFailure::new(
+        IssueMonitorScanStage::CandidateLoad,
+        format!("issue #{issue_number}: its acceptance criteria could not be read"),
+    )
+}
+
+/// The Issue a review or its gate is judged by, with the criteria it carries
+/// now.
+///
+/// Issue #7697 AC-7 / #8912: the working-set scan drops the row of an Issue
+/// whose revision just changed, and a row can lack the comment-resident SPEC
+/// sections. Neither says that the criteria changed, so such an Issue is read
+/// by number. Criteria that stay missing although the launch recorded some are
+/// a failed read: the caller keeps the record as it is and the next scan
+/// retries.
+fn autonomous_issue_with_criteria(
+    issues: &[IssueMonitorIssue],
+    repo_slug: &str,
+    repo_path: &Path,
+    record: &crate::AutonomousIssueRecord,
+) -> Result<IssueMonitorIssue, IssueMonitorScanFailure> {
+    let issue_number = record.issue_number;
+    let expected = record
+        .acceptance_snapshot
+        .as_ref()
+        .is_some_and(|snapshot| !snapshot.ids.is_empty());
+    let readable = |issue: &IssueMonitorIssue| {
+        !expected
+            || !crate::issue_monitor_gate::classify_acceptance_criteria(
+                issue.body.as_deref().unwrap_or_default(),
+            )
+            .ids
+            .is_empty()
+    };
+    if let Some(issue) = issues
+        .iter()
+        .find(|issue| issue.number == issue_number)
+        .filter(|issue| readable(issue))
+    {
+        return Ok(issue.clone());
+    }
+    let (owner, repo) = repo_slug.split_once('/').unwrap_or_default();
+    let issue = try_refresh_issue_monitor_candidate_number(repo_path, owner, repo, issue_number)?;
+    if !readable(&issue) {
+        return Err(unread_acceptance_criteria(issue_number));
+    }
+    Ok(issue)
+}
+
 /// Advance one in-flight autonomous issue by a single step. Every remote
 /// readback here runs under its own budget ([`run_budgeted_readback_stage`]), so
 /// a slow candidate cannot spend the budget the next candidate needs. The
@@ -4048,7 +4655,7 @@ fn advance_one_autonomous_issue(
     repo_path: &Path,
     base_branch: &str,
     open_prs: Option<&std::collections::HashMap<String, u64>>,
-    daemon_secret: &[u8],
+    _daemon_secret: &[u8],
     issue_number: u64,
     now: &str,
 ) -> Result<(), IssueMonitorScanFailure> {
@@ -4112,15 +4719,14 @@ fn advance_one_autonomous_issue(
                     }
                 };
                 if let Some(sha) = sha {
-                    let criteria = issues
-                        .iter()
-                        .find(|issue| issue.number == issue_number)
-                        .and_then(|issue| issue.body.clone())
-                        .map(|body| {
-                            crate::issue_monitor_gate::classify_acceptance_criteria(&body)
-                                .review_required_ids()
-                        })
-                        .unwrap_or_default();
+                    let issue =
+                        autonomous_issue_with_criteria(issues, repo_slug, repo_path, &record)?;
+                    let issue_body = issue.body.as_deref().unwrap_or_default();
+                    // The reviewer receives the snapshot its verdict is judged by.
+                    let snapshot = record.acceptance_snapshot.clone().unwrap_or_else(|| {
+                        crate::issue_monitor_gate::classify_acceptance_criteria(issue_body)
+                            .snapshot()
+                    });
                     // Issue #3933 (review follow-up): every readback the dispatch
                     // needs runs BEFORE the record is moved out of Implementing.
                     // A degraded readback now leaves the phase alone; committing
@@ -4141,11 +4747,8 @@ fn advance_one_autonomous_issue(
                                 },
                             )
                         })?;
-                    let linked_issue_kind = issues
-                        .iter()
-                        .find(|issue| issue.number == issue_number)
-                        .map(crate::issue_monitor::issue_monitor_linked_issue_kind)
-                        .unwrap_or_default();
+                    let linked_issue_kind =
+                        crate::issue_monitor::issue_monitor_linked_issue_kind(&issue);
                     // Issue #7942 AC-1/AC-4: a SPEC PR is a slice. It is reviewed
                     // against the slice its body names, or — when no slice can be
                     // identified — on code defects and a slice-declaration
@@ -4155,21 +4758,30 @@ fn advance_one_autonomous_issue(
                             IssueMonitorScanStage::PrDiffReadback,
                             || gwt_git::pr_status::try_fetch_pr_body(repo_path, pr),
                         )?;
-                        let spec = issues
-                            .iter()
-                            .find(|issue| issue.number == issue_number)
-                            .and_then(|issue| issue.body.as_deref())
-                            .unwrap_or_default();
                         Some(crate::issue_monitor_review::spec_pr_review_scope(
-                            spec,
+                            issue_body,
                             pr_body.as_deref().unwrap_or_default(),
                         ))
                     } else {
                         None
                     };
-                    let criteria = match &slice {
-                        Some(scope) => vec![scope.slice_id.clone()],
-                        None => criteria,
+                    let (required_criteria, criterion_texts) = match &slice {
+                        Some(scope) => (vec![scope.slice_id.clone()], Vec::new()),
+                        None => {
+                            // Issue #8912 AC-4: a review of no criteria can only
+                            // fail by contract, and the launch admitted this
+                            // Issue for its criteria: they were not read.
+                            if snapshot.ids.is_empty() {
+                                return Err(unread_acceptance_criteria(issue_number));
+                            }
+                            if record.acceptance_snapshot.is_none() {
+                                monitor.capture_acceptance_snapshot(issue_number, snapshot.clone());
+                            }
+                            (
+                                snapshot.review_required_ids(),
+                                snapshot.criterion_texts.unwrap_or_default(),
+                            )
+                        }
                     };
                     // Issue #4117: `dispatch_review` binds the PR (`begin_review`),
                     // enters the review window into its own ledger, and queues
@@ -4179,7 +4791,8 @@ fn advance_one_autonomous_issue(
                             issue_number,
                             pr_number: pr,
                             reviewed_sha: sha,
-                            required_criteria: criteria,
+                            required_criteria,
+                            criterion_texts,
                             diff,
                             merged_evidence: None,
                             linked_issue_kind,
@@ -4233,10 +4846,8 @@ fn advance_one_autonomous_issue(
             let rollup = gate_readback.status_check_rollup;
             let head = gate_readback.head_sha.unwrap_or_default();
             let mergeability = gate_readback.merge.mergeability;
-            let body = issues
-                .iter()
-                .find(|issue| issue.number == issue_number)
-                .and_then(|issue| issue.body.clone())
+            let body = autonomous_issue_with_criteria(issues, repo_slug, repo_path, &record)?
+                .body
                 .unwrap_or_default();
             let Some(inputs) = monitor.autonomous_gate_inputs(
                 issue_number,
@@ -4344,48 +4955,18 @@ fn advance_one_autonomous_issue(
             }
             match routed {
                 crate::issue_monitor_gate::GateAction::Deliver => {
-                    // Audit: a daemon-signed authorization record bound to the
-                    // reviewed SHA (control-plane proof the gate authorized it).
-                    let token = crate::issue_monitor_authz::sign_merge_authorization(
-                        daemon_secret,
-                        issue_number,
-                        &inputs.reviewed_sha,
-                        base_branch,
-                    );
-                    tracing::info!(
-                        issue = issue_number,
-                        pr,
-                        reviewed_sha = %inputs.reviewed_sha,
-                        token = %token,
-                        "autonomous gate PASS — preparing auto-merge authority"
-                    );
-                    // The scan is a side-effect-free proposal builder. It
-                    // must never submit `gh pr merge --auto` from a cloned
-                    // monitor because the daemon may reject this result as
-                    // stale after a concurrent OFF/control transition. The
-                    // driver persists Prepared, fences Attempting in a
-                    // second transaction, then the serialized executor owns
-                    // the remote mutation and result reconciliation.
-                    monitor.release_review_merge_hold(issue_number, pr);
-                    let epoch = monitor.effect_authority_epoch();
-                    monitor.prepare_effect(crate::PendingIssueMonitorEffect {
-                        effect_id: format!(
-                            "arm:{issue_number}:{pr}:{}:{epoch}",
-                            inputs.reviewed_sha
-                        ),
-                        authority_epoch: epoch,
-                        attempt: 0,
-                        state: crate::IssueMonitorEffectState::Prepared,
-                        payload: crate::IssueMonitorEffectPayload::ArmAutoMerge {
-                            issue_number,
-                            pr_number: pr,
-                            reviewed_sha: inputs.reviewed_sha,
-                        },
-                    });
+                    monitor.clear_failed_check_steering(issue_number, pr);
+                    monitor.begin_delivering(issue_number);
                 }
                 crate::issue_monitor_gate::GateAction::WaitForCi => {}
                 crate::issue_monitor_gate::GateAction::Remediate(reason) => {
-                    monitor.remediate_autonomous_gate(issue_number, reason, &body, now);
+                    monitor.remediate_autonomous_gate(
+                        issue_number,
+                        reason,
+                        &inputs.head_sha,
+                        &body,
+                        now,
+                    );
                 }
                 // Issues #3944 and #8526: keep the PR in flight and ask the
                 // PM to steer. A failed check cannot relaunch implementation.
@@ -4501,6 +5082,7 @@ pub fn cached_agent_member_spec_owner(project_root: &Path, issue_number: u64) ->
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static SPEC_OWNER_PROBES: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
     static SPEC_OWNER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -4514,6 +5096,8 @@ fn spec_owner_in_cache(root: &Path, issue_number: u64) -> Option<u64> {
     let key = (root.to_path_buf(), issue_number);
     // Stamp before reading: a write in between leaves the older stamp, which
     // the next lookup rejects.
+    #[cfg(test)]
+    SPEC_OWNER_PROBES.with(|probes| probes.borrow_mut().push(issue_number));
     let stamp = cache.summary_stamp(number);
     if let Some(stamp) = &stamp {
         let owners = owners
@@ -4535,22 +5119,8 @@ fn spec_owner_in_cache(root: &Path, issue_number: u64) -> Option<u64> {
         }
         owner
     };
-    if summary.labels.iter().any(|label| label == "gwt-spec") {
+    if gwt_github::body::is_spec_body(&summary.body) {
         return remember(Some(issue_number));
-    }
-    // A legacy, differently cased SPEC label assembled its comment-backed
-    // sections before looking for Related SPECs. Preserve that rare fallback.
-    if summary
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"))
-    {
-        return cache
-            .load_entry(number)
-            .map(cached_issue_monitor_candidate)?
-            .body
-            .as_deref()
-            .and_then(crate::knowledge_bridge::parent_spec_from_body);
     }
     remember(crate::knowledge_bridge::parent_spec_from_body(
         &summary.body,
@@ -4621,11 +5191,7 @@ fn load_issue_monitor_dependency_candidates(
 }
 
 fn cached_issue_monitor_candidate(entry: CacheEntry) -> IssueMonitorIssue {
-    let is_spec = entry
-        .snapshot
-        .labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case("gwt-spec"));
+    let is_spec = gwt_github::body::is_spec_body(&entry.snapshot.body);
     let (readiness, body) = if is_spec {
         (
             spec_cache_entry_readiness(&entry),
@@ -4890,9 +5456,9 @@ mod linked_pr_batch_tests {
             author_login: None,
             number,
             title: format!("SPEC {number}"),
-            labels: vec!["gwt-spec".to_string()],
+            labels: vec![],
             state: IssueMonitorIssueState::Open,
-            body: None,
+            body: Some(format!("<!-- gwt-spec id={number} version=1 -->")),
             url: None,
             readiness: IssueMonitorReadiness::ReadyWithCompletedTasks,
             updated_at: Some("2026-09-01T00:00:00Z".to_string()),
@@ -5176,8 +5742,8 @@ pub(crate) mod tests {
         let (_, failures) = issue_monitor_candidates_with_readiness_and_refresh_limit(
             Some(temp.path()),
             vec![
-                live_issue(42, &["gwt-spec"], Some("2026-10-22T00:00:00Z")),
-                live_issue(43, &["gwt-spec"], Some("2026-10-22T00:00:00Z")),
+                live_spec(42, &[], Some("2026-10-22T00:00:00Z")),
+                live_spec(43, &[], Some("2026-10-22T00:00:00Z")),
             ],
             temp.path(),
             1,
@@ -6179,6 +6745,12 @@ pub(crate) mod tests {
         }
     }
 
+    fn live_spec(number: u64, labels: &[&str], updated_at: Option<&str>) -> gwt_git::issue::Issue {
+        let mut issue = live_issue(number, labels, updated_at);
+        issue.body = Some(format!("<!-- gwt-spec id={number} version=1 -->"));
+        issue
+    }
+
     fn live_issue(number: u64, labels: &[&str], updated_at: Option<&str>) -> gwt_git::issue::Issue {
         gwt_git::issue::Issue {
             author_login: None,
@@ -6202,7 +6774,7 @@ pub(crate) mod tests {
         let scan_deadline = now + std::time::Duration::from_secs(60);
         let _scan = gwt_core::operation_deadline::ScopedOperationDeadline::enter(scan_deadline);
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(42, &["gwt-spec"], Some("t1"))],
+            vec![live_spec(42, &[], Some("t1"))],
             temp.path(),
             |_| {
                 let deadline = gwt_core::operation_deadline::current().unwrap();
@@ -6232,7 +6804,7 @@ pub(crate) mod tests {
                  <!-- artifact:plan BEGIN -->\n{plan}\n<!-- artifact:plan END -->\n\n\
                  <!-- artifact:tasks BEGIN -->\n{tasks}\n<!-- artifact:tasks END -->"
             ),
-            labels: vec!["gwt-spec".to_string()],
+            labels: vec![],
             state: IssueState::Open,
             updated_at: UpdatedAt::new(updated_at),
             comments: Vec::new(),
@@ -6271,9 +6843,9 @@ pub(crate) mod tests {
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(42, &["GWT-SPEC"], Some("2026-08-05T10:00:00Z")),
-                live_issue(43, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
-                live_issue(44, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
+                live_spec(42, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(43, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(44, &[], Some("2026-08-05T10:00:00Z")),
             ],
             dir.path(),
             |_| {
@@ -6299,7 +6871,7 @@ pub(crate) mod tests {
             issues[0].title, "Issue 42",
             "cache reuse preserves live metadata"
         );
-        assert_eq!(issues[0].labels, vec!["GWT-SPEC"]);
+        assert!(issues[0].labels.is_empty());
         assert_eq!(issues[1].readiness, crate::IssueMonitorReadiness::NotReady);
         assert_eq!(issues[2].readiness, crate::IssueMonitorReadiness::NotReady);
     }
@@ -6332,7 +6904,7 @@ pub(crate) mod tests {
         replacement.title = "Replacement title".into();
         replacement.author_login = Some("akiojin".into());
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(42, &["gwt-spec"], Some("2026-11-08T15:38:53Z"))],
+            vec![live_spec(42, &[], Some("2026-11-08T15:38:53Z"))],
             dir.path(),
             |_| {
                 cache
@@ -6355,8 +6927,9 @@ pub(crate) mod tests {
         // A later close/label change must travel with that same authoritative read.
         replacement.state = IssueState::Closed;
         replacement.labels = vec!["bug".into()];
+        replacement.body = "Replaced by plain Issue".into();
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(42, &["gwt-spec"], Some("2026-11-08T15:38:53Z"))],
+            vec![live_spec(42, &[], Some("2026-11-08T15:38:53Z"))],
             dir.path(),
             |_| {
                 cache
@@ -6391,7 +6964,7 @@ pub(crate) mod tests {
         issue.body = "## Related SPECs\n\nSPEC-2805 (moved)\n".to_string();
         cache.write_snapshot(&issue).unwrap();
         assert_eq!(spec_owner_in_cache(dir.path(), 42), Some(2805));
-        issue.labels = vec!["gwt-spec".to_string()];
+        issue.body = "<!-- gwt-spec id=42 version=1 -->".into();
         cache.write_snapshot(&issue).unwrap();
         assert_eq!(spec_owner_in_cache(dir.path(), 42), Some(42));
     }
@@ -6414,7 +6987,7 @@ pub(crate) mod tests {
             cache.write_snapshot(&snapshot).unwrap();
             let mut refreshes = 0;
             let (issues, errors) = issue_monitor_candidates_with_readiness(
-                vec![live_issue(42, &["gwt-spec"], Some(revision))],
+                vec![live_spec(42, &[], Some(revision))],
                 dir.path(),
                 |_| {
                     refreshes += 1;
@@ -6493,16 +7066,16 @@ pub(crate) mod tests {
         }
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(41, &["gwt-spec"], Some("t1")),
-                live_issue(42, &["gwt-spec"], Some("t1")),
-                live_issue(43, &["gwt-spec"], Some("t1")),
-                live_issue(44, &["gwt-spec"], Some("t1")),
-                live_issue(45, &["gwt-spec"], Some("t1")),
-                live_issue(46, &["gwt-spec"], Some("t1")),
-                live_issue(47, &["gwt-spec"], Some("t1")),
-                live_issue(48, &["gwt-spec"], Some("t1")),
-                live_issue(49, &["gwt-spec"], Some("t1")),
-                live_issue(50, &["gwt-spec"], Some("t1")),
+                live_spec(41, &[], Some("t1")),
+                live_spec(42, &[], Some("t1")),
+                live_spec(43, &[], Some("t1")),
+                live_spec(44, &[], Some("t1")),
+                live_spec(45, &[], Some("t1")),
+                live_spec(46, &[], Some("t1")),
+                live_spec(47, &[], Some("t1")),
+                live_spec(48, &[], Some("t1")),
+                live_spec(49, &[], Some("t1")),
+                live_spec(50, &[], Some("t1")),
             ],
             dir.path(),
             |_| panic!("matching cache must not refresh"),
@@ -6566,7 +7139,7 @@ pub(crate) mod tests {
         ));
 
         let complete_spec = IssueMonitorIssue {
-            labels: vec!["gwt-spec".to_string()],
+            body: Some("<!-- gwt-spec id=42 version=1 -->".into()),
             readiness: IssueMonitorReadiness::ReadyWithCompletedTasks,
             ..ordinary.clone()
         };
@@ -6609,8 +7182,8 @@ pub(crate) mod tests {
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(42, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
-                live_issue(43, &["gwt-spec"], None),
+                live_spec(42, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(43, &[], None),
                 live_issue(44, &["bug"], Some("2026-08-05T10:00:00Z")),
             ],
             dir.path(),
@@ -6655,8 +7228,8 @@ pub(crate) mod tests {
         let (issues, errors) = issue_monitor_candidates_with_readiness_and_refresh_limit(
             None,
             vec![
-                live_issue(42, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
-                live_issue(43, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
+                live_spec(42, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(43, &[], Some("2026-08-05T10:00:00Z")),
             ],
             dir.path(),
             1,
@@ -6690,11 +7263,10 @@ pub(crate) mod tests {
         let cache = Cache::new(dir.path().to_path_buf());
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(45, &["gwt-spec"], Some("2026-08-05T10:00:00Z"))],
+            vec![live_spec(45, &[], Some("2026-08-05T10:00:00Z"))],
             dir.path(),
             |_| {
                 let mut malformed = github_issue(45);
-                malformed.labels = vec!["gwt-spec".to_string()];
                 malformed.updated_at = UpdatedAt::new("2026-08-05T10:00:00Z");
                 malformed.body = "<!-- gwt-spec id=45 version=1 -->\n<!-- sections: plan=comment:999 tasks=body -->".to_string();
                 cache
@@ -6729,9 +7301,9 @@ pub(crate) mod tests {
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(50, &["gwt-spec"], Some("2026-09-16T02:35:00Z")),
-                live_issue(51, &["gwt-spec"], Some("2026-09-16T02:35:00Z")),
-                live_issue(52, &["gwt-spec"], Some("2026-09-16T02:35:00Z")),
+                live_spec(50, &[], Some("2026-09-16T02:35:00Z")),
+                live_spec(51, &[], Some("2026-09-16T02:35:00Z")),
+                live_spec(52, &[], Some("2026-09-16T02:35:00Z")),
             ],
             dir.path(),
             |number| {
@@ -6769,7 +7341,7 @@ pub(crate) mod tests {
         );
         cache.write_snapshot(&broken).unwrap();
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(42, &["gwt-spec"], Some("2026-09-16T02:35:00Z"))],
+            vec![live_spec(42, &[], Some("2026-09-16T02:35:00Z"))],
             dir.path(),
             |_| Ok(()),
         );
@@ -6794,7 +7366,7 @@ pub(crate) mod tests {
         assert!(status["inbox"][0].get("needs_human_reason").is_none());
     }
 
-    /// Issue #4436 AC-3: the legacy create-body transport left `gwt-spec`
+    /// Issue #4436 AC-3: the legacy create-body transport left SPEC
     /// Issues whose section index is `{}`. No structured artifact can ever be
     /// read from one, so classifying it `NotReady` parked it with nothing to
     /// fix. Its body is an ordinary Issue body and is read as one.
@@ -6803,7 +7375,6 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache = Cache::new(dir.path().to_path_buf());
         let mut empty_spec = github_issue(4388);
-        empty_spec.labels = vec!["gwt-spec".to_string()];
         empty_spec.updated_at = UpdatedAt::new("2026-09-16T02:35:00Z");
         empty_spec.body = "<!-- gwt-spec id=4388 version=1 -->\n\
                            <!-- sections: {} -->\n\n\
@@ -6812,11 +7383,7 @@ pub(crate) mod tests {
         let refreshed = empty_spec.clone();
 
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(
-                4388,
-                &["gwt-spec"],
-                Some("2026-09-16T02:35:00Z"),
-            )],
+            vec![live_spec(4388, &[], Some("2026-09-16T02:35:00Z"))],
             dir.path(),
             |_| {
                 cache
@@ -6846,8 +7413,8 @@ pub(crate) mod tests {
         let cache = Cache::new(dir.path().to_path_buf());
         let (issues, errors) = issue_monitor_candidates_with_readiness(
             vec![
-                live_issue(46, &["gwt-spec"], Some("2026-08-05T10:00:00Z")),
-                live_issue(47, &["gwt-spec"], None),
+                live_spec(46, &[], Some("2026-08-05T10:00:00Z")),
+                live_spec(47, &[], None),
             ],
             dir.path(),
             |number| {
@@ -6880,7 +7447,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache = Cache::new(dir.path().to_path_buf());
         let (issues, errors) = issue_monitor_candidates_with_readiness(
-            vec![live_issue(48, &["gwt-spec"], Some("2026-08-05T10:00:00Z"))],
+            vec![live_spec(48, &[], Some("2026-08-05T10:00:00Z"))],
             dir.path(),
             |_| {
                 cache
@@ -6897,7 +7464,7 @@ pub(crate) mod tests {
                                <!-- artifact:spec BEGIN -->\nSpec\n<!-- artifact:spec END -->\n\n\
                                <!-- artifact:tasks BEGIN -->\n- [ ] T-001\n<!-- artifact:tasks END -->"
                             .to_string(),
-                        labels: vec!["gwt-spec".to_string()],
+                        labels: vec!["design".to_string()],
                         state: IssueState::Open,
                         updated_at: UpdatedAt::new("2026-08-05T10:00:00Z"),
                         comments: vec![CommentSnapshot {
@@ -7444,7 +8011,7 @@ pub(crate) mod tests {
         let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), prefs);
         monitor.terminal_queue_push(&[42], "test", now);
         monitor.record_candidate(IssueMonitorIssue {
-            labels: vec!["gwt-spec".into()],
+            body: Some("<!-- gwt-spec id=42 version=1 -->".into()),
             readiness: IssueMonitorReadiness::Ready,
             ..issue(42)
         });
@@ -7867,8 +8434,8 @@ pub(crate) mod tests {
         let live_observations = read_execution_observations(worktree.path(), &[owner.number]);
         assert_eq!(
             gwt_core::process::thread_git_spawn_count() - git_spawns_before,
-            1,
-            "an exact live process must skip recovery-gate Git validation; only worktree listing is needed"
+            0,
+            "an exact live holder needs neither worktree listing nor recovery-gate Git validation"
         );
         assert_eq!(
             live_observations
@@ -8142,6 +8709,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn issue_8121_layout_observes_the_same_execution_as_its_bare_repository() {
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let checkout = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(checkout.path());
+        completed_child_exit_fixture(checkout.path());
+        let layout = tempfile::tempdir().unwrap();
+        let bare = layout.path().join("project.git");
+        assert!(gwt_core::test_support::fixture_git_command(layout.path())
+            .args(["init", "--bare", "project.git"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(gwt_core::test_support::fixture_git_command(&bare)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://example.com/t/trusted-store.git"
+            ])
+            .status()
+            .unwrap()
+            .success());
+        let direct = read_execution_observations(&bare, &[42]);
+        assert_eq!(
+            direct[&42].settlement,
+            IssueMonitorExecutionSettlement::Completed
+        );
+        assert_eq!(read_execution_observations(layout.path(), &[42]), direct);
+    }
+
+    #[test]
     fn issue_7526_ci_wait_terminal_sidecar_preserves_dead_host_recovery() {
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -8257,9 +8859,11 @@ pub(crate) mod tests {
 
         let now = "2026-09-07T04:00:01Z";
         let mut candidate = issue(42);
-        candidate.labels.push("gwt-spec".into());
         candidate.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
-        candidate.body = Some("## Acceptance Criteria\n- [ ] AC-2: next slice\n".into());
+        candidate.body = Some(
+            "<!-- gwt-spec id=42 version=1 -->\n## Acceptance Criteria\n- [ ] AC-2: next slice\n"
+                .into(),
+        );
         let mut base = test_monitor(IssueMonitorConfig {
             enabled: true,
             max_active: 1,
@@ -9025,7 +9629,7 @@ pub(crate) mod tests {
                  <!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->\n\n\
                  <!-- artifact:tasks BEGIN -->\n- [ ] T-001\n<!-- artifact:tasks END -->"
             ),
-            labels: vec!["gwt-spec".to_string()],
+            labels: vec!["design".to_string()],
             state: IssueState::Open,
             updated_at: UpdatedAt::new("t1"),
             comments,
@@ -9091,7 +9695,17 @@ pub(crate) mod tests {
 
         let live = expected
             .iter()
-            .map(|(number, _)| live_issue(*number, &["gwt-spec"], Some("t1")))
+            .map(|(number, _)| {
+                let mut issue = live_spec(*number, &[], Some("t1"));
+                issue.body = Some(
+                    cache
+                        .load_entry(IssueNumber(*number))
+                        .unwrap()
+                        .snapshot
+                        .body,
+                );
+                issue
+            })
             .collect();
         let (issues, errors) = issue_monitor_candidates_with_readiness(live, dir.path(), |_| {
             panic!("cache matches live; no refresh expected")
@@ -9162,7 +9776,7 @@ pub(crate) mod tests {
                  -->\n\n\
                  <!-- artifact:tasks BEGIN -->\n- [x] T-001: 実装\n<!-- artifact:tasks END -->"
             ),
-            labels: vec!["gwt-spec".to_string(), "auto-merge".to_string()],
+            labels: vec!["design".to_string(), "auto-merge".to_string()],
             state: IssueState::Open,
             updated_at: UpdatedAt::new("t1"),
             comments: vec![
@@ -9347,8 +9961,8 @@ pub(crate) mod tests {
         let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", fake_gh);
         let repo = shrink_probe_repo(temp.path(), &[]);
         let previous = IssueMonitorIssue {
-            labels: vec!["gwt-spec".into(), "gwt-queued".into()],
-            body: Some("old acceptance criteria".into()),
+            labels: vec!["design".into(), "gwt-queued".into()],
+            body: Some("<!-- gwt-spec id=42 version=1 -->\nold acceptance criteria".into()),
             readiness: IssueMonitorReadiness::ReadyWithOpenTasks,
             ..issue(42)
         };
@@ -9416,9 +10030,8 @@ pub(crate) mod tests {
             .contains("plan/tasks"));
         assert!(monitor.queued_issue_numbers().is_empty());
 
-        // Removing the SPEC label must match the ordinary plain-Issue loader,
-        // even when the old section index still refers to a SPEC comment.
-        snapshot = spec_with_storage(42, "## Acceptance Criteria\n- [ ] AC-1: work", true);
+        // A plain body supersedes the previous SPEC, even with cached comments.
+        snapshot.body = "Plain issue".into();
         snapshot.labels = vec!["gwt-queued".into()];
         snapshot.updated_at = UpdatedAt::new("2026-10-16T00:00:04Z");
         write_remote(&snapshot);
@@ -9861,7 +10474,7 @@ pub(crate) mod tests {
         let mut spec = github_issue(3165);
         spec.author_login = Some("OriginalCreator".into());
         spec.title = "SPEC: Missing plan and tasks".to_string();
-        spec.labels = vec!["gwt-spec".to_string()];
+        spec.body = "<!-- gwt-spec id=3165 version=1 -->".into();
         let ready_spec = structured_spec(3166, "t1", "Plan body", "- [ ] T-001");
         let mut closed = github_issue(3000);
         closed.title = "Closed issue".to_string();
@@ -9878,7 +10491,7 @@ pub(crate) mod tests {
         assert_eq!(candidates[1].number, 3165);
         assert_eq!(candidates[1].author_login, spec.author_login);
         assert_eq!(candidates[1].title, "SPEC: Missing plan and tasks");
-        assert_eq!(candidates[1].labels, vec!["gwt-spec"]);
+        assert!(candidates[1].labels.is_empty());
         assert_eq!(candidates[1].state, IssueMonitorIssueState::Open);
         assert_eq!(
             candidates[1].readiness,
@@ -10168,6 +10781,135 @@ pub(crate) mod tests {
         assert_eq!(outer.duration_since(now()), ISSUE_MONITOR_LAUNCH_RESERVE);
         ensure_scan_deadline(IssueMonitorScanStage::ProposalReturn).unwrap();
         println!("{{\"scenario\":\"readback-reserve\",\"before_readback_budget_seconds\":11,\"after_readback_budget_seconds\":1,\"launch_reserve_seconds\":10,\"proposal_return_valid\":true}}");
+    }
+
+    /// Issue #8651 (FR-8651-1): inside the pre-launch scope the reserve is
+    /// already held back once; readbacks and nested scopes must not hold it
+    /// back again.
+    #[test]
+    fn issue_8651_prelaunch_scope_holds_the_launch_reserve_once() {
+        use gwt_core::operation_deadline::{
+            current, ScopedOperationClock, ScopedOperationDeadline,
+        };
+        use std::time::{Duration, Instant};
+
+        let started = Instant::now();
+        let _clock = ScopedOperationClock::set(started);
+        let scan_deadline = started + Duration::from_secs(20);
+        let _scan = ScopedOperationDeadline::enter(scan_deadline);
+        let prelaunch = ScopedPrelaunchDeadline::enter();
+        let prelaunch_deadline = scan_deadline - ISSUE_MONITOR_LAUNCH_RESERVE;
+        assert_eq!(current(), Some(prelaunch_deadline));
+        {
+            let _nested = ScopedPrelaunchDeadline::enter();
+            assert_eq!(current(), Some(prelaunch_deadline));
+        }
+        let readback =
+            run_budgeted_readback_stage(IssueMonitorScanStage::CandidateReconciliation, || {
+                Ok::<_, String>(current().unwrap())
+            })
+            .expect("ten seconds before the pre-launch deadline is not reserved");
+        assert_eq!(readback, prelaunch_deadline);
+        assert!(readback_fan_out_has_budget());
+        assert!(!prelaunch.expired());
+
+        let _spent = ScopedOperationClock::set(prelaunch_deadline);
+        assert!(prelaunch.expired());
+        assert!(!readback_fan_out_has_budget());
+        drop(prelaunch);
+        assert_eq!(current(), Some(scan_deadline));
+        assert!(
+            !prelaunch_deadline_reached(),
+            "no scope, no pre-launch deadline"
+        );
+
+        // A budget that does not exceed the reserve keeps its single deadline.
+        let short = started + Duration::from_secs(2);
+        let _short_scan = ScopedOperationDeadline::enter(short);
+        let short_prelaunch = ScopedPrelaunchDeadline::enter();
+        assert_eq!(current(), Some(short));
+        assert!(!short_prelaunch.expired());
+    }
+
+    /// Issue #8651 (FR-8651-3): after a discarded reconciliation, only a Live
+    /// row at the revision, state and labels the previous scan applied counts.
+    #[test]
+    fn issue_8651_revision_confirmation_requires_the_reconciled_live_revision() {
+        let issue = |updated_at: &str, labels: &[&str]| IssueMonitorIssue {
+            number: 44,
+            title: "Queued issue".into(),
+            labels: labels.iter().map(ToString::to_string).collect(),
+            state: IssueMonitorIssueState::Open,
+            readiness: crate::IssueMonitorReadiness::NotApplicable,
+            author_login: None,
+            body: None,
+            url: None,
+            updated_at: Some(updated_at.into()),
+        };
+        let loaded = |issue: IssueMonitorIssue, source| LoadedIssueMonitorCandidates {
+            issues: vec![issue],
+            open_pr_observations: BTreeMap::new(),
+            open_pr_observed_at: None,
+            linked_prs: BTreeMap::new(),
+            urgent_assignments: BTreeMap::new(),
+            source,
+            live_error: None,
+            readiness_failures: Vec::new(),
+            issue_parents: BTreeMap::new(),
+        };
+        let mut monitor = IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        monitor.record_candidate(issue("2026-08-15T00:00:00Z", &["bug"]));
+        assert!(
+            monitor.inbox_item(44).is_some(),
+            "the previous scan holds #44"
+        );
+
+        let same = issue("2026-08-15T00:00:00Z", &["bug"]);
+        assert_eq!(
+            revision_confirmed_candidates(
+                &monitor,
+                &loaded(same.clone(), IssueMonitorCandidateSource::Live)
+            ),
+            [44].into()
+        );
+        for (changed, why) in [
+            (issue("2026-08-16T00:00:00Z", &["bug"]), "newer revision"),
+            (
+                issue("2026-08-15T00:00:00Z", &["bug", "hold"]),
+                "changed labels",
+            ),
+            (
+                IssueMonitorIssue {
+                    state: IssueMonitorIssueState::Closed,
+                    ..same.clone()
+                },
+                "closed",
+            ),
+            (
+                IssueMonitorIssue {
+                    updated_at: None,
+                    ..same.clone()
+                },
+                "no revision",
+            ),
+        ] {
+            assert!(
+                revision_confirmed_candidates(
+                    &monitor,
+                    &loaded(changed, IssueMonitorCandidateSource::Live)
+                )
+                .is_empty(),
+                "{why}"
+            );
+        }
+        assert!(
+            revision_confirmed_candidates(
+                &monitor,
+                &loaded(same, IssueMonitorCandidateSource::Cache)
+            )
+            .is_empty(),
+            "a Cache pass confirms nothing"
+        );
     }
 
     #[test]
@@ -10504,7 +11246,7 @@ exit 1
         monitor.set_source_repository(Some(("akiojin", "gwt")));
         let mut not_ready = issue(50);
         not_ready.author_login = Some("akiojin".into());
-        not_ready.labels = vec!["gwt-spec".to_string(), "auto-merge".to_string()];
+        not_ready.body = Some("<!-- gwt-spec id=50 version=1 -->".into());
         not_ready.readiness = IssueMonitorReadiness::NotReady;
         let mut held = issue(51);
         held.author_login = Some("akiojin".into());
@@ -10599,9 +11341,6 @@ exit 1
         assert_eq!(running.active_count(), 1);
     }
 
-    /// Issue #7697 AC-1: a scan disarms an auto-merge that something else
-    /// requested on a PR whose review has not passed — before the review is
-    /// dispatched and while it runs — and leaves a passed or unarmed PR alone.
     /// Issue #8041 AC-3: the check each open PR shows follows this Monitor's
     /// own review of it, and a PR it does not review is never passed for it.
     #[test]
@@ -10631,7 +11370,7 @@ exit 1
         };
         // 50: implementing, PR not bound. 51: under review. 52: passed.
         // 53: failed. 54: passed an older head. 60: reviewed elsewhere.
-        // 61: outside the review.
+        // 61–62: no local record.
         monitor.record_claimed(issue(50, &["auto-merge"]), "claim-50");
         monitor.set_autonomous_phase(50, AutonomousPhase::Implementing);
         monitor.begin_review(51, 510, "sha51");
@@ -10641,7 +11380,6 @@ exit 1
         monitor.record_review_verdict(53, false);
         monitor.begin_review(54, 540, "old54");
         monitor.record_review_verdict(54, true);
-        let issues = [issue(60, &["Auto-Merge"]), issue(61, &["bug"])];
         let head = |number: u64, head_ref: &str, head_sha: &str| gwt_git::pr_status::OpenPrHead {
             number,
             head_ref: head_ref.to_string(),
@@ -10659,7 +11397,7 @@ exit 1
             head(700, "dependabot/cargo/serde", "sha70"),
         ];
 
-        let desired: Vec<_> = desired_review_checks(&monitor, &issues, &heads)
+        let desired: Vec<_> = desired_review_checks(&monitor, &heads)
             .into_iter()
             .map(|check| (check.pr_number, check.head_sha, check.state))
             .collect();
@@ -10673,71 +11411,10 @@ exit 1
                 expect(520, "sha52", ReviewCheckState::Passed),
                 expect(530, "sha53", ReviewCheckState::Failed),
                 expect(540, "new54", ReviewCheckState::Pending),
-                // 600 (another host's review) and 620 (unreadable Issue) get
-                // no check from this host.
-                expect(610, "sha61", ReviewCheckState::NotApplicable),
+                // No local record for 60–62: never overwrite another host's check.
                 expect(700, "sha70", ReviewCheckState::NotApplicable),
             ]
         );
-    }
-
-    #[test]
-    fn issue_7697_scan_holds_auto_merge_requested_before_a_pass_verdict() {
-        use crate::{
-            AutonomousPhase, IssueMonitorConfig, IssueMonitorEffectPayload, IssueMonitorIssue,
-            IssueMonitorIssueState, IssueMonitorPrefs,
-        };
-        let mut monitor = test_monitor_with_prefs(
-            IssueMonitorConfig::default(),
-            IssueMonitorPrefs {
-                autonomous_mode: true,
-                ..IssueMonitorPrefs::default()
-            },
-        );
-        let issue = IssueMonitorIssue {
-            author_login: None,
-            number: 50,
-            title: "t".to_string(),
-            labels: vec!["auto-merge".to_string()],
-            state: IssueMonitorIssueState::Open,
-            body: None,
-            url: None,
-            readiness: IssueMonitorReadiness::NotApplicable,
-            updated_at: None,
-        };
-        let branch = crate::issue_monitor::issue_monitor_launch_plan(&issue).branch_name;
-        monitor.record_claimed(issue, "claim-50");
-        // 50: PR open, review not dispatched. 51: dispatched, no verdict.
-        // 52: passed. 53: no verdict, but nothing requested auto-merge.
-        monitor.set_autonomous_phase(50, AutonomousPhase::Implementing);
-        monitor.begin_review(51, 510, "sha51");
-        monitor.begin_review(52, 520, "sha52");
-        monitor.record_review_verdict(52, true);
-        monitor.begin_review(53, 530, "sha53");
-        let inventory = gwt_git::pr_status::OpenPrInventory {
-            numbers_by_branch: [(branch, 500)].into_iter().collect(),
-            auto_merge_requested: [500, 510, 520].into_iter().collect(),
-            heads: Vec::new(),
-        };
-
-        hold_unreviewed_auto_merges(&mut monitor, &inventory);
-
-        let mut disarmed = Vec::new();
-        for effect in monitor.pending_effects() {
-            match &effect.payload {
-                IssueMonitorEffectPayload::DisarmAutoMerge {
-                    issue_number,
-                    pr_number,
-                    ..
-                } => disarmed.push((*issue_number, *pr_number)),
-                IssueMonitorEffectPayload::ArmAutoMerge { .. } => {
-                    panic!("no PR is armed before its review passes")
-                }
-                _ => {}
-            }
-        }
-        disarmed.sort_unstable();
-        assert_eq!(disarmed, [(50, 500), (51, 510)]);
     }
 
     #[test]
@@ -10997,6 +11674,10 @@ if not exist \"HEAD\" goto notbare\r\n\
 if not exist \"objects\\\" goto notbare\r\n\
 if not exist \"refs\\\" goto notbare\r\n\
 echo %*>>\"{call_log}\"\r\n\
+if \"%~1\"==\"issue\" (\r\n\
+  type \"%~dp0gh-view-%~3.json\"\r\n\
+  exit /b 0\r\n\
+)\r\n\
 if \"%~1\"==\"api\" (\r\n\
   type \"{pulls_response}\"\r\n\
   exit /b 0\r\n\
@@ -11034,6 +11715,7 @@ if [ ! -f HEAD ] || [ ! -d objects ] || [ ! -d refs ]; then
 fi
 printf '%s\n' "$*" >> "{call_log}"
 case "$*" in
+  issue\ view\ *) cat "$(dirname "$0")/gh-view-$3.json" || exit 1 ;;
   api\ *) cat "{pulls_response}" ;;
   *mergeCommit*) printf '%s\n' '{{"mergeCommit":{{"oid":"squash999"}}}}' ;;
   *headRefOid*)  printf '%s\n' '{{"headRefOid":"abc123"}}' ;;
@@ -11355,6 +12037,144 @@ exit 0
             "initial dispatch, resumed dispatch and explicit scan each read live"
         );
     }
+
+    /// Issue #7697 AC-7: the working-set scan drops the row of an Issue whose
+    /// revision just changed. Its review still starts with the criteria of the
+    /// Issue body, whether or not the launch recorded a snapshot of them.
+    #[test]
+    fn issue_7697_review_receives_the_criteria_when_the_scan_has_no_issue_row() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
+        let container_root = tmp.path().join("workspace");
+        std::fs::create_dir_all(&container_root).expect("create container root");
+        let bare_repo = container_root.join("repo.git");
+        assert!(gwt_core::process::hidden_command("git")
+            .args(["init", "--bare", bare_repo.to_str().unwrap()])
+            .output()
+            .expect("git init --bare")
+            .status
+            .success());
+        let fake_gh = write_bare_repo_bound_fake_gh(
+            &tmp.path().join("bin"),
+            &tmp.path().join("gh-calls.log"),
+        );
+        let mut path_entries = vec![fake_gh.parent().unwrap().to_path_buf()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            path_entries.extend(std::env::split_paths(&existing));
+        }
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
+            "PATH",
+            std::env::join_paths(path_entries).expect("join PATH"),
+        );
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+
+        let body = "## 受け入れ条件\n\n- [x] AC-1: hook が exit 0 で終わる\n\
+                    - [ ] AC-2: 再試行しない\n- [ ] AC-3: [release-verification] 実機で確認\n";
+        let view = fake_gh.with_file_name("gh-view-42.json");
+        let issue = IssueMonitorIssue {
+            labels: vec!["bug".to_string()],
+            body: Some(body.to_string()),
+            ..issue(42)
+        };
+        let snapshot = crate::issue_monitor_gate::classify_acceptance_criteria(body).snapshot();
+        for recorded in [true, false] {
+            let _ = std::fs::remove_file(&view);
+            let mut monitor = test_monitor_with_prefs(
+                IssueMonitorConfig::default(),
+                crate::IssueMonitorPrefs {
+                    enabled: true,
+                    autonomous_mode: true,
+                    max_active_agents: 3,
+                    max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                    ..crate::IssueMonitorPrefs::default()
+                },
+            );
+            monitor.terminal_queue_push(&[42], "test", "2026-07-02T00:00:00Z");
+            crate::scan_issue_monitor_candidates(
+                &mut monitor,
+                std::slice::from_ref(&issue),
+                "2026-07-28T00:00:00Z",
+            );
+            monitor.complete_active_launch_at(42, "tab-1::impl-42", "2026-07-28T00:00:00Z");
+            monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
+            if recorded {
+                monitor.capture_acceptance_snapshot(42, snapshot.clone());
+            }
+            let branch = monitor
+                .inbox_item(42)
+                .and_then(|item| item.launch_plan.as_ref())
+                .map(|plan| plan.branch_name.clone())
+                .expect("launch plan branch");
+            let open_prs = std::collections::HashMap::from([(branch, 7_u64)]);
+            let issues = CandidateSnapshot::default().loaded(&mut monitor).issues;
+            assert!(issues.is_empty(), "the scan holds no row for the Issue");
+            let scan = |monitor: &mut IssueMonitorState| {
+                advance_one_autonomous_issue(
+                    monitor,
+                    &issues,
+                    "owner/repo",
+                    &container_root,
+                    "develop",
+                    Some(&open_prs),
+                    b"secret",
+                    42,
+                    "2026-07-28T00:10:00Z",
+                )
+            };
+
+            let write_view = |body: &str| {
+                std::fs::write(
+                    &view,
+                    serde_json::json!({
+                        "number": 42, "title": "Issue 42", "body": body,
+                        "author": {"login": "akiojin"}, "labels": [{"name": "bug"}],
+                        "state": "OPEN", "updatedAt": "2026-07-28T00:09:00Z", "comments": []
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            };
+            // An Issue that cannot be read, or is read without its criteria
+            // (Issue #8912 AC-4), starts no review; the next scan retries.
+            for live in [None, Some("# No criteria here\n")] {
+                if let Some(body) = live {
+                    write_view(body);
+                }
+                scan(&mut monitor).expect_err("the criteria are unavailable");
+                assert!(monitor.take_pending_review_dispatches().is_empty());
+                assert_eq!(
+                    monitor.autonomous_record(42).unwrap().phase,
+                    crate::AutonomousPhase::Implementing
+                );
+            }
+
+            write_view(body);
+            scan(&mut monitor).expect("scan step");
+            let dispatch = monitor
+                .take_pending_review_dispatches()
+                .pop()
+                .expect("review dispatched");
+            assert_eq!(dispatch.required_criteria, ["AC-1", "AC-2"]);
+            assert_eq!(
+                dispatch.criterion_texts,
+                snapshot.criterion_texts.clone().unwrap()
+            );
+            assert_eq!(dispatch.slice, None);
+            assert_eq!(
+                monitor
+                    .autonomous_record(42)
+                    .unwrap()
+                    .acceptance_snapshot
+                    .as_ref(),
+                Some(&snapshot),
+                "the verdict is judged by the criteria the reviewer received"
+            );
+        }
+    }
+
     #[test]
     fn ci_rerun_gate_waits_without_new_generation_and_proposes_once() {
         let mut monitor = test_monitor_with_prefs(
@@ -11586,19 +12406,12 @@ esac
         assert!(monitor.pending_effects().is_empty());
     }
 
-    /// Issue #7810 AC-1/AC-2: the Reviewing gate reads the branch protection
-    /// of the PR's own base, not the repository default branch. A PR into
-    /// `develop` never runs a check only `main` requires, so reading `main`'s
-    /// protection left the gate waiting on CI forever, without a word.
+    /// A bare repository and a fake `gh` that answers the Reviewing gate from
+    /// `pr.json` and, for a read by number, `issue.json` in `temp`.
     #[cfg(unix)]
-    #[test]
-    fn issue_7810_reviewing_gate_reads_the_protection_of_the_pr_base() {
+    fn reviewing_gate_gh(temp: &Path) -> [gwt_core::test_support::ScopedEnvOverride; 4] {
         use std::os::unix::fs::PermissionsExt;
 
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temp = tempfile::tempdir().expect("tempdir");
         for args in [
             vec!["init", "--bare"],
             vec![
@@ -11610,12 +12423,12 @@ esac
         ] {
             let output = gwt_core::process::hidden_command("git")
                 .args(args)
-                .current_dir(temp.path())
+                .current_dir(temp)
                 .output()
                 .expect("initialize repository");
             assert!(output.status.success(), "git fixture: {output:?}");
         }
-        let bin = temp.path().join("bin");
+        let bin = temp.join("bin");
         std::fs::create_dir(&bin).expect("create bin");
         let fake_gh = bin.join("gh");
         std::fs::write(
@@ -11628,6 +12441,8 @@ case "$*" in
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust"]},"allow_force_pushes":{"enabled":false}}' ;;
   'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName')
     cat "$GWT_TEST_GATE_FIXTURES/pr.json" ;;
+  issue\ view\ 42\ *)
+    cat "$GWT_TEST_GATE_FIXTURES/issue.json" ;;
   *) printf '%s\n' "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 "#,
@@ -11639,13 +12454,29 @@ esac
         if let Some(existing) = std::env::var_os("PATH") {
             paths.extend(std::env::split_paths(&existing));
         }
-        let _path = gwt_core::test_support::ScopedEnvOverride::set(
+        let path = gwt_core::test_support::ScopedEnvOverride::set(
             "PATH",
             std::env::join_paths(paths).expect("join PATH"),
         );
-        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
-        let _fixtures =
-            gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GATE_FIXTURES", temp.path());
+        let sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
+        let fixtures =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GATE_FIXTURES", temp);
+        let gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        [path, sandbox, fixtures, gh]
+    }
+
+    /// Issue #7810 AC-1/AC-2: the Reviewing gate reads the branch protection
+    /// of the PR's own base, not the repository default branch. A PR into
+    /// `develop` never runs a check only `main` requires, so reading `main`'s
+    /// protection left the gate waiting on CI forever, without a word.
+    #[cfg(unix)]
+    #[test]
+    fn issue_7810_reviewing_gate_reads_the_protection_of_the_pr_base() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gh = reviewing_gate_gh(temp.path());
         let pr_base = |base: &str| {
             std::fs::write(
                 temp.path().join("pr.json"),
@@ -11697,21 +12528,14 @@ esac
             .expect("reviewing scan");
         };
 
-        // A PR into develop: develop's required checks passed, so it arms.
+        // Issue #8630: a successful review starts observation only.
         pr_base("develop");
         let mut monitor = reviewed.clone();
         scan(&mut monitor);
-        assert!(
-            monitor.pending_effects().iter().any(|effect| matches!(
-                &effect.payload,
-                crate::IssueMonitorEffectPayload::ArmAutoMerge {
-                    issue_number: 42,
-                    pr_number: 7,
-                    reviewed_sha,
-                } if reviewed_sha == "abc123"
-            )),
-            "a reviewed, green PR into develop is armed: {:?}",
-            monitor.pending_effects()
+        assert!(monitor.pending_effects().is_empty());
+        assert_eq!(
+            monitor.autonomous_record(42).unwrap().phase,
+            crate::AutonomousPhase::Delivering
         );
         assert_eq!(
             monitor
@@ -11743,6 +12567,106 @@ esac
             .find(|summary| summary.issue_number == 42)
             .expect("status row");
         assert_eq!(summary.gate_hold, Some(hold));
+    }
+
+    /// Issue #8912: a scan that did not read the Issue's criteria says nothing
+    /// about them. The gate reads the Issue by number, and a read that brings
+    /// no criteria either spends no attempt.
+    #[cfg(unix)]
+    #[test]
+    fn issue_8912_gate_never_takes_unread_criteria_for_changed_ones() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _gh = reviewing_gate_gh(temp.path());
+        std::fs::write(
+            temp.path().join("pr.json"),
+            serde_json::json!({
+                "statusCheckRollup": [
+                    {"name": "Rust", "status": "COMPLETED", "conclusion": "SUCCESS"}
+                ],
+                "headRefOid": "abc123", "state": "OPEN", "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN", "baseRefName": "develop"
+            })
+            .to_string(),
+        )
+        .expect("write PR readback");
+        let body = "## Acceptance Criteria\n- [ ] AC-1: returns 200\n";
+        let mut reviewed = test_monitor_with_prefs(
+            IssueMonitorConfig::default(),
+            crate::IssueMonitorPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        );
+        reviewed.capture_acceptance_snapshot(
+            42,
+            crate::issue_monitor_gate::classify_acceptance_criteria(body).snapshot(),
+        );
+        reviewed.begin_review(42, 7, "abc123");
+        reviewed.record_review_verdict(42, true);
+        let scan = |issues: &[IssueMonitorIssue], live: Option<&str>| {
+            let view = temp.path().join("issue.json");
+            match live {
+                Some(body) => std::fs::write(
+                    &view,
+                    serde_json::json!({
+                        "number": 42, "title": "Issue 42", "body": body,
+                        "author": {"login": "akiojin"}, "labels": [{"name": "bug"}],
+                        "state": "OPEN", "updatedAt": "2026-07-28T00:09:00Z", "comments": []
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&view);
+                }
+            }
+            let mut monitor = reviewed.clone();
+            let outcome = advance_one_autonomous_issue(
+                &mut monitor,
+                issues,
+                "owner/repo",
+                temp.path(),
+                "develop",
+                None,
+                b"secret",
+                42,
+                "2026-11-23T09:00:00Z",
+            );
+            (outcome, monitor.autonomous_record(42).cloned().unwrap())
+        };
+        // The scan holds no row, or the index of a SPEC without its sections.
+        let index_only = IssueMonitorIssue {
+            body: Some("<!-- gwt-spec id=42 version=1 -->\n# SPEC\n".into()),
+            ..issue(42)
+        };
+        for issues in [vec![], vec![index_only]] {
+            for unreadable in [None, Some("# No criteria here\n")] {
+                let (outcome, record) = scan(&issues, unreadable);
+                let failure = outcome.expect_err("unread criteria are a failed read");
+                assert_eq!(failure.stage, IssueMonitorScanStage::CandidateLoad);
+                assert_eq!(
+                    Some(&record),
+                    reviewed.autonomous_record(42),
+                    "a failed read leaves the reviewed attempt as it was"
+                );
+            }
+
+            let (outcome, record) = scan(&issues, Some(body));
+            outcome.expect("the Issue is read by number");
+            assert_eq!(record.phase, crate::AutonomousPhase::Delivering);
+
+            // AC-2: criteria that were read and did change are still a change.
+            let (outcome, record) =
+                scan(&issues, Some("## Acceptance Criteria\n- [ ] AC-2: other\n"));
+            outcome.expect("changed criteria are a gate decision");
+            assert_eq!(record.attempts, 1);
+            assert_eq!(record.deliver_fix_loops, 1);
+        }
     }
 }
 

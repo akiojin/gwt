@@ -910,6 +910,151 @@ fn issue4803_monitor_launch_request_does_not_wait_for_provider_preparation() {
     assert!(runtime.issue_monitor_launch_preparations.is_empty());
 }
 
+/// Issue #8971: a launch request that never becomes a window leaves the reason
+/// it is waiting, once per reason, under its delivery ID.
+#[test]
+fn issue_8971_a_waiting_launch_records_each_reason_once_by_delivery() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let context = runtime.project_context("tab-1").unwrap();
+    let now = Instant::now();
+    runtime.issue_monitor_stale_retry_at.insert(
+        (context.project_key.clone(), 44),
+        now + Duration::from_secs(600),
+    );
+    let request = |issue_number: u64| super::super::DeferredIssueMonitorLaunch {
+        project_root: repo.clone(),
+        issue_number,
+        linked_issue_kind: LinkedIssueKind::Issue,
+        delivery_id: Some(format!("launch:{issue_number}")),
+        launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        reservation_id: None,
+    };
+    let rows = |events: &[CapturedTracingEvent], delivery: &str| {
+        events
+            .iter()
+            .filter(|event| {
+                event.target == "gwt.launch.timing"
+                    && event.fields.get("delivery_id").map(String::as_str) == Some(delivery)
+            })
+            .map(|event| {
+                let field = |name: &str| event.fields.get(name).cloned().unwrap_or_default();
+                (field("message"), field("reason"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = |message: &str, reason: &str| (message.to_string(), reason.to_string());
+
+    let events = capture_tracing_events(|| {
+        for issue_number in [42, 43, 44] {
+            runtime.issue_monitor_launch_request_events(request(issue_number));
+        }
+        for _ in 0..3 {
+            runtime.advance_issue_monitor_launch_queue_events_at(now);
+        }
+    });
+    for issue_number in [42, 43, 44] {
+        assert_eq!(
+            rows(&events, &format!("launch:{issue_number}"))[0],
+            row("Issues launch request received", ""),
+        );
+    }
+    let lane_busy = "another launch of this project is being prepared";
+    let retry_delay = "stale launch facts are waiting for their retry delay";
+    let waiting = "Issues launch waiting";
+    assert_eq!(
+        rows(&events, "launch:43")
+            .iter()
+            .filter(|found| **found == row(waiting, lane_busy))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        rows(&events, "launch:44")[1..],
+        [
+            row("Issues preparation deferred", retry_delay),
+            row(waiting, retry_delay),
+        ],
+    );
+
+    // The worker that takes the launch says so before it reads anything.
+    let events = capture_tracing_events(|| {
+        let tasks = std::mem::take(&mut *queued.lock().unwrap());
+        tasks.into_iter().for_each(|task| task());
+    });
+    assert_eq!(
+        rows(&events, "launch:42").first(),
+        Some(&row("Issues launch preparation started", "")),
+    );
+
+    // A queued launch of a reopened project is dropped, not silently lost.
+    runtime
+        .project_tab_incarnations
+        .get_mut("tab-1")
+        .expect("project")
+        .generation += 1;
+    let events = capture_tracing_events(|| {
+        runtime.advance_issue_monitor_launch_queue_events_at(now);
+    });
+    for delivery in ["launch:43", "launch:44"] {
+        assert_eq!(
+            rows(&events, delivery),
+            [row(
+                "Issues queued launch discarded",
+                "project context changed"
+            )],
+        );
+    }
+}
+
+/// Issue #8950: members named in succession each get their own launch, also
+/// while the first one is still being prepared or the Project view is missing.
+#[test]
+fn issue_8950_each_additional_launch_is_prepared_once_per_reservation() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, _queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let request = |reservation: &str| super::super::DeferredIssueMonitorLaunch {
+        project_root: repo.clone(),
+        issue_number: 42,
+        linked_issue_kind: LinkedIssueKind::Issue,
+        delivery_id: None,
+        launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside,
+        reservation_id: Some(reservation.into()),
+    };
+    for reservation in ["first", "second", "first", "second"] {
+        runtime.issue_monitor_launch_request_events(request(reservation));
+    }
+    assert_eq!(runtime.issue_monitor_launch_preparations.len(), 1);
+    assert_eq!(runtime.issue_monitor_launch_queue.len(), 1);
+
+    let context = runtime.project_context("tab-1").unwrap();
+    let views = &mut runtime.project_state_mut(&context).unwrap().project_views;
+    views.clear_fixture_views();
+    let _ = fs::remove_file(gwt::project_execution_policy::observation_path(
+        &context.project_root,
+    ));
+    for reservation in ["first", "second", "first"] {
+        runtime.issue_monitor_launch_request_events(request(reservation));
+    }
+    let views = &runtime.project_state_mut(&context).unwrap().project_views;
+    assert_eq!(views.withheld_monitor_launches.len(), 2);
+}
+
 #[test]
 fn issue4803_launch_cache_clone_preserves_independent_session_updates() {
     let temp = tempdir().expect("tempdir");

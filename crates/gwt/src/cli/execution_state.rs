@@ -467,7 +467,7 @@ fn fail_repair_quarantine_if_requested(quarantined_count: usize) -> io::Result<(
     })
 }
 
-/// Linked owner kind. A `gwt-spec`-labeled Issue is a SPEC owner; everything
+/// Linked owner kind. A SPEC-labeled Issue is a SPEC owner; everything
 /// else is a plain Issue owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -975,7 +975,7 @@ pub(crate) fn live_active_owner_generation(
     issue_number: u64,
 ) -> Option<String> {
     // Owner directories are keyed by number. Read their authoritative kind
-    // instead of guessing whether the Monitor's Issue has a gwt-spec label.
+    // instead of guessing whether the Monitor's Issue has a SPEC header.
     let context = GenerationTransactionContext::resolve(
         project_root,
         ExecutionOwnerKey {
@@ -13165,7 +13165,7 @@ fn materialize_at_launch_locked(
     )
 }
 /// Best-effort owner-kind detection from the local issue cache: a
-/// `gwt-spec`-labeled owner is a SPEC owner; uncached or unreadable owners
+/// SPEC-labeled owner is a SPEC owner; uncached or unreadable owners
 /// default to plain Issue (the gate mechanics do not depend on the kind).
 #[must_use]
 pub fn detect_owner_kind(repo_path: &Path, number: u64) -> ExecutionOwnerKind {
@@ -13178,15 +13178,8 @@ pub fn detect_owner_kind(repo_path: &Path, number: u64) -> ExecutionOwnerKind {
 #[must_use]
 pub fn detect_owner_kind_evidence(repo_path: &Path, number: u64) -> Option<ExecutionOwnerKind> {
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_path(repo_path)?;
-    let meta_path = cache_root.join(number.to_string()).join("meta.json");
-    let contents = fs::read_to_string(&meta_path).ok()?;
-    let value = serde_json::from_str::<serde_json::Value>(&contents).ok()?;
-    let labels = value.get("labels").and_then(serde_json::Value::as_array)?;
-    let is_spec = labels.iter().any(|label| {
-        label
-            .as_str()
-            .is_some_and(|label| label.eq_ignore_ascii_case("gwt-spec"))
-    });
+    let body = fs::read_to_string(cache_root.join(number.to_string()).join("body.md")).ok()?;
+    let is_spec = gwt_github::body::is_spec_body(&body);
     Some(if is_spec {
         ExecutionOwnerKind::Spec
     } else {
@@ -30668,7 +30661,7 @@ mod tests {
         assert_eq!(entrypoint_from_launch(&args(&[]), false), "launch");
     }
 
-    // T-107 helpers: owner kind from cached labels, defaulting to Issue.
+    // T-107 helpers: owner kind from the cached body, defaulting to Issue.
     #[test]
     fn detect_owner_kind_defaults_issue_without_cache() {
         let dir = tempfile::tempdir().unwrap();
@@ -30679,7 +30672,7 @@ mod tests {
         );
     }
 
-    fn write_issue_cache_meta(repo_path: &Path, number: u64, labels: serde_json::Value) {
+    fn write_issue_cache_meta(repo_path: &Path, number: u64, body: &str) {
         let cache_root =
             crate::issue_cache::issue_cache_root_for_repo_path(repo_path).expect("cache root");
         let entry = cache_root.join(number.to_string());
@@ -30689,23 +30682,24 @@ mod tests {
             serde_json::to_vec_pretty(&serde_json::json!({
                 "number": number,
                 "title": format!("Issue #{number}"),
-                "labels": labels,
+            "labels": [],
                 "state": "open",
             }))
             .expect("serialize meta"),
         )
         .expect("write meta");
+        fs::write(entry.join("body.md"), body).unwrap();
     }
 
-    // #3426: positive SPEC detection from a cached `gwt-spec` label.
+    // #3426: positive SPEC detection from a cached SPEC header.
     #[test]
-    fn detect_owner_kind_reads_spec_label_from_cache() {
+    fn detect_owner_kind_reads_spec_header_from_cache() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
-        write_issue_cache_meta(dir.path(), 1921, serde_json::json!(["gwt-spec", "phase/x"]));
+        write_issue_cache_meta(dir.path(), 1921, "<!-- gwt-spec id=1921 version=1 -->");
         assert_eq!(
             detect_owner_kind(dir.path(), 1921),
             ExecutionOwnerKind::Spec
@@ -30714,13 +30708,13 @@ mod tests {
 
     // #3426: label matching must not depend on the label's letter case.
     #[test]
-    fn detect_owner_kind_matches_gwt_spec_label_case_insensitively() {
+    fn detect_owner_kind_matches_legacy_header() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
-        write_issue_cache_meta(dir.path(), 1921, serde_json::json!(["GWT-Spec"]));
+        write_issue_cache_meta(dir.path(), 1921, "<!-- GWT_SPEC_ID:#1921 -->");
         assert_eq!(
             detect_owner_kind(dir.path(), 1921),
             ExecutionOwnerKind::Spec
@@ -30822,7 +30816,7 @@ mod tests {
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         assert_eq!(detect_owner_kind_evidence(dir.path(), 77), None);
 
-        write_issue_cache_meta(dir.path(), 77, serde_json::json!(["bug"]));
+        write_issue_cache_meta(dir.path(), 77, "plain");
         assert_eq!(
             detect_owner_kind_evidence(dir.path(), 77),
             Some(ExecutionOwnerKind::Issue)
@@ -35321,7 +35315,11 @@ exit 1
             ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Live).unwrap();
             // Owner discovery can overlap the winner's authority quarantine.
             // Seed its durable Session fallback, including cached SPEC owner kind.
-            write_issue_cache_meta(dir.path(), owner.number, serde_json::json!(["gwt-spec"]));
+            write_issue_cache_meta(
+                dir.path(),
+                owner.number,
+                "<!-- gwt-spec id=test version=1 -->",
+            );
             persist_recovery_session_snapshot(dir.path(), owner, "repair-session");
             let context = GenerationTransactionContext::resolve(dir.path(), owner).unwrap();
             fs::write(

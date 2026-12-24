@@ -301,15 +301,8 @@ fn red_73_parse_spec_edit_section() {
 }
 
 #[test]
-fn red_74_parse_spec_list_with_phase() {
-    let cmd = parse_issue_args(&[s("spec"), s("list"), s("--phase"), s("implementation")]).unwrap();
-    assert_eq!(
-        cmd,
-        CliCommand::Issue(IssueCommand::SpecList {
-            phase: Some("implementation".into()),
-            state: None
-        })
-    );
+fn rejects_removed_spec_list_phase_filter() {
+    assert!(parse_issue_args(&[s("spec"), s("list"), s("--phase"), s("draft")]).is_err());
 }
 
 #[test]
@@ -318,7 +311,6 @@ fn red_75_parse_spec_list_with_state() {
     assert_eq!(
         cmd,
         CliCommand::Issue(IssueCommand::SpecList {
-            phase: None,
             state: Some("closed".into())
         })
     );
@@ -760,7 +752,7 @@ fn seed(env: &TestEnv, number: u64, spec: &str, tasks: &str) {
         number: IssueNumber(number),
         title: format!("Spec {number}"),
         body: mk_body_spec_and_tasks_in_body(spec, tasks),
-        labels: vec!["gwt-spec".to_string(), "phase/review".to_string()],
+        labels: vec![],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("seeded"),
         comments: Vec::new(),
@@ -832,16 +824,15 @@ fn red_82_dispatch_spec_edit_section_from_file() {
 }
 
 #[test]
-fn red_83_dispatch_spec_list_filters_phase() {
+fn spec_list_filters_by_body() {
     let tmp = TempDir::new().unwrap();
     let mut env = TestEnv::new(tmp.path().to_path_buf());
-    // Seed three SPECs in different phases.
     env.client.seed(IssueSnapshot {
         author_login: None,
         number: IssueNumber(1),
         title: "draft one".to_string(),
         body: String::new(),
-        labels: vec!["gwt-spec".to_string(), "phase/draft".to_string()],
+        labels: vec![],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("t1"),
         comments: Vec::new(),
@@ -850,8 +841,8 @@ fn red_83_dispatch_spec_list_filters_phase() {
         author_login: None,
         number: IssueNumber(2),
         title: "impl two".to_string(),
-        body: String::new(),
-        labels: vec!["gwt-spec".to_string(), "phase/implementation".to_string()],
+        body: "<!-- gwt-spec id=two version=1 -->".into(),
+        labels: vec![],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("t2"),
         comments: Vec::new(),
@@ -861,16 +852,13 @@ fn red_83_dispatch_spec_list_filters_phase() {
         number: IssueNumber(3),
         title: "done three".to_string(),
         body: String::new(),
-        labels: vec!["gwt-spec".to_string(), "phase/done".to_string()],
+        labels: vec![],
         state: IssueState::Closed,
         updated_at: UpdatedAt::new("t3"),
         comments: Vec::new(),
     });
 
-    let code = dispatch(
-        &mut env,
-        &argv(&["gwt", "issue", "spec", "list", "--phase", "implementation"]),
-    );
+    let code = dispatch(&mut env, &argv(&["gwt", "issue", "spec", "list"]));
     assert_eq!(code, 0);
     let out = String::from_utf8(env.stdout.clone()).unwrap();
     assert!(out.starts_with("Issue #2"), "{out}");
@@ -976,7 +964,7 @@ fn red_87_dispatch_spec_rename_updates_issue_title_and_cache() {
         number: IssueNumber(42),
         title: "SPEC-42: Old title".to_string(),
         body: mk_body_spec_and_tasks_in_body("# Old title", "- [ ] T-001"),
-        labels: vec!["gwt-spec".to_string()],
+        labels: vec!["design".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("seeded"),
         comments: Vec::new(),

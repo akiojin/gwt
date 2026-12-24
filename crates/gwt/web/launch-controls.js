@@ -115,6 +115,7 @@ export function buildSegmentedField(doc, { label, options, selectedValue, onChan
     const selected = option.value === selectedValue;
     radio.setAttribute("aria-checked", selected ? "true" : "false");
     radio.setAttribute("tabindex", selected ? "0" : "-1");
+    if (option.disabled) radio.setAttribute("aria-disabled", "true");
     if (option.color) {
       radio.dataset.agentColor = option.color;
       radio.appendChild(el(doc, "span", "agent-dot"));
@@ -125,6 +126,8 @@ export function buildSegmentedField(doc, { label, options, selectedValue, onChan
   });
 
   const commit = (value) => {
+    // Focusable so its state can be read, but never chosen.
+    if (list.some((option) => option.disabled && option.value === value)) return;
     for (const radio of radios) {
       const isOn = radio.dataset.value === value;
       radio.setAttribute("aria-checked", isOn ? "true" : "false");
@@ -182,6 +185,7 @@ function buildSelectField(
       const option = doc.createElement("option");
       option.value = item.value;
       option.textContent = item.label;
+      option.disabled = Boolean(item.disabled);
       select.appendChild(option);
     }
     const hasSelected = list.some((item) => item.value === selectedValue);
@@ -193,6 +197,15 @@ function buildSelectField(
   }
   field.appendChild(select);
   return field;
+}
+
+// --- Codex speed availability ----------------------------------------------
+
+// The backend sends null when Codex reports Ultrafast for the model. A missing
+// value is unknown, which must not offer the choice.
+export function ultrafastUnavailableReason(reported) {
+  if (reported === null) return "";
+  return reported || "Ultrafast availability is unknown because Codex has not reported it for this model.";
 }
 
 // --- count-adaptive dispatcher ---------------------------------------------

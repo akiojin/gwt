@@ -1316,7 +1316,7 @@ fn pr_metadata_record_deadline() -> std::time::Duration {
     PR_METADATA_RECORD_DEADLINE
 }
 
-fn record_mutated_workspace_pr_metadata<E: CliEnv>(
+pub(super) fn record_mutated_workspace_pr_metadata<E: CliEnv>(
     env: &mut E,
     pr: &PrStatus,
     binding: Option<&gwt_agent::SessionExecutionBinding>,
@@ -1336,6 +1336,22 @@ fn record_mutated_workspace_pr_metadata<E: CliEnv>(
     };
     let result = (|| {
         let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
+        // Issue #8949 / #8986: a restored Session or another member took over
+        // the assignment and its row.
+        if let Some((session, successor)) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            .ok()
+            .and_then(|session| {
+                crate::agent_names::session_successor(&worktree, session.trim())
+                    .transpose()
+                    .map(|successor| (session, successor))
+            })
+        {
+            return Err(std::io::Error::other(format!(
+                "Session {} no longer holds its assignment; Session {} took it over",
+                session.trim(),
+                successor?,
+            )));
+        }
         // A reused branch can resolve to a historical merged PR. Identity
         // alone does not prove that the current generation's source shipped.
         if pr.state == gwt_git::pr_status::PrState::Merged

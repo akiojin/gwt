@@ -187,7 +187,7 @@ const MONITOR_STATE_VIEWS = Object.freeze({
   blocked_by_claim: Object.freeze({ label: "Blocked by claim", tone: "needs-input" }),
   blocked_by_dependency: Object.freeze({ label: "Blocked by dependency", tone: "needs-input" }),
   skipped: Object.freeze({ label: "Skipped", tone: "idle" }),
-  needs_human: Object.freeze({ label: "Needs human", tone: "needs-input" }),
+  needs_human: Object.freeze({ label: "Needs your attention", tone: "needs-input" }),
 });
 
 export function monitorStateView(value) {
@@ -463,11 +463,8 @@ function issueRowSecondaryItems({ entry, work, attention, primary, localLive = n
       title: work.pr_url || "",
     });
   }
-  if (entry?.is_spec || issueEntryHasLabel(entry, "gwt-spec")) {
+  if (entry?.is_spec) {
     items.push({ kind: "chip", key: "spec", label: "Spec" });
-  }
-  if (issueEntryHasLabel(entry, "auto-merge")) {
-    items.push({ kind: "chip", key: "auto-merge", label: "Auto-merge" });
   }
   return items.slice(0, ISSUE_ROW_SECONDARY_LIMIT);
 }
@@ -604,12 +601,50 @@ export function issueRowStateModel({
 // readiness gate reads — so the gauge never disagrees with "Missing AC".
 const ISSUE_ACCEPTANCE_LINE = /^\s*[-*]\s+\[([ xX])\]\s+(AC-\d+):\s*(.*)$/;
 
-export function issueAcceptanceProgress(markdown) {
+// Source lines own the gauge. Only borrow formatting from matching task
+// paragraphs, including nested lists, without mutating the full Issue body.
+function* acceptanceTasks(nodes) {
+  for (const block of nodes) {
+    if (block.type !== "list") continue;
+    for (const task of block.items) {
+      if (typeof task.checked === "boolean") yield task;
+      yield* acceptanceTasks(task.children);
+    }
+  }
+}
+
+export function issueAcceptanceProgress(markdown, nodes = []) {
+  // Count every source row as before. Only the Markdown parser knows which
+  // rows are real tasks rather than examples inside code or comments (#8905).
   const items = [];
-  for (const line of String(markdown || "").split(/\r?\n/)) {
+  const byLine = new Map();
+  const lines = String(markdown || "").split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
     const match = ISSUE_ACCEPTANCE_LINE.exec(line);
     if (!match) continue;
-    items.push({ id: match[2], done: match[1] !== " ", text: match[3].trim() });
+    const item = { id: match[2], done: match[1] !== " ", text: match[3].trim() };
+    items.push(item);
+    byLine.set(index + 1, item);
+  }
+  for (const task of acceptanceTasks(nodes)) {
+    const paragraph = task.children[0];
+    if (paragraph?.type !== "paragraph" || paragraph.children[0]?.type !== "text") continue;
+    const [first, ...rest] = paragraph.children;
+    const match = /^(AC-\d+):\s*/.exec(first.text);
+    if (!match) continue;
+    const text = first.text.slice(match[0].length);
+    const matches = item => item && !item.nodes && item.id === match[1] && item.done === task.checked;
+    let item = byLine.get(task.source_line);
+    if (task.source_line == null) {
+      // Older trees have no positions. Leave ambiguous rows literal.
+      const candidates = items.filter(matches);
+      const hint = text || rest[0]?.text || rest[0]?.children?.[0]?.text;
+      const compatible = candidates.length > 1 && hint
+        ? candidates.filter(row => row.text.includes(hint)) : candidates;
+      if (compatible.length === 1) item = compatible[0];
+    }
+    if (!matches(item)) continue;
+    item.nodes = [{ type: "paragraph", children: [{ type: "text", text }, ...rest] }];
   }
   return { items, done: items.filter((item) => item.done).length, total: items.length };
 }
@@ -1131,7 +1166,9 @@ export function createKnowledgeKanbanSurface({
         if (blackout === reportedIssueMonitorBlackout) return;
         reportedIssueMonitorBlackout = blackout;
         if (blackout) {
-          reportSurfaceError({ key: ISSUE_MONITOR_BLACKOUT_KEY, title: "Issues", message: blackout });
+          reportSurfaceError({ key: ISSUE_MONITOR_BLACKOUT_KEY, title: "Issues",
+            message: "No implementation agent is running. Ready issues are waiting. Check agent availability in Agents.",
+            details: blackout });
         } else {
           resolveSurfaceError(ISSUE_MONITOR_BLACKOUT_KEY);
         }
@@ -1142,7 +1179,7 @@ export function createKnowledgeKanbanSurface({
         syncIssueMonitorCapacityReport();
         const diagnostic = currentMonitorDiagnostic();
         const status = issueMonitorModel.read().status;
-        const occurrence = diagnostic ? JSON.stringify([diagnostic.key, diagnostic.message,
+        const occurrence = diagnostic ? JSON.stringify([diagnostic.key, diagnostic.stalled ? null : diagnostic.details,
           !diagnostic.stalled && status.last_error_source === "scan_failure"
             ? status.last_scan_error?.recorded_at || status.last_scan_at : ""]) : "";
         if (occurrence === reportedIssueMonitorError) return;
@@ -1153,7 +1190,7 @@ export function createKnowledgeKanbanSurface({
           ISSUE_MONITOR_ERROR_KEY = diagnostic.key;
           surfaceErrorSequence += 1;
           issueMonitorErrorSequence = surfaceErrorSequence;
-          const notice = { key: ISSUE_MONITOR_ERROR_KEY, title: "Issues", message: diagnostic.message };
+          const notice = { key: ISSUE_MONITOR_ERROR_KEY, title: "Issues", message: diagnostic.message, details: diagnostic.details };
           if (diagnostic.stalled) reportSurfaceNotice({ ...notice, level: "error" });
           else reportSurfaceError(notice);
         } else {
@@ -1656,6 +1693,8 @@ export function createKnowledgeKanbanSurface({
             tier_config_token: nextStatus?.tier_config_token ?? null,
             // Issue #3628: omitted (skip_serializing_if) once the fleet recovers.
             agent_blackout: nextStatus?.agent_blackout ?? null,
+            // A completed project drain is omitted on the wire.
+            drain: nextStatus?.drain ?? null,
             update_drain: nextStatus?.update_drain ?? null,
             autonomous_issues: Array.isArray(nextStatus?.autonomous_issues) ? nextStatus.autonomous_issues : [],
           };
@@ -1948,16 +1987,10 @@ export function createKnowledgeKanbanSurface({
           );
         }
         const displayLabels = visibleKnowledgeLabels(detail.labels || []);
-        const stalePhase = staleKnowledgePhaseWarning(detail);
-        if (displayLabels.length > 0 || stalePhase) {
+        if (displayLabels.length > 0) {
           const labelRow = createNode("div", "knowledge-label-row");
           for (const label of displayLabels) {
             labelRow.appendChild(createNode("span", "knowledge-chip", label));
-          }
-          if (stalePhase) {
-            labelRow.appendChild(
-              createNode("span", "kanban-card-chip kanban-card-chip--warning", stalePhase),
-            );
           }
           body.appendChild(labelRow);
         }
@@ -2050,15 +2083,9 @@ export function createKnowledgeKanbanSurface({
             refreshEnabled: true,
             // SPEC-2017 — Kanban state. hideDone hydrates from
             // localStorage so the user's preference survives reloads;
-            // dndSnapshot stores the pre-drop column index to enable
-            // optimistic-UI rollback when phase write-back fails;
-            // pendingPhaseUpdates tracks in-flight requests so cards
-            // render a spinner until the server confirms the move.
             hideDone: readKanbanHideDonePreference(),
             issueStateFilter: "open",
             issueLaneFilter: "all",
-            dndSnapshot: null,
-            pendingPhaseUpdates: new Map(),
             autoRefreshTimer: null,
             eventRefreshDirty: false,
             autoRefreshDirty: false,
@@ -2079,9 +2106,6 @@ export function createKnowledgeKanbanSurface({
         }
         if (!["open", "closed", "all"].includes(state.issueStateFilter)) {
           state.issueStateFilter = "open";
-        }
-        if (!state.pendingPhaseUpdates) {
-          state.pendingPhaseUpdates = new Map();
         }
         return state;
       }
@@ -2221,8 +2245,6 @@ export function createKnowledgeKanbanSurface({
             clearTimeout(state.loadRecoveryTimer);
             state.loadRecoveryTimer = null;
           }
-          state.pendingPhaseUpdates?.clear();
-          state.dndSnapshot = null;
           if (state.autoRefreshTimer !== null) {
             clearInterval(state.autoRefreshTimer);
             state.autoRefreshTimer = null;
@@ -2371,10 +2393,6 @@ export function createKnowledgeKanbanSurface({
           state.revisionPending = false;
           state.ownedLoadRequestIds.clear();
           state.loading = false;
-          // A dropped phase reply cannot settle a pending marker. Reload the
-          // authoritative phase without retrying the write or rolling it back.
-          state.pendingPhaseUpdates.clear();
-          state.dndSnapshot = null;
           // The full read includes selected detail; keep query and selection.
           requestKnowledgeBridge(windowId, state.kind, refresh);
         }
@@ -2925,7 +2943,6 @@ export function createKnowledgeKanbanSurface({
                   title: row.title || "",
                   subtitle: `#${row.number}`,
                   state: row.state || "",
-                  phase: row.phase ?? null,
                   labels: Array.isArray(row.labels) ? row.labels.slice() : [],
                   sections: [],
                   launch_issue_number: row.number,
@@ -2980,25 +2997,6 @@ export function createKnowledgeKanbanSurface({
         );
       }
 
-      // SPEC-2017 US-8 — push a Kanban phase change to the backend.
-      // The optimistic UI move lives in renderKanbanCard's drop handler;
-      // this helper just wires the WebSocket request and reserves a
-      // request_id so knowledge_bridge_phase_updated can correlate the
-      // response back to a specific drop. target_phase=null means
-      // "Backlog" — the backend strips every phase/* label.
-      function sendUpdateKnowledgePhase(windowId, issueNumber, targetPhase) {
-        const requestId = nextKnowledgeLoadRequestId++;
-        send({
-          kind: "update_knowledge_bridge_phase",
-          id: windowId,
-          request_id: requestId,
-          issue_number: issueNumber,
-          target_phase: targetPhase,
-        });
-        return requestId;
-      }
-
-
       function knowledgeHeading(kind) {
         switch (kind) {
           case "issue":
@@ -3021,69 +3019,16 @@ export function createKnowledgeKanbanSurface({
         }
       }
 
-      const KNOWLEDGE_PHASES = new Set([
-        "draft",
-        "planning",
-        "implementation",
-        "review",
-        "done",
-      ]);
-
-      function isKnowledgePhaseLabel(label) {
-        return typeof label === "string" && label.startsWith("phase/");
-      }
-
-      function canonicalKnowledgePhase(phase) {
-        const value = String(phase || "");
-        return KNOWLEDGE_PHASES.has(value) ? value : null;
-      }
-
-      function knowledgePhaseFromLabels(labels = []) {
-        for (const label of Array.isArray(labels) ? labels : []) {
-          if (!isKnowledgePhaseLabel(label)) continue;
-          const phase = canonicalKnowledgePhase(label.slice("phase/".length));
-          if (phase) return phase;
-        }
-        return null;
-      }
-
       function effectiveKnowledgePhase(entry) {
-        if (entry?.state === "closed") return "done";
-        return canonicalKnowledgePhase(entry?.phase)
-          || knowledgePhaseFromLabels(entry?.labels)
-          || "backlog";
+        return entry?.state === "closed" ? "done" : "backlog";
       }
 
-      function knowledgePhaseDisplayName(phase) {
-        switch (phase) {
-          case "draft":
-            return "Draft";
-          case "planning":
-            return "Planning";
-          case "implementation":
-            return "Implementation";
-          case "review":
-            return "Review";
-          case "done":
-            return "Done";
-          default:
-            return "Backlog";
-        }
+      function knowledgePhaseDisplayName(column) {
+        return column === "done" ? "Done" : "Backlog";
       }
 
       function visibleKnowledgeLabels(labels = []) {
-        return (Array.isArray(labels) ? labels : []).filter(
-          (label) => !isKnowledgePhaseLabel(label),
-        );
-      }
-
-      function staleKnowledgePhaseWarning(entry) {
-        const storedPhase = canonicalKnowledgePhase(entry?.phase)
-          || knowledgePhaseFromLabels(entry?.labels);
-        if (entry?.state === "closed" && storedPhase && storedPhase !== "done") {
-          return `Stored phase/${storedPhase}; lifecycle is Done`;
-        }
-        return "";
+        return Array.isArray(labels) ? labels : [];
       }
 
       function knowledgeDetailChip(detail, knowledgeKind = "spec") {
@@ -3524,7 +3469,7 @@ export function createKnowledgeKanbanSurface({
             if (entries.has(issue.number)) continue;
             const labels = Array.isArray(issue.labels) ? issue.labels : [];
             entries.set(issue.number, { number: issue.number, title: issue.title,
-              state: issue.state, labels, is_spec: labels.includes("gwt-spec"),
+              state: issue.state, labels, is_spec: issue.is_spec === true,
               monitor_state: live.state, exclusion_reason: live.exclusion_reason,
               meta: "", linked_branch_count: 0, related_work_count: 0, related_session_count: 0 });
           }
@@ -3855,87 +3800,12 @@ export function createKnowledgeKanbanSurface({
         return "Empty";
       }
 
-      // SPEC-2017 US-8 — wire dragover / dragenter / dragleave / drop on
-      // a Kanban column once. dragover preventDefault is required for
-      // the drop event to fire; we also light up .is-drop-target as a
-      // visual affordance. drop translates the column data-phase into
-      // an `update_knowledge_bridge_phase` request, optimistically
-      // moves the card DOM, and registers a pending entry so the card
-      // shows a spinner until the response confirms.
-      function wireKanbanColumnDropTarget(windowId, column) {
-        column.addEventListener("dragover", (event) => {
-          event.preventDefault();
-          if (event.dataTransfer) {
-            event.dataTransfer.dropEffect = "move";
-          }
-        });
-        column.addEventListener("dragenter", (event) => {
-          event.preventDefault();
-          column.classList.add("is-drop-target");
-        });
-        column.addEventListener("dragleave", (event) => {
-          // dragleave fires for child element transitions; only clear
-          // the marker when leaving the column itself.
-          if (event.target === column) {
-            column.classList.remove("is-drop-target");
-          }
-        });
-        column.addEventListener("drop", (event) => {
-          event.preventDefault();
-          column.classList.remove("is-drop-target");
-          const raw = event.dataTransfer?.getData("text/plain");
-          const issueNumber = raw ? Number.parseInt(raw, 10) : NaN;
-          if (!Number.isFinite(issueNumber)) {
-            return;
-          }
-          const state = ensureKnowledgeBridgeState(
-            windowId,
-            knowledgeKindForPreset(workspaceWindowById(windowId)?.preset),
-          );
-          const phaseKey = column.dataset.phase;
-          if (!phaseKey) return;
-          const targetPhase = phaseKey === "backlog" || phaseKey === "done"
-            ? phaseKey === "done"
-              ? "done"
-              : null
-            : phaseKey;
-          // Optimistic UI: rewrite the entry's phase locally and
-          // rerender so the card lands in the target column instantly.
-          if (Array.isArray(state.entries)) {
-            const index = state.entries.findIndex(
-              (entry) => entry.number === issueNumber,
-            );
-            if (index >= 0) {
-              state.entries[index] = {
-                ...state.entries[index],
-                phase: targetPhase,
-                has_unknown_phase: false,
-              };
-            }
-          }
-          if (!state.pendingPhaseUpdates) {
-            state.pendingPhaseUpdates = new Map();
-          }
-          state.pendingPhaseUpdates.set(
-            issueNumber,
-            sendUpdateKnowledgePhase(windowId, issueNumber, targetPhase),
-          );
-          renderKnowledgeBridge(windowId);
-        });
-      }
-
       function renderKanbanCard(windowId, state, entry) {
         const card = createNode("button", "kanban-card");
         card.type = "button";
         card.dataset.issueNumber = String(entry.number);
         const effectivePhase = effectiveKnowledgePhase(entry);
-        // Plain (non-spec) Issues cannot be moved through phase columns
-        // because they carry no canonical phase labels. We surface a
-        // (plain) chip and disable HTML5 D&D so the user understands
-        // the constraint at a glance.
         const isPlain = entry.is_spec === false;
-        const isClosed = String(entry?.state || "").toLowerCase() === "closed";
-        card.draggable = !isPlain && !isClosed;
         if (isPlain) {
           card.classList.add("kanban-card--plain");
         }
@@ -3948,9 +3818,6 @@ export function createKnowledgeKanbanSurface({
           card.setAttribute("aria-current", "true");
         } else {
           card.removeAttribute("aria-current");
-        }
-        if (state.pendingPhaseUpdates && state.pendingPhaseUpdates.has(entry.number)) {
-          card.classList.add("is-pending");
         }
 
         const head = createNode("div", "kanban-card-head");
@@ -3975,15 +3842,6 @@ export function createKnowledgeKanbanSurface({
         if (isPlain) {
           meta.appendChild(
             createNode("span", "kanban-card-chip kanban-card-chip--plain", "(plain)"),
-          );
-        }
-        if (entry.has_unknown_phase) {
-          meta.appendChild(
-            createNode(
-              "span",
-              "kanban-card-chip kanban-card-chip--warning",
-              "Unknown phase",
-            ),
           );
         }
         if (Number.isFinite(entry.match_score)) {
@@ -4016,29 +3874,6 @@ export function createKnowledgeKanbanSurface({
           requestKnowledgeDetail(windowId, state.kind, entry.number);
         });
 
-        // SPEC-2017 US-8 — D&D wire-up. Plain (is_spec=false) and closed
-        // cards skip these handlers entirely (draggable=false above) so
-        // they can still be clicked but never picked up.
-        if (!isPlain && !isClosed) {
-          card.addEventListener("dragstart", (event) => {
-            // Snapshot the original entry so a failed write-back can
-            // restore it; the snapshot keeps the entire entry value
-            // because labels / phase / state all change on success.
-            state.dndSnapshot = {
-              issueNumber: entry.number,
-              entry: { ...entry },
-              originPhase: effectiveKnowledgePhase(entry),
-            };
-            card.classList.add("is-dragging");
-            if (event.dataTransfer) {
-              event.dataTransfer.effectAllowed = "move";
-              event.dataTransfer.setData("text/plain", String(entry.number));
-            }
-          });
-          card.addEventListener("dragend", () => {
-            card.classList.remove("is-dragging");
-          });
-        }
         return card;
       }
 
@@ -4342,8 +4177,11 @@ export function createKnowledgeKanbanSurface({
       }
 
       function renderIssueDetailAcceptance(detail) {
-        const text = (detail.sections || []).map((section) => section?.body || "").join("\n");
-        return renderIssueDetailProgress("Acceptance criteria", issueAcceptanceProgress(text));
+        const items = (detail.sections || []).flatMap(section =>
+          issueAcceptanceProgress(section?.body, section?.content?.nodes).items);
+        return renderIssueDetailProgress("Acceptance criteria", {
+          items, done: items.filter(item => item.done).length, total: items.length,
+        });
       }
 
       function renderIssueDetailProgress(label, progress, onRemove) {
@@ -4374,7 +4212,9 @@ export function createKnowledgeKanbanSurface({
           row.dataset.done = item.done ? "true" : "false";
           row.appendChild(createNode("span", "issue-detail-ac-mark", item.done ? "✓" : "○"));
           if (item.id) row.appendChild(createNode("span", "issue-detail-ac-id", item.id));
-          row.appendChild(createNode("span", "issue-detail-ac-text", item.text));
+          row.appendChild(item.nodes
+            ? renderUiContent(document, { type: "markdown_tree", nodes: item.nodes, body: item.text }, "issue-detail-ac-text")
+            : createNode("span", "issue-detail-ac-text", item.text));
           if (onRemove && item.remove_at != null) {
             const remove = createNode("button", null, "Remove");
             remove.type = "button";
@@ -4414,9 +4254,7 @@ export function createKnowledgeKanbanSurface({
 
       // Issue #7729 (SPEC #7007 N-2): the operations an Issue takes from its
       // detail, in one place whatever its state. Priority is the launch queue
-      // order (item 137), the autonomous target is the per-Issue opt-in the
-      // Monitor reads, and the terminal has two ways in: the current session
-      // and the past ones (items 137 and 193).
+      // order. Session controls open current and past sessions.
       function issueOperationRow(key, title, status) {
         const row = createNode("div", "issue-detail-operation");
         row.dataset.operation = key;
@@ -4429,22 +4267,8 @@ export function createKnowledgeKanbanSurface({
         return { row, actions };
       }
 
-      function sendIssueAutonomousTarget(windowId, state, issueNumber, enabled) {
-        const requestId = nextKnowledgeLoadRequestId++;
-        state.pendingAutonomousTargets ||= new Set();
-        state.pendingAutonomousTargets.add(issueNumber);
-        send({
-          kind: "set_issue_autonomous_target",
-          id: windowId,
-          request_id: requestId,
-          issue_number: issueNumber,
-          enabled,
-        });
-        renderKnowledgeBridge(windowId);
-      }
-
       function renderIssueDetailOperations(context, detail) {
-        const { windowId, state, entry, queue } = context;
+        const { entry, queue } = context;
         const number = entry.number;
         const section = createNode("section", "knowledge-section issue-detail-operations");
         section.setAttribute("aria-label", `Issue #${number} operations`);
@@ -4459,35 +4283,6 @@ export function createKnowledgeKanbanSurface({
           }
         }
         section.appendChild(priority.row);
-
-        // The Monitor decides what counts as a target and names the label that
-        // carries it; this screen states the role and adds the label as a note.
-        const reported = typeof entry.autonomous_target === "boolean";
-        const included = entry.autonomous_target === true;
-        const modeOff = issueMonitorModel.read().status.autonomous_mode === false;
-        const autonomous = issueOperationRow("autonomous", "Autonomous target", [
-          !reported ? "Not reported yet" : included ? "Included" : "Not included",
-          entry.autonomous_target_label ? `Label: ${entry.autonomous_target_label}` : "",
-          modeOff ? "Autonomous mode is off for this project" : "",
-        ].filter(Boolean).join(" · "));
-        const toggle = createNode("button", "wizard-button is-compact", included ? "Exclude" : "Include");
-        toggle.type = "button";
-        toggle.dataset.action = "set-autonomous-target";
-        toggle.setAttribute("aria-label", included
-          ? `Exclude Issue #${number} from autonomous runs`
-          : `Include Issue #${number} in autonomous runs`);
-        toggle.disabled = !reported || state.pendingAutonomousTargets?.has(number) === true;
-        explainIssueControl(toggle, !reported
-          ? "Reload the Issue list to read whether this Issue is an autonomous target."
-          : included
-            ? "Stop starting and finishing this Issue without a person. It stays in the queue for a manual launch."
-            : "Let this Issue start and finish without a person when autonomous mode is on.",
-        `autonomous-target-${number}`);
-        toggle.addEventListener("click", () => {
-          if (!toggle.disabled) sendIssueAutonomousTarget(windowId, state, number, !included);
-        });
-        autonomous.actions.appendChild(toggle);
-        section.appendChild(autonomous.row);
 
         const past = (detail.related_works || []).flatMap(work => work.agents || [])
           .flatMap(agent => agent.sessions || []).filter(session => !session.is_active).length;
@@ -4576,8 +4371,6 @@ export function createKnowledgeKanbanSurface({
           state.detail, state.detailLoading, state.selectedNumber, state.previewHidden,
           state.issueDetailView, agentPreview, state.error, entry, work, attention,
           relatedActions, parent && [parent.number, parent.title, parent.url, parent.total, parent.completed],
-          state.pendingAutonomousTargets?.has(Number(number)) === true,
-          issueMonitorModel.read().status.autonomous_mode,
           agentPreview && state.issueDetailView === "output" && Boolean(isAgentsSurfaceMounted()),
           queue.findIndex(item => item.number === entry?.number), queue.length,
           [faces.inlineWindow, faces.surfaceWindow].map(target => target ? [
@@ -4895,16 +4688,10 @@ export function createKnowledgeKanbanSurface({
           );
         }
         const displayLabels = visibleKnowledgeLabels(detail.labels || []);
-        const stalePhase = state.kind === "issue" ? "" : staleKnowledgePhaseWarning(detail);
-        if (displayLabels.length > 0 || stalePhase) {
+        if (displayLabels.length > 0) {
           const labelRow = createNode("div", "knowledge-label-row");
           for (const label of displayLabels) {
             labelRow.appendChild(createNode("span", "knowledge-chip", label));
-          }
-          if (stalePhase) {
-            labelRow.appendChild(
-              createNode("span", "kanban-card-chip kanban-card-chip--warning", stalePhase),
-            );
           }
           head.appendChild(labelRow);
         }
@@ -5622,24 +5409,12 @@ export function createKnowledgeKanbanSurface({
 
         renderKnowledgeStatusOnly(windowId, state);
 
-        // SPEC-2017 — Kanban grouping. Each entry routes to a single
-        // column: closed Issues land in "done" regardless of phase
-        // label so the Done column unifies state="closed" with the
-        // phase/done open Issues; otherwise we trust entry.phase, with
-        // null falling back to "backlog" so plain Issues and unlabeled
-        // SPECs are never lost. Unknown phase labels stay in their
-        // backend-extracted column but flag has_unknown_phase so the
-        // card can warn the user about malformed metadata.
         const visibleEntries = state.query.trim()
           ? state.entries
           : filteredKnowledgeEntries(state);
         const columnsByPhase = new Map();
         for (const column of board.querySelectorAll(".kanban-column[data-phase]")) {
           columnsByPhase.set(column.dataset.phase, column);
-          if (column.dataset.kanbanWired !== "true") {
-            wireKanbanColumnDropTarget(windowId, column);
-            column.dataset.kanbanWired = "true";
-          }
         }
         for (const [phase, column] of columnsByPhase) {
           const items = visibleEntries.filter(entry => {
@@ -5653,7 +5428,7 @@ export function createKnowledgeKanbanSurface({
           const body = column.querySelector("[data-role='body']");
           if (body) reconcileKnowledgeList(body, items, {
             scrollRoot: body, virtualize: visibleEntries.length > 200,
-            version: entry => JSON.stringify([(entry.labels || []).map(name => repositoryLabelCatalogs.get(String(currentProjectRoot()))?.get(name)), entry, state.pendingPhaseUpdates?.has(entry.number)]),
+            version: entry => JSON.stringify([(entry.labels || []).map(name => repositoryLabelCatalogs.get(String(currentProjectRoot()))?.get(name)), entry]),
             update: (card, entry) => {
               card.classList.toggle("is-selected", state.selectedNumber === entry.number);
               if (state.selectedNumber === entry.number) {
@@ -5697,14 +5472,6 @@ export function createKnowledgeKanbanSurface({
           if (knowledgeKind !== "issue" && knowledgeKind !== "spec") return;
         if (knowledgeKind === "issue") loadIssueThemes();
           send({ kind: "get_repository_labels", refresh: false });
-          // SPEC-2017 — Knowledge Bridge surface is a 6-column Kanban Board:
-          // Backlog / Draft / Planning / Implementation / Review / Done.
-          // The columns are hard-coded so the source carries every
-          // canonical data-phase literal (asserted by kanban-structure
-          // tests) and so the renderer can simply locate columns via
-          // .kanban-column[data-phase="..."]. The right-hand detail
-          // pane survives Phase 1 unchanged; SPEC-2017 Phase 3 replaces
-          // it with the SPEC-2356 Drawer pattern.
           body.innerHTML = `
             <div class="knowledge-root kanban-root">
               <div class="workspace-toolbar kanban-toolbar is-stacked">
@@ -5732,34 +5499,6 @@ export function createKnowledgeKanbanSurface({
                     <div class="kanban-column" data-phase="backlog" aria-label="Backlog column">
                       <div class="kanban-column-header">
                         <span class="kanban-column-name">Backlog</span>
-                        <span class="kanban-column-count" data-role="count">0</span>
-                      </div>
-                      <div class="kanban-column-body" data-role="body"></div>
-                    </div>
-                    <div class="kanban-column" data-phase="draft" aria-label="Draft column">
-                      <div class="kanban-column-header">
-                        <span class="kanban-column-name">Draft</span>
-                        <span class="kanban-column-count" data-role="count">0</span>
-                      </div>
-                      <div class="kanban-column-body" data-role="body"></div>
-                    </div>
-                    <div class="kanban-column" data-phase="planning" aria-label="Planning column">
-                      <div class="kanban-column-header">
-                        <span class="kanban-column-name">Planning</span>
-                        <span class="kanban-column-count" data-role="count">0</span>
-                      </div>
-                      <div class="kanban-column-body" data-role="body"></div>
-                    </div>
-                    <div class="kanban-column" data-phase="implementation" aria-label="Implementation column">
-                      <div class="kanban-column-header">
-                        <span class="kanban-column-name">Implementation</span>
-                        <span class="kanban-column-count" data-role="count">0</span>
-                      </div>
-                      <div class="kanban-column-body" data-role="body"></div>
-                    </div>
-                    <div class="kanban-column" data-phase="review" aria-label="Review column">
-                      <div class="kanban-column-header">
-                        <span class="kanban-column-name">Review</span>
                         <span class="kanban-column-count" data-role="count">0</span>
                       </div>
                       <div class="kanban-column-body" data-role="body"></div>
@@ -6012,49 +5751,6 @@ export function createKnowledgeKanbanSurface({
             knowledgeCompletionViewModel.update(() => ({ windowId: event.id, detailReceipt: event }));
             break;
           }
-          case "knowledge_bridge_phase_updated": {
-            // SPEC-2017 US-8 — phase write-back response. On Ok we
-            // overwrite the optimistic card with fresh_entry and clear
-            // the pending marker so the spinner stops; on Error we
-            // rollback from dndSnapshot and surface a toast.
-            const state = knowledgeBridgeStateMap.get(event.id);
-            if (!state) {
-              break;
-            }
-            if (state.pendingPhaseUpdates) {
-              state.pendingPhaseUpdates.delete(event.issue_number);
-            }
-            state.pendingAutonomousTargets?.delete(event.issue_number);
-            if (event.result?.kind === "ok") {
-              const fresh = event.result.fresh_entry;
-              if (fresh) {
-                replaceKnowledgeEntry(state.entries, fresh);
-                replaceKnowledgeEntry(state.baseEntries, fresh);
-              }
-              state.dndSnapshot = null;
-            } else {
-              const message =
-                event.result?.message || "Failed to update phase. Reverting.";
-              if (
-                state.dndSnapshot &&
-                state.dndSnapshot.issueNumber === event.issue_number &&
-                Array.isArray(state.entries)
-              ) {
-                const index = state.entries.findIndex(
-                  (entry) => entry.number === event.issue_number,
-                );
-                if (index >= 0 && state.dndSnapshot.entry) {
-                  // Restore the card data captured at dragstart so the
-                  // labels / phase / state mirror the pre-drop reality.
-                  state.entries[index] = state.dndSnapshot.entry;
-                }
-                state.dndSnapshot = null;
-              }
-              state.error = message;
-            }
-            knowledgeCompletionViewModel.update(() => ({ windowId: event.id }));
-            break;
-          }
           case "knowledge_error": {
             knowledgeCompletionViewModel.update(() => ({ windowId: event.id, errorReceipt: event }));
             break;
@@ -6170,7 +5866,6 @@ export function createKnowledgeKanbanSurface({
           const keepSelectedNumber =
             state.selectedNumber &&
             incomingEntries.some((entry) => entry.number === state.selectedNumber);
-          // Phase ACKs and optimistic moves replace slots in the local lists.
           state.baseEntries = incomingEntries.slice();
           state.cacheRevision = event.cache_revision ?? null;
           if (state.autoRefreshChanged && state.cacheRevision !== null &&
@@ -6331,7 +6026,7 @@ export function createKnowledgeKanbanSurface({
           }
           state.detail = event.detail ? { ...event.detail,
             sections: (event.detail.sections || []).map(section => ({ ...section,
-              content: { type: "markdown", body: section.body || "", body_html: section.body_html || "" } })) } : null;
+              content: { type: "markdown_tree", nodes: Array.isArray(section.body_tree) ? section.body_tree : [], body: section.body || "" } })) } : null;
           state.selectedNumber = event.detail?.number ?? state.selectedNumber ?? null;
           if (matchesLoadRequest) {
             finishKnowledgeLoad(state, event.id, event.knowledge_kind);
@@ -6358,7 +6053,6 @@ export function createKnowledgeKanbanSurface({
           state.queuedSearchIntent = null;
           state.queuedSearchQuery = "";
 
-          // Phase ACKs and optimistic moves replace slots in the local list.
           state.entries = (event.entries || []).slice();
           const selectionIsCurrent =
             activeIntent.selectionGeneration === state.selectionGeneration;

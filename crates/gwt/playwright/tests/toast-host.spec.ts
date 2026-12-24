@@ -37,10 +37,10 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
 
   await page.locator('#op-rail [data-surface="issues"]').click();
   await expect(page.locator('.workspace-window[data-preset="issue"]')).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /Issues:/);
+  await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /^Open Issues \| Auto-run:/);
   await capture("issues");
 
-  await page.locator('#op-rail [data-surface="settings"]').click();
+  await page.locator('#app-tools [data-surface="settings"]').click();
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   await expect(settings).toBeVisible();
   await settings.getByRole("tab", { name: "Issues execution settings", exact: true }).click();
@@ -249,6 +249,12 @@ test("Issue #6729 keeps only unresolved local errors across launch retry and for
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const alerts = page.locator(".toast-alerts__item");
   const rows = page.locator("#notification-center .notification-center__item");
+  // Errors are grouped by project and Issue. The diagnostic distinguishes successive launches.
+  const expectError = async (window: typeof real, detail: string) => {
+    await expect(alerts).toHaveCount(1);
+    await expect(alerts).toHaveAttribute("data-toast-id", `attention-${snapshot.tabs[1].project_key}-issue-${window.linked_issue_number}`);
+    await expect(alerts).toContainText(detail);
+  };
   const status = (id: string, state: string, detail: string | null, retryable?: boolean) =>
     inject(page, { kind: "terminal_status", id, status: state, detail, retryable });
   await expect(alerts).toHaveCount(0);
@@ -273,27 +279,23 @@ test("Issue #6729 keeps only unresolved local errors across launch retry and for
   successor.runtime_started_at_ms = 2000;
   await inject(page, { kind: "workspace_state", workspace: snapshot });
   await status(successor.id, "error", "Second local launch failed");
-  await expect(alerts).toHaveCount(1);
-  await expect(alerts).toContainText(successor.id);
+  await expectError(successor, "Second local launch failed");
   await expect(rows).toHaveCount(1);
   await status(first.id, "stopped", "Late old window exit");
   await status(first.id, "running", null);
-  await expect(alerts).toHaveCount(1);
-  await expect(alerts).toContainText(successor.id);
+  await expectError(successor, "Second local launch failed");
   await status(successor.id, "error", "Retry scheduled", true);
   await expect(alerts).toHaveCount(0);
   await expect(rows).toHaveCount(0);
   await status(real.id, "error", "Process exited with status 1");
   unprovenSuccessor.runtime_started_at_ms = 3000;
   await inject(page, { kind: "workspace_state", workspace: snapshot });
-  await expect(alerts).toHaveCount(1);
-  await expect(alerts).toContainText(real.id);
+  await expectError(real, "Process exited with status 1");
   await status(successor.id, "error", "Retry attempt failed");
   await status(successor.id, "running", null);
-  await expect(alerts).toHaveCount(1);
-  await expect(alerts).toContainText(real.id);
+  await expectError(real, "Process exited with status 1");
   await expect(rows).toHaveCount(1);
-  await expect(page.locator("#op-notifications-button .app-head__count")).toHaveText("1");
+  await expect(page.locator("#op-notifications-button")).toHaveAttribute("data-unread", "1");
 
   const startedAt = new Date().toISOString();
   const started = performance.now();
@@ -306,8 +308,7 @@ test("Issue #6729 keeps only unresolved local errors across launch retry and for
     await status(successor.id, "running", null);
     await status(first.id, "error", "Launch timed out: no window was created within 120s");
     await status(recoveredOld.id, "error", "Retained old local diagnostic");
-    await expect(alerts).toHaveCount(1);
-    await expect(alerts).toContainText(real.id);
+    await expectError(real, "Process exited with status 1");
     await expect(rows).toHaveCount(1);
     expect(errors, "console and page errors").toEqual([]);
     cycles++;
@@ -380,23 +381,25 @@ test("Issue #6932 Issues notifications group repeated failures and continued/sta
       window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: launch }));
     }
   });
-  await expect(badge).toHaveText("1");
+  await expect(bell).toHaveAttribute("data-unread", "1");
+  await expect(badge).toBeHidden();
   await page.evaluate(() => {
     const notice = { kind: "issue_monitor_toast", level: "warn", message: "Repeated notice", issue_number: 5016 };
     for (const payload of [
       { ...notice, level: "info", message: "Issues launch requested", issue_number: 5017 },
       notice, notice,
       { ...notice, level: "error", message: "Issues launch requested" },
-      { ...notice, notification_transition: "needs_human", level: "error", message: "Decision needed" },
+      { ...notice, notification_transition: "needs_human", notice_category: "decision", level: "error", message: "Decision needed" },
     ]) {
       window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: payload }));
     }
   });
-  await expect(badge).toHaveText("5");
-  await expect(badge).toHaveAttribute("data-has-error", "true");
+  await expect(bell).toHaveAttribute("data-unread", "5");
+  await expect(badge).toHaveText("1");
+  await expect(bell.locator(".app-head__error")).toBeVisible();
   await bell.click();
   await expect(rows).toHaveCount(5);
-  await expect(rows.first()).toContainText("Needs human #5016");
+  await expect(rows.first()).toContainText("Needs your attention #5016");
   await expect(rows.first()).toHaveAttribute("data-level", "error");
   await expect(rows.filter({ hasText: "Repeated notice" })).toHaveCount(1);
   await expect(rows.filter({ hasText: "Repeated notice" }).locator(".notification-center__count")).toHaveText("×2");
@@ -836,11 +839,9 @@ async function installNotificationCenterBackend(page, theme: "dark" | "light") {
                 title: "Notification center",
                 state: "open",
                 meta: "fixture",
-                labels: ["gwt-spec"],
+                labels: ["design"],
                 linked_branch_count: 0,
                 match_score: 100,
-                phase: "implementation",
-                has_unknown_phase: false,
                 is_spec: true,
                 monitor_state: "queued",
                 queue_position: 1,
@@ -984,10 +985,10 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
 
     // FR-012 / Sc 6: no floating top-right region anywhere in the page.
     await expect(page.locator(".autonomous-notifications")).toHaveCount(0);
-    // FR-009 / Sc 5: unread badge with error emphasis while the drawer is closed.
-    await expect(badge).toBeVisible();
-    await expect(badge).toHaveText("12");
-    await expect(badge).toHaveAttribute("data-has-error", "true");
+    // FR-009 / Sc 5: unread notices with an error mark while the drawer is closed.
+    await expect(bell).toHaveAttribute("data-unread", "12");
+    await expect(bell.locator(".app-head__error")).toBeVisible();
+    await expect(badge).toBeHidden();
     await expect(bell).toHaveAttribute("aria-label", /12 unread, includes error notifications/);
 
     await bell.click();
@@ -996,7 +997,8 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(drawer).toBeVisible();
     await expect(bell).toHaveAttribute("aria-expanded", "true");
     // FR-014: opening reads everything.
-    await expect(badge).toBeHidden();
+    await expect(bell).toHaveAttribute("data-unread", "0");
+    await expect(bell.locator(".app-head__error")).toBeHidden();
 
     const rows = drawer.locator(".notification-center__item");
     await expect(rows).toHaveCount(12);
@@ -1126,9 +1128,9 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     });
 
     await inject(page, status("issue #3785: gh issue list: github_rate_limited (retry)"));
-    const badge = page.locator("#op-notifications-button .app-head__count");
-    await expect(badge).toHaveText("1");
-    await expect(badge).toHaveAttribute("data-has-error", "true");
+    const bell = page.locator("#op-notifications-button");
+    await expect(bell).toHaveAttribute("data-unread", "1");
+    await expect(bell.locator(".app-head__error")).toBeVisible();
     // Still nothing rendered inside the Issue window.
     await expect(issueWindow.locator(".surface-error-indicator")).toHaveCount(0);
     await expect(issueWindow.locator(".knowledge-status.error")).toHaveCount(0);
@@ -1142,13 +1144,22 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(row).toHaveCount(1);
     await expect(row).toHaveAttribute("data-level", "error");
     await expect(row.locator(".notification-center__count")).toHaveText("\u00d72");
-    await expect(row).toContainText("(retry)");
+    const summary = row.locator(".notification-center__message");
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText(/scan failed.*out of date.*Check Issues/);
+    await expect(summary).not.toContainText("github_rate_limited");
+    const details = row.locator(".notification-center__details");
+    await expect(details.locator("summary")).toBeVisible();
+    await details.locator("summary").click();
+    await expect(details.locator(".notification-center__details-content")).toBeVisible();
+    await expect(details).toContainText("github_rate_limited (retry)");
     await page.keyboard.press("Escape");
 
     // Recovery: the row falls to read/resolved and the badge clears.
     await inject(page, status(null));
     await expect(row).toHaveAttribute("data-resolved", "true");
-    await expect(badge).toBeHidden();
+    await expect(bell).toHaveAttribute("data-unread", "0");
+    await expect(bell.locator(".app-head__error")).toBeHidden();
 
     const rendered = await row.evaluate((rowNode) => {
       return {

@@ -135,17 +135,13 @@ fn work_issue_number(head_ref: &str) -> Option<u64> {
 /// - `own` is the in-flight review of the PR's Issue on this host. Only a
 ///   verdict bound to this PR and this head counts; everything else is
 ///   pending.
-/// - Without one, a `work/issue-N` PR whose Issue carries `auto-merge` is
-///   under review by another host (or not picked up yet): nothing is
-///   published, so the required check stays unreported.
-/// - `issue_reviewed` is `None` when the Issue could not be read. That is
-///   indistinguishable from a review target, so nothing is published.
+/// - Without a local record, an Issue PR may belong to another host. Never
+///   overwrite its check with a not-applicable success (decision 70).
 pub(crate) fn desired_review_check(
     pr_number: u64,
     head_ref: &str,
     head_sha: &str,
     own: Option<OwnReview<'_>>,
-    issue_reviewed: Option<bool>,
 ) -> Option<ReviewCheckState> {
     if let Some(own) = own {
         let bound = own.pr_number == Some(pr_number) && own.reviewed_sha == Some(head_sha);
@@ -158,10 +154,7 @@ pub(crate) fn desired_review_check(
     if work_issue_number(head_ref).is_none() {
         return Some(ReviewCheckState::NotApplicable);
     }
-    match issue_reviewed {
-        Some(false) => Some(ReviewCheckState::NotApplicable),
-        Some(true) | None => None,
-    }
+    None
 }
 
 /// One open PR and the check it should show.
@@ -174,7 +167,6 @@ pub(crate) struct DesiredReviewCheck {
 
 pub(crate) fn desired_review_checks(
     monitor: &crate::IssueMonitorState,
-    issues: &[crate::IssueMonitorIssue],
     heads: &[gwt_git::pr_status::OpenPrHead],
 ) -> Vec<DesiredReviewCheck> {
     let in_flight = monitor.autonomous_in_flight_issues();
@@ -190,22 +182,10 @@ pub(crate) fn desired_review_checks(
                     reviewed_sha: record.reviewed_sha.as_deref(),
                     review_passed: record.review_passed,
                 });
-            let issue_reviewed = issue_number.and_then(|number| {
-                issues
-                    .iter()
-                    .find(|issue| issue.number == number)
-                    .map(crate::issue_monitor::issue_has_auto_merge_label)
-            });
             Some(DesiredReviewCheck {
                 pr_number: head.number,
                 head_sha: head.head_sha.clone(),
-                state: desired_review_check(
-                    head.number,
-                    &head.head_ref,
-                    &head.head_sha,
-                    own,
-                    issue_reviewed,
-                )?,
+                state: desired_review_check(head.number, &head.head_ref, &head.head_sha, own)?,
             })
         })
         .collect()
@@ -526,7 +506,6 @@ static PUBLISHER: OnceLock<Mutex<Publisher>> = OnceLock::new();
 /// never fails it: a host without the App credentials publishes nothing.
 pub(crate) fn publish_review_checks(
     monitor: &crate::IssueMonitorState,
-    issues: &[crate::IssueMonitorIssue],
     repository: &str,
     repo_path: &Path,
     inventory: Option<&gwt_git::pr_status::OpenPrInventory>,
@@ -572,7 +551,7 @@ pub(crate) fn publish_review_checks(
             }
         },
     };
-    let desired = desired_review_checks(monitor, issues, &inventory.heads);
+    let desired = desired_review_checks(monitor, &inventory.heads);
     if let Some((ledger, api)) = publisher.repositories.get_mut(repository) {
         reconcile_review_checks(&desired, ledger, api);
     }
@@ -597,7 +576,7 @@ mod tests {
     /// AC-3: only a PASS accepted for this PR at this head is a success.
     #[test]
     fn only_a_pass_verdict_for_the_current_head_succeeds() {
-        let desired = |own| desired_review_check(PR, "work/issue-42", HEAD, own, Some(true));
+        let desired = |own| desired_review_check(PR, "work/issue-42", HEAD, own);
         assert_eq!(
             desired(own(Some(PR), Some(HEAD), Some(true))),
             Some(ReviewCheckState::Passed)
@@ -620,25 +599,16 @@ mod tests {
     /// outside the review; otherwise the required check stays unreported.
     #[test]
     fn prs_without_an_own_review_are_classified_fail_closed() {
-        let desired = |head_ref, reviewed| desired_review_check(PR, head_ref, HEAD, None, reviewed);
+        let desired = |head_ref| desired_review_check(PR, head_ref, HEAD, None);
         assert_eq!(
-            desired("dependabot/cargo/serde-1.0", None),
+            desired("dependabot/cargo/serde-1.0"),
             Some(ReviewCheckState::NotApplicable)
         );
         assert_eq!(
-            desired("work/issue-42x", None),
+            desired("work/issue-42x"),
             Some(ReviewCheckState::NotApplicable)
         );
-        assert_eq!(
-            desired("work/issue-42", Some(false)),
-            Some(ReviewCheckState::NotApplicable)
-        );
-        assert_eq!(
-            desired("work/issue-42", Some(true)),
-            None,
-            "another host's review"
-        );
-        assert_eq!(desired("work/issue-42", None), None, "unreadable Issue");
+        assert_eq!(desired("work/issue-42"), None, "unknown review owner");
     }
 
     #[test]

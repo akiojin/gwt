@@ -158,19 +158,29 @@ fn generate_hook_config_at_path(settings_path: &Path, target: ManagedHookTarget)
         crate::asset_io::create_dir_all(parent)?;
     }
 
+    crate::observe_hook_operation("config", settings_path);
     let mut root = read_existing_settings(settings_path)?;
-    root.remove("managed_hooks");
-    root.remove("user_hooks");
-
-    let user_hooks = existing_user_hooks(root.get("hooks"));
-    root.insert(
-        "hooks".to_string(),
-        Value::Object(merge_managed_and_user_hooks(
-            user_hooks,
-            managed_hook_shell(target),
-            &managed_hook_bin_for_config_path(settings_path),
-        )),
-    );
+    let shell = managed_hook_shell(target);
+    let bin = managed_hook_bin_for_config_path(settings_path);
+    match target {
+        ManagedHookTarget::Codex => {
+            merge_codex_hooks(&mut root, shell, &bin).map_err(|reason| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: {reason}", settings_path.display()),
+                )
+            })?;
+        }
+        ManagedHookTarget::Claude => {
+            root.remove("managed_hooks");
+            root.remove("user_hooks");
+            let user_hooks = existing_user_hooks(root.get("hooks"));
+            root.insert(
+                "hooks".to_string(),
+                Value::Object(merge_managed_and_user_hooks(user_hooks, shell, &bin)),
+            );
+        }
+    }
 
     let root = Value::Object(root);
     // Every linked worktree watches the workspace-home copy of the Codex
@@ -179,7 +189,9 @@ fn generate_hook_config_at_path(settings_path: &Path, target: ManagedHookTarget)
     if hook_config_is_current(settings_path, &root)? {
         return Ok(());
     }
-    write_settings_atomically(settings_path, &root)
+    write_settings_atomically(settings_path, &root)?;
+    crate::observe_hook_operation("write", settings_path);
+    Ok(())
 }
 
 /// Whether `path` already holds exactly what [`write_settings_atomically`]
@@ -314,10 +326,14 @@ fn read_existing_settings(path: &Path) -> io::Result<Map<String, Value>> {
         return Ok(Map::new());
     }
 
-    match serde_json::from_str::<Value>(&content) {
-        Ok(Value::Object(map)) => Ok(map),
-        Ok(_) | Err(_) => Ok(Map::new()),
-    }
+    // A file that does not parse still holds what the user wrote. Report it
+    // instead of rewriting it as if it were empty.
+    serde_json::from_str(&content).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {err}", path.display()),
+        )
+    })
 }
 
 pub(crate) fn write_settings_atomically(path: &Path, value: &Value) -> io::Result<()> {
@@ -396,6 +412,127 @@ pub(crate) fn set_executable(path: &Path) -> io::Result<()> {
         let _ = path;
     }
     Ok(())
+}
+
+// Codex keys trust by event, group and handler index. Keep the original
+// arrays instead of partitioning the file into managed and user registrations.
+fn merge_codex_hooks(
+    root: &mut Map<String, Value>,
+    shell: HookShell,
+    bin: &str,
+) -> Result<(), String> {
+    let events = root
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("expected hooks to be an object")?;
+    for &event in MANAGED_EVENT_ORDER {
+        let groups = events
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| format!("expected hooks.{event} to be an array"))?;
+        let dispatcher = event_hook(event, shell, bin);
+        let mut installed = false;
+        groups.retain_mut(|group| {
+            let wildcard = group["matcher"] == "*";
+            let legacy_bash = event == "PreToolUse" && group["matcher"] == "Bash";
+            if !wildcard && !legacy_bash {
+                return true;
+            }
+            let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            if handlers.is_empty() {
+                return true;
+            }
+            handlers.retain_mut(|handler| {
+                let Some(command) = handler["command"].as_str() else {
+                    return true;
+                };
+                if handler["type"] != "command" || !is_codex_dispatcher_or_legacy(command, event) {
+                    return true;
+                }
+                // Old Bash-only blockers must give way to the wildcard
+                // dispatcher, never restrict it to just Bash.
+                if legacy_bash || installed {
+                    return false;
+                }
+                handler["command"] = dispatcher["hooks"][0]["command"].clone();
+                installed = true;
+                true
+            });
+            !handlers.is_empty()
+        });
+        if !installed {
+            groups.push(dispatcher);
+        }
+    }
+    Ok(())
+}
+
+/// Only exclude literal output, never a compound command that may also
+/// execute a hook. Both health and trust diagnostics inspect user commands.
+pub fn prints_hook_example(command: &str) -> bool {
+    let Some((program, args)) = command.trim().split_once([' ', '\t']) else {
+        return false;
+    };
+    if !matches!(program, "echo" | "printf" | "/bin/echo" | "/usr/bin/printf") {
+        return false;
+    }
+    let mut rest = args.trim_start_matches([' ', '\t']);
+    while !rest.is_empty() {
+        let Some((_, tail)) = rest.strip_prefix('\'').and_then(|s| s.split_once('\'')) else {
+            return false;
+        };
+        rest = tail.trim_start_matches([' ', '\t']);
+    }
+    true
+}
+
+// A mention of a hook subcommand in a user's script is not a registration.
+fn is_codex_dispatcher_or_legacy(command: &str, event: &str) -> bool {
+    let decoded = decode_powershell_encoded_command(command);
+    let command = decoded.as_deref().unwrap_or(command);
+    // Before the runtime guard, the entire dispatcher was a single
+    // fallback assignment followed by one invocation for this event.
+    if let Some((fallback, dispatched)) = command
+        .strip_prefix(r#"gwt_bin="${GWT_BIN_PATH:-"#)
+        .and_then(|rest| rest.split_once(r#"}"; "$gwt_bin" hook event "#))
+    {
+        return dispatched == event
+            && !fallback.contains(['"', '$', '`', '}', '\n', '\r'])
+            && matches!(
+                fallback.rsplit(['/', '\\']).next(),
+                Some("gwt" | "gwtd" | "gwt.exe" | "gwtd.exe")
+            );
+    }
+    if command.starts_with("gwt_bin=\"${GWT_BIN_PATH:-}\";") {
+        return command.ends_with(&format!(" hook event {event}; else true; fi"));
+    }
+    if command.starts_with("& { $gwtBin = if ($env:GWT_BIN_PATH)") {
+        return command.ends_with(&format!(
+            " hook event {event}; exit $LASTEXITCODE }} catch {{ exit 0 }} }}"
+        ));
+    }
+    if command.starts_with("GWT_MANAGED_HOOK=")
+        || command.starts_with("node .codex/hooks/scripts/gwt-")
+        || command
+            .starts_with(r#"node "$(git rev-parse --show-toplevel)/.codex/hooks/scripts/gwt-"#)
+    {
+        return true;
+    }
+    let invocation = command
+        .strip_prefix(r#"powershell -NoProfile -Command "& { & "#)
+        .and_then(|s| s.strip_suffix(" }\""))
+        .unwrap_or(command);
+    let Some((program, args)) = invocation.split_once(" hook ") else {
+        return false;
+    };
+    let name = program.trim_matches('\'').rsplit(['/', '\\']).next();
+    matches!(name, Some("gwt" | "gwtd" | "gwt.exe" | "gwtd.exe"))
+        && !args.contains(['\'', '"', ';', '|', '&'])
+        && contains_gwt_hook_subcmd(invocation)
 }
 
 fn merge_managed_and_user_hooks(
@@ -869,7 +1006,7 @@ pub(crate) fn codex_event_hook_commands(event: &str) -> Vec<String> {
 /// The self-improvement CLI has since been removed, so a freshly cloned repo no
 /// longer carries this hook. Worktrees materialized before that removal still
 /// do, and `existing_user_hooks` preserves it untouched — which is why it lands
-/// at Stop group index 1 and why its fallback stays the machine independent
+/// at its original Stop group index and why its fallback stays the machine independent
 /// literal `gwtd` instead of an absolute install path. It is still a gwt hook
 /// transport, so gwt keeps pre-trusting it rather than making those worktrees
 /// stop on Codex's `Hooks need review` prompt (Issue #3967).
@@ -1337,6 +1474,38 @@ mod tests {
             managed_hook_config_has_user_content(&settings),
             "a present-but-unreadable config fails closed (kept), unlike an absent one"
         );
+    }
+
+    #[test]
+    fn unparsable_hook_config_is_reported_and_left_untouched() {
+        for target in [ManagedHookTarget::Claude, ManagedHookTarget::Codex] {
+            // A stray comma is an ordinary hand-editing slip; the second case is
+            // valid JSON that cannot hold settings.
+            for broken in [
+                "{\"permissions\": {\"allow\": [\"Bash(ls:*)\"]},}\n",
+                "[\"not settings\"]\n",
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let settings = target.config_path(dir.path());
+                std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+                std::fs::write(&settings, broken).unwrap();
+
+                let result = generate_hook_config(dir.path(), target);
+
+                assert_eq!(
+                    std::fs::read_to_string(&settings).unwrap(),
+                    broken,
+                    "the user's file must survive for {}",
+                    settings.display()
+                );
+                let error = result.expect_err("an unparsable config must be reported");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert!(
+                    error.to_string().contains(&settings.display().to_string()),
+                    "the error names the file to repair: {error}"
+                );
+            }
+        }
     }
 
     fn inspected_command(command: &str) -> String {
@@ -2362,6 +2531,99 @@ mod tests {
         assert!(pre_tool_commands
             .iter()
             .any(|command| command.contains(" hook event PreToolUse")));
+    }
+
+    #[test]
+    fn legacy_codex_selector_requires_one_complete_dispatch_for_the_same_event() {
+        let old = r#"gwt_bin="${GWT_BIN_PATH:-gwtd}"; "$gwt_bin" hook event Stop"#;
+        assert!(is_codex_dispatcher_or_legacy(old, "Stop"));
+        assert!(!is_codex_dispatcher_or_legacy(old, "SessionStart"));
+        for user in [
+            format!("printf '%s' '{old}'"),
+            format!("{old}; echo user"),
+            old.replace("gwtd", "user-tool"),
+            old.replace("gwtd", r#"gwtd}"; echo user; foo="${x:-gwtd"#),
+        ] {
+            assert!(!is_codex_dispatcher_or_legacy(&user, "Stop"), "{user}");
+        }
+    }
+
+    #[test]
+    fn generate_codex_hooks_appends_to_shared_json_and_keeps_positions_on_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CODEX_HOOKS_PATH);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let first = json!({"matcher":"*", "hooks":[
+            {"type":"command","command":"echo user","timeout":10},
+            {"type":"command","command":"echo ' hook event '"},
+            {"type":"command","command":"'/usr/bin/printf' 'gwtd hook event Stop'"}
+        ]});
+        let second = json!({"hooks":[{"type":"command","command":"other-tool"}]});
+        let original = json!({"custom":42, "hooks":{"Stop":[first, second],"Other":[] }});
+        fs::write(&path, original.to_string()).unwrap();
+        let config = dir.path().join("config.toml");
+        let key = format!(
+            "{}:stop:0:0",
+            crate::codex_hook_trust_key_path(&path).unwrap().display()
+        );
+        let state = toml::toml! {
+            enabled = false
+            trusted_hash = "user-hash"
+        };
+        let mut initial = toml::toml! { [hooks.state] };
+        initial["hooks"]["state"]
+            .as_table_mut()
+            .unwrap()
+            .insert(key.clone(), toml::Value::Table(state.clone()));
+        fs::write(&config, toml::to_string(&initial).unwrap()).unwrap();
+        generate_codex_hooks(dir.path()).unwrap();
+        let mut registered: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let groups = registered["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(&groups[..2], &[first, second.clone()]);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(registered["custom"], 42);
+        assert_eq!(registered["hooks"]["Other"], json!([]));
+        for event in MANAGED_EVENT_ORDER {
+            let last = registered["hooks"][event]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap();
+            assert!(
+                inspected_command(last["hooks"][0]["command"].as_str().unwrap())
+                    .contains(&format!(" hook event {event}"))
+            );
+        }
+        registered["hooks"]["Stop"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        write_settings_atomically(&path, &registered).unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        generate_codex_hooks(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        let report = crate::register_codex_managed_hook_trust(dir.path(), &config).unwrap();
+        assert_eq!(report.trusted_entries.len(), MANAGED_EVENT_ORDER.len());
+        assert!(report
+            .trusted_entries
+            .iter()
+            .any(|entry| entry.key.ends_with(":stop:2:0")));
+        let registered: toml::Table =
+            toml::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(registered["hooks"]["state"][&key].as_table(), Some(&state));
+    }
+
+    #[test]
+    fn generate_codex_hooks_does_not_overwrite_invalid_shared_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CODEX_HOOKS_PATH);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for invalid in ["{", "[]", r#"{"hooks":[]}"#, r#"{"hooks":{"Stop":{}}}"#] {
+            fs::write(&path, invalid).unwrap();
+            let err = generate_codex_hooks(dir.path()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+        }
     }
 
     #[test]

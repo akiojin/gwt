@@ -5,6 +5,8 @@
 // of being silently trusted; their internals are outside this guard's scope.
 // Known data API spellings are trusted. Event/subscription handlers are not
 // executed here; synchronous and scheduled callbacks are followed explicitly.
+// A "message" listener is a receiver root whatever its name. Only its DOM
+// writes are reported: the dispatcher it delegates to has its own named root.
 import { parse, Parser } from "acorn";
 import jsx from "acorn-jsx";
 import { createHash } from "node:crypto";
@@ -51,6 +53,7 @@ function factoryHandlers(source, name) {
 export function scanModule(source, file, { modules, rootName, importDepth = 0 } = {}) {
   const ast = parse(source, { ecmaVersion: "latest", sourceType: "module", locations: true });
   const scopes = new WeakMap(), names = new WeakMap(), mutatedFunctions = new WeakSet(), roots = [], findings = new Map();
+  const messageListeners = [], listenerRoots = new Set();
   const scope = parent => ({ parent, bindings: new Map(), models: new Set() });
   const factoryCache = new Map(), importCache = new Map(), handlerCache = new Map();
   function importedHandler(binding) {
@@ -95,6 +98,7 @@ export function scanModule(source, file, { modules, rootName, importDepth = 0 } 
         && (node.init || node.left).kind !== "var")) current = scope(current);
     scopes.set(node, current);
     if (node.type === "CatchClause") for (const target of bindingTargets(node.param)) current.bindings.set(target.name, null);
+    if (node.type === "CallExpression" && property(node.callee) === "addEventListener" && node.arguments[0]?.value === "message") messageListeners.push(node);
     if (node.type === "ImportDeclaration") {
       for (const specifier of node.specifiers) if (specifier.type === "ImportSpecifier") current.bindings.set(specifier.local.name,
         { imported: specifier.imported.name, module: posix.join(posix.dirname(file), node.source.value.replace(/^\//, "")) });
@@ -147,10 +151,19 @@ export function scanModule(source, file, { modules, rootName, importDepth = 0 } 
     for (const child of childNodes(node)) invalidateMutatedControllers(child);
   }
   invalidateMutatedControllers(ast);
+  if (!rootName) for (const call of messageListeners) {
+    const listener = call.arguments[1];
+    const fn = functionPattern.test(listener?.type || "") ? listener : listener?.type === "Identifier" ? resolve(call, listener.name).fn : null;
+    if (!fn || roots.includes(fn)) continue;
+    if (names.get(fn) === "<callback>") names.set(fn, "<message listener>");
+    listenerRoots.add(fn);
+    roots.push(fn);
+  }
   for (const root of roots) {
     // One reachable helper per root/case prevents recursion/path explosion.
     const visited = new Set(), active = new Set();
     function add(kind, node, path, context) {
+      if (kind === "unresolved-call" && listenerRoots.has(root)) return;
       const hash = fingerprint(node), key = JSON.stringify([file, names.get(root), context, kind, hash]);
       findings.set(key, { key, file, root: names.get(root), path, context, hash, kind, line: node.loc.start.line });
     }
@@ -190,7 +203,9 @@ export function scanModule(source, file, { modules, rootName, importDepth = 0 } 
         const local = binding.fn;
         const handler = binding.handler || importedHandler(binding);
         const model = callee.object?.type === "Identifier" && resolve(node, callee.object.name).model;
-        if (domCalls.has(method) || /\.(style|classList)\./.test(spelling)) add("dom-call", node, path, context);
+        // A synchronous React mount reached from a receiver also writes the DOM.
+        const mountsReact = binding.imported === "mountIsland" && /(^|\/)react\/islands\.js$/.test(binding.module);
+        if (mountsReact || domCalls.has(method) || /\.(style|classList)\./.test(spelling)) add("dom-call", node, path, context);
         else if (local) follow(local, path + ">" + names.get(local), context);
         else if (handler && importDepth < 2) {
           const key = handler.file + ":" + handler.name;
@@ -199,6 +214,7 @@ export function scanModule(source, file, { modules, rootName, importDepth = 0 } 
           if (!handlerCache.has(key)) handlerCache.set(key, scanModule(handler.source, handler.file,
             { modules, rootName: handler.name, importDepth: importDepth + 1 }));
           for (const finding of handlerCache.get(key)) {
+            if (finding.kind === "unresolved-call" && listenerRoots.has(root)) continue;
             const key = JSON.stringify([finding.file, names.get(root), context + finding.context, finding.kind, finding.hash]);
             findings.set(key, { ...finding, key, root: names.get(root), context: context + finding.context,
               path: path + ">" + handler.name + ">" + finding.path });

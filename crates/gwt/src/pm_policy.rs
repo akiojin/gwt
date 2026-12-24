@@ -180,6 +180,10 @@ pub struct PlanningAssessment {
     pub capacity: CapacityObservation,
     pub missing_inputs: Vec<&'static str>,
     pub dependency_observations: Option<Vec<DependencyObservation>>,
+    pub dependency_cycles: Option<BTreeSet<u64>>,
+    pub blocked_owners: Option<BTreeSet<u64>>,
+    pub critical_path: Option<Vec<u64>>,
+    pub delay_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_reachability: Option<Vec<DependencyImpactObservation>>,
     pub issue_traces: Vec<IssueTrace>,
@@ -205,10 +209,59 @@ pub struct DependencyObservation {
 }
 
 /// Direct dependents of a supplied blocker, not a complete impact graph.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DependencyImpactObservation {
     pub issue_number: u64,
     pub dependent_issues: Vec<u64>,
+}
+
+/// Longest chain by edge count. Process sinks first so each blocker only
+/// needs the length and first hop of its best suffix, even in a diamond.
+fn critical_path(impacts: &[DependencyImpactObservation]) -> Option<Vec<u64>> {
+    use std::cmp::Reverse;
+
+    let mut parents = BTreeMap::<u64, Vec<u64>>::new();
+    let mut remaining = BTreeMap::new();
+    for row in impacts {
+        remaining.insert(row.issue_number, row.dependent_issues.len());
+        for &child in &row.dependent_issues {
+            parents.entry(child).or_default().push(row.issue_number);
+        }
+    }
+    let mut pending: Vec<_> = parents
+        .keys()
+        .copied()
+        .filter(|n| !remaining.contains_key(n))
+        .collect();
+    let mut best = BTreeMap::<u64, (usize, Reverse<u64>)>::new();
+    while let Some(child) = pending.pop() {
+        let length = best.get(&child).map_or(1, |(len, _)| len + 1);
+        for parent in parents.remove(&child).unwrap_or_default() {
+            let candidate = (length, Reverse(child));
+            best.entry(parent)
+                .and_modify(|v| *v = (*v).max(candidate))
+                .or_insert(candidate);
+            let count = remaining.get_mut(&parent)?;
+            *count -= 1;
+            if *count == 0 {
+                pending.push(parent);
+            }
+        }
+    }
+    // The union of observations can contain a cycle even without a cycle flag.
+    if !parents.is_empty() {
+        return None;
+    }
+    let mut path = Vec::new();
+    if let Some((_, Reverse(mut node))) = best.iter().map(|(&n, &(len, _))| (len, Reverse(n))).max()
+    {
+        path.push(node);
+        while let Some(&(_, Reverse(next))) = best.get(&node) {
+            path.push(next);
+            node = next;
+        }
+    }
+    Some(path)
 }
 
 /// Reachable dependents in the union of supplied edges, not a complete graph.
@@ -979,6 +1032,7 @@ pub struct RoadmapDiagnostic {
 pub struct GoalDiagnostic {
     pub id: String,
     pub roadmap_item_ids: Vec<String>,
+    pub delay_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_observations: Option<Vec<DependencyObservation>>,
     pub dependency_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_reachability: Option<Vec<DependencyImpactObservation>>,
@@ -991,6 +1045,7 @@ pub struct GoalDiagnostic {
 #[derive(Debug, Serialize)]
 pub struct MilestoneDiagnostic {
     pub id: String,
+    pub delay_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_observations: Option<Vec<DependencyObservation>>,
     pub dependency_impacts: Option<Vec<DependencyImpactObservation>>,
     pub dependency_reachability: Option<Vec<DependencyImpactObservation>>,
@@ -1210,6 +1265,24 @@ pub fn assess_planning(
             })
             .collect()
     });
+    // Monitor can disable cyclic edges while retaining external blockers.
+    // Keep the two reported facts independent, even when diagnostics are missing.
+    let (dependency_cycles, blocked_owners) = dependency_observations
+        .as_ref()
+        .map(|rows| {
+            let mut cycles = BTreeSet::new();
+            let mut blocked = BTreeSet::new();
+            for row in rows {
+                if row.dependency.as_ref().is_some_and(|status| status.cycle) {
+                    cycles.insert(row.issue_number);
+                }
+                if row.state == MonitorInboxState::BlockedByDependency {
+                    blocked.insert(row.issue_number);
+                }
+            }
+            (cycles, blocked)
+        })
+        .unzip();
     let dependency_impacts: Option<Vec<DependencyImpactObservation>> =
         dependency_observations.as_ref().map(|rows| {
             let mut impacts = BTreeMap::<u64, BTreeSet<u64>>::new();
@@ -1232,6 +1305,19 @@ pub fn assess_planning(
                 .collect()
         });
     let dependency_reachability = dependency_impacts.as_deref().map(dependency_reachability);
+    let critical_path = dependency_cycles
+        .as_ref()
+        .filter(|cycles| cycles.is_empty())
+        .and_then(|_| critical_path(dependency_impacts.as_deref()?));
+    let delay_impacts = dependency_reachability
+        .as_ref()
+        .zip(blocked_owners.as_ref())
+        .map(|(rows, blocked)| {
+            rows.iter()
+                .filter(|row| blocked.contains(&row.issue_number))
+                .cloned()
+                .collect()
+        });
     let mut issues = observed.clone();
     let mut roadmap = RoadmapHorizons::default();
     let roadmap_items: Vec<_> = state
@@ -1342,6 +1428,7 @@ pub fn assess_planning(
             GoalDiagnostic {
                 id: goal.id.clone(),
                 roadmap_item_ids: links.iter().map(|item| item.id.clone()).collect(),
+                delay_impacts: member_dependency_impacts(delay_impacts.as_deref(), &members),
                 dependency_observations: dependency_observations.as_ref().map(|rows| {
                     rows.iter()
                         .filter(|row| members.contains(&row.issue_number))
@@ -1410,6 +1497,7 @@ pub fn assess_planning(
             }
             MilestoneDiagnostic {
                 id: milestone.id.clone(),
+                delay_impacts: member_dependency_impacts(delay_impacts.as_deref(), &members),
                 dependency_observations: dependency_observations.as_ref().map(|rows| {
                     rows.iter()
                         .filter(|row| members.contains(&row.issue_number))
@@ -1454,6 +1542,10 @@ pub fn assess_planning(
         },
         missing_inputs,
         dependency_observations,
+        dependency_cycles,
+        blocked_owners,
+        critical_path,
+        delay_impacts,
         dependency_impacts,
         dependency_reachability,
         issue_traces,
@@ -1714,6 +1806,33 @@ mod tests {
              "dependency":{"blocked_by":[{"number":1},{"number":3}],"cycle":false,"bundle_with":[]},"missing_inputs":[]}
         ]);
         assert_eq!(report.get("dependency_observations"), Some(&expected));
+        // A cycle can coexist with an external blocker. Edges alone do not
+        // imply a wait, and a reported wait can lack dependency details.
+        assert_eq!(report.get("dependency_cycles"), Some(&json!([5, 9])));
+        assert_eq!(report.get("blocked_owners"), Some(&json!([4, 9])));
+        assert_eq!(report.get("critical_path"), Some(&Value::Null));
+        assert_eq!(report.get("delay_impacts"), Some(&json!([])));
+        let mut dag = monitor.clone();
+        dag.inbox
+            .retain(|row| !row.dependency.as_ref().is_some_and(|d| d.cycle));
+        dag.inbox.push(
+            serde_json::from_value(json!({
+                "issue_number":1,"state":"blocked_by_dependency","attempts":0
+            }))
+            .unwrap(),
+        );
+        let paths = serde_json::to_value(assess_planning(&state, Some(&dag))).unwrap();
+        // 1 → 3 → 8 wins the tie with 1 → 3 → 9, despite the shortcut 1 → 9.
+        assert_eq!(paths["critical_path"], json!([1, 3, 8]));
+        assert_eq!(
+            paths["delay_impacts"],
+            json!([{"issue_number":1,"dependent_issues":[3,8,9]}])
+        );
+        monitor.inbox.push(monitor.inbox[0].clone());
+        let repeated = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(repeated["dependency_cycles"], report["dependency_cycles"]);
+        assert_eq!(repeated["blocked_owners"], report["blocked_owners"]);
+        monitor.inbox.pop();
         // 8 depends on 3, which depends on 1: do not invent the transitive 1 -> 8 edge.
         let impacts = json!([
             {"issue_number":1,"dependent_issues":[3,9]},
@@ -1754,6 +1873,17 @@ mod tests {
         assert_eq!(empty.get("dependency_impacts"), Some(&json!([])));
         assert_eq!(empty.get("dependency_reachability"), Some(&json!([])));
         let absent = serde_json::to_value(assess_planning(&state, None)).unwrap();
+        for field in [
+            "dependency_cycles",
+            "blocked_owners",
+            "critical_path",
+            "delay_impacts",
+        ] {
+            assert_eq!(degraded[field], report[field]);
+            assert_eq!(aborted[field], report[field]);
+            assert_eq!(empty.get(field), Some(&json!([])));
+            assert_eq!(absent.get(field), Some(&Value::Null));
+        }
         assert_eq!(absent.get("dependency_observations"), Some(&Value::Null));
         assert_eq!(absent.get("dependency_impacts"), Some(&Value::Null));
         assert_eq!(absent.get("dependency_reachability"), Some(&Value::Null));
@@ -1791,6 +1921,12 @@ mod tests {
                 {"issue_number":3,"dependent_issues":[2,4]}
             ]))
         );
+        let mut unflagged = monitor.clone();
+        for row in &mut unflagged.inbox {
+            row.dependency.as_mut().unwrap().cycle = false;
+        }
+        let cyclic = serde_json::to_value(assess_planning(&state, Some(&unflagged))).unwrap();
+        assert_eq!(cyclic.get("critical_path"), Some(&Value::Null));
         for surface in ["goals", "milestones", "roadmap_items"] {
             assert_eq!(
                 report[surface][0].get("dependency_reachability"),
@@ -2946,6 +3082,81 @@ mod tests {
     }
 
     #[test]
+    fn goal_delay_impacts_filter_global_reachability_to_members() {
+        let state: PmPlanningState = serde_json::from_value(json!({
+            "goals":[{"id":"g"},{"id":"empty"},{"id":"dup"},{"id":"dup"},{"id":""}],
+            "roadmap_items":[
+                {"id":"r","goal_id":"g","issues":[4,3,3]},
+                {"id":"other","goal_id":"empty","issues":[99]},
+                {"id":"ambiguous","goal_id":"dup","issues":[3]},
+                {"id":"blank","goal_id":"","issues":[3]}
+            ]
+        }))
+        .unwrap();
+        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        monitor.inbox = serde_json::from_value(json!([
+            {"issue_number":1,"state":"blocked_by_dependency","attempts":0},
+            {"issue_number":2,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":1}],"cycle":false,"bundle_with":[]}},
+            {"issue_number":3,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":2}],"cycle":false,"bundle_with":[]}},
+            {"issue_number":4,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":2}],"cycle":false,"bundle_with":[]}}
+        ]))
+        .unwrap();
+        let report = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(
+            report["goals"][0]["delay_impacts"],
+            json!([
+                {"issue_number":1,"dependent_issues":[3,4]}
+            ])
+        );
+        for goal in &report["goals"].as_array().unwrap()[1..] {
+            assert_eq!(goal["delay_impacts"], json!([]));
+        }
+        let absent = serde_json::to_value(assess_planning(&state, None)).unwrap();
+        for goal in absent["goals"].as_array().unwrap() {
+            assert_eq!(goal.get("delay_impacts"), Some(&Value::Null));
+        }
+        monitor.inbox.clear();
+        let empty = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(empty["goals"][0]["delay_impacts"], json!([]));
+    }
+
+    #[test]
+    fn milestone_delay_impacts_filter_global_reachability_to_members() {
+        let state: PmPlanningState = serde_json::from_value(json!({
+            "milestones":[{"id":"m","issues":[3,3]}],
+            "roadmap_items":[{"id":"r","milestone_id":"m","issues":[4]}]
+        }))
+        .unwrap();
+        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        monitor.inbox = serde_json::from_value(json!([
+            {"issue_number":1,"state":"blocked_by_dependency","attempts":0},
+            {"issue_number":2,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":1}],"cycle":false,"bundle_with":[]}},
+            {"issue_number":3,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":2}],"cycle":false,"bundle_with":[]}},
+            {"issue_number":4,"state":"queued","attempts":0,
+             "dependency":{"blocked_by":[{"number":2}],"cycle":false,"bundle_with":[]}}
+        ]))
+        .unwrap();
+        let report = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(
+            report["milestones"][0]["delay_impacts"],
+            json!([{"issue_number":1,"dependent_issues":[3,4]}])
+        );
+        let absent = serde_json::to_value(assess_planning(&state, None)).unwrap();
+        assert_eq!(
+            absent["milestones"][0].get("delay_impacts"),
+            Some(&Value::Null)
+        );
+        monitor.inbox.clear();
+        let empty = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
+        assert_eq!(empty["milestones"][0]["delay_impacts"], json!([]));
+    }
+
+    #[test]
     fn goal_observations_follow_only_explicit_references_without_metric_claims() {
         let state: PmPlanningState = serde_json::from_value(json!({
             "goals":[{"id":"g"},
@@ -2987,6 +3198,7 @@ mod tests {
             report["goals"][0],
             json!({
                 "id":"g", "roadmap_item_ids":["a","invalid","last"], "issues":[1,2,3,5],
+                "delay_impacts":[{"issue_number":77,"dependent_issues":[1,2]}],
                 "dependency_impacts":[{"issue_number":55,"dependent_issues":[1]},
                     {"issue_number":77,"dependent_issues":[1,2]}],
                 "dependency_reachability":[{"issue_number":44,"dependent_issues":[1,2]},

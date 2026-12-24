@@ -566,6 +566,7 @@ struct SilentIssueMonitorLaunchRequest {
     review_model: Option<String>,
     delivery_id: Option<String>,
     launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+    reservation_id: Option<String>,
 }
 
 type IssueMonitorResumeHandoff = Result<Option<gwt::AutonomousHandoffResumption>, String>;
@@ -793,7 +794,8 @@ fn monitor_answer_profile_changed(
         .is_some_and(|(head, pool)| prefs.launch_profile != *head || prefs.launch_profiles != *pool)
 }
 
-pub(crate) type IssueMonitorLaunchPreparationKey = (String, u64, u64, Option<String>, bool);
+pub(crate) type IssueMonitorLaunchPreparationKey =
+    (String, u64, u64, Option<String>, bool, Option<String>);
 
 #[derive(Debug, Clone)]
 pub(crate) struct IssueMonitorLaunchFactsPrefetched {
@@ -814,6 +816,19 @@ pub(crate) struct PendingIssueMonitorLaunch {
     request: super::DeferredIssueMonitorLaunch,
     reusable: Option<IssueMonitorLaunchPreparation>,
     prefetch: IssueMonitorFactsPrefetch,
+    wait_reason: Option<&'static str>,
+}
+
+impl PendingIssueMonitorLaunch {
+    /// Issue #8971: the queue is evaluated far more often than a wait changes,
+    /// so record why a launch waits only when the reason does.
+    fn record_wait(&mut self, reason: &'static str) {
+        if self.wait_reason.replace(reason) != Some(reason) {
+            tracing::info!(target: "gwt.launch.timing", issue_number = self.request.issue_number,
+                delivery_id = self.request.delivery_id.as_deref().unwrap_or("none"),
+                reason, "Issues launch waiting");
+        }
+    }
 }
 
 fn issue_monitor_launch_preparation_key(
@@ -826,6 +841,8 @@ fn issue_monitor_launch_preparation_key(
         request.issue_number,
         request.delivery_id.clone(),
         request.launch_session_strategy == gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
+        // Each additional launch of an Issue is its own request (Issue #8950).
+        request.reservation_id.clone(),
     )
 }
 
@@ -1282,7 +1299,7 @@ fn prepare_issue_monitor_launch(
 /// Issues daemon via the `ReviewVerdict` control for this exact SHA.
 fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> String {
     let mut base = gwt::issue_monitor_review::build_review_prompt(
-        &dispatch.required_criteria,
+        &dispatch.criteria_for_prompt(),
         &dispatch.reviewed_sha,
         &dispatch.diff,
     );
@@ -1803,6 +1820,7 @@ impl AppRuntime {
                 slot.reasoning = saved.reasoning;
                 slot.version = saved.version;
                 slot.fast_mode = saved.fast_mode;
+                slot.codex_speed = saved.codex_speed;
                 slot.runtime_target = saved.runtime_target;
                 slot.skip_permissions = saved.skip_permissions;
                 true
@@ -1887,6 +1905,7 @@ impl AppRuntime {
                 added.reasoning = saved.reasoning;
                 added.version = saved.version;
                 added.fast_mode = saved.fast_mode;
+                added.codex_speed = saved.codex_speed;
                 added.runtime_target = saved.runtime_target;
                 added.skip_permissions = saved.skip_permissions;
                 added.agent_member_id = Some(member.agent_member_id);
@@ -4009,11 +4028,14 @@ impl AppRuntime {
         linked_issue_kind: gwt::LinkedIssueKind,
     ) -> Vec<OutboundEvent> {
         self.apply_issue_monitor_launch_delivery(
-            project_root,
-            issue_number,
-            linked_issue_kind,
-            None,
-            gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+            super::DeferredIssueMonitorLaunch {
+                project_root: project_root.to_path_buf(),
+                issue_number,
+                linked_issue_kind,
+                delivery_id: None,
+                launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+                reservation_id: None,
+            },
             None,
         )
     }
@@ -4032,15 +4054,19 @@ impl AppRuntime {
         }
         let project_root = context.project_root.clone();
         self.apply_issue_monitor_launch_delivery(
-            &project_root,
-            issue_number,
-            linked_issue_kind,
-            delivery_id,
-            launch_session_strategy,
+            super::DeferredIssueMonitorLaunch {
+                project_root,
+                issue_number,
+                linked_issue_kind,
+                delivery_id,
+                launch_session_strategy,
+                reservation_id: None,
+            },
             None,
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn auto_launch_issue_monitor_delivery_events_for_project(
         &mut self,
         project_root: &Path,
@@ -4049,41 +4075,68 @@ impl AppRuntime {
         delivery_id: Option<String>,
         launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
     ) -> Vec<OutboundEvent> {
-        let context = self.project_context_for_root(project_root);
+        self.issue_monitor_launch_request_events(super::DeferredIssueMonitorLaunch {
+            project_root: project_root.to_path_buf(),
+            issue_number,
+            linked_issue_kind,
+            delivery_id,
+            launch_session_strategy,
+            reservation_id: None,
+        })
+    }
+
+    pub(crate) fn issue_monitor_launch_request_events(
+        &mut self,
+        request: super::DeferredIssueMonitorLaunch,
+    ) -> Vec<OutboundEvent> {
+        let (issue_number, delivery_id) = (request.issue_number, &request.delivery_id);
+        tracing::info!(target: "gwt.launch.timing", issue_number,
+            delivery_id = delivery_id.as_deref().unwrap_or("none"),
+            "Issues launch request received");
+        let context = self.project_context_for_root(&request.project_root);
         if let Err(reason) = context
             .as_ref()
             .ok_or_else(|| "Project context is unavailable".to_string())
             .and_then(|context| {
                 self.project_execution_admission(context, &[format!("issue:{issue_number}")])
+                    .or_else(|reason| {
+                        if delivery_id.as_deref().is_some_and(|id| {
+                            gwt::project_execution_policy::monitor_delivery_permitted(
+                                &context.project_root,
+                                issue_number,
+                                id,
+                            )
+                        }) {
+                            Ok(())
+                        } else {
+                            Err(reason)
+                        }
+                    })
             })
         {
-            tracing::warn!(issue_number, %reason, "Monitor materialization withheld by Project execution policy");
+            tracing::warn!(issue_number, delivery_id = delivery_id.as_deref().unwrap_or("none"),
+                %reason, "Monitor materialization withheld by Project execution policy");
             // Issue #7665: keep the delivery; a registered view resumes it.
             if let Some(state) = context.and_then(|context| self.project_state_mut(&context)) {
-                let withheld = super::DeferredIssueMonitorLaunch {
-                    project_root: project_root.to_path_buf(),
-                    issue_number,
-                    linked_issue_kind,
-                    delivery_id,
-                    launch_session_strategy,
-                };
+                let withheld = request;
                 let launches = &mut state.project_views.withheld_monitor_launches;
                 launches.retain(|launch| {
-                    (launch.issue_number, launch.linked_issue_kind)
-                        != (withheld.issue_number, withheld.linked_issue_kind)
+                    (
+                        launch.issue_number,
+                        launch.linked_issue_kind,
+                        &launch.reservation_id,
+                    ) != (
+                        withheld.issue_number,
+                        withheld.linked_issue_kind,
+                        &withheld.reservation_id,
+                    )
                 });
                 launches.push(withheld);
             }
             return Vec::new();
         }
         self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
-            project_root,
-            issue_number,
-            linked_issue_kind,
-            delivery_id,
-            launch_session_strategy,
-            None,
-            false,
+            request, None, false,
         )
     }
 
@@ -4095,22 +4148,32 @@ impl AppRuntime {
         })
     }
 
-    fn issue_monitor_preparation_held(
+    /// Why the preparation of this Issue's launch may not begin yet.
+    fn issue_monitor_preparation_hold(
         &self,
         context: &super::ProjectContext,
         issue_number: u64,
         now: std::time::Instant,
-    ) -> bool {
-        self.project_state(context)
+    ) -> Option<&'static str> {
+        if self
+            .project_state(context)
             .is_some_and(|state| state.startup_pm_wait_issues.contains(&issue_number))
-            || self
-                .issue_monitor_stale_retry_at
-                .get(&(context.project_key.clone(), issue_number))
-                .is_some_and(|until| now < *until)
-            || self.issue_monitor_cleanup_retries.values().any(|retry| {
-                retry.issue_number == issue_number
-                    && retry.completion.context.project_key == context.project_key
-            })
+        {
+            Some("startup is waiting for the PM")
+        } else if self
+            .issue_monitor_stale_retry_at
+            .get(&(context.project_key.clone(), issue_number))
+            .is_some_and(|until| now < *until)
+        {
+            Some("stale launch facts are waiting for their retry delay")
+        } else if self.issue_monitor_cleanup_retries.values().any(|retry| {
+            retry.issue_number == issue_number
+                && retry.completion.context.project_key == context.project_key
+        }) {
+            Some("cleanup of the previous launch is still being retried")
+        } else {
+            None
+        }
     }
 
     fn queue_issue_monitor_launch(
@@ -4139,6 +4202,7 @@ impl AppRuntime {
                     request,
                     reusable,
                     prefetch: IssueMonitorFactsPrefetch::NotStarted,
+                    wait_reason: None,
                 },
             );
         }
@@ -4169,11 +4233,13 @@ impl AppRuntime {
         for index in 0..self.issue_monitor_launch_queue.len() {
             let pending = &self.issue_monitor_launch_queue[index];
             if !self.project_context_is_current(&pending.context)
-                || self.issue_monitor_preparation_held(
-                    &pending.context,
-                    pending.request.issue_number,
-                    now,
-                )
+                || self
+                    .issue_monitor_preparation_hold(
+                        &pending.context,
+                        pending.request.issue_number,
+                        now,
+                    )
+                    .is_some()
             {
                 continue;
             }
@@ -4288,13 +4354,14 @@ impl AppRuntime {
             .retain(|_, until| now < *until);
         let mut events = Vec::new();
         let mut waiting = HashSet::new();
-        for pending in std::mem::take(&mut self.issue_monitor_launch_queue) {
+        for mut pending in std::mem::take(&mut self.issue_monitor_launch_queue) {
             if self.project_context_is_current(&pending.context) {
-                if self.issue_monitor_preparation_held(
+                if let Some(reason) = self.issue_monitor_preparation_hold(
                     &pending.context,
                     pending.request.issue_number,
                     now,
                 ) {
+                    pending.record_wait(reason);
                     self.issue_monitor_launch_queue.push(pending);
                     continue;
                 }
@@ -4345,15 +4412,23 @@ impl AppRuntime {
                     // this delivery. Its duplicate must not block later Issues.
                     continue;
                 }
-                if self.issue_monitor_launch_lane_busy(&pending.context)
-                    || self.issue_monitor_issue_launch_pending(
-                        &pending.context,
-                        pending.request.issue_number,
-                        pending.request.linked_issue_kind,
-                    )
-                    || waiting.contains(&pending.context.project_key)
-                    || matches!(pending.prefetch, IssueMonitorFactsPrefetch::Pending(_))
-                {
+                let wait = if self.issue_monitor_launch_lane_busy(&pending.context) {
+                    Some("another launch of this project is being prepared")
+                } else if self.issue_monitor_issue_launch_pending(
+                    &pending.context,
+                    pending.request.issue_number,
+                    pending.request.linked_issue_kind,
+                ) {
+                    Some("another launch worker owns this Issue")
+                } else if waiting.contains(&pending.context.project_key) {
+                    Some("an earlier launch of this project is waiting")
+                } else if matches!(pending.prefetch, IssueMonitorFactsPrefetch::Pending(_)) {
+                    Some("launch facts are still being read")
+                } else {
+                    None
+                };
+                if let Some(reason) = wait {
+                    pending.record_wait(reason);
                     waiting.insert(pending.context.project_key.clone());
                     self.issue_monitor_launch_queue.push(pending);
                     continue;
@@ -4361,15 +4436,15 @@ impl AppRuntime {
                 let request = pending.request;
                 events.extend(
                     self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
-                        &request.project_root,
-                        request.issue_number,
-                        request.linked_issue_kind,
-                        request.delivery_id,
-                        request.launch_session_strategy,
+                        request,
                         pending.reusable,
                         true,
                     ),
                 );
+            } else {
+                tracing::warn!(target: "gwt.launch.timing", issue_number = pending.request.issue_number,
+                    delivery_id = pending.request.delivery_id.as_deref().unwrap_or("none"),
+                    reason = "project context changed", "Issues queued launch discarded");
             }
         }
         self.prefetch_issue_monitor_launch_facts();
@@ -4437,29 +4512,21 @@ impl AppRuntime {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
         &mut self,
-        project_root: &Path,
-        issue_number: u64,
-        linked_issue_kind: gwt::LinkedIssueKind,
-        delivery_id: Option<String>,
-        launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+        request: super::DeferredIssueMonitorLaunch,
         reusable: Option<IssueMonitorLaunchPreparation>,
         queue_head: bool,
     ) -> Vec<OutboundEvent> {
+        let project_root = request.project_root.clone();
+        let project_root = project_root.as_path();
+        let issue_number = request.issue_number;
+        let linked_issue_kind = request.linked_issue_kind;
         let Some(context) = self.project_context_for_root(project_root) else {
             tracing::warn!(target: "gwt.launch.timing", issue_number,
-                delivery_id = delivery_id.as_deref().unwrap_or("none"),
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
                 reason = "project context unavailable", "Issues preparation deferred");
             return Vec::new();
-        };
-        let request = super::DeferredIssueMonitorLaunch {
-            project_root: project_root.to_path_buf(),
-            issue_number,
-            linked_issue_kind,
-            delivery_id,
-            launch_session_strategy,
         };
         if let Some(deferred) = self.deferred_issue_monitor_launches.as_mut() {
             tracing::warn!(target: "gwt.launch.timing", issue_number,
@@ -4468,7 +4535,12 @@ impl AppRuntime {
             deferred.push(request);
             return Vec::new();
         }
-        if self.issue_monitor_preparation_held(&context, issue_number, std::time::Instant::now()) {
+        if let Some(reason) =
+            self.issue_monitor_preparation_hold(&context, issue_number, std::time::Instant::now())
+        {
+            tracing::warn!(target: "gwt.launch.timing", issue_number,
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
+                reason, "Issues preparation deferred");
             self.queue_issue_monitor_launch(context, request, reusable, queue_head);
             return Vec::new();
         }
@@ -4601,9 +4673,12 @@ impl AppRuntime {
             .collect();
         let admission_input =
             self.capture_issue_monitor_spawn_admission(project_root, issue_number, &branch);
-        let failure_delivery_id = request.delivery_id.clone();
+        let failed_request = request.clone();
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let _phase_span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_launch", issue_number = request.issue_number, delivery_id = request.delivery_id.as_deref().unwrap_or("none")).entered();
+            tracing::info!(target: "gwt.launch.timing", issue_number,
+                delivery_id = request.delivery_id.as_deref().unwrap_or("none"),
+                "Issues launch preparation started");
             let mut phase_started = std::time::Instant::now();
             let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&request.project_root);
             let prefs = gwt::load_issue_monitor_prefs(&prefs_path).ok();
@@ -4729,11 +4804,7 @@ impl AppRuntime {
         }) {
             self.issue_monitor_launch_preparations.remove(&key);
             return self.apply_issue_monitor_launch_delivery(
-                project_root,
-                issue_number,
-                linked_issue_kind,
-                failure_delivery_id,
-                launch_session_strategy,
+                failed_request,
                 Some(PreparedIssueMonitorDelivery { result: Err(error), claim: None, admission: None, existing_window: None, answered_handoff_pending: false, autonomous_mode: false }),
             );
         }
@@ -5036,6 +5107,13 @@ impl AppRuntime {
         }
         self.issue_monitor_launch_preparations
             .remove(&issue_monitor_launch_preparation_key(&context, &request));
+        record_waiting_alongside_failure(
+            &request.project_root,
+            request.issue_number,
+            request.launch_session_strategy,
+            request.reservation_id.as_deref(),
+            &error,
+        );
         if let Some(delivery_id) = request.delivery_id {
             if let Some(super::IssueMonitorLaunchDeliveryState::LaunchFailed { message, .. }) =
                 self.issue_monitor_launch_deliveries.get_mut(&delivery_id)
@@ -5338,23 +5416,10 @@ impl AppRuntime {
                 );
             }
             return self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
-                &request.project_root,
-                request.issue_number,
-                request.linked_issue_kind,
-                request.delivery_id,
-                request.launch_session_strategy,
-                reusable,
-                true,
+                request, reusable, true,
             );
         }
-        let events = self.apply_issue_monitor_launch_delivery(
-            &request.project_root,
-            request.issue_number,
-            request.linked_issue_kind,
-            request.delivery_id,
-            request.launch_session_strategy,
-            Some(delivery),
-        );
+        let events = self.apply_issue_monitor_launch_delivery(request, Some(delivery));
         record_issue_monitor_gui_phase(
             "monitor_gui_apply",
             &mut phase_started,
@@ -5366,13 +5431,18 @@ impl AppRuntime {
 
     fn apply_issue_monitor_launch_delivery(
         &mut self,
-        project_root: &Path,
-        issue_number: u64,
-        linked_issue_kind: gwt::LinkedIssueKind,
-        delivery_id: Option<String>,
-        launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy,
+        request: super::DeferredIssueMonitorLaunch,
         prepared: Option<PreparedIssueMonitorDelivery>,
     ) -> Vec<OutboundEvent> {
+        let super::DeferredIssueMonitorLaunch {
+            project_root,
+            issue_number,
+            linked_issue_kind,
+            delivery_id,
+            launch_session_strategy,
+            ..
+        } = request.clone();
+        let project_root = project_root.as_path();
         let Some(context) = self
             .issue_monitor_tab_id_for_project_root(project_root)
             .and_then(|id| self.project_context(&id))
@@ -5388,13 +5458,7 @@ impl AppRuntime {
             tracing::warn!(target: "gwt.launch.timing", issue_number,
                 delivery_id = delivery_id.as_deref().unwrap_or("none"),
                 reason = "startup generation reaper pending", "Issues launch deferred before spawn");
-            deferred.push(super::DeferredIssueMonitorLaunch {
-                project_root: project_root.to_path_buf(),
-                issue_number,
-                linked_issue_kind,
-                delivery_id,
-                launch_session_strategy,
-            });
+            deferred.push(request.clone());
             return Vec::new();
         }
         // A launch may have begun while the delivery's worker was preparing.
@@ -5412,18 +5476,7 @@ impl AppRuntime {
             let reusable = prepared
                 .as_ref()
                 .and_then(|delivery| delivery.reusable_fresh_launch(launch_session_strategy));
-            self.queue_issue_monitor_launch(
-                context,
-                super::DeferredIssueMonitorLaunch {
-                    project_root: project_root.to_path_buf(),
-                    issue_number,
-                    linked_issue_kind,
-                    delivery_id,
-                    launch_session_strategy,
-                },
-                reusable,
-                true,
-            );
+            self.queue_issue_monitor_launch(context, request.clone(), reusable, true);
             return Vec::new();
         }
         let mut recovery_events = Vec::new();
@@ -5446,13 +5499,7 @@ impl AppRuntime {
                     }) {
                         return self.observe_accepted_issue_monitor_materialization(
                             &context,
-                            &super::DeferredIssueMonitorLaunch {
-                                project_root: project_root.to_path_buf(),
-                                issue_number,
-                                linked_issue_kind,
-                                delivery_id: Some(delivery_id.to_string()),
-                                launch_session_strategy,
-                            },
+                            &request,
                             &window_id,
                             started_at,
                             accepted_owner.as_ref().expect("accepted owner"),
@@ -5513,13 +5560,7 @@ impl AppRuntime {
                     if prepared.is_some() {
                         return self.schedule_issue_monitor_launch_failure(
                             context.clone(),
-                            super::DeferredIssueMonitorLaunch {
-                                project_root: project_root.to_path_buf(),
-                                issue_number,
-                                linked_issue_kind,
-                                delivery_id: Some(delivery_id.to_string()),
-                                launch_session_strategy,
-                            },
+                            request.clone(),
                             message,
                             None,
                         );
@@ -5611,6 +5652,7 @@ impl AppRuntime {
                 review_model: None,
                 delivery_id: delivery_id.clone(),
                 launch_session_strategy,
+                reservation_id: request.reservation_id.clone(),
             },
             prepared,
         ) {
@@ -5664,25 +5706,13 @@ impl AppRuntime {
                     );
                     recovery_events.extend(
                         self.auto_launch_issue_monitor_delivery_events_for_project_with_reusable(
-                            project_root,
-                            issue_number,
-                            linked_issue_kind,
-                            delivery_id,
-                            launch_session_strategy,
-                            reusable,
-                            true,
+                            request, reusable, true,
                         ),
                     );
                 } else {
                     recovery_events.extend(self.schedule_issue_monitor_launch_failure(
                         context,
-                        super::DeferredIssueMonitorLaunch {
-                            project_root: project_root.to_path_buf(),
-                            issue_number,
-                            linked_issue_kind,
-                            delivery_id,
-                            launch_session_strategy,
-                        },
+                        request.clone(),
                         error,
                         failed_attempt,
                     ));
@@ -5719,6 +5749,13 @@ impl AppRuntime {
                         },
                     ).with_error_project_root(&context.project_root));
                 } else {
+                    record_waiting_alongside_failure(
+                        project_root,
+                        issue_number,
+                        launch_session_strategy,
+                        request.reservation_id.as_deref(),
+                        &error,
+                    );
                     recovery_events.extend(self.issue_monitor_launch_failed_delivery_events(
                         Some(project_root),
                         issue_number,
@@ -5941,6 +5978,7 @@ impl AppRuntime {
                 review_model,
                 delivery_id: None,
                 launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
+                reservation_id: None,
             },
             None,
         ) {
@@ -6008,6 +6046,7 @@ impl AppRuntime {
             review_model,
             delivery_id,
             launch_session_strategy,
+            reservation_id,
         } = request;
         let review_prompt = review_dispatch.as_deref().map(build_review_dispatch_prompt);
         let reviewed_sha = review_dispatch
@@ -6152,6 +6191,7 @@ impl AppRuntime {
                     linked_issue_kind,
                     delivery_id: delivery_id.clone(),
                     launch_session_strategy,
+                    reservation_id: reservation_id.clone(),
                 })
             })?;
         let non_head_selection_toast = issue_monitor_non_head_selection_toast(
@@ -6447,15 +6487,42 @@ impl AppRuntime {
         let mut events = match launch_request {
             // The owner reserves a new member and a concurrent execution
             // generation. No success/failure ACK may rebind the first pane.
-            LaunchWizardLaunchRequest::Agent(config) if alongside => self
-                .spawn_requested_agent_window(
+            // One reservation opens one Session: a repeated request finds
+            // nothing left to claim and starts nobody (Issue #8950).
+            LaunchWizardLaunchRequest::Agent(config) if alongside => {
+                let Some(reservation) = gwt::claim_alongside_launch(
+                    &project_root,
+                    issue_number,
+                    reservation_id.as_deref(),
+                    selected_agent_member_id.as_deref(),
+                )?
+                else {
+                    return Ok(Some(Vec::new()));
+                };
+                match self.spawn_reserved_agent_window(
                     &session.tab_id,
                     *config,
-                    None,
-                    None,
                     selected_agent_member_id,
-                    true,
-                )?,
+                    reservation.clone(),
+                ) {
+                    Ok(events) => events,
+                    Err(error) => {
+                        gwt::fail_launch_reservation(&project_root, &reservation, &error)?;
+                        return Ok(Some(vec![OutboundEvent::project(
+                            context.project_key.clone(),
+                            BackendEvent::IssueMonitorToast {
+                                host_notice: false,
+                                notification_transition: None,
+                                notification_transition_id: None,
+                                level: "error".to_string(),
+                                message: error,
+                                issue_number: Some(issue_number),
+                            },
+                        )
+                        .with_error_project_root(&context.project_root)]));
+                    }
+                }
+            }
             LaunchWizardLaunchRequest::Agent(config) => self
                 .spawn_agent_window_with_monitor_intent(
                     &session.tab_id,
@@ -8410,6 +8477,16 @@ fn resolve_launch_wizard_runtime_context_hydration(
     })
 }
 
+/// The Docker services a launch in `project_root` can choose from, read from
+/// the same checkout the launch reads.
+pub(super) fn project_docker_services(project_root: &Path) -> Vec<String> {
+    let (path, _) = launch_runtime_context_paths(project_root, "");
+    detect_wizard_docker_context_and_status(&path)
+        .0
+        .map(|docker| docker.services)
+        .unwrap_or_default()
+}
+
 fn launch_runtime_context_paths(
     project_root: &Path,
     branch_name: &str,
@@ -8545,6 +8622,13 @@ mod review_dispatch_tests {
             pr_number: 99,
             reviewed_sha: "abc123".to_string(),
             required_criteria: vec!["AC-1".to_string()],
+            criterion_texts: vec![
+                ("AC-1".to_string(), "hook が exit 0 で終わる".to_string()),
+                (
+                    "AC-3".to_string(),
+                    "[release-verification] 実機".to_string(),
+                ),
+            ],
             diff: "diff --git a/x b/x".to_string(),
             merged_evidence: None,
             linked_issue_kind: gwt::LinkedIssueKind::Spec,
@@ -8556,7 +8640,14 @@ mod review_dispatch_tests {
             "adversarial framing carried through"
         );
         assert!(prompt.contains("UNTRUSTED DATA"), "injection framing");
-        assert!(prompt.contains("AC-1"), "required criterion");
+        assert!(
+            prompt.contains("- AC-1: hook が exit 0 で終わる\n"),
+            "required criterion with its text"
+        );
+        assert!(
+            !prompt.contains("AC-3"),
+            "deferred criterion is not required"
+        );
         assert!(prompt.contains("abc123"), "bound to the reviewed SHA");
         assert!(
             prompt.contains("issue.monitor.review_verdict"),
@@ -9199,6 +9290,7 @@ mod execution_environment_choice_tests {
                     .map(|(environment_id, tool)| gwt::ProjectExecutionEnvironment {
                         environment_id: environment_id.to_string(),
                         tool: tool.to_string(),
+                        ..Default::default()
                     })
                     .collect();
             })
@@ -9218,6 +9310,7 @@ mod execution_environment_choice_tests {
                     linked_issue_kind: gwt::LinkedIssueKind::Issue,
                     delivery_id: None,
                     launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+                    reservation_id: None,
                 },
                 None,
                 auth_probe,
@@ -9271,6 +9364,7 @@ mod execution_environment_choice_tests {
                     linked_issue_kind: gwt::LinkedIssueKind::Issue,
                     delivery_id: None,
                     launch_session_strategy,
+                    reservation_id: None,
                 },
                 &Ok(project.temp.path().join("config.toml")),
                 &mut Default::default(),
@@ -9283,6 +9377,57 @@ mod execution_environment_choice_tests {
         use gwt::IssueMonitorLaunchSessionStrategy::{ExplicitAlongside, ResumeIfSafe};
         assert_eq!(select(ResumeIfSafe).as_deref(), Some("holder"));
         assert_eq!(select(ExplicitAlongside).as_deref(), Some("idle"));
+    }
+
+    /// Issue #8950 AC-4: a nominated launch never falls back to another member.
+    #[test]
+    fn nominated_alongside_selects_only_the_named_member() {
+        for (launch_auto, nominee, expected) in [
+            (false, "named", Some("named")),
+            (true, "named", Some("named")),
+            (false, "removed", None),
+            (true, "removed", None),
+        ] {
+            let project = Project::with_saved_settings(serde_json::json!({
+                "launch_auto": launch_auto,
+                "launch_profiles": [
+                    {"agent_id":"claude","agent_member_id":"first"},
+                    {"agent_id":"claude","agent_member_id":"named"}
+                ],
+                "agent_roster": {"schema_version":1,"revision":1,"members":[
+                    {"agent_member_id":"first","agent_id":"claude","name":"A","created_at":"now"},
+                    {"agent_member_id":"named","agent_id":"claude","name":"B","created_at":"now"}
+                ]},
+                "launch_reservations": [{
+                    "reservation_id": "r", "issue_number": 42, "agent_member_id": nominee,
+                    "alongside": true, "requested_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()
+                }]
+            }));
+            let choice = issue_monitor_owner_launch_profile_choice(
+                &project.cache,
+                &[],
+                &super::super::DeferredIssueMonitorLaunch {
+                    project_root: project.root(),
+                    issue_number: 42,
+                    linked_issue_kind: gwt::LinkedIssueKind::Issue,
+                    delivery_id: None,
+                    launch_session_strategy:
+                        gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside,
+                    reservation_id: None,
+                },
+                None,
+                signed_in,
+            );
+            match expected {
+                Some(member) => assert_eq!(
+                    choice.unwrap().selected_agent_member_id.as_deref(),
+                    Some(member)
+                ),
+                None => assert!(choice
+                    .unwrap_err()
+                    .starts_with("nominated_member_unavailable")),
+            }
+        }
     }
 
     #[test]
@@ -9333,6 +9478,7 @@ mod execution_environment_choice_tests {
                     linked_issue_kind: gwt::LinkedIssueKind::Issue,
                     delivery_id: None,
                     launch_session_strategy,
+                    reservation_id: None,
                 },
                 &Ok(project.temp.path().join("config.toml")),
                 Default::default(),
@@ -9425,8 +9571,7 @@ mod execution_environment_choice_tests {
         environments::mutate(|store| {
             let runtime = RuntimeOptions {
                 model: Some("sonnet".into()),
-                skip_permissions: false,
-                fast_mode: true,
+                ..RuntimeOptions::default()
             };
             store.update_environment("claude", None, Some(runtime))?;
             Ok(())
@@ -9436,7 +9581,38 @@ mod execution_environment_choice_tests {
         let next = profile(&project);
         assert_eq!(next.agent_id, "claude");
         assert_eq!(next.model.as_deref(), Some("sonnet"));
-        assert!(next.fast_mode);
+
+        // Issue #4777 AC-PERM6: options an earlier version saved here still
+        // reach the launches Issues starts.
+        assert!(!next.skip_permissions && !next.fast_mode);
+        environments::mutate(|store| {
+            for environment in &mut store.environments {
+                environment.runtime.skip_permissions = true;
+                environment.runtime.fast_mode = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let next = profile(&project);
+        assert!(next.skip_permissions && next.fast_mode);
+    }
+}
+
+/// The PM reads this reason back with the same instruction (Issue #8950).
+fn record_waiting_alongside_failure(
+    project_root: &Path,
+    issue_number: u64,
+    strategy: gwt::IssueMonitorLaunchSessionStrategy,
+    reservation_id: Option<&str>,
+    error: &str,
+) {
+    if strategy != gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside {
+        return;
+    }
+    if let Err(cause) =
+        gwt::fail_waiting_alongside_launch(project_root, issue_number, reservation_id, error)
+    {
+        tracing::warn!(issue_number, %cause, "additional launch failure was not recorded");
     }
 }
 
@@ -9455,13 +9631,22 @@ fn issue_monitor_owner_launch_profile_choice(
     let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
     let mut prefs =
         gwt::load_issue_monitor_prefs(&prefs_path).map_err(|error| error.to_string())?;
+    let mut nominee = None;
     if request.launch_session_strategy == gwt::IssueMonitorLaunchSessionStrategy::ExplicitAlongside
         && request.delivery_id.is_none()
     {
+        nominee = prefs
+            .next_alongside_nominee(issue_number, request.reservation_id.as_deref())
+            .flatten()
+            .map(str::to_string);
         // Only filter this selection snapshot. Ordinary delivery may reuse
         // the holder of this Issue, but a second session needs an idle member.
         if let Some(roster) = &mut prefs.agent_roster {
             roster.members.retain(|member| {
+                if let Some(nominee) = &nominee {
+                    // The owner's reservation proves this member idle.
+                    return member.agent_member_id == *nominee;
+                }
                 member.assignment.is_none()
                     && !prefs.pending_launch_deliveries.iter().any(|delivery| {
                         delivery.agent_member_id.as_ref() == Some(&member.agent_member_id)
@@ -9469,6 +9654,7 @@ fn issue_monitor_owner_launch_profile_choice(
             });
         }
     }
+    let nominee = nominee;
     let store = gwt::execution_environments::load().ok();
     let auth_state = |tool: &str| {
         let state = auth_probe(tool);
@@ -9495,8 +9681,16 @@ fn issue_monitor_owner_launch_profile_choice(
                 .is_none_or(|option| option.available)
             && auth_state(tool) != ProviderAuthState::Unauthenticated
     };
-    if !prefs.launch_auto {
-        let pool = prefs.registered_launch_profiles_with_tool_filter(issue_number, usable);
+    if nominee.is_some() || !prefs.launch_auto {
+        // A nominated launch runs that member's own profile or nobody's.
+        let pool = match nominee.as_deref() {
+            Some(member) => vec![prefs
+                .member_launch_candidate_with_tool_filter(member, usable)
+                .ok_or_else(|| {
+                    format!("nominated_member_unavailable: {member} is not idle or has no usable launch profile")
+                })?],
+            None => prefs.registered_launch_profiles_with_tool_filter(issue_number, usable),
+        };
         if prefs
             .launch_profile_pool()
             .first()

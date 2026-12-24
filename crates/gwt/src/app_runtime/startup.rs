@@ -248,6 +248,7 @@ impl RestoreRefusal {
             "failure_hold" => Self::MonitorHold("failure_hold"),
             "launch_revoked" => Self::MonitorHold("launch_revoked"),
             "no_monitor_row" => Self::MonitorHold("no_monitor_row"),
+            "restore_wait_ended" => Self::MonitorHold("restore_wait_ended"),
             "execution_blocked" => Self::MonitorHold("execution_blocked"),
             "session_unreadable" => Self::TerminalFactsUnreadable("session_unreadable"),
             "monitor_unreadable" => Self::TerminalFactsUnreadable("monitor_unreadable"),
@@ -365,6 +366,13 @@ impl RestoreAdmissionLog {
     }
 }
 
+/// An Issues seat whose window this host will not bring back.
+struct RefusedIssueSeat {
+    project_root: PathBuf,
+    session_id: String,
+    reason: String,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct StartupGenerationReaperSummary {
     pub inspected: usize,
@@ -459,83 +467,6 @@ fn spawn_startup_orphan_intake_prune(plans: Vec<(PathBuf, OrphanIntakePrunePlan)
     });
 }
 
-pub(super) fn self_heal_managed_hooks_in_worktrees<'a>(
-    worktrees: impl IntoIterator<Item = &'a Path>,
-) {
-    let expected_hook_bin = gwt_core::env::var("GWT_HOOK_BIN")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            gwt::managed_assets::resolve_public_gwt_bin_path()
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned())
-        });
-    self_heal_managed_hooks_in_worktrees_with_expected(worktrees, expected_hook_bin.as_deref());
-}
-
-pub(super) fn self_heal_managed_hooks_in_worktrees_with_expected<'a>(
-    worktrees: impl IntoIterator<Item = &'a Path>,
-    expected_hook_bin: Option<&str>,
-) {
-    // Issue #3808: the host error ledger is read once per sweep, not once per
-    // worktree.
-    let failures = gwt::cli::hook::health::ManagedHookFailureSnapshot::read();
-    let started = std::time::Instant::now();
-    let mut seen = HashSet::new();
-    for worktree in worktrees {
-        let canonical = dunce::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-        if !seen.insert(canonical.clone()) {
-            continue;
-        }
-        let mut input = gwt::cli::hook::health::ManagedHookHealthInput::new(&canonical);
-        input.runtime_state_path = None;
-        if let Some(expected_hook_bin) = expected_hook_bin {
-            input.expected_hook_bin = Some(expected_hook_bin.to_string());
-        }
-        let health = failures.read_health(&input);
-        let needs_repair = matches!(
-            health.status,
-            gwt::cli::hook::health::ManagedHookHealthStatus::NeedsAttention
-                | gwt::cli::hook::health::ManagedHookHealthStatus::Degraded
-        );
-        let only_current_binary_is_missing = expected_hook_bin.is_some()
-            && !health.issues.is_empty()
-            && health
-                .issues
-                .iter()
-                .all(|issue| issue.starts_with("managed hook binary missing:"));
-        if only_current_binary_is_missing {
-            continue;
-        }
-        if !needs_repair {
-            continue;
-        }
-        if let Err(error) =
-            gwt::managed_assets::regenerate_existing_managed_hook_configs(&canonical)
-        {
-            tracing::warn!(
-                worktree = %canonical.display(),
-                %error,
-                "managed hook startup self-heal failed"
-            );
-        } else if needs_repair {
-            if let Err(error) = gwt::cli::hook::health::record_managed_hook_self_healed(&canonical)
-            {
-                tracing::warn!(
-                    worktree = %canonical.display(),
-                    %error,
-                    "managed hook self-heal marker failed"
-                );
-            }
-        }
-    }
-    tracing::info!(
-        worktrees = seen.len(),
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "managed hook startup self-heal completed"
-    );
-}
-
 fn session_project_scope_hash(session: &gwt_agent::Session) -> Option<String> {
     session
         .repo_hash
@@ -585,7 +516,7 @@ pub(super) struct StartupRestoreFacts {
     /// Another Session already claimed the same conversation handle.
     pub duplicate_resume_session: bool,
     /// Issue #4441 (AC-2): a newer window for the same owner Issue is already
-    /// admitted.
+    /// admitted, and this one holds no assignment of its own (Issue #8949).
     pub duplicate_owner_issue: bool,
     pub already_running: bool,
 }
@@ -850,17 +781,8 @@ impl AppRuntime {
             .collect::<Vec<_>>();
         let startup_inventories = startup_worktree_inventories.clone();
         self.startup_worktree_inventories = startup_worktree_inventories;
-        // Issue #3808 AC-4: this sweep audited every worktree of the repo
-        // (235 here) for 191 s on the startup path, ahead of the embedded
-        // server bind. Launches refresh the managed assets of the worktree
-        // they start in, so the sweep is a repair rather than a launch
-        // precondition and runs on the blocking worker.
-        let self_heal_worktrees = startup_worktrees.clone();
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
-            self_heal_managed_hooks_in_worktrees(self_heal_worktrees.iter().map(PathBuf::as_path));
-        }) {
-            tracing::warn!(%error, "managed hook startup self-heal could not be scheduled");
-        }
+        // #8653: keep the inventory for reconciliation and generation cleanup.
+        // Hook preparation belongs to the resolved launch, including restores.
 
         // Issue #4075: managed Codex config keys, fail-open. Issue #4229: the
         // pass probes `codex --version` (~0.6s), so it runs off the startup
@@ -1043,10 +965,20 @@ impl AppRuntime {
     ) {
         self.pending_startup_auto_resume_sessions.clear();
         let mut sessions = self.load_recovery_sessions();
+        // Issue #8949: seats with an assignment share their Issue. They come
+        // first, so a window left over from an earlier launch, however recent,
+        // is collapsed into them and never restored because of them.
+        let assigned: HashSet<String> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.kind == gwt::ProjectKind::Git && !tab.migration_pending)
+            .flat_map(|tab| gwt::agent_names::assigned_restore_sessions(&tab.project_root))
+            .collect();
         sessions.sort_by(|left, right| {
-            right
-                .last_activity_at
-                .cmp(&left.last_activity_at)
+            assigned
+                .contains(&right.id)
+                .cmp(&assigned.contains(&left.id))
+                .then_with(|| right.last_activity_at.cmp(&left.last_activity_at))
                 .then_with(|| left.id.cmp(&right.id))
         });
 
@@ -1055,6 +987,7 @@ impl AppRuntime {
         let mut restored_owner_issues = std::collections::HashSet::new();
         let mut resume_tabs = HashMap::new();
         let mut admission = RestoreAdmissionLog::default();
+        let mut refused_seats = Vec::new();
         for session in sessions {
             // The startup prune plan is the authoritative fixed snapshot of
             // detached intake paths that are about to be removed. Exclude
@@ -1097,9 +1030,10 @@ impl AppRuntime {
                 duplicate_resume_session: native_session_id
                     .as_deref()
                     .is_some_and(|native| resumed_native_sessions.contains(native)),
-                duplicate_owner_issue: session
-                    .linked_issue_number
-                    .is_some_and(|issue| restored_owner_issues.contains(&issue)),
+                duplicate_owner_issue: !assigned.contains(&session.id)
+                    && session
+                        .linked_issue_number
+                        .is_some_and(|issue| restored_owner_issues.contains(&issue)),
                 already_running,
             });
             // A live pane already owns its conversation, so it claims the
@@ -1112,6 +1046,13 @@ impl AppRuntime {
             }
             if let Err(refusal) = selection {
                 if refusal != RestoreRefusal::NoResumeSession {
+                    if refusal != RestoreRefusal::AlreadyRunning {
+                        let tab_id = placeholder_tab
+                            .or_else(|| self.auto_resume_tab_id_for_session(&session));
+                        refused_seats.extend(
+                            tab_id.and_then(|tab| self.refused_issue_seat(&tab, &session, refusal)),
+                        );
+                    }
                     admission.refuse(&session.id, refusal);
                     continue;
                 }
@@ -1127,6 +1068,11 @@ impl AppRuntime {
                 continue;
             };
             if tab.kind != gwt::ProjectKind::Git || tab.migration_pending {
+                refused_seats.extend(self.refused_issue_seat(
+                    &tab_id,
+                    &session,
+                    RestoreRefusal::TabNotRestorable,
+                ));
                 admission.refuse(&session.id, RestoreRefusal::TabNotRestorable);
                 continue;
             }
@@ -1165,6 +1111,62 @@ impl AppRuntime {
         // actually restores a window completes asynchronously — so the counts
         // are only final once every prepared window has settled.
         self.pending_startup_restore_log = Some(admission);
+        self.report_refused_issue_seats(refused_seats);
+    }
+
+    /// The Issues seat of `session`, when this host will not restore it.
+    fn refused_issue_seat(
+        &self,
+        tab_id: &str,
+        session: &gwt_agent::Session,
+        refusal: RestoreRefusal,
+    ) -> Option<RefusedIssueSeat> {
+        (session.linked_issue_number.is_some()
+            && session.launch_route == gwt_agent::LaunchRoute::Autonomous
+            && !session.review_dispatch)
+            .then(|| self.tab(tab_id))
+            .flatten()
+            .map(|tab| RefusedIssueSeat {
+                project_root: tab.project_root.clone(),
+                session_id: session.id.clone(),
+                reason: refusal.label(),
+            })
+    }
+
+    /// Issue #8938 (AC-4): a refusal decided here never reaches the project
+    /// owner, so tell Issues to stop holding the seat for its restore.
+    fn report_refused_issue_seats(&self, seats: Vec<RefusedIssueSeat>) {
+        if seats.is_empty() {
+            return;
+        }
+        let mut by_project = std::collections::BTreeMap::<PathBuf, Vec<(String, String)>>::new();
+        for seat in seats {
+            by_project
+                .entry(seat.project_root)
+                .or_default()
+                .push((seat.session_id, seat.reason));
+        }
+        // The wait's own deadline still ends it when this cannot be recorded.
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            for (root, refused) in by_project {
+                if let Err(error) = gwt::refuse_issue_restores(&root, &refused) {
+                    tracing::warn!(%error, "refused restores not reported to Issues");
+                }
+            }
+        }) {
+            tracing::warn!(%error, "refused restore report could not be scheduled");
+        }
+    }
+
+    /// Whether some restore of `session_id` is still on its way or done.
+    fn restore_is_pending_or_live(&self, session_id: &str) -> bool {
+        self.pending_auto_resume_sources
+            .values()
+            .any(|source| source == session_id)
+            || self
+                .active_agent_sessions
+                .values()
+                .any(|active| active.session_id == session_id)
     }
 
     fn restore_source_is_reserved(&self, session: &gwt_agent::Session) -> bool {
@@ -1385,6 +1387,7 @@ impl AppRuntime {
         self.pending_startup_auto_resume_sessions
             .iter()
             .map(|pending| pending.session.id.clone())
+            .chain(self.startup_admission_session_ids.iter().cloned())
             .chain(self.restore_launch_windows.values().flatten().cloned())
             .collect()
     }
@@ -1686,7 +1689,7 @@ impl AppRuntime {
             }
         }
 
-        if self.startup_auto_resume_admission_in_flight {
+        if !self.startup_admission_session_ids.is_empty() {
             // A newly accepted view can supersede the worker's policy facts.
             // Retain one notification until its deferred Sessions are requeued.
             self.startup_auto_resume_ready_pending = true;
@@ -1697,6 +1700,10 @@ impl AppRuntime {
             events.extend(self.startup_auto_resume_admitted_events(Vec::new()));
             return events;
         }
+        // Keep the same protection while the worker owns the queue. Otherwise
+        // a concurrent scan can settle these sessions before admission (#8121).
+        self.startup_admission_session_ids =
+            pending.iter().map(|item| item.session.id.clone()).collect();
         // Issue #5379: Project admission reads the policy, the Work items and
         // the Session lineage from disk for every queued Session, and a
         // policy-deferred Session is re-evaluated on every surface-ready round
@@ -1713,7 +1720,6 @@ impl AppRuntime {
         let candidates = std::sync::Arc::new(std::sync::Mutex::new(Some(candidates)));
         let worker_candidates = std::sync::Arc::clone(&candidates);
         let proxy = self.proxy.clone();
-        self.startup_auto_resume_admission_in_flight = true;
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let Some(candidates) = worker_candidates
                 .lock()
@@ -1751,7 +1757,7 @@ impl AppRuntime {
         &mut self,
         prepared: StartupAutoResumeAdmissionPrepared,
     ) -> Vec<OutboundEvent> {
-        self.startup_auto_resume_admission_in_flight = false;
+        self.startup_admission_session_ids.clear();
         let ready_pending = std::mem::take(&mut self.startup_auto_resume_ready_pending);
         if self.agent_maintenance.busy {
             // Maintenance started while the worker ran; the deferred
@@ -1876,6 +1882,7 @@ impl AppRuntime {
             waiting_for_policy: false,
         });
         let previous_windows: HashSet<_> = self.restore_launch_windows.keys().cloned().collect();
+        let mut refused_seats = Vec::new();
         for (pending_session, admitted) in pending {
             if !admitted {
                 self.pending_startup_auto_resume_sessions
@@ -1896,6 +1903,11 @@ impl AppRuntime {
                         })
                 });
             if !pending_session.session.worktree_path.is_dir() {
+                refused_seats.extend(self.refused_issue_seat(
+                    &pending_session.tab_id,
+                    &pending_session.session,
+                    RestoreRefusal::WorktreeMissing,
+                ));
                 summary
                     .admission
                     .refuse(&pending_session.session.id, RestoreRefusal::WorktreeMissing);
@@ -1913,6 +1925,11 @@ impl AppRuntime {
                 continue;
             }
             let session_id = pending_session.session.id.clone();
+            let seat = self.refused_issue_seat(
+                &pending_session.tab_id,
+                &pending_session.session,
+                RestoreRefusal::LaunchNotStarted,
+            );
             let pending_before = self.pending_auto_resume_sources.len();
             let mut spawned = self.spawn_restored_agent_session(
                 &pending_session.tab_id,
@@ -1921,12 +1938,15 @@ impl AppRuntime {
                 RestoreOrigin::Automatic,
             );
             if self.pending_auto_resume_sources.len() == pending_before {
+                refused_seats
+                    .extend(seat.filter(|seat| !self.restore_is_pending_or_live(&seat.session_id)));
                 summary
                     .admission
                     .refuse(&session_id, RestoreRefusal::LaunchNotStarted);
             }
             events.append(&mut spawned);
         }
+        self.report_refused_issue_seats(refused_seats);
         if queued_sweep {
             summary.pending.extend(
                 self.restore_launch_windows
@@ -2365,6 +2385,7 @@ impl AppRuntime {
         let mut events = Vec::new();
         let mut admission = RestoreAdmissionLog::default();
         let mut restored = 0usize;
+        let mut refused_seats = Vec::new();
         let previous_windows = self.restore_launch_windows.keys().cloned().collect();
         for restore in restores {
             let window_id = match &restore {
@@ -2386,6 +2407,11 @@ impl AppRuntime {
                     ..
                 } => {
                     if !session.worktree_path.is_dir() {
+                        refused_seats.extend(self.refused_issue_seat(
+                            tab_id,
+                            &session,
+                            RestoreRefusal::WorktreeMissing,
+                        ));
                         admission.refuse(&session.id, RestoreRefusal::WorktreeMissing);
                         continue;
                     }
@@ -2411,6 +2437,8 @@ impl AppRuntime {
                         continue;
                     }
                     let session_id = session.id.clone();
+                    let seat =
+                        self.refused_issue_seat(tab_id, &session, RestoreRefusal::LaunchNotStarted);
                     let pending_before = self.pending_auto_resume_sources.len();
                     let mut spawned = self.spawn_restored_agent_session(
                         tab_id,
@@ -2419,6 +2447,9 @@ impl AppRuntime {
                         RestoreOrigin::Automatic,
                     );
                     if self.pending_auto_resume_sources.len() == pending_before {
+                        refused_seats.extend(
+                            seat.filter(|seat| !self.restore_is_pending_or_live(&seat.session_id)),
+                        );
                         admission.refuse(&session_id, RestoreRefusal::LaunchNotStarted);
                     }
                     events.append(&mut spawned);
@@ -2437,6 +2468,7 @@ impl AppRuntime {
                 }
             }
         }
+        self.report_refused_issue_seats(refused_seats);
         self.defer_restore_summary(
             "open project restore",
             &previous_windows,

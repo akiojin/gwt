@@ -399,10 +399,17 @@ fn board_refresh_sends_only_changed_entries_and_suppresses_duplicate_notificatio
         matches!(&next.events[..], [OutboundEvent {
         event: BackendEvent::BoardEntries { entries, .. }, ..
     }] if entries.len() == 1 && entries[0].id == new.id
-        && entries[0].body_html.as_deref().unwrap().contains("<strong>new</strong>")),
+        && entries[0].body == "**new**"),
         "a post must send only its changed entry: {:?}",
         next.events
     );
+    // SPEC #5016 AC-019: the body reaches the client as a typed tree.
+    let wire = serde_json::to_value(&next.events[0].event).unwrap();
+    assert_eq!(
+        wire["entries"][0]["body_tree"][0]["children"][0]["type"],
+        "strong"
+    );
+    assert!(wire["entries"][0].get("body_html").is_none());
     let (duplicate, _) = super::super::board::run_board_projection_refresh(
         runtime.board_projection_refresh_job(&repo),
         views,
@@ -994,7 +1001,7 @@ fn app_runtime_load_knowledge_bridge_replies_with_cache_backed_issue_and_spec_vi
         .write_snapshot(&sample_issue_snapshot(
             1930,
             "SPEC-1930: Cache-backed SPEC bridge",
-            &["gwt-spec", "phase/implementation"],
+            &[],
             concat!(
                 "<!-- gwt-spec id=1930 version=1 -->\n",
                 "<!-- sections:\n",

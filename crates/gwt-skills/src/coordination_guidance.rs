@@ -453,7 +453,7 @@ lines. Merge existing relationships instead of discarding unrelated markers;
 when an agreed classification changes, remove its obsolete marker membership.
 
 Persist plain Issue bodies through `issue.edit`, then read `issue.view` back.
-For a `gwt-spec` owner, use `issue.spec.edit` on its `spec` section and read
+For a SPEC owner, use `issue.spec.edit` on its `spec` section and read
 `issue.spec.section` back, including when that section is stored in comments.
 Preserve the remaining sections and acceptance criteria. Confirm the saved
 marker destination and membership for every changed owner before handoff;
@@ -670,7 +670,7 @@ write `~/.gwt/projects/<repo-hash>/work-notes/{memory.md,discussions.md}`,
 shared by every worktree of the repository. Do not commit them — a
 legacy repo-local `.gwt/work/{memory.md,discussions.md}` is only a read
 fallback that is imported into the home file once. Durable team-shared
-learnings and decisions belong to GitHub (Issue / `gwt-spec` Issue),
+learnings and decisions belong to GitHub (Issue / SPEC Issue),
 not to the local notes.
 
 ## Language
@@ -1087,7 +1087,7 @@ base branch に届けます:
 書き込み、同一 repository の全 worktree で共有されます。これらを commit
 しないでください — legacy な repo-local `.gwt/work/{memory.md,discussions.md}`
 は読み取り fallback のみで、初回書き込み時に home 側へ import されます。
-チーム共有すべき durable な学び・決定は GitHub（Issue / `gwt-spec` Issue）
+チーム共有すべき durable な学び・決定は GitHub（Issue / SPEC Issue）
 に反映します。
 
 ## Language
@@ -1273,13 +1273,16 @@ mod tests {
     /// Issue #7697 AC-5: an agent told to enable auto-merge arms a PR before
     /// its independent review verdict, and required CI then merges it.
     #[test]
-    fn issue_7697_delivery_guidance_never_tells_an_agent_to_enable_auto_merge() {
+    fn issue_7697_generated_coordination_contract() {
         let contract = render_contract();
         assert!(contract.contains("**Never enable auto-merge yourself**"));
         assert!(contract
             .contains("armed by gwt Issues only after a PASS verdict for its head is recorded"));
         assert!(!contract.contains("enable `auto-merge` on it"));
+    }
 
+    #[test]
+    fn delivery_flow_enables_auto_merge_at_creation() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for provider in [".claude", ".codex"] {
             let flow = std::fs::read_to_string(
@@ -1288,8 +1291,9 @@ mod tests {
                     .join("skills/gwt-manage-pr/references/deliver-flow.md"),
             )
             .expect("deliver flow");
-            assert!(flow.contains("nor the agent enables auto-merge"));
-            assert!(flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
+            assert!(flow.contains("enable auto-merge at creation"));
+            assert!(!flow.contains("nor the agent enables auto-merge"));
+            assert!(!flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
             assert!(!flow.contains("arms the merge"));
         }
     }

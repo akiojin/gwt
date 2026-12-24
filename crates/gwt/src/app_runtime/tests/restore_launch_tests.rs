@@ -1395,6 +1395,251 @@ fn startup_restore_collapses_duplicate_owner_issue_windows() {
     }
 }
 
+/// Give `session_id` the assignment `reservation`, held by a host that is gone.
+/// It was added next to the other seats: a plain launch would take over the
+/// seats of the Issue that already wait (Issue #8986).
+fn assign_restore_fixture_seat(
+    project: &Path,
+    sessions: &Path,
+    session_id: &str,
+    reservation: &str,
+    issue: u64,
+) {
+    gwt::mutate_issue_monitor_prefs(
+        &gwt::issue_monitor_prefs_path_for_repo_path(project),
+        |prefs| {
+            prefs.launch_reservations.push(
+                serde_json::from_value(serde_json::json!({
+                    "reservation_id": reservation,
+                    "issue_number": issue,
+                    "alongside": true,
+                    "requested_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                }))
+                .unwrap(),
+            );
+        },
+    )
+    .unwrap();
+    let member = gwt::agent_names::reserve_project_member(
+        project,
+        sessions,
+        reservation,
+        Some(issue),
+        None,
+        Some(reservation),
+        None,
+    )
+    .unwrap();
+    let mut session =
+        gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))).unwrap();
+    session.agent_member_id = Some(member.agent_member_id.clone());
+    session.agent_name = Some(member.name.clone());
+    session.save(sessions).unwrap();
+    gwt::agent_names::bind_project_member_session(
+        project,
+        &member.agent_member_id,
+        reservation,
+        session_id,
+    )
+    .unwrap();
+    gwt::mutate_issue_monitor_prefs(
+        &gwt::issue_monitor_prefs_path_for_repo_path(project),
+        |prefs| {
+            let assignment = prefs
+                .agent_roster
+                .as_mut()
+                .unwrap()
+                .members
+                .iter_mut()
+                .filter_map(|member| member.assignment.as_mut())
+                .find(|assignment| assignment.reservation_id == reservation)
+                .unwrap();
+            assignment.host_pid = u32::MAX - 7;
+            assignment.host_started_at = Some(1);
+        },
+    )
+    .unwrap();
+}
+
+/// The Session each reservation holds now.
+fn restore_fixture_seats(
+    project: &Path,
+    sessions: &Path,
+) -> std::collections::BTreeMap<String, Option<String>> {
+    gwt::agent_names::read_project_roster(project, sessions)
+        .unwrap()
+        .members
+        .into_iter()
+        .filter_map(|member| member.assignment)
+        .map(|assignment| (assignment.reservation_id, assignment.session_id))
+        .collect()
+}
+
+fn resize_restore_fixture_roster(project: &Path, sessions: &Path, size: u32) {
+    gwt::agent_names::mutate_project_roster(
+        project,
+        sessions,
+        gwt::agent_names::AgentRosterAction::Resize { size: size as _ },
+        None,
+    )
+    .unwrap();
+}
+
+/// Issue #8949 AC-1 / AC-2: seats with an assignment share their Issue, while
+/// windows left over from earlier launches stay collapsed even when newer.
+#[test]
+fn startup_restore_admits_every_assigned_seat_and_no_past_window() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let sessions = ["past-newest", "seat-a", "past-middle", "seat-b"];
+    let placeholders = sessions
+        .map(|session| (format!("window-{session}"), session.to_string()))
+        .to_vec();
+    let tab = restore_fixture_tab("tab-1", &repo, &placeholders);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    // Assignments name Sessions of the machine's own store.
+    runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let store = runtime.sessions_dir.clone();
+    resize_restore_fixture_roster(&repo, &store, 2);
+    for (index, session) in sessions.into_iter().enumerate() {
+        save_restore_fixture_session(
+            &store,
+            session,
+            &repo,
+            Some(&format!("native-{session}")),
+            Some(4257),
+        );
+        if session.starts_with("seat") {
+            assign_restore_fixture_seat(&repo, &store, session, session, 4257);
+        }
+        age_restore_fixture_session(&store, session, time::Duration::minutes(10 * index as i64));
+    }
+
+    let logs = capture_tracing_events(|| {
+        runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    });
+
+    let restored = runtime
+        .pending_startup_auto_resume_sessions
+        .iter()
+        .map(|pending| pending.session.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(restored, vec!["seat-a", "seat-b"]);
+    let refusals = restore_admission_refusals(&logs);
+    for past in ["past-newest", "past-middle"] {
+        assert_eq!(
+            refusals.get(past).map(String::as_str),
+            Some("duplicate_owner_issue"),
+            "{refusals:?}"
+        );
+    }
+}
+
+/// Issue #8949 AC-1: two real restarts of the project owner bring both seats of
+/// one worktree back under their reservations, and nothing opens twice.
+#[test]
+fn owner_restarts_restore_both_cohabiting_seats_under_their_reservations() {
+    use gwt::project_runtime::events::OwnerCommand;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("repo");
+    pane_control_tests::control_init_repo(&project);
+    let runner = pane_control_tests::control_custom_agent();
+    persist_owner_fixture_agent(runner.command, runner.default_args);
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    resize_restore_fixture_roster(&project, &sessions, 2);
+    let mut windows = Vec::new();
+    for seat in ["seat-a", "seat-b", "past"] {
+        let mut source = gwt_agent::Session::new(
+            &project,
+            "main",
+            gwt_agent::AgentId::Custom("fixture".into()),
+        );
+        source.id = seat.into();
+        source.agent_name = Some(format!("Fixture {seat}"));
+        source.project_state_root = Some(project.clone());
+        source.agent_session_id = Some(format!("conversation-{seat}"));
+        source.linked_issue_number = Some(42);
+        source.restore_window_on_startup = true;
+        source.update_status(gwt_agent::AgentStatus::Stopped);
+        source.save(&sessions).unwrap();
+        if seat != "past" {
+            assign_restore_fixture_seat(&project, &sessions, seat, seat, 42);
+        }
+        windows.push((seat.to_string(), seat.to_string()));
+    }
+    let tab = restore_fixture_tab("tab-1", &project, &windows);
+    save_workspace_state(&workspace_state_path(&project), tab.workspace.persisted()).unwrap();
+
+    let mut holders = std::collections::BTreeMap::from(
+        ["seat-a", "seat-b"].map(|seat| (seat.to_string(), Some(seat.to_string()))),
+    );
+    for generation in 0..2 {
+        assert_eq!(restore_fixture_seats(&project, &sessions), holders);
+        let owner = owner_fixture_block_on(production_owner_fixture(&project));
+        let restore = |window: &str, operation: &str, session: &str| {
+            let source =
+                gwt_agent::Session::load(&sessions.join(format!("{session}.toml"))).unwrap();
+            owner_fixture_block_on(owner.command(OwnerCommand::RestoreSavedSession {
+                id: owner.pane_id(window),
+                operation_id: format!("{operation}-{window}-{generation}"),
+                source_session_id: source.id.clone(),
+                expected_source: Box::new(source),
+                origin: gwt_agent::SessionLaunchOrigin::AutomaticRestore,
+                cols: 80,
+                rows: 24,
+            }))
+        };
+        for (seat, holder) in &mut holders {
+            let before = holder.take().unwrap();
+            let receipt = restore(seat, "restore", &before).unwrap();
+            let incarnation = receipt["incarnation"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{seat} was not restored: {receipt}"));
+            let pane =
+                owner_fixture_block_on(owner.probe(&owner.pane_id(seat), incarnation)).unwrap();
+            let session = pane.session.unwrap();
+            assert_eq!(
+                session.exact_resume_session_id(),
+                Some(format!("conversation-{seat}").as_str())
+            );
+            *holder = Some(session.id.clone());
+            // The conversation is live now, so nothing may open it again.
+            for source in [before.as_str(), session.id.as_str()] {
+                let again = restore("again", source, source);
+                assert!(
+                    again.as_ref().is_err()
+                        || again
+                            .as_ref()
+                            .is_ok_and(|value| value.get("restore_refusal").is_some()),
+                    "{again:?}"
+                );
+            }
+            // Issue #8949 AC-6: the running Session is not retired by it either.
+            let live =
+                gwt_agent::Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
+            assert!(live.restore_window_on_startup);
+            assert_ne!(live.status, gwt_agent::AgentStatus::Stopped);
+            assert!(owner_fixture_block_on(owner.probe(&owner.pane_id(seat), incarnation)).is_ok());
+        }
+        assert_eq!(restore_fixture_seats(&project, &sessions), holders);
+        let past = restore("past", "past", "past").unwrap();
+        assert_eq!(
+            past["restore_refusal"]["code"], "worktree_already_restoring",
+            "{past}"
+        );
+        let inventory = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
+        assert_eq!(inventory["panes"].as_array().unwrap().len(), 2);
+        owner_fixture_block_on(owner.shutdown());
+    }
+    assert_eq!(restore_fixture_seats(&project, &sessions), holders);
+}
+
 /// Issue #4441 AC-3: a row the operator stopped with `issue.monitor.stop` does
 /// not come back as a restored window on the next startup.
 ///
@@ -2616,13 +2861,18 @@ fn startup_auto_resume_waits_for_pm_then_rechecks_decided_work_at_deadline() {
         .startup_pm_wait_until
         .unwrap();
     runtime.retry_startup_pm_waits(deadline - std::time::Duration::from_secs(1));
-    assert!(!runtime.startup_auto_resume_admission_in_flight);
+    assert!(runtime.startup_admission_session_ids.is_empty());
     runtime.retry_startup_pm_waits(deadline);
     assert!(
-        runtime.startup_auto_resume_admission_in_flight,
+        !runtime.startup_admission_session_ids.is_empty(),
         "recheck policy before resuming"
     );
     assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
+    assert_eq!(
+        runtime.restoring_session_ids(),
+        HashSet::from([saved.session.id.clone()]),
+        "scan reaping must protect the source while the admission worker owns it"
+    );
 
     // The project view closed while we waited. A refused admission keeps the
     // source queued, so a new delivery must still wait for this Issue.

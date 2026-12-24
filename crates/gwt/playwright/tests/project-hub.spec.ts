@@ -275,7 +275,7 @@ test.describe("Project Hub and routes", () => {
       await expect(error).toBeHidden();
       await control.focus();
       await page.evaluate(message => (window as any).__gwtHubReply({ kind: "project_open_error", message }), message);
-      await expect(error).toHaveText(message || "Could not open the project.");
+      await expect(error).toHaveText("Home could not open the project. Its workspace is unavailable here. Check the folder and your access, then try again.");
       await expect(error).toBeVisible();
       await expect(control).toBeFocused();
       expect(await control.evaluate(element => element === (window as any).__hubRootControl)).toBe(true);
@@ -284,6 +284,44 @@ test.describe("Project Hub and routes", () => {
     expect(await page.evaluate(() => (window as any).__hubRootExecuted)).toBeUndefined();
     await page.screenshot({ path: testInfo.outputPath("hub-root-catalog.png"), fullPage: true });
     expect(errors).toEqual([]);
+  });
+
+  test("Issue #8123 keeps project actions distinct and the footer outside the scrolling list", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1024, height: 600 });
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+    await installEmbeddedRoutes(page);
+    await installRouteBackend(page);
+    await page.goto(HUB_PROJECTS_URL);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const projects = Array.from({ length: 16 }, (_, index) => {
+      const project_key = index.toString(16).padStart(16, "a");
+      return { ...projectA, id: `tab-${index}`, project_key, title: `Project ${index}`,
+        owner_health: { project_key, state: "healthy", detail: null },
+        autonomy: { monitor_enabled: true, pm_paused: true, active_agents: 0 } };
+    });
+    await page.evaluate(projects => (window as any).__gwtHubReply({ kind: "hub_state", hub: {
+      app_version: "9.9.9", projects, recent_projects: [], orphan_daemons: [],
+    } }), projects);
+    const rows = page.locator('[data-hub-list="open"] [data-project-row]');
+    await expect(rows).toHaveCount(projects.length);
+    const first = rows.first();
+    await expect(first.locator("[data-project-autonomy-state]")).toHaveText("Partly running");
+    const buttons = first.getByRole("button");
+    await expect(buttons).toHaveText(["Start", "Stop…", "Close Project"]);
+    expect.soft(await buttons.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).borderTopStyle)))
+      .toEqual(["solid", "solid", "solid"]);
+    const main = page.locator("[data-hub]");
+    const footer = page.locator("footer.app-foot");
+    for (const end of [false, true]) {
+      await main.evaluate((node, end) => { node.scrollTop = end ? node.scrollHeight : 0; }, end);
+      const box = await footer.boundingBox();
+      expect.soft(box!.y + box!.height).toBeCloseTo(600, 0);
+      const content = await main.boundingBox();
+      expect(content!.y + content!.height).toBeLessThanOrEqual(box!.y);
+      await expect(end ? main.locator('[data-hub-action="open-folder"]') : first).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: testInfo.outputPath(end ? "bottom.png" : "top.png") });
+    }
   });
 
   // Issue #8079: the Projects list matches mock v3 — a name-and-open list,
@@ -349,6 +387,9 @@ test.describe("Project Hub and routes", () => {
     await page.goto(new URL(`/p/${projectA.project_key}`, base || ORIGIN_URL).href);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(page.locator("#close-project-button")).toBeVisible();
+    // The initial workspace also writes the version. Wait for it to render
+    // before delivering the two catalog updates under test.
+    await expect(page).toHaveTitle(/Alpha/);
     const control = page.locator('.op-rail__item[data-cmd="open-logs"]');
     await control.focus();
     await control.evaluate(element => { (window as any).__hubCatalogControl = element; });
@@ -566,7 +607,7 @@ test.describe("Project Hub and routes", () => {
  * shares, in a real browser against the deterministic route backend.
  */
 test.describe("shared header and footer", () => {
-  const destinations = ["pm", "notifications", "projects", "agents", "environments", "menu"];
+  const destinations = ["notifications", "projects", "environments", "menu", "pm", "agents"];
 
   async function openRoute(page: Page, testInfo: { project: { name: string } }, path: string) {
     const errors = collectBrowserErrors(page);
@@ -583,6 +624,46 @@ test.describe("shared header and footer", () => {
   const sentKinds = (page: Page) => page.evaluate(() =>
     (window as any).__gwtSent.map((sent: any) => `${sent.message.kind}:${sent.message.preset ?? ""}`));
 
+  test("Issue #8706 keeps PM and Agents on the right and one status footer on every route", async ({ page }, testInfo) => {
+    const errors = await openRoute(page, testInfo, "/");
+    const dimensions = new Map<number, number[]>();
+    for (const path of ["/", "/?view=projects", "/?view=decisions", "/p/aaaaaaaaaaaaaaaa", `/p/${projectA.project_key}`]) {
+      if (path !== "/") await page.goto(new URL(path, process.env.GWT_PLAYWRIGHT_BASE_URL || ORIGIN_URL).href);
+      const footer = page.locator("footer.app-foot");
+      await expect(page.locator("footer.app-foot, .project-shell > footer")).toHaveCount(1);
+      await expect(footer.locator(".op-status-strip")).toBeVisible();
+      await expect(footer.locator(".app-foot__info .app-foot__pm")).toBeVisible();
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        const heights = await page.locator("header.app-head, footer.app-foot").evaluateAll(nodes =>
+          nodes.map(node => node.getBoundingClientRect().height));
+        if (!dimensions.has(width)) dimensions.set(width, heights);
+        expect(heights, `shared header and footer heights at ${width}px on ${path}`).toEqual(dimensions.get(width));
+        const cells = footer.locator(".op-status-strip__cell:visible");
+        if (path === `/p/${projectA.project_key}` && width === 390) {
+          await expect(cells.first()).toBeVisible();
+          expect(await cells.evaluateAll(nodes => nodes.every(cell => cell.scrollWidth <= cell.clientWidth))).toBe(true);
+          await cells.last().scrollIntoViewIfNeeded();
+          await expect(cells.last()).toBeInViewport({ ratio: 1 });
+        }
+        const row = page.locator(".app-head__row");
+        for (const end of [false, true]) {
+          await row.evaluate((node, end) => { node.scrollLeft = end ? node.scrollWidth : 0; }, end);
+          const pm = entry(page, "pm");
+          const agents = entry(page, "agents");
+          await expect(pm).toBeInViewport({ ratio: 1 });
+          await expect(agents).toBeInViewport({ ratio: 1 });
+          const left = (await pm.boundingBox())!;
+          const right = (await agents.boundingBox())!;
+          expect(left.x + left.width).toBeLessThanOrEqual(right.x);
+          expect(left.y).toBe(right.y);
+          expect(width - right.x - right.width).toBeLessThanOrEqual(20);
+        }
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+
   test("the project header opens every screen and replaces the old top-bar entries (AC-1, AC-2, AC-4)", async ({ page }, testInfo) => {
     const errors = await openRoute(page, testInfo, `/p/${projectA.project_key}`);
     await expect(page.locator(".app-head__brand")).toHaveText("gwt");
@@ -596,8 +677,8 @@ test.describe("shared header and footer", () => {
     await expect(page.locator('[aria-controls="notification-center"]')).toHaveCount(1);
     await expect(page.locator(".project-bar #app-version")).toHaveCount(0);
 
-    // The footer carries the version (with its update check) and the PM name only.
-    await expect(page.locator(".app-foot > *:visible")).toHaveCount(3);
+    // Project metrics and update controls share a single footer.
+    await expect(page.locator(".app-foot__info > *:visible")).toHaveCount(3);
     await expect(page.locator(".app-foot #app-version")).toHaveText("ve2e");
     await expect(page.locator(".app-foot .app-foot__pm")).toHaveText("PM: —");
 
@@ -754,6 +835,10 @@ test.describe("shared header and footer", () => {
     const screen = page.locator("[data-hub] .exec-env");
     await expect(screen.getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();
     await expect(entry(page, "environments")).toHaveAttribute("aria-current", "page");
+    const sections = screen.getByRole("navigation", { name: "Tool sections" });
+    await expect(sections.getByText("Hooks")).toBeDisabled();
+    await expect(sections.getByText("Hooks")).toHaveAttribute("title", /project/i);
+    await expect(sections.getByText("Distribution")).toBeDisabled();
     const card = screen.locator('[data-environment="codex"]');
     await expect(card).toContainText("Using Codex 1 · 1 account in pool · Via Codex");
     await expect(card).toContainText("42% used");

@@ -1,11 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { DeletionImpact } from "./AccountPool.jsx";
 
 // Issue #7741 (SPEC #7007 items 77-82): registering, editing and deleting an
 // execution environment. Every row comes from the backend's definitions; an
 // action that is not available stays visible, disabled, with its reason.
-
-const FAST_MODE_TOOLS = new Set(["claude", "codex"]);
 
 function Back({ onNavigate, to = "environments", label = "Execution environments" }) {
   return (
@@ -170,8 +168,43 @@ function ToolSettings({ environment }) {
   );
 }
 
+const RUNS_ON = [["", "Each launch candidate's own setting"], ["Host", "Host"], ["Docker", "Docker"]];
+const WINDOWS_SHELLS = [
+  ["", "Each launch candidate's own setting"], ["command_prompt", "Command Prompt"],
+  ["windows_power_shell", "Windows PowerShell"], ["power_shell_7", "PowerShell 7"],
+];
+
+// Issue #4777: gwt decides these, so they are set here for every tool.
+function WhereItRuns({ runtime, shellSupported, onSave }) {
+  const select = (label, key, options, disabled) => (
+    <label className="exec-env__field">
+      <span>{label}</span>
+      <select value={runtime[key] || ""} disabled={disabled} onChange={event => onSave({ [key]: event.target.value || null })}>
+        {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+      </select>
+    </label>
+  );
+  return (
+    <section className="exec-env__detail" aria-label="Where it runs">
+      <h2>Where it runs</h2>
+      <p className="exec-env__hint">
+        These apply only when Issues starts an agent here. Launch Agent keeps its own choices.
+      </p>
+      {select("Runs on", "runtime_target", RUNS_ON, false)}
+      <p className="exec-env__hint">
+        An agent&apos;s own Runtime overrides Runs on. A project without a Docker setup runs on the host.
+      </p>
+      {select("Windows shell", "windows_shell", WINDOWS_SHELLS, !shellSupported)}
+      <p className="exec-env__hint">
+        {shellSupported ? "Windows shell is used when the agent runs on the host." : "Windows shell can be changed only on Windows."}
+      </p>
+    </section>
+  );
+}
+
 export function EditEnvironment({ model, environment, headingRef, onNavigate, onUpdate }) {
   const [name, setName] = useState(environment?.name || "");
+  const modelListId = useId();
   const [modelName, setModelName] = useState(environment?.runtime?.model || "");
   // Another window may have saved; follow the saved values when they change.
   useEffect(() => { setName(environment?.name || ""); }, [environment?.id, environment?.name]);
@@ -187,7 +220,9 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
   }
   const readOnly = Boolean(environment.readOnlyReason);
   const runtime = environment.runtime || {};
-  const saveRuntime = change => onUpdate(environment.id, { runtime: { model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
+  // The wizard's empty Default row is represented by clearing this editable field.
+  const choices = (model.definitions?.model_choices?.[environment.viaTool] || []).filter(row => row.value);
+  const saveRuntime = change => onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
   const saveName = () => {
     const next = name.trim();
     if (next && next !== environment.name) onUpdate(environment.id, { name: next });
@@ -198,7 +233,8 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
     if (next !== (runtime.model || "")) saveRuntime({ model: next || null });
   };
   const onEnter = save => event => { if (event.key === "Enter") save(); };
-  const fastMode = FAST_MODE_TOOLS.has(environment.viaTool);
+  // Issue #4777: these moved to the agent. One saved here earlier can be cleared.
+  const savedEarlier = [runtime.skip_permissions && "Skip permissions", runtime.fast_mode && "Fast mode"].filter(Boolean);
   return (
     <>
       <div className="exec-env__header">
@@ -206,8 +242,8 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
         <h1 ref={headingRef} tabIndex={-1}>{readOnly ? environment.name : `Edit ${environment.name}`}</h1>
         <p className="exec-env__lead">
           {readOnly
-            ? "Its runtime options are the current values in the tool's own settings file."
-            : "Changes are saved as you make them and take effect from the next session. Running sessions are not affected."}
+            ? "Its provider and model are the current values in the tool's own settings file."
+            : "Changes are saved as you make them. Running sessions are not affected."}
         </p>
       </div>
       <section className="exec-env__detail" aria-label="Name">
@@ -220,10 +256,14 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
       {readOnly ? <ToolSettings environment={environment} /> : (
         <section className="exec-env__detail" aria-label="Runtime options">
           <h2>Runtime options</h2>
+          <p className="exec-env__hint">
+            Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.
+          </p>
           <label className="exec-env__field">
             <span>Model</span>
             <input
               type="text"
+              list={choices.length ? modelListId : undefined}
               value={modelName}
               placeholder="Tool default"
               onChange={event => setModelName(event.target.value)}
@@ -231,28 +271,40 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
               onKeyDown={onEnter(saveModel)}
             />
           </label>
-          <p className="exec-env__hint">Leave empty to use the tool&apos;s default model. Automatic tiers choose their own model.</p>
-          <label className="settings-toggle">
-            <input type="checkbox" checked={Boolean(runtime.skip_permissions)} onChange={() => saveRuntime({ skip_permissions: !runtime.skip_permissions })} />
-            <span>Skip permissions — do not ask before each risky operation</span>
-          </label>
-          <label className="settings-toggle">
-            <input
-              type="checkbox"
-              checked={fastMode && Boolean(runtime.fast_mode)}
-              disabled={!fastMode}
-              aria-describedby={fastMode ? undefined : "exec-env-fast-reason"}
-              onChange={() => saveRuntime({ fast_mode: !runtime.fast_mode })}
-            />
-            <span>Fast mode</span>
-          </label>
-          {fastMode ? null : <p className="exec-env__reason" id="exec-env-fast-reason">{`${environment.via} has no Fast mode.`}</p>}
+          {choices.length > 0 && (
+            <datalist id={modelListId}>
+              {choices.map(row => <option key={row.value} value={row.value} label={row.label} />)}
+            </datalist>
+          )}
           <p className="exec-env__hint">
-            An option turned on here applies to every project that uses this environment. Turning it off does not turn
-            it off for a launch candidate that sets it itself.
+            {environment.viaTool === "claude" && "Choose a family. Claude Code resolves its current version. "}
+            {environment.viaTool === "codex" && "Choose a specific model version. "}
+            Leave empty to use the tool&apos;s default model. Automatic tiers choose their own model.
           </p>
+          <p className="exec-env__hint">
+            Fast mode is set on each agent. Open Agents and choose Speed.
+          </p>
+          {savedEarlier.length > 0 && (
+            <>
+              <p className="exec-env__hint">
+                {[
+                  `Saved here earlier: ${savedEarlier.join(", ")}.`,
+                  runtime.skip_permissions && "Skip permissions counts only when Issues starts an agent here.",
+                  runtime.fast_mode && "An agent's own Speed overrides Fast mode.",
+                ].filter(Boolean).join(" ")}
+              </p>
+              <button type="button" disabled={model.saving} onClick={() => saveRuntime({ skip_permissions: false, fast_mode: false })}>
+                Clear saved options
+              </button>
+            </>
+          )}
         </section>
       )}
+      <WhereItRuns
+        runtime={runtime}
+        shellSupported={Boolean(model.definitions?.windows_shell_supported)}
+        onSave={saveRuntime}
+      />
       <p className="exec-env__status" role="status">{model.saving ? "Saving…" : model.saved ? "Saved" : ""}</p>
       <RequestError error={model.error} />
       <DeleteAction environment={environment} onNavigate={onNavigate} />

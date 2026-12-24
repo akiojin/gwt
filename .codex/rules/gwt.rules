@@ -1,0 +1,6 @@
+# Ruling 76: keep dry runs possible. A bare -f prefix would also deny -f -n.
+prefix_rule(pattern=["git", "reset", "--hard"], decision="forbidden")
+prefix_rule(pattern=["git", "stash", "drop"], decision="forbidden")
+prefix_rule(pattern=["git", "clean", "-f", "--"], decision="forbidden")
+prefix_rule(pattern=["git", "clean", "-df", "--"], decision="forbidden")
+prefix_rule(pattern=["git", "clean", "-fd", "--"], decision="forbidden")

@@ -22,57 +22,19 @@
 // aggregation, unread state and retention; the shared toast stack renders rows.
 // Only explicit dismiss, clear-all and the retained-count cap retire a row.
 
-import { createToastStack } from "./toast-host.js";
+import { createDetachedIslandContainer, focusWithoutScroll, mountIsland, revealNotification } from "./react/islands.js";
 import { createFocusTrap } from "./focus-trap.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 const DEFAULT_MAX_RETAINED = 100;
 const HISTORY_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
 
-// Issue #3979 (user ruling 2026-09-05) — triage rows. The drawer is the surface
-// where unhandled notices get CLEARED, not read, so a row's first job is to say
-// how urgent it is. The six caller-facing levels collapse onto three actionable
-// severities plus a neutral rest state, and every severity is encoded twice:
-// a color (never the accent) and a marker shape + glyph, so the row stays
-// readable in grayscale and under forced-colors.
-const SEVERITY_BY_LEVEL = {
-  error: "critical",
-  warn: "warning",
-  success: "good",
-  info: "neutral",
-  done: "neutral",
-  neutral: "neutral",
-};
-const SEVERITY_GLYPH = {
-  critical: "!",
-  warning: "▲",
-  good: "✓",
-  neutral: "·",
-};
-const SEVERITY_LABEL = {
-  critical: "Critical",
-  warning: "Warning",
-  good: "Good",
-  neutral: "Neutral",
-};
-
 // Issue #7732 (SPEC #7007 item 211, US-5) — every notice is one of three
 // categories. A decision waits for the user, a completion report says that
-// work finished, and everything else is information.
+// work finished, and everything else is information. Issue #8522: the source
+// decides the category and names it with `category`; the center shows that
+// value and never infers one. A notice without a category is information.
 const NOTIFICATION_CATEGORIES = Object.freeze(["decision", "report", "info"]);
-
-/**
- * The one place a notice's category is decided, for every `record*` call. A
- * source that knows its category names it with `category`; the others are
- * read from what they already carry: a `needs_human` transition or an agent waiting for input is
- * a decision, a `done` notice is a completion report.
- */
-function notificationCategory(notice) {
-  if (NOTIFICATION_CATEGORIES.includes(notice?.category)) return notice.category;
-  if (notice?.transition === "needs_human" || notice?.kind === "needs_human"
-    || (notice?.kind === "attention" && notice.level === "warn")) return "decision";
-  return notice?.level === "done" ? "report" : "info";
-}
 const CATEGORY_LABEL = {
   decision: "Decision",
   report: "Completion report",
@@ -85,22 +47,10 @@ function countByCategory(rows) {
   return counts;
 }
 
-function severityForLevel(level) {
-  return SEVERITY_BY_LEVEL[level] || "neutral";
-}
-
-function formatClock(date) {
-  try {
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return date.toISOString().slice(11, 16);
-  }
-}
-
 /** Session history data, independent of the drawer or its DOM lifetime. */
 export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, now = () => new Date() } = {}) {
-  const store = createUiStateStore({ rows: [], dropped: 0, open: false, unreadCount: 0, unreadHasError: false,
-    categoryCounts: countByCategory([]) });
+  const store = createUiStateStore({ rows: [], dropped: 0, open: false, unreadCount: 0, unreadDecisions: 0,
+    unreadHasError: false, categoryCounts: countByCategory([]) });
   // Commands stay outside snapshots; retained row IDs own their callbacks.
   const activations = new Map();
   let nextId = 0;
@@ -112,6 +62,7 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     for (const id of activations.keys()) if (!retained.has(id)) activations.delete(id);
     store.update(() => ({ ...next, rows, dropped: next.dropped + dropped,
       unreadCount: rows.filter(row => row.unread).length,
+      unreadDecisions: rows.filter(row => row.unread && row.category === "decision").length,
       categoryCounts: countByCategory(rows),
       unreadHasError: rows.some(row => row.unread && row.level === "error") }));
   }
@@ -123,24 +74,34 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     const title = notice.title || "Notification";
     const message = notice.message == null ? null : String(notice.message);
     const key = surface && notice.key != null ? String(notice.key) : "";
+    const projectRoot = notice.projectRoot || null;
     const identity = surface ? null : JSON.stringify([
       notice.kind == null ? "" : String(notice.kind), notice.id == null ? "" : String(notice.id),
       level, title, notice.issueNumber || "", notice.identity == null ? message : ["identity", String(notice.identity)],
     ]);
-    const previous = state.rows.find(row => surface ? key && row.surface && row.key === key : !row.surface && row.identity === identity);
+    const previous = state.rows.find(row => row.projectRoot === projectRoot &&
+      (surface ? key && row.surface && row.key === key : !row.surface && row.identity === identity));
     const id = previous?.id ?? ++nextId;
     if (typeof notice.onActivate === "function") activations.set(id, notice.onActivate);
     else if (surface) activations.delete(id);
     const needsAttention = !surface || incrementOccurrence || !previous || previous.resolved
       || previous.level !== level || previous.title !== title || (previous.message ?? "") !== (message ?? "");
-    const row = { id, surface, key, identity,
+    // A keyed status refresh changes the live presentation, not the event history.
+    // A repeated stall is an occurrence even when it does not re-arm unread.
+    const latestAt = now().toISOString();
+    const append = !previous || !surface || incrementOccurrence || notice.occurrence === true;
+    const original = notice.originalMessage ?? message;
+    const occurrences = append ? [...(previous?.occurrences ?? []), {
+      at: latestAt, title, message: original, details: notice.details && notice.details !== original ? String(notice.details) : null,
+    }] : previous.occurrences;
+    const row = { id, surface, key, identity, projectRoot,
       kind: surface ? incrementOccurrence ? "error" : "surface-notice" : notice.kind == null ? "" : String(notice.kind),
-      level, category: notificationCategory({ ...notice, level }),
+      level, category: NOTIFICATION_CATEGORIES.includes(notice.category) ? notice.category : "info",
       title: previous && incrementOccurrence && notice.title == null ? previous.title : title,
       message: previous && incrementOccurrence && notice.message == null ? previous.message : message,
       issueNumber: surface ? null : notice.issueNumber || null,
       details: surface && notice.details ? String(notice.details) : null,
-      latestAt: now().toISOString(), count: previous ? previous.count + (surface && !incrementOccurrence ? 0 : 1) : 1,
+      latestAt, occurrences, count: occurrences.length,
       resolved: false, unread: !!previous?.unread || (!state.open && needsAttention),
       activatable: activations.has(id) };
     const rows = surface && previous
@@ -157,8 +118,8 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     return true;
   }
 
-  function keyedRow(key) {
-    return key == null || String(key) === "" ? null : store.read().rows.find(row => row.surface && row.key === String(key));
+  function keyedRow(key, projectRoot = null) {
+    return key == null || String(key) === "" ? null : store.read().rows.find(row => row.surface && row.projectRoot === projectRoot && row.key === String(key));
   }
 
   return Object.freeze({
@@ -169,8 +130,8 @@ export function createNotificationHistory({ maxRetained = DEFAULT_MAX_RETAINED, 
     activate: id => activations.get(id)?.(),
     dismiss,
     keyedRow,
-    resolveError(key) {
-      const row = keyedRow(key);
+    resolveError(key, projectRoot) {
+      const row = keyedRow(key, projectRoot);
       if (!row) return false;
       const state = store.read();
       publish({ ...state, rows: state.rows.map(entry => entry.id === row.id ? { ...entry, resolved: true, unread: false } : entry) });
@@ -203,31 +164,20 @@ export function createNotificationCenter({
     throw new Error("createNotificationCenter requires a document");
   }
 
-  const stack = createToastStack({
-    document,
-    className: "notification-center",
-    ariaRole: "log",
-    ariaLive: "polite",
-    ariaLabel: "Notification history",
-    maxRetained: 0, // Retention belongs to the history model, not the DOM.
-    newestOnTop: true,
-    levels: HISTORY_LEVELS,
-    defaultLevel: "info",
-    // Sc 7: a history row's jump-to is reusable; the row is not consumed.
-    dismissOnActivate: false,
-  });
+  const renderedRows = new Map();
+  const bindRow = (id, node) => {
+    if (node) renderedRows.set(id, node);
+    else renderedRows.delete(id);
+  };
 
   let drawer = null;
-  let backdrop = null;
-  let emptyState = null;
-  const categoryCountNodes = new Map();
   const history = createNotificationHistory({ maxRetained, now });
-  const renderedRows = new Map();
   let focusReturn = null;
   let releaseFocusTrap = null;
   const unreadListeners = new Set();
   const openListeners = new Set();
   const unreadCount = () => history.read().unreadCount;
+  const unreadDecisions = () => history.read().unreadDecisions;
   const unreadHasError = () => history.read().unreadHasError;
 
   function notifyUnread() {
@@ -240,23 +190,6 @@ export function createNotificationCenter({
         console.error("notification-center unread listener failed", error);
       }
     }
-  }
-
-  function syncEmptyState() {
-    if (emptyState) {
-      emptyState.hidden = history.read().rows.length > 0;
-    }
-  }
-
-  function syncDrawerState() {
-    if (!drawer || !backdrop) {
-      return;
-    }
-    const isOpen = history.read().open;
-    drawer.dataset.open = isOpen ? "true" : "false";
-    drawer.hidden = !isOpen;
-    backdrop.dataset.open = isOpen ? "true" : "false";
-    backdrop.hidden = !isOpen;
   }
 
   function notifyOpen() {
@@ -273,233 +206,49 @@ export function createNotificationCenter({
     if (!parent || drawer) {
       return drawer;
     }
-    backdrop = document.createElement("div");
-    backdrop.className = "op-drawer-backdrop notification-center-backdrop";
-    backdrop.id = "notification-center-backdrop";
-    backdrop.addEventListener("click", close);
-
-    drawer = document.createElement("aside");
-    drawer.className = "op-drawer notification-center-drawer";
-    drawer.id = "notification-center";
-    drawer.setAttribute("role", "dialog");
-    drawer.setAttribute("aria-modal", "true");
-    drawer.setAttribute("aria-labelledby", "notification-center-title");
-    drawer.setAttribute("tabindex", "-1");
-
-    const header = document.createElement("header");
-    header.className = "op-drawer__header";
-    const title = document.createElement("h2");
-    title.className = "op-drawer__title";
-    title.id = "notification-center-title";
-    title.textContent = "Notifications";
-    header.appendChild(title);
-    const actions = document.createElement("div");
-    actions.className = "notification-center__actions";
-    const clearButton = document.createElement("button");
-    clearButton.type = "button";
-    clearButton.className = "notification-center__clear";
-    clearButton.textContent = "Clear all";
-    clearButton.addEventListener("click", clearAll);
-    actions.appendChild(clearButton);
-    const closeButton = document.createElement("button");
-    closeButton.type = "button";
-    closeButton.className = "op-drawer__close";
-    closeButton.setAttribute("aria-label", "Close notifications");
-    closeButton.textContent = "×";
-    closeButton.addEventListener("click", close);
-    actions.appendChild(closeButton);
-    header.appendChild(actions);
-    drawer.appendChild(header);
-
-    const body = document.createElement("div");
-    body.className = "op-drawer__body notification-center__body";
-    // The number of notices in each category (item 211). A notice that
-    // repeated is one row, so it counts once here and shows ×N on its row.
-    const categories = document.createElement("p");
-    categories.className = "notification-center__categories";
-    categories.setAttribute("aria-label", "Notices by category");
-    for (const category of NOTIFICATION_CATEGORIES) {
-      const count = document.createElement("span");
-      count.className = "notification-center__category notification-center__category-count";
-      count.dataset.category = category;
-      categoryCountNodes.set(category, count);
-      categories.appendChild(count);
-    }
-    body.appendChild(categories);
-    emptyState = document.createElement("p");
-    emptyState.className = "notification-center__empty";
-    emptyState.textContent = "No notifications yet";
-    body.appendChild(emptyState);
-    stack.mount(body);
-    drawer.appendChild(body);
-
-    parent.appendChild(backdrop);
-    parent.appendChild(drawer);
-    syncDrawerState();
-    syncEmptyState();
-    renderCategoryCounts(history.read().categoryCounts);
+    const props = {
+      parent, drawerRef: node => { drawer = node; }, close, clearAll,
+      categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL,
+      bindRow, activate: history.activate, dismiss: history.dismiss,
+    };
+    let island;
+    let previousRows = history.read().rows;
+    history.subscribe(state => state, ({ rows, categoryCounts, open }) => {
+      const view = { ...props, rows, categoryCounts, open };
+      if (island) island.update(view);
+      else island = mountIsland("notification-center", createDetachedIslandContainer(document), view);
+      if (rows !== previousRows) {
+        previousRows = rows;
+        notifyUnread();
+      }
+    });
     return drawer;
   }
 
   /**
    * Record one notification into the history.
-   * `notice` = { kind, level, title?, message?, issueNumber?, identity?, onActivate? }.
+   * `notice` = { kind, level, category?, title?, message?, issueNumber?, identity?, onActivate? }.
    * Callers' `id` / `timeoutMs` are deliberately NOT forwarded as toast ids and
    * the history never auto-expires; `id` only separates content identities.
    */
   function record(notice) {
-    return drawer ? renderedRows.get(history.record(notice))?.item ?? null : null;
-  }
-
-  function renderRows(rows) {
-    if (!drawer) return;
-    const retained = new Set(rows.map(row => row.id));
-    for (const [id, view] of renderedRows) {
-      if (retained.has(id)) continue;
-      view.item.remove();
-      renderedRows.delete(id);
-    }
-    let previous = null;
-    for (const row of rows) {
-      let view = renderedRows.get(row.id);
-      if (!view) {
-        const item = stack.push({ level: row.level, title: row.title, dismissible: true });
-        view = { item, activationBound: false, row: null };
-        renderedRows.set(row.id, view);
-        item.querySelector(".notification-center__dismiss")?.addEventListener("click", () => history.dismiss(row.id));
-      }
-      const { item } = view;
-      if (view.row !== row) {
-        item.dataset.level = row.level;
-        item.dataset.kind = row.kind;
-        if (row.surface) {
-          if (row.key) item.dataset.errorKey = row.key;
-          item.dataset.resolved = String(row.resolved);
-        }
-        item.querySelector(".notification-center__title").textContent = `${row.title}${row.issueNumber ? ` #${row.issueNumber}` : ""}`;
-        renderSeverity(item, row.level);
-        renderCategory(item, row.category);
-        renderErrorCount(item, row.count);
-        let time = item.querySelector(".notification-center__time");
-        if (!time) {
-          time = document.createElement("time");
-          time.className = "notification-center__time";
-          item.appendChild(time);
-        }
-        time.dateTime = row.latestAt;
-        time.textContent = formatClock(new Date(row.latestAt));
-        let message = item.querySelector(".notification-center__message");
-        if (row.message != null) {
-          if (!message) {
-            message = document.createElement("div");
-            message.className = "notification-center__message";
-            item.insertBefore(message, item.querySelector(".notification-center__details, .notification-center__time"));
-          }
-          message.textContent = row.message;
-        } else message?.remove();
-        let details = item.querySelector(".notification-center__details");
-        if (row.details) {
-          if (!details) {
-            details = document.createElement("details");
-            details.className = "notification-center__details";
-            const summary = document.createElement("summary");
-            summary.textContent = "Details";
-            summary.setAttribute("tabindex", "0");
-            details.appendChild(summary);
-            const content = document.createElement("div");
-            content.className = "notification-center__details-content";
-            details.appendChild(content);
-            item.insertBefore(details, time);
-          }
-          details.querySelector(".notification-center__details-content").textContent = row.details;
-        } else details?.remove();
-        if (row.activatable && !view.activationBound) {
-          stack.enableActivation(item, () => history.activate(row.id));
-          view.activationBound = true;
-        } else if (row.activatable && !view.row?.activatable) {
-          item.setAttribute("role", "button");
-          item.setAttribute("tabindex", "0");
-        } else if (!row.activatable && view.row?.activatable) {
-          item.removeAttribute("role");
-          item.removeAttribute("tabindex");
-        }
-        view.row = row;
-      }
-      const next = previous ? previous.nextSibling : item.parentNode.firstChild;
-      if (item !== next) item.parentNode.insertBefore(item, next);
-      previous = item;
-    }
-    syncEmptyState();
-    notifyUnread();
-  }
-  history.subscribe(state => state.rows, renderRows);
-
-  function renderCategoryCounts(counts) {
-    for (const [category, node] of categoryCountNodes) node.textContent = `${CATEGORY_LABEL[category]} ${counts[category]}`;
-  }
-  history.subscribe(state => state.categoryCounts, renderCategoryCounts);
-
-  function renderCategory(item, category) {
-    item.dataset.category = category;
-    let badge = item.querySelector(".notification-center__category");
-    if (!badge) {
-      badge = document.createElement("span");
-      badge.className = "notification-center__category";
-      item.insertBefore(badge, item.querySelector(".notification-center__message, .notification-center__details, .notification-center__time"));
-    }
-    badge.dataset.category = category;
-    badge.textContent = CATEGORY_LABEL[category];
-  }
-
-  function renderSeverity(item, level) {
-    const severity = severityForLevel(level);
-    item.dataset.severity = severity;
-    let marker = item.querySelector(".notification-center__severity");
-    if (!marker) {
-      marker = document.createElement("span");
-      marker.className = "notification-center__severity";
-      marker.setAttribute("role", "img");
-      item.insertBefore(marker, item.firstChild);
-    }
-    marker.dataset.severity = severity;
-    marker.setAttribute("aria-label", SEVERITY_LABEL[severity]);
-    marker.textContent = SEVERITY_GLYPH[severity];
-  }
-
-  function renderErrorCount(item, count) {
-    let badge = item.querySelector(".notification-center__count");
-    if (count <= 1) {
-      badge?.remove();
-      return;
-    }
-    if (!badge) {
-      badge = document.createElement("span");
-      badge.className = "notification-center__count";
-      (item.querySelector(".notification-center__title") || item).appendChild(badge);
-    }
-    badge.textContent = `×${count}`;
-    badge.setAttribute("title", `${count} occurrences`);
+    return drawer ? renderedRows.get(history.record(notice)) ?? null : null;
   }
 
   function recordSurfaceNotice(notice) {
-    return drawer ? renderedRows.get(history.recordSurfaceNotice(notice))?.item ?? null : null;
+    return drawer ? renderedRows.get(history.recordSurfaceNotice(notice)) ?? null : null;
   }
 
   function recordError(notice) {
-    return drawer ? renderedRows.get(history.recordError(notice))?.item ?? null : null;
+    return drawer ? renderedRows.get(history.recordError(notice)) ?? null : null;
   }
 
-  function open(key) {
+  function open(key, projectRoot) {
     if (!history.read().open) {
       history.setOpen(true);
       focusReturn = document.activeElement;
-      syncDrawerState();
       if (drawer) {
-        try {
-          drawer.focus({ preventScroll: true });
-        } catch {
-          drawer.focus?.();
-        }
+        focusWithoutScroll(drawer);
         if (typeof releaseFocusTrap === "function") {
           releaseFocusTrap();
         }
@@ -508,16 +257,10 @@ export function createNotificationCenter({
       notifyOpen();
     }
     if (key == null) return;
-    const row = history.keyedRow(key);
+    const row = history.keyedRow(key, projectRoot);
     const entry = row && renderedRows.get(row.id);
     if (!entry) return false;
-    entry.item.setAttribute("tabindex", "-1");
-    entry.item.scrollIntoView?.({ block: "nearest" });
-    try {
-      entry.item.focus({ preventScroll: true });
-    } catch {
-      entry.item.focus?.();
-    }
+    revealNotification(entry);
     return true;
   }
 
@@ -526,18 +269,11 @@ export function createNotificationCenter({
       return;
     }
     history.setOpen(false);
-    syncDrawerState();
     if (typeof releaseFocusTrap === "function") {
       releaseFocusTrap();
       releaseFocusTrap = null;
     }
-    if (focusReturn && typeof focusReturn.focus === "function") {
-      try {
-        focusReturn.focus({ preventScroll: true });
-      } catch {
-        focusReturn.focus();
-      }
-    }
+    focusWithoutScroll(focusReturn);
     focusReturn = null;
     notifyOpen();
   }
@@ -582,6 +318,7 @@ export function createNotificationCenter({
     toggle,
     isOpen: () => history.read().open,
     unreadCount,
+    unreadDecisions,
     unreadHasError,
     clearAll,
     onUnreadChange,

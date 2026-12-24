@@ -209,7 +209,11 @@ impl IssueMonitorState {
                 .iter_mut()
                 .find(|member| member.agent_member_id == intent.request.member_id)
         }) {
-            if member.assignment.as_ref() == Some(&intent.source.assignment) {
+            if member
+                .assignment
+                .as_ref()
+                .is_some_and(|current| current.is_same_reservation(&intent.source.assignment))
+            {
                 member.assignment = None;
             }
         }
@@ -1462,9 +1466,9 @@ mod tests {
             number: 42,
             author_login: Some("fixture".into()),
             title: "Ready target".into(),
-            labels: vec!["gwt-spec".into(), "gwt-queue".into()],
+            labels: vec!["design".into(), "gwt-queue".into()],
             state: IssueMonitorIssueState::Open,
-            body: None,
+            body: Some("<!-- gwt-spec id=42 version=1 -->".into()),
             url: None,
             readiness: IssueMonitorReadiness::Ready,
             updated_at: Some("2026-10-26T00:00:00Z".into()),

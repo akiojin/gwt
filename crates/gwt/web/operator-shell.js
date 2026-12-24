@@ -3,6 +3,7 @@
 // theme toggle, hotkey overlay, mission briefing intro,
 // status strip live clock, and Living Telemetry counter logic.
 
+import { monitorPresentation } from "/project-page-metadata.js";
 import { createThemeManager, createBrowserEnv } from "/theme-manager.js";
 import { createHotkeyManager } from "/hotkey.js";
 import { wireThemeToggle as wireSegmentedThemeToggle } from "/theme-toggle.js";
@@ -103,12 +104,10 @@ function wireThemeToggle(opts) {
 // ------------------------------------------------------------
 // Command Rail command items
 // ------------------------------------------------------------
-// SPEC-3038: rail items carrying a `data-cmd` attribute (Start Work / Board /
-// Logs) dispatch onto the operator command bus; id-wired items (#tile-button
-// etc.) keep their app.js handlers untouched.
-
+// Index in project navigation and Logs / Env vars in App tools use the
+// same command bus. The other buttons keep their own handlers.
 function wireRailCommands({ doc }) {
-  const items = doc.querySelectorAll(".op-rail .op-rail__item[data-cmd]");
+  const items = doc.querySelectorAll(".workspace-tools .op-rail__item[data-cmd]");
   items.forEach((el) => {
     el.addEventListener("click", () => {
       doc.dispatchEvent(new CustomEvent("op:command", { detail: { id: el.dataset.cmd } }));
@@ -202,49 +201,53 @@ export function applyTelemetryCounts(doc, counts = {}) {
   if ("branches" in counts) setText("op-strip-branches", counts.branches ?? "—");
 }
 
+// SPEC #5016 AC-HS1: `model` is the derived operator summary; the stuck
+// summary is read from it, never from the Work projection.
 export function subscribeWorkAttentionSummary(doc, model) {
-  return model.subscribeFrame(state => state?.projection?.attentionSummary?.summary ?? "", summary => {
+  return model.subscribeFrame(state => state?.stuck ?? "", summary => {
     const cell = doc.querySelector(".op-status-strip__cell--waiting");
     if (cell) cell.title = summary;
   });
 }
 
+// SPEC #5016 AC-HS1/HS2: `model` is the derived operator summary. The strip
+// reads its Auto-run status, queue counts and combined attention value only.
 export function subscribeIssueMonitorStatus(doc, model) {
   let selected;
   let selectedKey;
   return model.subscribeFrame(state => {
-    // SPEC #5016 AC-HS1/HS2: read only the model's combined attention value.
-    const summary = state.decisionAttention?.summary;
+    const summary = state.awaitingDecision?.summary ?? "";
+    const counts = { queue: state.queued ?? 0, active: state.active ?? 0, maxActive: state.maxActive ?? 1 };
     // Subscribe to the strip's presentation, not unrelated Monitor settings.
-    const key = JSON.stringify([issueMonitorStatusStripView(state.status ?? {},
-      state.counts ?? { queue: 0, active: 0, maxActive: 1 }), summary]);
+    const key = JSON.stringify([issueMonitorStatusStripView(state.autoRun ?? {}, counts, state.projectStatus), state.projectStatus, summary]);
     if (!selected || selectedKey !== key) {
       selectedKey = key;
-      selected = { status: state.status, counts: state.counts, summary };
+      selected = { status: state.autoRun, counts, summary, projectStatus: state.projectStatus };
     }
     return selected;
   }, state => renderIssueMonitorStatus(doc, state, state.summary));
 }
 
-export function renderIssueMonitorStatus(doc, { status = {}, counts = { queue: 0, active: 0, maxActive: 1 } } = {}, attentionSummary = "") {
+export function renderIssueMonitorStatus(doc, { status = {}, projectStatus, counts = { queue: 0, active: 0, maxActive: 1 } } = {}, attentionSummary = "") {
   const cell = doc.getElementById("op-strip-issue-monitor");
   const value = doc.getElementById("op-strip-issue-monitor-value");
   if (!cell || !value) return;
 
   wireIssueMonitorStatusCell(doc, cell);
-  const view = issueMonitorStatusStripView(status, counts);
+  const view = issueMonitorStatusStripView(status, counts, projectStatus);
+  const detail = projectStatus?.detail;
   value.textContent = view.value;
   const needsHuman = doc.getElementById("op-strip-needs-human");
-  const needsHumanLabel = view.needsHuman == null ? "" : `Needs human ${view.needsHuman}`;
+  const needsHumanLabel = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
   if (needsHuman) {
     needsHuman.hidden = !needsHumanLabel;
     needsHuman.textContent = needsHumanLabel;
   }
   const attention = attentionSummary || needsHumanLabel;
   cell.dataset.state = view.state;
-  cell.setAttribute("aria-label", [`Open Issues: ${view.value}`, attention].filter(Boolean).join(". "));
+  cell.setAttribute("aria-label", [`Open Issues: ${view.value}`, detail, attention].filter(Boolean).join(". "));
   // Issue #8516: say what Auto-run is; the full value stays here when the strip ellipsizes it.
-  cell.setAttribute("title", ["Open Issues", view.title, attention, "Auto-run starts agents on queued Issues automatically."].filter(Boolean).join(" | "));
+  cell.setAttribute("title", ["Open Issues", view.title, detail, attention, "Auto-run starts agents on queued Issues automatically."].filter(Boolean).join(" | "));
   if (view.alert) {
     cell.classList.add("op-status-strip__cell--alert");
   } else {
@@ -260,57 +263,24 @@ function wireIssueMonitorStatusCell(doc, cell) {
   });
 }
 
-function normalizedIssueMonitorQuotaHold(status) {
-  const quotaHold = status?.quota_hold;
-  if (!quotaHold || typeof quotaHold !== "object" || Array.isArray(quotaHold)) {
-    return null;
-  }
-  const provider =
-    typeof quotaHold.provider === "string" ? quotaHold.provider.trim() : "";
-  const resetAt =
-    typeof quotaHold.reset_at === "string" ? quotaHold.reset_at.trim() : "";
-  return provider && resetAt ? { provider, reset_at: resetAt } : null;
-}
-
-function issueMonitorStatusStripView(status, counts) {
-  const enabled = Boolean(status.enabled);
-  const quotaHold = normalizedIssueMonitorQuotaHold(status);
-  const rawState = String(status.state || (enabled ? "idle" : "disabled"));
-  let state = enabled ? rawState : "disabled";
-  const quotaHoldEligible = [
-    "quota_hold",
-    "active",
-    "launching",
-    "settings_required",
-    "idle",
-  ].includes(rawState);
-  if (enabled && quotaHold && quotaHoldEligible) {
-    state = "quota_hold";
-  } else if (state === "quota_hold") {
-    state = "idle";
-  }
+function issueMonitorStatusStripView(status, counts, projectStatus) {
+  const { state, label, quotaHold, monitorState = state } = projectStatus ?? monitorPresentation(status);
   const { queue, active, maxActive } = counts;
   const needsHuman = status.needs_human_count ?? null;
 
   if (state === "disabled") {
     return {
       state,
-      value: "Off",
+      value: label,
       needsHuman,
-      title: "Auto-run: Off",
+      title: `Auto-run: ${label}`,
       alert: false,
     };
   }
 
-  let label = "Idle";
-  if (state === "error") label = "Error";
-  else if (state === "auth_required") label = "Sign-in needed";
-  else if (state === "launching" || state === "active") label = "Running";
-  else if (state === "quota_hold") label = "On hold";
-
   const value = `${label} · ${queue} queued · ${active} of ${maxActive} active`;
   const lastError = typeof status.last_error === "string" ? status.last_error.trim() : "";
-  const quotaHoldDetail = state === "quota_hold"
+  const quotaHoldDetail = monitorState === "quota_hold"
     ? `Provider ${quotaHold.provider} | Reset ${quotaHold.reset_at}`
     : "";
   const detail = [quotaHoldDetail, lastError].filter(Boolean).join(" | ");
@@ -319,7 +289,7 @@ function issueMonitorStatusStripView(status, counts) {
     value,
     needsHuman,
     title: detail ? `Auto-run: ${value} | ${detail}` : `Auto-run: ${value}`,
-    alert: state === "error" || state === "auth_required",
+    alert: monitorState === "error" || monitorState === "auth_required",
   };
 }
 
@@ -353,16 +323,18 @@ export function applyRuntimeHealth(doc, snapshot = {}, options = {}) {
 
   const queue = snapshot.queue || {};
   const state = runtimeHealthState(snapshot.state);
-  const stateLabel = runtimeHealthStateLabel(state);
+  const readings = [runtimeHealthStateLabel(state, true)];
   const cpuLabel = formatRuntimeAggregateCpu(snapshot.cpu_percent);
-  const memoryLabel = formatRuntimeMemory(snapshot.memory_bytes);
+  const memoryLabel = formatRuntimeMemory(snapshot.memory_bytes, true);
+  if (cpuLabel !== "--") readings.push(`CPU ${cpuLabel}`);
+  if (memoryLabel !== "--") readings.push(`Memory ${memoryLabel}`);
   cell.dataset.state = state;
   cell.hidden = false;
-  value.textContent = `${stateLabel} ${cpuLabel} ${memoryLabel}`;
-  const accessibleLabel = `Runtime performance ${stateLabel} ${cpuLabel} ${memoryLabel}. ${RUNTIME_HEALTH_CPU_UNITS}`;
+  value.textContent = readings.join(" · ");
+  const accessibleLabel = `Runtime performance ${value.textContent}. ${RUNTIME_HEALTH_CPU_UNITS}`;
   cell.setAttribute("aria-label", accessibleLabel);
   value.setAttribute("aria-label", accessibleLabel);
-  cell.setAttribute("title", runtimeHealthTitle(snapshot, queue));
+  cell.setAttribute("title", runtimeHealthTitle(value.textContent, snapshot, queue));
   cell.dataset.runtimeHealthSort = runtimeHealthSortMode(cell.dataset.runtimeHealthSort);
   wireRuntimeHealthDetail(doc, cell);
   renderRuntimeHealthDetail(doc, snapshot, queue, options);
@@ -372,16 +344,16 @@ function runtimeHealthState(state) {
   return ["warming", "ok", "warn", "hot"].includes(state) ? state : "ok";
 }
 
-function runtimeHealthStateLabel(state) {
+function runtimeHealthStateLabel(state, expanded = false) {
   switch (runtimeHealthState(state)) {
     case "hot":
       return "High";
     case "warn":
       return "Elevated";
     case "warming":
-      return "Warming";
+      return expanded ? "Warming up" : "Warming";
     default:
-      return "OK";
+      return expanded ? "Normal" : "OK";
   }
 }
 
@@ -395,12 +367,12 @@ function formatRuntimeAggregateCpu(cpu) {
   return formatRuntimeCpu(Math.min(100, Math.max(0, cpu)));
 }
 
-function formatRuntimeMemory(bytes) {
+function formatRuntimeMemory(bytes, expanded = false) {
   const value = Number(bytes) || 0;
   if (value <= 0) return "--";
   const mib = value / (1024 * 1024);
-  if (mib < 1024) return `${Math.round(mib)}M`;
-  return `${(mib / 1024).toFixed(1)}G`;
+  if (mib < 1024) return `${Math.round(mib)}${expanded ? " MiB" : "M"}`;
+  return `${(mib / 1024).toFixed(1)}${expanded ? " GiB" : "G"}`;
 }
 
 function signedDelta(value) {
@@ -408,8 +380,9 @@ function signedDelta(value) {
   return delta > 0 ? `+${delta}` : String(delta);
 }
 
-function runtimeHealthTitle(snapshot, queue) {
+function runtimeHealthTitle(reading, snapshot, queue) {
   return [
+    reading,
     RUNTIME_HEALTH_CPU_UNITS,
     `State: ${runtimeHealthStateLabel(snapshot.state)}`,
     `Processes: ${Number(snapshot.process_count) || 0}`,

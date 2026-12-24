@@ -55,6 +55,14 @@ test('structure measurement separates lexical sites, surface construction and re
   assert.equal(other.root, 'applyOtherReceiveEvent');
   assert.equal(other.if_statements, 1);
   assert.deepEqual(other.switch_labels.map(label => label.value), ['other_state']);
+  const moved = new Map(modules);
+  const renderer = moved.get('crates/gwt/web/ui-content.js');
+  moved.set('crates/gwt/web/ui-content.js', 'export { renderUiContent } from "./react/islands.js";');
+  const migrated = measureModules(moved, renderer);
+  const inventory = migrated.dom_scopes.find(scope => scope.scope.startsWith('renderUiContent'));
+  assert.equal(inventory.file, 'crates/gwt/web-react/src/hosts/renderUiContent.js');
+  assert.deepEqual(inventory.construction_sites.map(site => site.kind), ['createElement', 'innerHTML=']);
+  assert.equal(migrated.files, modules.size, 'keep the historical top-level web file count comparable');
   modules.set('crates/gwt/web/other.js', modules.get('crates/gwt/web/other.js')
     .replace('model.update(', 'document.body.textContent = event.value; model.update('));
   const bypass = measureModules(modules);
@@ -64,6 +72,19 @@ test('structure measurement separates lexical sites, surface construction and re
   const terminal = result.dom_scopes.find(scope => scope.scope === 'mountWindowBody:terminal');
   assert.deepEqual(terminal.construction_sites.map(site => site.kind), ['innerHTML=', 'createElement']);
   assert.ok(terminal.dom_operation_sites.some(site => site.kind === 'appendChild'));
+
+  const app = 'crates/gwt/web/app.js';
+  const withoutPmChat = new Map(modules);
+  withoutPmChat.set(app, modules.get(app).replace("function syncPmChat() { document.createElement('div'); }", ''));
+  const retired = measureModules(withoutPmChat).dom_scopes.find(scope => scope.scope === 'syncPmChat');
+  assert.deepEqual(retired, { file: app, scope: 'syncPmChat', line: null,
+    absent: true, retired_by: '8c69dd61c5ccbad3949344430faa6939faa04392',
+    construction_sites: [], dom_operation_sites: [], xterm_entry_sites: [] },
+    'a scope retired by a known commit is reported as absent, not hidden');
+  const renamed = new Map(modules);
+  renamed.set(app, modules.get(app).replace('function writeOutput() {}', ''));
+  assert.throws(() => measureModules(renamed), /Missing audit scope: crates\/gwt\/web\/app\.js:writeOutput/,
+    'scopes without a recorded retirement stay fail-closed');
 });
 
 test('source reading excludes dirty tracked files and untracked modules', async t => {

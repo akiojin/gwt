@@ -1,18 +1,45 @@
 //! Command decoding, event scoping, and outbound framing for the mobile transport.
 
-use std::io::{self, Write};
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
+use str0m::{
+    net::{Protocol, Receive},
+    Candidate, Event, Input, Output,
+};
+use tokio::{
+    net::UdpSocket,
+    sync::{mpsc, watch},
+};
+use uuid::Uuid;
 
 use crate::{
-    mobile_connection::{AuthorizationError, MobileConnection},
-    mobile_host::transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
+    mobile_connection::{
+        AuthorizationError, HostBinding, MobileAuthorization, MobileConnection, MobileInputRequest,
+    },
+    mobile_host::{
+        credential::LoadedHostCredential,
+        registration_client::{
+            run_registration, ConnectionEvent, OutboundSignal, RegistrationClientError,
+        },
+        signal::{BrowserSignal, HostSignal, MAX_CANDIDATES},
+        transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
+        MobileHost, MobileHostConfig,
+    },
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
-    project_transport::ClientProjectBinding,
+    project_transport::{
+        ClientHub, ClientProjectBinding, ClientQueue, ClientScope, DrainStep, TransportState,
+    },
     protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
 };
 
@@ -122,6 +149,8 @@ pub enum MobileReadError {
     TooLarge,
     #[error("invalid mobile terminal output encoding")]
     InvalidTerminalOutput,
+    #[error("queued mobile read payload is not a terminal event")]
+    UnsupportedEvent,
     #[error("cannot serialize mobile read event: {0}")]
     Serialize(#[from] serde_json::Error),
 }
@@ -373,6 +402,51 @@ impl MobileReadDelivery {
         })
     }
 
+    /// Prepare one terminal event materialized by `ClientQueue`. Only a
+    /// Host-supplied `source_project` admits the payload; without it the payload
+    /// is not parsed. `snapshot_id` is used only for a terminal snapshot.
+    pub fn from_queued_terminal(
+        payload: &str,
+        source_project: Option<&ProjectKey>,
+        snapshot_id: &str,
+        authorized_project: &ProjectKey,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<Self, MobileReadError> {
+        let Some(source_project) = source_project.filter(|source| *source == authorized_project)
+        else {
+            return Err(MobileReadError::NotAllowed);
+        };
+        if payload.len() > MAX_SNAPSHOT_BYTES {
+            return Err(MobileReadError::TooLarge);
+        }
+        // Serde's internally tagged enums also accept positional arrays.
+        if !payload.trim_start().starts_with('{') {
+            return Err(MobileReadError::UnsupportedEvent);
+        }
+        let (authorized, source) = (authorized_project, source_project);
+        match serde_json::from_str(payload).map_err(|_| MobileReadError::UnsupportedEvent)? {
+            QueuedTerminalEvent::Output { id, data_base64 } => Self::from_terminal_output(
+                &BackendEvent::TerminalOutput { id, data_base64 },
+                authorized,
+                source,
+                allows_pane,
+            ),
+            QueuedTerminalEvent::Snapshot { id, data_base64 } => Self::from_terminal_snapshot(
+                &BackendEvent::TerminalSnapshot { id, data_base64 },
+                snapshot_id,
+                authorized,
+                source,
+                allows_pane,
+            ),
+            QueuedTerminalEvent::Preview { id, text } => Self::from_terminal_preview(
+                &BackendEvent::TerminalPreview { id, text },
+                authorized,
+                source,
+                allows_pane,
+            ),
+        }
+    }
+
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
@@ -406,6 +480,125 @@ impl MobileReadDelivery {
             })?
             .ok_or(MobileReadSendError::Scope)?
     }
+}
+
+/// Outcome of one `MobileReadPump::pump` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileReadPumpStatus {
+    /// Nothing is pending and the queue is currently empty.
+    Idle,
+    /// The channel refused a frame. The next call retries the same frame.
+    Backpressure,
+    /// The Host closed the client queue.
+    Closed,
+}
+
+/// Writes one mobile client's queued terminal events to its DataChannel.
+/// Events outside the authorized Project and panes are discarded unsent.
+/// Its terminal snapshots use `queue-` IDs; other snapshots on the same
+/// connection must use a different prefix.
+pub struct MobileReadPump {
+    project: ProjectKey,
+    pending: Option<(MobileReadDelivery, usize)>,
+    next_snapshot: u64,
+    repair_panes: Vec<String>,
+}
+
+impl MobileReadPump {
+    /// Create the pump of one connection authorized for `project`.
+    pub fn new(project: ProjectKey) -> Self {
+        Self {
+            project,
+            pending: None,
+            next_snapshot: 0,
+            repair_panes: Vec::new(),
+        }
+    }
+
+    /// Send until backpressure, an empty queue, or close. A delivery whose
+    /// pane scope ends mid-way is discarded. An authorization or transport
+    /// error discards the pending delivery and is returned to the caller,
+    /// which must stop using this connection.
+    pub fn pump(
+        &mut self,
+        queue: &ClientQueue,
+        peer: &mut HostWebRtcPeer,
+        connection: &MobileConnection,
+        client: &ClientProjectBinding,
+        mut now: impl FnMut() -> u64,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> Result<MobileReadPumpStatus, MobileReadSendError> {
+        loop {
+            if let Some((delivery, index)) = &mut self.pending {
+                match delivery.try_send_frame(
+                    *index,
+                    peer,
+                    connection,
+                    client,
+                    &mut now,
+                    &allows_pane,
+                ) {
+                    Ok(true) => {
+                        *index += 1;
+                        if *index == delivery.frame_count() {
+                            self.pending = None;
+                        }
+                    }
+                    Ok(false) => return Ok(MobileReadPumpStatus::Backpressure),
+                    Err(MobileReadSendError::Scope) => self.pending = None,
+                    Err(error) => {
+                        self.pending = None;
+                        return Err(error);
+                    }
+                }
+                continue;
+            }
+            let (payload, source_project, repair_panes) = match queue.try_next() {
+                None => return Ok(MobileReadPumpStatus::Idle),
+                Some(DrainStep::Closed(_)) => return Ok(MobileReadPumpStatus::Closed),
+                Some(DrainStep::Message {
+                    payload,
+                    source_project,
+                    repair_panes,
+                    ..
+                }) => (payload, source_project, repair_panes),
+            };
+            for pane in repair_panes {
+                if allows_pane(&pane) && !self.repair_panes.contains(&pane) {
+                    self.repair_panes.push(pane);
+                }
+            }
+            let snapshot_id = format!("queue-{}", self.next_snapshot);
+            self.next_snapshot += 1;
+            if let Ok(delivery) = MobileReadDelivery::from_queued_terminal(
+                &payload,
+                source_project.as_deref(),
+                &snapshot_id,
+                &self.project,
+                &allows_pane,
+            ) {
+                self.pending = Some((delivery, 0));
+            }
+        }
+    }
+
+    /// Admitted panes whose queued output was dropped. The caller requests a
+    /// terminal snapshot for each to repair the mobile screen.
+    pub fn take_repair_panes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.repair_panes)
+    }
+}
+
+/// The terminal events of the `BackendEvent` wire admitted from a queue payload.
+#[derive(Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+enum QueuedTerminalEvent {
+    #[serde(rename = "terminal_output")]
+    Output { id: String, data_base64: String },
+    #[serde(rename = "terminal_snapshot")]
+    Snapshot { id: String, data_base64: String },
+    #[serde(rename = "terminal_preview")]
+    Preview { id: String, text: String },
 }
 
 /// Decoded payload. The caller supplies the authenticated session and Project
@@ -469,6 +662,685 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
     }
 }
 
+/// A received command admitted for this connection's Project and panes.
+pub enum MobileInbound {
+    /// Send the authorized Project snapshot again.
+    SnapshotResync,
+    /// Queue for the Host input path. Its sequence is consumed only by the
+    /// final dispatch, which repeats every authorization check.
+    TerminalInput(Arc<MobileInputRequest>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MobileCommandError {
+    #[error(transparent)]
+    Invalid(#[from] InvalidMobileCommand),
+    #[error("mobile command outside the authorized scope")]
+    Scope,
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
+    #[error(transparent)]
+    Transport(#[from] HostWebRtcError),
+}
+
+/// Admit one frame received on `peer`'s DataChannel. The Host supplies the
+/// authenticated connection, the live client binding and ID, and the Project
+/// it authorized. A rejected frame creates no input request.
+#[allow(clippy::too_many_arguments)]
+pub fn admit_command(
+    frame: &[u8],
+    binary: bool,
+    peer: &mut HostWebRtcPeer,
+    connection: &Arc<MobileConnection>,
+    client: &ClientProjectBinding,
+    client_id: &str,
+    project: &ProjectKey,
+    now: impl FnOnce() -> u64,
+    allows_pane: impl Fn(&str) -> bool,
+) -> Result<MobileInbound, MobileCommandError> {
+    let command = decode_command(frame, binary)?;
+    let binding = peer.peer_binding().ok_or(HostWebRtcError::Channel)?;
+    connection
+        .with_authorized_read(project, &binding, now, || {
+            Ok(client.while_current(project, || match command {
+                MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
+                MobileCommand::TerminalInput {
+                    window,
+                    data,
+                    sequence,
+                } => allows_pane(&window).then(|| {
+                    MobileInbound::TerminalInput(Arc::new(MobileInputRequest::new(
+                        connection.clone(),
+                        client_id.to_owned(),
+                        project.clone(),
+                        sequence,
+                        window,
+                        data,
+                    )))
+                }),
+            }))
+        })?
+        .flatten()
+        .ok_or(MobileCommandError::Scope)
+}
+
+/// Longest wait before the session rechecks its authorization. Revocation
+/// has no wakeup of its own, so this bounds how long a revoked session lives.
+const AUTHORIZATION_RECHECK: Duration = Duration::from_secs(1);
+/// Larger than any datagram str0m sends or accepts.
+const DATAGRAM_BYTES: usize = 2048;
+
+/// One authenticated connection, ready for `drive_peer`. `socket` is the UDP
+/// socket whose address the Host offered as its candidate, bound to that IP.
+pub struct MobileSession {
+    pub peer: HostWebRtcPeer,
+    pub socket: UdpSocket,
+    pub connection: Arc<MobileConnection>,
+    pub client_id: String,
+    pub project: ProjectKey,
+}
+
+/// Why `drive_peer` returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileSessionEnd {
+    /// The caller requested the stop.
+    Stopped,
+    /// The WebRTC connection or its data channel closed.
+    PeerClosed,
+    /// The Host closed the client queue.
+    ClientClosed,
+    /// The connection's authorization ended.
+    Authorization(AuthorizationError),
+    /// The UDP socket failed.
+    Transport,
+}
+
+/// Drive one authenticated connection until it ends. While it runs, its
+/// client is registered on `hub` for its Project: queued terminal events go
+/// to the data channel through `MobileReadPump`, and admitted terminal input
+/// goes to `submit_input`. Every turn first rechecks the read authorization.
+/// Snapshot resync requests are accepted but not yet served. On return the
+/// client is unregistered and the peer closed.
+pub async fn drive_peer(
+    session: MobileSession,
+    hub: ClientHub,
+    submit_input: impl FnMut(Arc<MobileInputRequest>),
+    allows_pane: impl Fn(&str) -> bool,
+    now: impl FnMut() -> u64,
+    stop: watch::Receiver<bool>,
+) -> MobileSessionEnd {
+    let MobileSession {
+        mut peer,
+        socket,
+        connection,
+        client_id,
+        project,
+    } = session;
+    let queue = hub.register_scoped(client_id.clone(), ClientScope::Project(project.clone()));
+    let end = match hub.capture_project_binding(&client_id) {
+        Some(client) => {
+            run_session(
+                &mut peer,
+                &socket,
+                &connection,
+                &queue,
+                &client,
+                &client_id,
+                &project,
+                submit_input,
+                allows_pane,
+                now,
+                stop,
+            )
+            .await
+        }
+        None => MobileSessionEnd::ClientClosed,
+    };
+    hub.unregister(&client_id);
+    peer.close();
+    end
+}
+
+/// Completes when the registration stops or the coordinator fails.
+pub type RegistrationTask = tokio::task::JoinHandle<Result<(), RegistrationClientError>>;
+
+/// Explicit PC selection for reconnects only. The stream must be connected
+/// to the selected credential's coordinator, whose TLS identity is verified
+/// by the registration client. No invite channel is exposed.
+pub struct ReconnectRegistration {
+    pub credential: LoadedHostCredential,
+    pub tls: Arc<rustls::ClientConfig>,
+    pub tcp: tokio::net::TcpStream,
+    pub bind_ip: IpAddr,
+    pub allows_pane: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+/// First start from an explicitly selected PC config. The device store
+/// and credential must come from that same selection.
+pub struct ConfiguredReconnect {
+    pub config: MobileHostConfig,
+    pub tls: Arc<rustls::ClientConfig>,
+    pub tcp: tokio::net::TcpStream,
+    pub bind_ip: IpAddr,
+    pub allows_pane: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+/// Starts authenticated sessions on the Host runtime. Their terminal input
+/// goes to the Host transport (`TransportState::send_mobile_input`), whose
+/// final dispatch reaches the pane. Clones share one stop signal.
+#[derive(Clone)]
+pub struct MobileSessionLauncher {
+    runtime: tokio::runtime::Handle,
+    transport: TransportState,
+    clients: ClientHub,
+    stop: watch::Receiver<bool>,
+    now: fn() -> u64,
+}
+
+impl MobileSessionLauncher {
+    /// `now` is the trusted Unix time for every authorization check.
+    pub fn new(
+        runtime: tokio::runtime::Handle,
+        transport: TransportState,
+        clients: ClientHub,
+        stop: watch::Receiver<bool>,
+        now: fn() -> u64,
+    ) -> Self {
+        Self {
+            runtime,
+            transport,
+            clients,
+            stop,
+            now,
+        }
+    }
+
+    /// Install a restored Host only after the launcher accepts the start.
+    /// Later registrations on the same Host use start_reconnects directly:
+    /// the Host retains its device lock even after a network failure.
+    pub fn start_configured_reconnects(
+        &self,
+        host: &mut MobileHost,
+        selection: ConfiguredReconnect,
+    ) -> Result<RegistrationTask, RegistrationClientError> {
+        if self.is_stopped() {
+            return Err(AuthorizationError::Disabled.into());
+        }
+        if host.has_registration() {
+            return Err(RegistrationClientError::AlreadyRunning);
+        }
+        let (mut restored, credential) = host.prepare_restore(selection.config)?;
+        let task = self.start_reconnects(
+            &mut restored,
+            ReconnectRegistration {
+                credential,
+                tls: selection.tls,
+                tcp: selection.tcp,
+                bind_ip: selection.bind_ip,
+                allows_pane: selection.allows_pane,
+            },
+        )?;
+        *host = restored;
+        Ok(task)
+    }
+
+    /// Run one registration and its signal router together on the server
+    /// runtime. Neither can outlive the other or the PC Host.
+    pub fn start_reconnects(
+        &self,
+        host: &mut MobileHost,
+        registration: ReconnectRegistration,
+    ) -> Result<RegistrationTask, RegistrationClientError> {
+        if self.is_stopped() {
+            return Err(AuthorizationError::Disabled.into());
+        }
+        let mut lifetime = host.begin_registration()?;
+        let authority = host.authorization().clone();
+        let routes = ReconnectRoutes {
+            host: registration.credential.binding().clone(),
+            bind_ip: registration.bind_ip,
+            authorization: authority.clone(),
+            launcher: self.clone(),
+            allows_pane: registration.allows_pane,
+            now: self.now,
+        };
+        let mut stop = self.stop.clone();
+        Ok(self.runtime.spawn(async move {
+            let (events, incoming) = mpsc::channel(64);
+            let (outgoing, signals) = mpsc::channel(64);
+            let client = run_registration(
+                authority, &registration.credential, registration.tls, registration.tcp,
+                stop.clone(), mpsc::channel(1).1, signals, events,
+            );
+            tokio::select! {
+                biased;
+                _ = lifetime.changed() => Ok(()),
+                _ = stop.wait_for(|stopped| *stopped) => Ok(()),
+                result = client => result,
+                _ = route_reconnects(routes, incoming, outgoing) => Err(RegistrationClientError::Closed),
+            }
+        }))
+    }
+
+    /// Whether the Host stopped its sessions. A session launched afterwards
+    /// ends at once.
+    pub fn is_stopped(&self) -> bool {
+        // A dropped sender also stops every session.
+        *self.stop.borrow() || self.stop.has_changed().is_err()
+    }
+
+    /// Drive `session` until it ends, scoped to the panes `allows_pane`
+    /// admits.
+    pub fn launch(
+        &self,
+        session: MobileSession,
+        allows_pane: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> tokio::task::JoinHandle<MobileSessionEnd> {
+        let transport = self.transport.clone();
+        self.runtime.spawn(drive_peer(
+            session,
+            self.clients.clone(),
+            move |request| transport.send_mobile_input(request),
+            allows_pane,
+            self.now,
+            self.stop.clone(),
+        ))
+    }
+}
+
+/// One connection the coordinator announced as an approved device's
+/// reconnect, after the registration client bound it to that device on the
+/// ledger (`claim_reconnect`). `socket` is bound to the IP the Host offers as
+/// its only candidate.
+pub struct MobileReconnect {
+    pub host: HostBinding,
+    pub connection_id: Uuid,
+    pub device_id: String,
+    pub client_id: String,
+    pub socket: UdpSocket,
+    pub authorization: Arc<RwLock<MobileAuthorization>>,
+}
+
+/// Why `establish_reconnect` returned no session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EstablishError {
+    #[error("the reconnect signals ended or arrived out of order")]
+    Signal,
+    #[error("the mobile WebRTC peer failed")]
+    Peer,
+    #[error("the mobile UDP socket failed")]
+    Transport,
+    #[error(transparent)]
+    Authorization(AuthorizationError),
+}
+
+/// Turn one reconnect's relayed signals into an authenticated session for
+/// `drive_peer`. The browser's offer gets the Host answer; ICE, DTLS and the
+/// data channel then come up over `socket`. Only then does the Host send an
+/// `auth_challenge` bound to the verified peer, and only the matching
+/// `auth_proof` from the device's key yields the session. Data channel frames
+/// before that are dropped unread. The caller bounds the whole exchange by
+/// dropping this future; the returned session must be driven at once.
+pub async fn establish_reconnect(
+    reconnect: MobileReconnect,
+    mut signals: mpsc::Receiver<BrowserSignal>,
+    outbound: mpsc::Sender<OutboundSignal>,
+    mut now: impl FnMut() -> u64,
+) -> Result<MobileSession, EstablishError> {
+    let MobileReconnect {
+        host,
+        connection_id,
+        device_id,
+        client_id,
+        socket,
+        authorization,
+    } = reconnect;
+    let send = |signal| {
+        let outbound = &outbound;
+        async move {
+            outbound
+                .send(OutboundSignal {
+                    connection_id,
+                    signal,
+                })
+                .await
+                .map_err(|_| EstablishError::Signal)
+        }
+    };
+    let local = socket.local_addr().map_err(|_| EstablishError::Transport)?;
+    let Some(BrowserSignal::Offer { sdp }) = signals.recv().await else {
+        return Err(EstablishError::Signal);
+    };
+    let candidate = Candidate::host(local, "udp").map_err(|_| EstablishError::Transport)?;
+    let (mut peer, answer) =
+        HostWebRtcPeer::accept_offer(host, connection_id, &sdp, candidate, Instant::now())
+            .map_err(|_| EstablishError::Peer)?;
+    send(HostSignal::Answer { sdp: answer }).await?;
+
+    let mut open = false;
+    let mut challenge: Option<(String, ProjectKey)> = None;
+    let mut datagram = vec![0; DATAGRAM_BYTES];
+    loop {
+        let deadline = loop {
+            match peer.poll_output().map_err(|_| EstablishError::Peer)? {
+                Output::Transmit(packet) => {
+                    socket
+                        .send_to(&packet.contents, packet.destination)
+                        .await
+                        .map_err(|_| EstablishError::Transport)?;
+                }
+                Output::Timeout(deadline) => break deadline,
+                Output::Event(Event::ChannelOpen(_, _)) => open = true,
+                // Nothing from the browser is read before it is authenticated.
+                Output::Event(_) => {}
+            }
+        };
+        if open && challenge.is_none() {
+            let binding = peer.peer_binding().ok_or(EstablishError::Peer)?;
+            let (issued, project) = {
+                let mut authority = authorization
+                    .write()
+                    .map_err(|_| EstablishError::Authorization(AuthorizationError::Unavailable))?;
+                let project = authority
+                    .devices()
+                    .into_iter()
+                    .find(|device| device.id() == device_id)
+                    .map(|device| ProjectKey::parse(device.project()))
+                    .ok_or(EstablishError::Authorization(
+                        AuthorizationError::UnknownDevice,
+                    ))?
+                    .map_err(|_| {
+                        EstablishError::Authorization(AuthorizationError::InvalidDevice)
+                    })?;
+                let issued = authority
+                    .challenge_peer_bound(&device_id, &project, &binding, now())
+                    .map_err(EstablishError::Authorization)?;
+                (issued, project)
+            };
+            let signing_payload = String::from_utf8(issued.signing_payload)
+                .map_err(|_| EstablishError::Authorization(AuthorizationError::Unavailable))?;
+            send(HostSignal::AuthChallenge {
+                challenge_id: issued.id.clone(),
+                signing_payload,
+            })
+            .await?;
+            challenge = Some((issued.id, project));
+        }
+
+        tokio::select! {
+            signal = signals.recv() => match signal {
+                Some(BrowserSignal::Candidate { candidate, sdp_mid, sdp_m_line_index }) => {
+                    // A rejected candidate, such as mDNS, leaves the peer usable.
+                    let _ = peer.add_remote_candidate(
+                        &candidate,
+                        sdp_mid.as_deref(),
+                        sdp_m_line_index,
+                    );
+                }
+                Some(BrowserSignal::EndOfCandidates {}) => {}
+                Some(BrowserSignal::AuthProof { challenge_id, signature }) => {
+                    let Some((issued, project)) = challenge.take() else {
+                        return Err(EstablishError::Signal);
+                    };
+                    if challenge_id != issued {
+                        return Err(EstablishError::Signal);
+                    }
+                    let binding = peer.peer_binding().ok_or(EstablishError::Peer)?;
+                    let session = authorization
+                        .write()
+                        .map_err(|_| EstablishError::Authorization(AuthorizationError::Unavailable))?
+                        .authenticate_peer_bound(&issued, &binding, &signature, now())
+                        .map_err(EstablishError::Authorization)?;
+                    return Ok(MobileSession {
+                        peer,
+                        socket,
+                        connection: Arc::new(MobileConnection::new(authorization, session)),
+                        client_id,
+                        project,
+                    });
+                }
+                _ => return Err(EstablishError::Signal),
+            },
+            received = socket.recv_from(&mut datagram) => {
+                let (len, source) = received.map_err(|_| EstablishError::Transport)?;
+                let Ok(contents) = datagram[..len].try_into() else {
+                    continue;
+                };
+                let input = Input::Receive(
+                    Instant::now(),
+                    Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination: local,
+                        contents,
+                    },
+                );
+                peer.handle_input(input).map_err(|_| EstablishError::Peer)?;
+            }
+            _ = tokio::time::sleep_until(deadline.into()) => {
+                peer.handle_input(Input::Timeout(Instant::now()))
+                    .map_err(|_| EstablishError::Peer)?;
+            }
+        }
+    }
+}
+
+/// Longest a reconnect may take from its announcement to an authenticated
+/// session; a slower connection is dropped.
+const ESTABLISH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Signals one connection may have pending: every candidate it may trickle,
+/// plus its offer, end of candidates and proof.
+const CONNECTION_SIGNALS: usize = MAX_CANDIDATES + 4;
+
+/// What `route_reconnects` needs to establish and drive reconnects.
+pub struct ReconnectRoutes {
+    pub host: HostBinding,
+    /// The address each connection's UDP socket binds, and so the only Host
+    /// candidate it offers.
+    pub bind_ip: IpAddr,
+    pub authorization: Arc<RwLock<MobileAuthorization>>,
+    pub launcher: MobileSessionLauncher,
+    /// The panes every routed session may read and write.
+    pub allows_pane: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub now: fn() -> u64,
+}
+
+/// Route the registration's connection events until `events` closes. Each
+/// announced reconnect is established on its own task from its relayed
+/// signals, within `ESTABLISH_TIMEOUT`, and its session handed to the
+/// launcher. A closed connection, signals of a connection never announced as
+/// a reconnect, and claimed (pairing) connections get no Host signal. A
+/// connection whose signals back up is dropped. Returning aborts every
+/// reconnect still being established; launched sessions are the launcher's.
+pub async fn route_reconnects(
+    routes: ReconnectRoutes,
+    mut events: mpsc::Receiver<ConnectionEvent>,
+    outbound: mpsc::Sender<OutboundSignal>,
+) {
+    let routes = Arc::new(routes);
+    let mut connections: HashMap<Uuid, mpsc::Sender<BrowserSignal>> = HashMap::new();
+    let mut establishing = tokio::task::JoinSet::new();
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => event,
+            Some(_) = establishing.join_next() => continue,
+        };
+        match event {
+            None => break,
+            Some(ConnectionEvent::Reconnect {
+                connection_id,
+                device_id,
+            }) => {
+                if connections.contains_key(&connection_id) {
+                    continue;
+                }
+                let (signals, signal_rx) = mpsc::channel(CONNECTION_SIGNALS);
+                connections.insert(connection_id, signals);
+                let routes = routes.clone();
+                let outbound = outbound.clone();
+                establishing.spawn(async move {
+                    let Ok(socket) = UdpSocket::bind(SocketAddr::new(routes.bind_ip, 0)).await
+                    else {
+                        return;
+                    };
+                    let reconnect = MobileReconnect {
+                        host: routes.host.clone(),
+                        connection_id,
+                        device_id: device_id.to_string(),
+                        client_id: format!("mobile-{connection_id}"),
+                        socket,
+                        authorization: routes.authorization.clone(),
+                    };
+                    let established = tokio::time::timeout(
+                        ESTABLISH_TIMEOUT,
+                        establish_reconnect(reconnect, signal_rx, outbound, routes.now),
+                    )
+                    .await;
+                    if let Ok(Ok(session)) = established {
+                        let allows_pane = routes.allows_pane.clone();
+                        routes
+                            .launcher
+                            .launch(session, move |pane: &str| allows_pane(pane));
+                    }
+                });
+            }
+            Some(ConnectionEvent::Signal {
+                connection_id,
+                signal,
+            }) => {
+                if let Some(signals) = connections.get(&connection_id) {
+                    if signals.try_send(signal).is_err() {
+                        connections.remove(&connection_id);
+                    }
+                }
+            }
+            Some(ConnectionEvent::Closed { connection_id }) => {
+                connections.remove(&connection_id);
+            }
+            // Pairing a claimed connection is not served here.
+            Some(ConnectionEvent::Claimed { .. }) => {}
+        }
+    }
+    establishing.shutdown().await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_session(
+    peer: &mut HostWebRtcPeer,
+    socket: &UdpSocket,
+    connection: &Arc<MobileConnection>,
+    queue: &ClientQueue,
+    client: &ClientProjectBinding,
+    client_id: &str,
+    project: &ProjectKey,
+    mut submit_input: impl FnMut(Arc<MobileInputRequest>),
+    allows_pane: impl Fn(&str) -> bool,
+    mut now: impl FnMut() -> u64,
+    mut stop: watch::Receiver<bool>,
+) -> MobileSessionEnd {
+    let Ok(local) = socket.local_addr() else {
+        return MobileSessionEnd::Transport;
+    };
+    let mut pump = MobileReadPump::new(project.clone());
+    let mut datagram = vec![0; DATAGRAM_BYTES];
+    loop {
+        if *stop.borrow_and_update() {
+            return MobileSessionEnd::Stopped;
+        }
+        let Some(binding) = peer.peer_binding() else {
+            return MobileSessionEnd::PeerClosed;
+        };
+        if let Err(error) = connection.with_authorized_read(project, &binding, &mut now, || Ok(()))
+        {
+            return MobileSessionEnd::Authorization(error);
+        }
+        match pump.pump(queue, peer, connection, client, &mut now, &allows_pane) {
+            Ok(MobileReadPumpStatus::Closed) => return MobileSessionEnd::ClientClosed,
+            Ok(_) => {}
+            Err(MobileReadSendError::Authorization(error)) => {
+                return MobileSessionEnd::Authorization(error)
+            }
+            Err(_) => return MobileSessionEnd::PeerClosed,
+        }
+
+        let deadline = loop {
+            match peer.poll_output() {
+                Err(_) => return MobileSessionEnd::PeerClosed,
+                Ok(Output::Transmit(packet)) => {
+                    if socket
+                        .send_to(&packet.contents, packet.destination)
+                        .await
+                        .is_err()
+                    {
+                        return MobileSessionEnd::Transport;
+                    }
+                }
+                Ok(Output::Timeout(deadline)) => break deadline,
+                Ok(Output::Event(Event::ChannelData(data))) => {
+                    match admit_command(
+                        &data.data,
+                        data.binary,
+                        peer,
+                        connection,
+                        client,
+                        client_id,
+                        project,
+                        &mut now,
+                        &allows_pane,
+                    ) {
+                        Ok(MobileInbound::TerminalInput(request)) => submit_input(request),
+                        // Served by a later slice; the client resyncs again.
+                        Ok(MobileInbound::SnapshotResync) => {}
+                        Err(MobileCommandError::Invalid(_) | MobileCommandError::Scope) => {}
+                        Err(MobileCommandError::Authorization(error)) => {
+                            return MobileSessionEnd::Authorization(error)
+                        }
+                        Err(MobileCommandError::Transport(_)) => {
+                            return MobileSessionEnd::PeerClosed
+                        }
+                    }
+                }
+                Ok(Output::Event(_)) => {}
+            }
+        };
+        let deadline = deadline.min(Instant::now() + AUTHORIZATION_RECHECK);
+
+        tokio::select! {
+            changed = stop.changed() => {
+                if changed.is_err() {
+                    return MobileSessionEnd::Stopped;
+                }
+            }
+            received = socket.recv_from(&mut datagram) => {
+                let Ok((len, source)) = received else {
+                    return MobileSessionEnd::Transport;
+                };
+                let Ok(contents) = datagram[..len].try_into() else {
+                    continue;
+                };
+                let input = Input::Receive(
+                    Instant::now(),
+                    Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination: local,
+                        contents,
+                    },
+                );
+                if peer.handle_input(input).is_err() {
+                    return MobileSessionEnd::PeerClosed;
+                }
+            }
+            _ = tokio::time::sleep_until(deadline.into()) => {
+                if peer.handle_input(Input::Timeout(Instant::now())).is_err() {
+                    return MobileSessionEnd::PeerClosed;
+                }
+            }
+            _ = queue.wait_ready() => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -476,12 +1348,14 @@ mod tests {
 
     use super::{
         allows_backend_event, build_mobile_snapshot, decode_command, encode_mobile_snapshot,
-        MobileCommand, MobileSnapshotError,
+        MobileCommand, MobileReadDelivery, MobileReadError, MobileSnapshotError, FRAME_CHUNK_BYTES,
+        MAX_SNAPSHOT_BYTES,
     };
     use crate::{
         mobile_host::transport::MAX_FRAME_BYTES,
         persistence::{default_workspace_state, ProjectKind, WindowPlacement},
         project_runtime::agent_dispatch::collect_running_agents,
+        project_transport::{ClientHub, ClientScope, DrainStep, OutboundEvent},
         protocol::{
             AppStateView, BackendEvent, HubStateView, ProjectExecutionStatusView, ProjectTabView,
             RecentProjectView, RunningAgentSummary, WorkspaceHistoryView, WorkspaceView,
@@ -808,6 +1682,151 @@ mod tests {
         ] {
             assert!(decode_command(frame.as_bytes(), false).is_err(), "{frame}");
         }
+    }
+
+    #[test]
+    fn queued_terminal_events_become_the_typed_delivery_frames() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let hub = ClientHub::default();
+        let queue = hub.register_scoped("client".into(), ClientScope::Project(project.clone()));
+        let allows = |id: &str| id == "pane-1";
+        let output = BackendEvent::TerminalOutput {
+            id: "pane-1".into(),
+            data_base64: STANDARD.encode(vec![b'a'; FRAME_CHUNK_BYTES + 1]),
+        };
+        let snapshot = BackendEvent::TerminalSnapshot {
+            id: "pane-1".into(),
+            data_base64: "QUJD".into(),
+        };
+        let preview = BackendEvent::TerminalPreview {
+            id: "pane-1".into(),
+            text: "日本\"\n".into(),
+        };
+        hub.dispatch(vec![
+            OutboundEvent::project(project.clone(), output.clone()),
+            OutboundEvent::project(project.clone(), snapshot.clone()),
+            OutboundEvent::project(project.clone(), preview.clone()),
+            OutboundEvent::reply(
+                "client",
+                BackendEvent::TerminalPreview {
+                    id: "pane-3".into(),
+                    text: "direct".into(),
+                },
+            ),
+        ]);
+        let next = || {
+            let Some(DrainStep::Message {
+                payload,
+                source_project,
+                ..
+            }) = queue.try_next()
+            else {
+                panic!("expected a queued terminal event");
+            };
+            (payload, source_project)
+        };
+
+        let typed = [
+            MobileReadDelivery::from_terminal_output(&output, &project, &project, allows).unwrap(),
+            MobileReadDelivery::from_terminal_snapshot(
+                &snapshot,
+                "snapshot-1",
+                &project,
+                &project,
+                allows,
+            )
+            .unwrap(),
+            MobileReadDelivery::from_terminal_preview(&preview, &project, &project, allows)
+                .unwrap(),
+        ];
+        assert_eq!(typed[0].frame_count(), 2);
+        for expected in typed {
+            let (payload, source) = next();
+            let queued = MobileReadDelivery::from_queued_terminal(
+                &payload,
+                source.as_deref(),
+                "snapshot-1",
+                &project,
+                allows,
+            )
+            .unwrap();
+            assert_eq!(queued.project, expected.project);
+            assert_eq!(queued.pane_ids, expected.pane_ids);
+            assert_eq!(queued.frames, expected.frames);
+        }
+
+        let (payload, source) = next();
+        assert!(source.is_none());
+        assert!(matches!(
+            MobileReadDelivery::from_queued_terminal(&payload, None, "s", &project, |_| true),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(queue.try_next().is_none());
+    }
+
+    #[test]
+    fn rejects_queued_events_outside_the_terminal_scope() {
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let foreign = ProjectKey::parse("fedcba9876543210").unwrap();
+        let queued = |payload: &str, source: Option<&ProjectKey>| {
+            MobileReadDelivery::from_queued_terminal(payload, source, "s", &project, |id| {
+                id == "pane-1"
+            })
+        };
+        let preview = r#"{"kind":"terminal_preview","id":"pane-1","text":"a"}"#;
+        assert!(queued(preview, Some(&project)).is_ok());
+
+        // Without Host provenance the payload is never interpreted.
+        assert!(matches!(
+            queued("not json", None),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            queued(preview, Some(&foreign)),
+            Err(MobileReadError::NotAllowed)
+        ));
+        assert!(matches!(
+            queued(
+                r#"{"kind":"terminal_preview","id":"pane-2","text":"a"}"#,
+                Some(&project)
+            ),
+            Err(MobileReadError::NotAllowed)
+        ));
+        for payload in [
+            r#"{"kind":"workspace_state","workspace":{}}"#,
+            r#"{"kind":"project_view_challenge","project_key":"0123456789abcdef","generation":1,"nonce":"n"}"#,
+            r#"{"kind":"terminal_preview","id":"pane-1","text":"a","project":"fedcba9876543210"}"#,
+            r#"{"kind":"terminal_output","id":"pane-1","data_base64":"YQ==","seq":1}"#,
+            r#"{"kind":"terminal_preview","id":"pane-1","text":"a","text":"b"}"#,
+            r#"{"kind":"terminal_preview","id":"pane-1"}"#,
+            r#"["terminal_preview","pane-1","a"]"#,
+            "not json",
+        ] {
+            assert!(
+                matches!(
+                    queued(payload, Some(&project)),
+                    Err(MobileReadError::UnsupportedEvent)
+                ),
+                "{payload}"
+            );
+        }
+
+        let oversized = format!(
+            r#"{{"kind":"terminal_snapshot","id":"pane-1","data_base64":"{}"}}"#,
+            "A".repeat(MAX_SNAPSHOT_BYTES)
+        );
+        assert!(matches!(
+            queued(&oversized, Some(&project)),
+            Err(MobileReadError::TooLarge)
+        ));
+        let preview = format!(
+            r#"{{"kind":"terminal_preview","id":"pane-1","text":"{}"}}"#,
+            "a".repeat(MAX_FRAME_BYTES)
+        );
+        assert!(matches!(
+            queued(&preview, Some(&project)),
+            Err(MobileReadError::TooLarge)
+        ));
     }
 
     #[test]

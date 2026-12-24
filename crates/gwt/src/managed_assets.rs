@@ -36,8 +36,7 @@ pub const MANAGED_CODEX_HOOK_DISCOVERY_MODE: CodexHookDiscoveryMode = CodexHookD
 /// Issue #4283: this used to be keyed on the repository's main worktree root,
 /// so a single exclusive lock covered every worktree of the repository. Almost
 /// everything a materialization writes is worktree-local, yet every pane
-/// launch, every fresh-worktree SessionStart self-heal and every startup
-/// hook-config self-heal held that one lock for the whole ~350 ms of work. The
+/// launch and every SessionStart self-heal held that one lock for the whole ~350 ms of work. The
 /// fleet serialized on it — `phase:pane.create.managed_assets` measured a p50
 /// of 34,001 ms against a 330–660 ms uncontended cost. Keying on the worktree
 /// leaves only the genuinely shared writes serialized, under
@@ -68,6 +67,23 @@ fn canonical_lock_identity(worktree: &Path) -> PathBuf {
 
 fn managed_asset_lock_dir() -> PathBuf {
     gwt_core::paths::gwt_home().join("locks/managed-assets")
+}
+
+/// Shell preparation shares the target lock with agent launches, without
+/// distributing provider assets or registering trust.
+pub(crate) fn prepare_shell_git_hooks(
+    worktree: &Path,
+    current: impl FnOnce() -> bool,
+) -> io::Result<()> {
+    with_managed_asset_lock(worktree, || {
+        if !current() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "shell launch cancelled before Git hook preparation",
+            ));
+        }
+        gwt_skills::materialize_managed_git_hooks(worktree).map(|_| ())
+    })
 }
 
 fn with_managed_asset_lock<T>(
@@ -272,6 +288,19 @@ pub fn cleanup_worktree_with_codex_project_trust<T>(
     })
 }
 
+/// Codex hooks below `worktree` whose review by a person would be lost with
+/// it (Issue #5767). A relative process home is a config gwt never locates,
+/// so nothing is known to be lost there.
+pub fn reviewed_codex_hooks_in_worktree(worktree: &Path) -> io::Result<Vec<String>> {
+    match process_stable_codex_config_path_with(
+        gwt_core::env::var_os("CODEX_HOME").as_deref(),
+        gwt_core::paths::home_dir().as_deref(),
+    ) {
+        Some(config_path) => gwt_skills::reviewed_codex_hooks_in_worktree(worktree, &config_path),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// Collect missing generated hooks in the process-stable shared Codex config.
 /// Relative process homes keep their existing user-owned lifecycle.
 pub fn garbage_collect_shared_codex_hook_trust() -> io::Result<usize> {
@@ -364,6 +393,9 @@ fn refresh_pm_runtime_assets(
     let runtime = crate::pm_registry::ensure_pm_runtime_dir_for_pm_worktree(worktree)?;
     let snapshot = PmManagedAssetSnapshot::capture(&runtime)?;
     let refresh = (|| {
+        if targets.contains(&ManagedAssetTarget::ClaudeCode) {
+            discard_unreadable_pm_runtime_settings(&runtime)?;
+        }
         let hook_bin = materialize_managed_gwt_assets_for_targets(
             &runtime,
             targets,
@@ -389,6 +421,22 @@ fn refresh_pm_runtime_assets(
             ))),
         },
     }
+}
+
+/// A user's hook config that does not parse is reported and left alone, but the
+/// PM runtime holds only what gwt generated there, so a damaged copy is rebuilt.
+/// The caller's snapshot puts the file back when the refresh fails.
+fn discard_unreadable_pm_runtime_settings(runtime: &Path) -> io::Result<()> {
+    let settings = runtime.join(".claude/settings.local.json");
+    let content = match fs::read(&settings) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&content).is_ok() {
+        return Ok(());
+    }
+    remove_pm_managed_asset_node(&settings)
 }
 
 /// Opt-in content rides the existing generated gwt-pm leaf and its snapshot.
@@ -2093,8 +2141,25 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "PROJECT-ONLY-SENTINEL").unwrap();
         }
-        super::refresh_managed_gwt_assets_for_pm_worktree_locked(&worktree).unwrap();
         let runtime = worktree.parent().unwrap().join("runtime");
+        let (_, initial) = gwt_skills::hook_probe::observe(|| {
+            super::refresh_managed_gwt_assets_for_pm_worktree_locked(&worktree).unwrap()
+        });
+        let (_, launch) = gwt_skills::hook_probe::observe(|| {
+            super::refresh_managed_gwt_assets_for_agent(&worktree, &gwt_agent::AgentId::Codex)
+                .unwrap()
+        });
+        let config = dunce::canonicalize(runtime.join(".codex/hooks.json")).unwrap();
+        for (calls, writes) in [(&initial, 1), (&launch, 0)] {
+            let count = |label| {
+                calls
+                    .iter()
+                    .filter(|(kind, path)| *kind == label && path == &config)
+                    .count()
+            };
+            assert_eq!(count("config"), 1, "{calls:?}");
+            assert_eq!(count("write"), writes, "{calls:?}");
+        }
         assert!(
             runtime.join(".claude/skills/gwt-pm/SKILL.md").is_file(),
             "PM configuration must be materialized outside the project checkout"

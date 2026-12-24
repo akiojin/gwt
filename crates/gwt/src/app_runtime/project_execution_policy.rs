@@ -196,18 +196,12 @@ impl AppRuntime {
         );
         for launch in withheld {
             // The normal entry re-checks admission and the delivery's currency.
-            events.extend(self.auto_launch_issue_monitor_delivery_events_for_project(
-                &launch.project_root,
-                launch.issue_number,
-                launch.linked_issue_kind,
-                launch.delivery_id,
-                launch.launch_session_strategy,
-            ));
+            events.extend(self.issue_monitor_launch_request_events(launch));
         }
         // Issue #5379: while the worker evaluates queued restores, the PM
         // ensure waits for the drain's tail so a restored PM Session is seen
         // as live by the singleton gate before a fresh PM is spawned.
-        if self.agent_maintenance.busy || self.startup_auto_resume_admission_in_flight {
+        if self.agent_maintenance.busy || !self.startup_admission_session_ids.is_empty() {
             if !self.pending_startup_pm_tabs.contains(&context.tab_id) {
                 self.pending_startup_pm_tabs.push(context.tab_id.clone());
             }

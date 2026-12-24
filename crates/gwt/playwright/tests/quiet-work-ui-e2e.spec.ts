@@ -434,6 +434,11 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
   test("Release Notes opens as a modal-style op-global-window", async ({
     page,
   }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error: Error) => errors.push(error.message));
+    page.on("console", (message: any) => {
+      if (message.type() === "error") errors.push(message.text());
+    });
     await installEmbeddedRoutes(page);
     await installBackend(page);
     await page.goto(APP_URL);
@@ -458,9 +463,22 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     await expect(release.locator(".release-notes-content h2")).toHaveText(
       "v9.42.1",
     );
+    // SPEC #5016 AC-019: the typed tree renders as elements; raw HTML stays text.
+    const body = release.locator(
+      ".release-notes-section .knowledge-markdown-body",
+    );
+    await expect(body.locator("li strong")).toHaveText("ui:");
+    await expect(body.locator("li code")).toHaveText("gwt");
+    await expect(body.locator("li a")).toHaveAttribute(
+      "href",
+      "https://example.com/notes",
+    );
+    await expect(body.locator("b")).toHaveCount(0);
+    await expect(body).toContainText("<b>raw</b>");
 
     await page.keyboard.press("Escape");
     await expect(release).toHaveCount(0);
+    expect(errors).toEqual([]);
   });
 });
 
@@ -649,7 +667,37 @@ async function installBackend(
         sections: [
           {
             heading: "Fixed",
-            items: ["Quiet Work UI guardrails."],
+            items: ["**ui:** Quiet Work UI guardrails. See `gwt` <b>raw</b>"],
+            // SPEC #5016 AC-019: the host sends a typed Markdown tree.
+            body_tree: [
+              {
+                type: "list",
+                ordered: false,
+                items: [
+                  {
+                    children: [
+                      {
+                        type: "paragraph",
+                        children: [
+                          {
+                            type: "strong",
+                            children: [{ type: "text", text: "ui:" }],
+                          },
+                          { type: "text", text: " Quiet Work UI guardrails. See " },
+                          { type: "code", text: "gwt" },
+                          { type: "text", text: " <b>raw</b> " },
+                          {
+                            type: "link",
+                            href: "https://example.com/notes",
+                            children: [{ type: "text", text: "notes" }],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
           },
         ],
       },

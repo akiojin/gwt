@@ -134,10 +134,10 @@ mod macos {
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct Identity {
         parent: u32,
-        birth: Birth,
+        birth: Option<Birth>,
     }
 
-    fn bsd_info(pid: u32) -> io::Result<Option<libc::proc_bsdinfo>> {
+    pub(super) fn bsd_info(pid: u32) -> io::Result<Option<libc::proc_bsdinfo>> {
         let pid = i32::try_from(pid).map_err(io::Error::other)?;
         // SAFETY: the kernel writes a plain proc_bsdinfo of the supplied exact size.
         let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
@@ -161,7 +161,7 @@ mod macos {
     fn identity(info: &libc::proc_bsdinfo) -> Identity {
         Identity {
             parent: info.pbi_ppid,
-            birth: (info.pbi_start_tvsec, info.pbi_start_tvusec),
+            birth: Some((info.pbi_start_tvsec, info.pbi_start_tvusec)),
         }
     }
 
@@ -248,12 +248,21 @@ mod macos {
         .into_owned())
     }
 
+    fn matches_identity(pid: u32, previous: Identity) -> io::Result<bool> {
+        if previous.birth.is_some() {
+            return Ok(bsd_info(pid)?.as_ref().map(identity) == Some(previous));
+        }
+        // A setuid descendant has no readable birth time. Recheck its edge
+        // instead of trusting a stale PID when attributing a helper or error.
+        Ok(child_pids(previous.parent, &mut vec![0; 16])?.contains(&(pid as i32)))
+    }
+
     fn still_owned(mut pid: u32, root: u32, seen: &HashMap<u32, Identity>) -> io::Result<bool> {
         for _ in 0..seen.len() {
             let Some(previous) = seen.get(&pid) else {
                 return Ok(false);
             };
-            if bsd_info(pid)?.as_ref().map(identity) != Some(*previous) {
+            if !matches_identity(pid, *previous)? {
                 return Ok(false);
             }
             if pid == root {
@@ -268,6 +277,14 @@ mod macos {
         root: u32,
         root_birth: &mut Option<(u32, Birth)>,
     ) -> io::Result<Option<String>> {
+        detect_with(root, root_birth, bsd_info)
+    }
+
+    pub(super) fn detect_with(
+        root: u32,
+        root_birth: &mut Option<(u32, Birth)>,
+        read_info: impl Fn(u32) -> io::Result<Option<libc::proc_bsdinfo>>,
+    ) -> io::Result<Option<String>> {
         let mut pending = vec![(root, None)];
         let mut seen = HashMap::new();
         let mut children = vec![0; 16];
@@ -275,23 +292,42 @@ mod macos {
             if seen.contains_key(&pid) {
                 continue;
             }
-            let Some(info) = bsd_info(pid)? else { continue };
-            let process = identity(&info);
-            if expected_parent.is_some_and(|parent| parent != process.parent) {
-                continue;
-            }
-            if pid == root {
-                if root_birth.is_some_and(|(old, birth)| old == root && birth != process.birth) {
-                    return Ok(None);
+            let observation = (read_info(pid), expected_parent);
+            let (process, raw_name) = match observation {
+                (Ok(Some(ref info)), _) => {
+                    let process = identity(info);
+                    if expected_parent.is_some_and(|parent| parent != process.parent) {
+                        continue;
+                    }
+                    if pid == root {
+                        let birth = (info.pbi_start_tvsec, info.pbi_start_tvusec);
+                        if root_birth
+                            .is_some_and(|(old, previous)| old == root && previous != birth)
+                        {
+                            return Ok(None);
+                        }
+                        *root_birth = Some((root, birth));
+                    }
+                    let name = if info.pbi_name[0] != 0 {
+                        &info.pbi_name[..]
+                    } else {
+                        &info.pbi_comm[..]
+                    };
+                    (process, name)
                 }
-                *root_birth = Some((root, process.birth));
-            }
-            seen.insert(pid, process);
-            let raw_name = if info.pbi_name[0] != 0 {
-                &info.pbi_name[..]
-            } else {
-                &info.pbi_comm[..]
+                (Ok(None), _) => continue,
+                // Only enumerated descendants can use name-only observation.
+                // Require a readable executable and keep walking their children.
+                (Err(error), Some(parent)) if error.raw_os_error() == Some(libc::EPERM) => (
+                    Identity {
+                        parent,
+                        birth: None,
+                    },
+                    &[][..],
+                ),
+                (Err(error), _) => return Err(error),
             };
+            seen.insert(pid, process);
             // SAFETY: c_char and u8 have identical size; the slice is bounded by the kernel field.
             let name = unsafe {
                 std::slice::from_raw_parts(raw_name.as_ptr().cast::<u8>(), raw_name.len())
@@ -299,7 +335,7 @@ mod macos {
             let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
             let exe = match executable(pid) {
                 Ok(exe) => exe,
-                Err(_) if bsd_info(pid)?.as_ref().map(identity) != Some(process) => continue,
+                Err(_) if !matches_identity(pid, process)? => continue,
                 Err(error) => return Err(error),
             };
             if let Some(diagnostic) =
@@ -325,6 +361,34 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_detector_accepts_a_live_setuid_descendant() {
+        use std::{
+            io::{BufRead, BufReader},
+            process::Stdio,
+        };
+
+        // Keep the setuid child alive past its first output, without racing a short ps run.
+        let mut owned = gwt_core::process::hidden_command("/bin/sh")
+            .args([
+                "-c",
+                "/usr/bin/top -l 0 -s 60 & child=$!; read gate; kill \"$child\"; wait \"$child\"",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(owned.stdout.take().unwrap());
+        let ready = output.read_line(&mut String::new()).unwrap();
+        let result = InteractiveProcessDetector::default().detect(owned.id());
+        drop(owned.stdin.take());
+        owned.wait().unwrap();
+        assert!(ready > 0);
+        assert_eq!(result, None);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -375,6 +439,19 @@ mod tests {
         assert!(slots.len() > 1, "a full child list must be retried");
         assert!(detector
             .detect(root)
+            .unwrap()
+            .contains(&format!("'git-askpass' (pid {child})")));
+        // Even without BSD metadata the launch basename must still trigger
+        // detection, and the parent must still list this child.
+        let restricted = macos::detect_with(root, &mut detector.root_birth, |pid| {
+            if pid == child {
+                Err(std::io::Error::from_raw_os_error(libc::EPERM))
+            } else {
+                macos::bsd_info(pid)
+            }
+        })
+        .unwrap();
+        assert!(restricted
             .unwrap()
             .contains(&format!("'git-askpass' (pid {child})")));
         writeln!(gate, "exit").unwrap();

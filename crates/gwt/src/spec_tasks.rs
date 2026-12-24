@@ -1,4 +1,4 @@
-//! Completion accounting for a gwt-spec Issue's `tasks` section (Issue #4146).
+//! Completion accounting for a SPEC Issue's `tasks` section (Issue #4146).
 //!
 //! Issues' readiness and the SPEC audit both need one answer to
 //! "how much of this `tasks` section is actually done?". Counting only

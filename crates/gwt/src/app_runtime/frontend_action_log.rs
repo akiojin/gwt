@@ -400,24 +400,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 .window(id)
                 .target(number.to_string())
         }
-        FrontendEvent::UpdateKnowledgeBridgePhase {
-            id,
-            issue_number,
-            target_phase,
-            ..
-        } => FrontendUserActionLog::new("update_knowledge_bridge_phase", "knowledge")
-            .window(id)
-            .target(issue_number.to_string())
-            .mode(target_phase.as_deref().unwrap_or("backlog")),
-        FrontendEvent::SetIssueAutonomousTarget {
-            id,
-            issue_number,
-            enabled,
-            ..
-        } => FrontendUserActionLog::new("set_issue_autonomous_target", "knowledge")
-            .window(id)
-            .target(issue_number.to_string())
-            .mode(if *enabled { "include" } else { "exclude" }),
         FrontendEvent::RebuildIndexCell {
             project_root,
             scope,
@@ -604,6 +586,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             "set_project_execution_environments",
             "execution_environments",
         ),
+        FrontendEvent::SetProjectEnvironmentDocker { environment_id, .. } => {
+            FrontendUserActionLog::new("set_project_environment_docker", "execution_environments")
+                .target(environment_id.clone())
+        }
         FrontendEvent::SetPmExecutionEnvironments { .. } => {
             FrontendUserActionLog::new("set_pm_execution_environments", "execution_environments")
         }
@@ -897,6 +883,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadHomeConversation { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadThemes { .. }
+        | FrontendEvent::LoadLandedMetric { .. }
         | FrontendEvent::LoadPmReports { .. }
         | FrontendEvent::LoadPmRequestTask { .. }
         | FrontendEvent::GetIssueMonitorProfiles

@@ -20,10 +20,13 @@ use serde::{Deserialize, Serialize};
 const SCHEMA_VERSION: u32 = 1;
 const ADOPTABLE_TOOLS: [&str; 5] = ["claude", "codex", "grok", "gh", "agy"];
 
-/// Runtime options a session starts with (item 252: model, skip permissions
-/// and Fast mode; how a session is started is decided at launch).
+/// Runtime options a session starts with.
 ///
-/// An unset option (`model: None`, a `false` switch) leaves the launch
+/// Skip permissions and Fast mode moved to the agent (Issue #4777,
+/// agent-registry FR-042). One saved here earlier reaches only an agent with
+/// no setting of its own, and can only be cleared.
+///
+/// An unset option (`None`, a `false` switch) leaves the launch
 /// candidate's own value in place, so creating an environment never changes
 /// an existing launch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +37,11 @@ pub struct RuntimeOptions {
     pub skip_permissions: bool,
     #[serde(default)]
     pub fast_mode: bool,
+    /// Where the agents Issues starts run. The agent's own Runtime wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_target: Option<gwt_agent::LaunchRuntimeTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_shell: Option<gwt_agent::WindowsShellKind>,
 }
 
 /// An account in its tool's pool. Store order defines launch priority.
@@ -643,7 +651,8 @@ impl Store {
         Ok(())
     }
 
-    /// Why the runtime options of `environment_id` cannot be edited here.
+    /// Why the model and mode of `environment_id` cannot be edited here. Where
+    /// it runs is gwt's own option and stays editable (Issue #4777).
     pub fn runtime_edit_refusal(&self, environment_id: &str) -> Option<Refusal> {
         let environment = self.environment(environment_id)?;
         reads_own_settings(&environment.via_tool).then(|| {
@@ -662,9 +671,19 @@ impl Store {
         name: Option<&str>,
         runtime: Option<RuntimeOptions>,
     ) -> Result<&ExecutionEnvironment, Refusal> {
-        if runtime.is_some() {
-            if let Some(refusal) = self.runtime_edit_refusal(environment_id) {
-                return Err(refusal);
+        if let (Some(runtime), Some(environment)) = (&runtime, self.environment(environment_id)) {
+            let saved = &environment.runtime;
+            let own_settings = |options: &RuntimeOptions| {
+                (
+                    options.model.clone(),
+                    options.skip_permissions,
+                    options.fast_mode,
+                )
+            };
+            if own_settings(runtime) != own_settings(saved) {
+                if let Some(refusal) = self.runtime_edit_refusal(environment_id) {
+                    return Err(refusal);
+                }
             }
         }
         let environment = self
@@ -676,6 +695,14 @@ impl Store {
             environment.name = name.to_string();
         }
         if let Some(mut runtime) = runtime {
+            let saved = &environment.runtime;
+            if (runtime.skip_permissions && !saved.skip_permissions)
+                || (runtime.fast_mode && !saved.fast_mode)
+            {
+                return Err(Refusal(
+                    "Skip permissions and Fast mode cannot be turned on here. Fast mode is set on each agent: open Agents and choose Speed.".into(),
+                ));
+            }
             runtime.model = runtime
                 .model
                 .map(|model| model.trim().to_string())
@@ -903,26 +930,73 @@ pub fn apply_runtime(
             profile.model = Some(model.clone());
         }
     }
+    if let Some(runtime_target) = runtime.runtime_target {
+        profile.runtime_target = runtime_target;
+    }
+    if runtime.windows_shell.is_some() {
+        profile.windows_shell = runtime.windows_shell;
+    }
     profile.skip_permissions |= runtime.skip_permissions;
-    profile.fast_mode |= runtime.fast_mode;
+    if runtime.fast_mode {
+        // Codex starts from its own speed setting and ignores `fast_mode`
+        // (Issue #4777 AC-046). An explicit Ultrafast is already faster.
+        if tool_command(&profile.agent_id).as_deref() == Some("codex") {
+            if profile.codex_speed == gwt_agent::CodexSpeed::Off {
+                profile.codex_speed = gwt_agent::CodexSpeed::Fast;
+            }
+        } else {
+            profile.fast_mode = true;
+        }
+    }
 }
 
 /// A launch candidate as its session starts: the agent's fixed traits first
 /// (Issue #7647), then the runtime options of the execution environment it
-/// runs on, which win over the traits (item 189). Definitions that cannot be
-/// read change nothing, so a damaged file never stops a launch.
+/// runs on and the project's own Docker values for it. The agent's own speed
+/// and Runtime win over what that environment saved (Issue #4777).
+/// Definitions that cannot be read change nothing, so a damaged file never
+/// stops a launch.
 pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
     mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
     model_chosen_by_tier: bool,
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
     crate::agent_names::apply_member_traits(prefs, &mut profile);
+    let member_id = profile.agent_member_id.as_deref();
+    let own_runtime = member_id
+        .and_then(|id| prefs.agent_registry_profiles.get(id))
+        .and_then(|core| core.runtime_target);
+    let own_speed = prefs.agent_roster.iter().any(|roster| {
+        roster.members.iter().any(|member| {
+            Some(member.agent_member_id.as_str()) == member_id && member.traits.speed.is_some()
+        })
+    });
     match load() {
         Ok(store) => {
+            // Issue #4777: Docker services differ by project, so these come
+            // from the project's own list and not from the environment.
+            let tool = tool_command(&profile.agent_id);
+            if let Some((entry, service)) = prefs
+                .execution_environments
+                .iter()
+                .find(|entry| Some(&entry.tool) == tool.as_ref())
+                .filter(|entry| !store.environment_was_deleted(&entry.environment_id))
+                .and_then(|entry| Some((entry, entry.docker_service.clone()?)))
+            {
+                profile.docker_service = Some(service);
+                if let Some(lifecycle) = entry.docker_lifecycle_intent {
+                    profile.docker_lifecycle_intent = lifecycle;
+                }
+            }
             if let Some(environment) =
                 environment_for_candidate(&store, &prefs.execution_environments, &profile.agent_id)
             {
-                apply_runtime(&mut profile, &environment.runtime, model_chosen_by_tier);
+                let mut runtime = environment.runtime.clone();
+                runtime.fast_mode &= !own_speed;
+                runtime.runtime_target = runtime
+                    .runtime_target
+                    .map(|environment| own_runtime.unwrap_or(environment));
+                apply_runtime(&mut profile, &runtime, model_chosen_by_tier);
             }
         }
         Err(error) => tracing::warn!(
@@ -978,6 +1052,7 @@ pub fn project_list(
                 .environment_for_tool(&tool)
                 .map_or_else(|| tool.clone(), |environment| environment.id.clone()),
             tool,
+            ..Default::default()
         })
         .filter(|entry| !store.environment_was_deleted(&entry.environment_id))
         .collect();
@@ -1394,8 +1469,7 @@ mod tests {
         store.register_via("claude", "hermes", None).unwrap();
         let runtime = RuntimeOptions {
             model: Some("  opus ".into()),
-            skip_permissions: true,
-            fast_mode: true,
+            ..RuntimeOptions::default()
         };
 
         let saved = store
@@ -1403,7 +1477,6 @@ mod tests {
             .expect("the account's own tool is editable");
         assert_eq!(saved.name, "Work");
         assert_eq!(saved.runtime.model.as_deref(), Some("opus"));
-        assert!(saved.runtime.skip_permissions && saved.runtime.fast_mode);
 
         let refusal = store
             .update_environment("claude:hermes", None, Some(runtime))
@@ -1565,6 +1638,7 @@ mod tests {
             model: Some("sonnet".into()),
             skip_permissions: true,
             fast_mode: true,
+            ..RuntimeOptions::default()
         };
         apply_runtime(&mut profile, &runtime, false);
         assert_eq!(profile.model.as_deref(), Some("sonnet"));
@@ -1576,6 +1650,341 @@ mod tests {
         assert!(tiered.skip_permissions && tiered.fast_mode);
     }
 
+    /// Issue #4777, agent-registry FR-042 / AC-028: two agents on one environment
+    /// each start with their own speed; what the environment saved earlier
+    /// reaches only an agent that has none. Permissions are not an agent's
+    /// setting, so one an earlier version saved changes nothing.
+    #[test]
+    fn an_agents_own_speed_wins_over_its_environment_and_permissions_are_not_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        mutate(|store| {
+            store.register_account("claude");
+            store.environments[0].runtime = RuntimeOptions {
+                model: None,
+                skip_permissions: true,
+                fast_mode: true,
+                ..RuntimeOptions::default()
+            };
+            Ok(())
+        })
+        .unwrap();
+        let member = |id: &str, traits: serde_json::Value| {
+            serde_json::json!({
+                "agent_member_id": id, "agent_id": "claude", "name": id, "enabled": true,
+                "created_at": "2026-12-24T00:00:00Z", "traits": traits,
+            })
+        };
+        let core = |skip: Option<bool>| -> crate::agent_registry::AgentProfileCore {
+            serde_json::from_value(serde_json::json!({
+                "agent_id": "claude", "model": null, "reasoning": null, "version": null,
+                "fast_mode": false, "skip_permissions": skip,
+            }))
+            .unwrap()
+        };
+        let prefs = crate::IssueMonitorPrefs {
+            agent_roster: Some(
+                serde_json::from_value(serde_json::json!({
+                    "schema_version": 1, "revision": 1, "members": [
+                        member("own", serde_json::json!({"speed": "normal"})),
+                        member("fast", serde_json::json!({"speed": "fast"})),
+                        member("skips", serde_json::json!({})),
+                        member("unset", serde_json::json!({})),
+                    ],
+                }))
+                .unwrap(),
+            ),
+            agent_registry_profiles: [
+                ("own".to_string(), core(Some(false))),
+                ("skips".to_string(), core(Some(true))),
+                ("unset".to_string(), core(None)),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let started = |member: &str| {
+            let profile = serde_json::from_value(
+                serde_json::json!({"agent_id": "claude", "agent_member_id": member}),
+            )
+            .unwrap();
+            let started = candidate_as_started(&prefs, profile, false);
+            (started.skip_permissions, started.fast_mode)
+        };
+
+        assert_eq!(started("own"), (true, false), "the agent's speed wins");
+        assert_eq!(started("unset"), (true, true), "earlier launches are kept");
+
+        // What the launch really carries, not the profile on the way to it.
+        let launch = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
+            let row = serde_json::from_value(serde_json::json!({
+                "agent_id": "claude", "agent_member_id": member,
+                "skip_permissions": tier_row.unwrap_or_default(),
+            }))
+            .unwrap();
+            let started = candidate_as_started(&prefs, row, tier_row.is_some());
+            let mut wizard = crate::LaunchWizardState::open_with_previous_profile(
+                crate::LaunchWizardContext {
+                    selected_branch: crate::BranchListEntry {
+                        name: "work/fixture".into(),
+                        scope: crate::BranchScope::Local,
+                        is_head: false,
+                        upstream: None,
+                        ahead: 0,
+                        behind: 0,
+                        last_commit_date: None,
+                        cleanup_ready: true,
+                        cleanup: Default::default(),
+                        resume: crate::BranchResumeInfo::unavailable(),
+                        start_work_eligibility: None,
+                    },
+                    normalized_branch_name: "work/fixture".into(),
+                    worktree_path: Some(home.path().to_path_buf()),
+                    quick_start_root: home.path().to_path_buf(),
+                    live_sessions: vec![],
+                    docker_context: None,
+                    docker_service_status: gwt_docker::ComposeServiceStatus::NotFound,
+                    linked_issue_number: issue,
+                    linked_issue_kind: issue.map(|_| crate::LinkedIssueKind::Issue),
+                    ultracode_supported: false,
+                    claude_workflows_enabled: false,
+                },
+                vec![crate::AgentOption {
+                    id: "claude".into(),
+                    name: "Claude Code".into(),
+                    available: true,
+                    installed_version: None,
+                    custom_agent: None,
+                }],
+                vec![],
+                Some(started.into()),
+            );
+            wizard.use_profile_launch_preferences();
+            let config = wizard.build_launch_config().unwrap();
+            assert_eq!(config.linked_issue_number, issue);
+            config
+        };
+        let skips = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
+            launch(member, issue, tier_row)
+                .args
+                .contains(&"--dangerously-skip-permissions".to_string())
+        };
+        // `None` is the agent's own profile, `Some` an Auto tier row, which
+        // carries its own permissions.
+        for environment_skips in [true, false] {
+            mutate(|store| {
+                store.environments[0].runtime.skip_permissions = environment_skips;
+                Ok(())
+            })
+            .unwrap();
+            for tier_row in [None, Some(true), Some(false)] {
+                for member in ["own", "skips", "unset"] {
+                    assert_eq!(
+                        skips(member, None, tier_row),
+                        environment_skips || tier_row == Some(true),
+                        "{member}: {tier_row:?}"
+                    );
+                    // issue-auto-improve-monitor FR-029: work on an Issue never
+                    // waits at a permission prompt.
+                    assert!(
+                        skips(member, Some(4777), tier_row),
+                        "{member}: {tier_row:?}"
+                    );
+                }
+            }
+        }
+
+        // Speed holds with and without a linked Issue. What the environment
+        // saved earlier reaches only the agent that chose no speed.
+        let is_fast = |member: &str, issue: Option<u64>| {
+            let config = launch(member, issue, None);
+            assert_eq!(
+                config.fast_mode,
+                config.args.iter().any(|arg| arg == "--settings"),
+                "the launch arguments carry it: {:?}",
+                config.args
+            );
+            config.fast_mode
+        };
+        for environment_is_fast in [true, false] {
+            mutate(|store| {
+                store.environments[0].runtime.fast_mode = environment_is_fast;
+                Ok(())
+            })
+            .unwrap();
+            for issue in [None, Some(4777)] {
+                assert!(is_fast("fast", issue), "fast: {issue:?}");
+                assert!(!is_fast("own", issue), "normal: {issue:?}");
+                assert_eq!(is_fast("unset", issue), environment_is_fast);
+            }
+        }
+    }
+
+    /// Issue #4777, runtime-environment-model FR-008: an environment no longer
+    /// takes these two. A value saved earlier can only be cleared.
+    #[test]
+    fn an_environment_refuses_new_agent_settings_and_can_clear_saved_ones() {
+        let mut store = store_with(&["claude"]);
+        let on = RuntimeOptions {
+            skip_permissions: true,
+            fast_mode: true,
+            ..RuntimeOptions::default()
+        };
+        let refusal = store
+            .update_environment("claude", None, Some(on.clone()))
+            .unwrap_err();
+        assert!(refusal.0.contains("each agent"), "{refusal}");
+        // Agents offer Speed only (agent-registry FR-042).
+        assert!(!refusal.0.contains("choose Permissions"), "{refusal}");
+        assert_eq!(
+            store.environment("claude").unwrap().runtime,
+            RuntimeOptions::default()
+        );
+
+        store.environments[0].runtime = on.clone();
+        let with_model = RuntimeOptions {
+            model: Some("opus".into()),
+            ..on
+        };
+        let saved = store
+            .update_environment("claude", None, Some(with_model.clone()))
+            .expect("changing the model keeps what was saved");
+        assert_eq!(saved.runtime, with_model);
+        let cleared = store
+            .update_environment("claude", None, Some(RuntimeOptions::default()))
+            .unwrap();
+        assert_eq!(cleared.runtime, RuntimeOptions::default());
+    }
+
+    /// Issue #4777, runtime-environment-model FR-024: where a session runs and
+    /// the Windows shell belong to the environment. The agent's own Runtime wins
+    /// over it, and an environment nobody edited changes no launch.
+    #[test]
+    fn where_an_environment_runs_reaches_the_launch_arguments() {
+        use gwt_agent::{LaunchRuntimeTarget::*, WindowsShellKind::*};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        mutate(|store| {
+            store.register_account("claude");
+            Ok(())
+        })
+        .unwrap();
+        let save = |runtime: serde_json::Value| {
+            let runtime = serde_json::from_value(runtime).unwrap();
+            mutate(|store| {
+                store.update_environment("claude", None, Some(runtime))?;
+                Ok(())
+            })
+            .unwrap();
+        };
+        let prefs = crate::IssueMonitorPrefs {
+            agent_registry_profiles: [(
+                "own".to_string(),
+                serde_json::from_value(serde_json::json!({
+                    "agent_id": "claude", "model": null, "reasoning": null, "version": null,
+                    "fast_mode": false, "runtime_target": "Host",
+                }))
+                .unwrap(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let started = |member: &str, saved: &str, in_auto: bool| {
+            let candidate = serde_json::from_value(serde_json::json!({
+                "agent_id": "claude", "agent_member_id": member, "runtime_target": saved,
+                "docker_service": "app", "windows_shell": "command_prompt",
+            }))
+            .unwrap();
+            let started = candidate_as_started(&prefs, candidate, in_auto);
+            assert_eq!(started.docker_service.as_deref(), Some("app"));
+            (started.runtime_target, started.windows_shell)
+        };
+
+        for in_auto in [false, true] {
+            save(serde_json::json!({}));
+            assert_eq!(
+                started("unset", "Docker", in_auto),
+                (Docker, Some(CommandPrompt)),
+                "nothing set on the environment"
+            );
+            save(serde_json::json!({"runtime_target": "Docker", "windows_shell": "power_shell_7"}));
+            assert_eq!(
+                started("unset", "Host", in_auto),
+                (Docker, Some(PowerShell7)),
+                "the environment decides"
+            );
+            assert_eq!(
+                started("own", "Host", in_auto).0,
+                Host,
+                "the agent's own Runtime wins"
+            );
+        }
+    }
+
+    /// Issue #4777: a tool that reads its own settings still runs where gwt
+    /// starts it, so only its model and mode stay in its own file.
+    #[test]
+    fn where_it_runs_is_editable_for_a_tool_that_reads_its_own_settings() {
+        let mut store = store_with(&["claude"]);
+        store.register_via("claude", "hermes", None).unwrap();
+        let docker: RuntimeOptions =
+            serde_json::from_value(serde_json::json!({"runtime_target": "Docker"})).unwrap();
+        let saved = store
+            .update_environment("claude:hermes", None, Some(docker.clone()))
+            .expect("where it runs is gwt's own option");
+        assert_eq!(saved.runtime, docker);
+        let with_model = RuntimeOptions {
+            model: Some("opus".into()),
+            ..docker.clone()
+        };
+        let refusal = store
+            .update_environment("claude:hermes", None, Some(with_model))
+            .unwrap_err();
+        assert!(refusal.0.contains("its own settings file"), "{refusal}");
+        assert_eq!(store.environment("claude:hermes").unwrap().runtime, docker);
+    }
+
+    /// Issue #4777 AC-046 (2026-11-09): Fast mode saved on an environment has to
+    /// reach the arguments of the tool that runs there, and only that tool's.
+    #[test]
+    fn environment_fast_mode_reaches_each_tools_launch_arguments() {
+        let started = |agent_id: &str, speed: &str| {
+            let mut profile: crate::issue_monitor::IssueMonitorLaunchProfile =
+                serde_json::from_value(
+                    serde_json::json!({"agent_id": agent_id, "codex_speed": speed}),
+                )
+                .unwrap();
+            let runtime = RuntimeOptions {
+                fast_mode: true,
+                ..RuntimeOptions::default()
+            };
+            apply_runtime(&mut profile, &runtime, false);
+            gwt_agent::AgentLaunchBuilder::new(gwt_agent::resolve_agent_id(agent_id).unwrap())
+                .fast_mode(profile.fast_mode)
+                .codex_speed(profile.codex_speed)
+                .build()
+        };
+
+        let codex = started("codex", "off");
+        assert!(
+            codex.args.iter().any(|arg| arg == "service_tier=fast"),
+            "Codex must start with the saved Fast mode: {:?}",
+            codex.args
+        );
+        let ultrafast = started("codex", "ultrafast");
+        assert!(ultrafast
+            .args
+            .iter()
+            .any(|arg| arg == "service_tier=ultrafast"));
+
+        let claude = started("claude", "off");
+        assert!(claude.fast_mode);
+        assert_eq!(claude.codex_speed, gwt_agent::CodexSpeed::Off);
+        assert!(!claude
+            .args
+            .iter()
+            .any(|arg| arg.starts_with("service_tier=")));
+    }
+
     #[test]
     fn a_candidate_runs_on_the_environment_its_project_lists() {
         let mut store = store_with(&["claude"]);
@@ -1583,6 +1992,7 @@ mod tests {
         let list = vec![crate::issue_monitor::ProjectExecutionEnvironment {
             environment_id: "gone".into(),
             tool: "hermes".into(),
+            ..Default::default()
         }];
 
         let unsaved = environment_for_candidate(&store, &[], "Hermes Agent").unwrap();
@@ -1685,6 +2095,7 @@ mod tests {
         prefs.execution_environments = vec![crate::issue_monitor::ProjectExecutionEnvironment {
             environment_id: "claude".into(),
             tool: "claude".into(),
+            ..Default::default()
         }];
         assert_eq!(ids(&prefs), (true, vec!["claude".to_string()]));
     }

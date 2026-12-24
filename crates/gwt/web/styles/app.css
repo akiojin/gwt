@@ -2026,16 +2026,30 @@ body {
   outline-offset: 2px;
 }
 
+.notification-center__occurrences,
 .notification-center__details {
   grid-column: 2 / -1;
   min-width: 0;
   font-size: var(--type-sm);
 }
 
+.notification-center__occurrences > summary,
 .notification-center__details > summary {
   cursor: pointer;
 }
 
+.notification-center__occurrence-list {
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.notification-center__occurrence-list time {
+  display: block;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.notification-center__occurrence-list li,
 .notification-center__details-content {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -2170,6 +2184,11 @@ body {
 
 .issue-detail-subtask-item {
   grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.issue-detail-ac-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .issue-detail-ac-mark,
@@ -4107,6 +4126,7 @@ body {
   }
 
   /* Keep the list-item display so the disclosure marker stays visible. */
+  .notification-center__occurrences > summary,
   .notification-center__details > summary {
     line-height: 44px;
   }
@@ -6057,6 +6077,10 @@ body {
   border-color: var(--color-focus-ring);
 }
 
+.launch-segmented__option[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
 .launch-segmented__option:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 1px;
@@ -6509,6 +6533,13 @@ body.route-body {
   min-width: 0;
 }
 
+.gwt-hub__row .text-button {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+}
+
 .gwt-hub__project-status {
   display: flex;
   flex-wrap: wrap;
@@ -6848,6 +6879,16 @@ body.route-body--chat {
   min-height: 0;
 }
 
+/* Keep Projects between the shared header and footer. Other non-chat
+   routes still scroll the body. */
+.gwt-hub-page[data-hub-view="projects"] {
+  overflow: auto;
+}
+
+.route-body:not(.route-body--chat) > .gwt-hub-page:not([data-hub-view="projects"]) {
+  flex: 1 0 auto;
+}
+
 .gwt-hub-page > .gwt-hub__notice,
 .gwt-hub-page > .gwt-hub__error {
   width: min(760px, calc(100vw - 2 * var(--space-4)));
@@ -6886,6 +6927,10 @@ body.route-body--chat {
   border-radius: var(--radius-lg);
   background: var(--color-surface-elevated);
   color: var(--color-text);
+}
+
+.gwt-setup__head [data-setup-back] {
+  margin-bottom: var(--space-2);
 }
 
 .gwt-setup__heading,
@@ -7171,6 +7216,14 @@ body.route-body--chat {
   cursor: pointer;
 }
 
+.gwt-home__all-decisions {
+  display: inline-block;
+  margin-inline-start: var(--space-2);
+  color: var(--color-state-needs-input);
+  font-weight: 700;
+  text-underline-offset: 3px;
+}
+
 .gwt-home__waitjump:disabled {
   color: var(--color-text-muted);
   font-weight: 400;
@@ -7216,6 +7269,15 @@ body.route-body--chat {
   align-self: flex-end;
   border-color: var(--color-focus-ring);
   border-end-end-radius: var(--radius-sm);
+}
+
+/* Only explicit queue decisions share this cue across Home, PM chat and Decide. */
+.gwt-home__msg[data-decision-waiting],
+.pm-chat__decision[data-decision-waiting],
+.task-home__hero[data-decision-waiting],
+.task-decisions__card[data-decision-waiting] {
+  border-inline-start: 4px solid var(--color-state-needs-input);
+  background: color-mix(in oklab, var(--color-warning-soft) 44%, var(--color-surface));
 }
 
 .gwt-home__msg.is-highlighted {

@@ -965,6 +965,110 @@ mod tests {
         assert!(!config.codex_fast_mode);
     }
 
+    /// Issue #4777 AC-RUN4: a saved Windows shell reaches the launches Issues
+    /// starts. Launch Agent keeps this machine's default (AC-RUN5).
+    #[test]
+    fn a_saved_windows_shell_reaches_a_launch_issues_starts() {
+        let default = default_windows_shell_kind();
+        let saved = if default == gwt_agent::WindowsShellKind::CommandPrompt {
+            gwt_agent::WindowsShellKind::PowerShell7
+        } else {
+            gwt_agent::WindowsShellKind::CommandPrompt
+        };
+        for (shell, from_issues, expected) in [
+            (Some(saved), true, saved),
+            (Some(saved), false, default),
+            (None, true, default),
+        ] {
+            let mut profile = crate::IssueMonitorLaunchProfile::from(
+                &gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex).build(),
+            );
+            profile.windows_shell = shell;
+            let mut state = LaunchWizardState::open_with_previous_profiles(
+                context(branch("feature/gui"), "feature/gui"),
+                sample_agent_options(),
+                Vec::new(),
+                LaunchWizardPreviousProfiles::from_profile(Some(profile.into())),
+            );
+            if from_issues {
+                state.use_profile_launch_preferences();
+            }
+            assert_eq!(state.windows_shell, expected, "{shell:?} {from_issues}");
+            let config = state.build_launch_config().expect("launch config");
+            assert_eq!(config.windows_shell, cfg!(windows).then_some(expected));
+        }
+    }
+
+    /// Issue #4777 AC-DK3: a project's own Docker values reach the launches
+    /// Issues starts, on its list and in Automatic tiers alike.
+    #[test]
+    fn a_projects_docker_values_reach_a_launch_issues_starts() {
+        use gwt_agent::DockerLifecycleIntent::{Recreate, Restart, Start};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        for (service, lifecycle, expected) in [
+            (None, None, ("app", Restart)),
+            (Some("db"), None, ("db", Restart)),
+            (Some("db"), Some(Recreate), ("db", Recreate)),
+            // Not in the project's Docker setup any more.
+            (Some("gone"), Some(Recreate), ("web", Start)),
+        ] {
+            let prefs = crate::IssueMonitorPrefs {
+                execution_environments: vec![crate::ProjectExecutionEnvironment {
+                    environment_id: "claude".into(),
+                    tool: "claude".into(),
+                    docker_service: service.map(str::to_string),
+                    docker_lifecycle_intent: lifecycle,
+                }],
+                ..Default::default()
+            };
+            for in_auto in [false, true] {
+                let candidate = serde_json::from_value(serde_json::json!({
+                    "agent_id": "claude", "runtime_target": "Docker",
+                    "docker_service": "app", "docker_lifecycle_intent": "Restart",
+                }))
+                .unwrap();
+                let started =
+                    crate::execution_environments::candidate_as_started(&prefs, candidate, in_auto);
+                let previous = LaunchWizardPreviousProfiles::from_profile(Some(started.into()));
+                let mut state = LaunchWizardState::open_with_previous_profiles(
+                    context(branch("feature/gui"), "feature/gui"),
+                    sample_agent_options(),
+                    Vec::new(),
+                    previous.clone(),
+                );
+                state.use_profile_launch_preferences();
+                // The project's Docker setup is read after the launch opens,
+                // and the service's state is never known by then.
+                state.mark_runtime_context_unresolved();
+                state.apply_runtime_context(LaunchWizardHydration {
+                    selected_branch: None,
+                    normalized_branch_name: "feature/gui".into(),
+                    worktree_path: None,
+                    quick_start_root: home.path().to_path_buf(),
+                    docker_context: Some(DockerWizardContext {
+                        services: vec!["web".into(), "app".into(), "db".into()],
+                        suggested_service: Some("web".into()),
+                    }),
+                    docker_service_status: gwt_docker::ComposeServiceStatus::Unknown,
+                    agent_options: sample_agent_options(),
+                    quick_start_entries: Vec::new(),
+                    previous_profiles: Some(previous),
+                    open_branch_candidates: Vec::new(),
+                });
+                let config = state.build_launch_config().expect("launch config");
+                assert_eq!(
+                    (
+                        config.docker_service.as_deref().unwrap(),
+                        config.docker_lifecycle_intent
+                    ),
+                    expected,
+                    "{service:?} {lifecycle:?} {in_auto}"
+                );
+            }
+        }
+    }
+
     /// Issue #4228 AC-4: the restore path reads the Fast Mode of the agent the
     /// saved profile itself names. A profile recovered under a different agent
     /// key (a stale map entry, or a head profile whose agent was rewritten

@@ -59,6 +59,19 @@ pub(super) fn spawn(
                     error.to_string(),
                 )
             })?;
+        #[cfg(any(test, feature = "test-gh-guard"))]
+        let use_reader = test_hooks.working_set_reader;
+        #[cfg(not(any(test, feature = "test-gh-guard")))]
+        let use_reader = true;
+        monitor.candidate_snapshot_required = use_reader;
+        monitor.candidate_snapshot = use_reader.then(|| {
+            crate::issue_monitor_worker::CandidateSnapshot::read(
+                &scope.project_root,
+                &owner,
+                &repo,
+                &monitor,
+            )
+        });
         prepare_with(
             monitor,
             &prefs,
@@ -79,7 +92,7 @@ pub(super) fn spawn(
     })
 }
 
-fn prepare_with(
+pub(super) fn prepare_with(
     mut monitor: IssueMonitorState,
     prefs: &IssueMonitorPrefs,
     gui_connected: bool,
@@ -103,12 +116,21 @@ fn prepare_with(
                 .map(|item| (number, item.issue.clone()))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
+    if monitor.candidate_snapshot_required && monitor.candidate_snapshot.is_none() {
+        return Ok(monitor);
+    }
+    let snapshot = monitor.candidate_snapshot.clone();
     monitor.try_prepare_claim_effects_with_probe_confirmed(
-        &crate::process::current_claim_owner(), now, active_cap, None,
+        &crate::process::current_claim_owner(), now, active_cap, snapshot.as_ref().map(|s| &s.confirmed),
         |number| {
             let observed = (|| {
                 crate::issue_monitor_worker::ensure_scan_deadline(IssueMonitorScanStage::CandidateLoad)?;
                 let Some(previous) = candidates.get(&number) else { return Ok(None); };
+                if let Some(snapshot) = &snapshot {
+                    let Some(launch) = snapshot.rows.get(&number).and_then(|row| row.evidence.launch.as_ref()) else {return Ok(None)};
+                    if &launch.value.issue != previous { return Ok(None); }
+                    return Ok(Some(launch.value.completed));
+                }
                 let current = refresh(previous)?;
                 // Match targeted refresh's canonical empty-body representation.
                 let mut expected = previous.clone();
@@ -635,7 +657,6 @@ mod tests {
     fn admission_defers_changed_readiness_at_the_same_issue_revision() {
         let mut monitor = queued_monitor();
         let mut issue = monitor.inbox_item(42).unwrap().issue.clone();
-        issue.labels.push("gwt-spec".into());
         issue.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
         issue.body = Some(String::new());
         monitor.record_candidate(issue);

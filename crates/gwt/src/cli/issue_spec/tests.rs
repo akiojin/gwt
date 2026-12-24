@@ -261,16 +261,14 @@ fn read_cli_input_uses_stdin_and_named_files() {
 fn parse_supports_list_create_pull_repair_and_edit_modes() {
     let args = [
         "list".to_string(),
-        "--phase".to_string(),
-        "review".to_string(),
         "--state".to_string(),
         "closed".to_string(),
     ];
     let refs = args.iter().collect::<Vec<_>>();
     assert!(matches!(
         parse(&refs),
-        Ok(IssueCommand::SpecList { phase, state })
-            if phase.as_deref() == Some("review") && state.as_deref() == Some("closed")
+        Ok(IssueCommand::SpecList { state })
+            if state.as_deref() == Some("closed")
     ));
 
     let args = [
@@ -279,7 +277,7 @@ fn parse_supports_list_create_pull_repair_and_edit_modes() {
         "--title".to_string(),
         "SPEC: Launch".to_string(),
         "--label".to_string(),
-        "phase/review".to_string(),
+        "documentation".to_string(),
         "-f".to_string(),
         "spec.json".to_string(),
     ];
@@ -289,7 +287,7 @@ fn parse_supports_list_create_pull_repair_and_edit_modes() {
         Ok(IssueCommand::SpecCreateJson { title, file, labels })
             if title == "SPEC: Launch"
                 && file.as_deref() == Some("spec.json")
-                && labels == vec!["phase/review".to_string()]
+                && labels == vec!["documentation".to_string()]
     ));
 
     let args = ["create".to_string(), "--help".to_string()];
@@ -381,7 +379,7 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
         "SPEC: Launch agents",
         "spec body",
         "tasks body",
-        &["gwt-spec", "phase/review"],
+        &[],
     );
 
     let mut out = String::new();
@@ -412,7 +410,6 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
         run(
             &mut env,
             IssueCommand::SpecList {
-                phase: Some("review".to_string()),
                 state: Some("open".to_string()),
             },
             &mut out,
@@ -420,7 +417,7 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
         .unwrap(),
         0
     );
-    assert!(out.starts_with("Issue #42 [OPEN] [phase/review] SPEC: Launch agents"));
+    assert!(out.starts_with("Issue #42 [OPEN] SPEC: Launch agents"));
 
     env.files.insert(
         "legacy.md".to_string(),
@@ -433,7 +430,7 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
             IssueCommand::SpecCreate {
                 title: "SPEC: Created from markdown".to_string(),
                 file: "legacy.md".to_string(),
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
             },
             &mut out,
         )
@@ -454,7 +451,7 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
             IssueCommand::SpecCreateJson {
                 title: "SPEC: Created from json".to_string(),
                 file: None,
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
             },
             &mut out,
         )
@@ -483,7 +480,7 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
         .unwrap(),
         0
     );
-    assert_eq!(out, "pulled all gwt-spec issues\n");
+    assert_eq!(out, "pulled all SPEC issues\n");
 
     out.clear();
     assert_eq!(
@@ -593,7 +590,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
         "SPEC: Launch agents",
         "# Launch agents\n\n## Background\n\nOld background.",
         "old tasks",
-        &["gwt-spec", "phase/review"],
+        &[],
     );
 
     env.files
@@ -688,14 +685,12 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
         .contains("structured JSON edit only supports section 'spec'"));
 }
 
-// Issue #3873 AC-2: the SPEC write paths apply the same acceptance-block
-// guard as `issue.create` whenever the Issue carries the auto-merge label.
 #[test]
-fn spec_create_with_auto_merge_refuses_body_without_acceptance_block() {
+fn issue_8630_spec_creation_ignores_legacy_label() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     let mut out = String::new();
-    let err = run(
+    let code = run(
         &mut env,
         IssueCommand::SpecCreateBody {
             title: "SPEC: Demo".to_string(),
@@ -704,17 +699,8 @@ fn spec_create_with_auto_merge_refuses_body_without_acceptance_block() {
         },
         &mut out,
     )
-    .expect_err("auto-merge SPEC without a readable AC block must be refused");
-    assert!(err.to_string().contains("受け入れ基準"), "err = {err}");
-    assert!(
-        !env.client
-            .call_log()
-            .iter()
-            .any(|c| c.contains("create_issue")),
-        "no Issue may be created: {:?}",
-        env.client.call_log()
-    );
-
+    .unwrap();
+    assert_eq!(code, 0);
     out.clear();
     let code = run(
         &mut env,
@@ -730,7 +716,7 @@ fn spec_create_with_auto_merge_refuses_body_without_acceptance_block() {
 }
 
 #[test]
-fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
+fn issue_8630_spec_edit_is_independent_of_launch_admission() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     seed_issue(
@@ -739,11 +725,11 @@ fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
         "SPEC: Guarded",
         "# SPEC: Guarded\n\n## 受け入れ基準\n\n- [ ] AC-1: present\n",
         "tasks",
-        &["gwt-spec", "auto-merge"],
+        &["design", "auto-merge"],
     );
 
     let mut out = String::new();
-    let err = run(
+    let code = run(
         &mut env,
         IssueCommand::SpecEditSectionBody {
             number: 9,
@@ -752,19 +738,8 @@ fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
         },
         &mut out,
     )
-    .expect_err("dropping the AC block from an auto-merge SPEC must be refused");
-    assert!(err.to_string().contains("受け入れ基準"), "err = {err}");
-    let body = Cache::new(env.cache_root())
-        .load_entry(IssueNumber(9))
-        .unwrap()
-        .snapshot
-        .body;
-    assert!(
-        body.contains("- [ ] AC-1: present"),
-        "body must be untouched: {body}"
-    );
-
-    // Non-spec sections and non-auto-merge issues are untouched by the guard.
+    .unwrap();
+    assert_eq!(code, 0);
     out.clear();
     assert_eq!(
         run(
@@ -779,14 +754,7 @@ fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
         .unwrap(),
         0
     );
-    seed_issue(
-        &env,
-        10,
-        "SPEC: Manual",
-        "spec body",
-        "tasks",
-        &["gwt-spec"],
-    );
+    seed_issue(&env, 10, "SPEC: Manual", "spec body", "tasks", &["design"]);
     out.clear();
     assert_eq!(
         run(
@@ -865,7 +833,7 @@ fn seed_closed_spec(env: &TestEnv, number: u64, title: &str, tasks: &str) {
         number: IssueNumber(number),
         title: title.to_string(),
         body: issue_body("spec body", tasks),
-        labels: vec!["gwt-spec".to_string()],
+        labels: vec!["design".to_string()],
         state: IssueState::Closed,
         updated_at: UpdatedAt::new(format!("seed-{number}")),
         comments: Vec::new(),
@@ -914,14 +882,7 @@ fn lint_fixture(number: u64, spec: &str, tasks: &str) -> LintFixture {
 
     let mut env = TestEnv::new(cache.path().to_path_buf());
     env.repo_path = repo.path().to_path_buf();
-    seed_issue(
-        &env,
-        number,
-        "SPEC: lint fixture",
-        spec,
-        tasks,
-        &["gwt-spec"],
-    );
+    seed_issue(&env, number, "SPEC: lint fixture", spec, tasks, &["design"]);
 
     LintFixture {
         env,

@@ -140,8 +140,6 @@ pub enum FetchResult {
 /// Filter supplied to [`IssueClient::list_spec_issues`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpecListFilter {
-    /// If `Some`, only include Issues carrying `phase/<name>` as a label.
-    pub phase: Option<String>,
     /// If `Some`, only include Issues in the given state.
     pub state: Option<IssueState>,
 }

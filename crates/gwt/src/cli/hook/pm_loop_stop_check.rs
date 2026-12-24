@@ -626,8 +626,8 @@ fn handle_at(
     let unchanged_clause = if snapshot_unchanged {
         " The monitor snapshot is unchanged since the previous cycle: do not spend live GitHub \
          reads on it (no `pr.list refresh:true`, no `issue.view refresh:true`); reuse the cached \
-         inventory, finish the Concern duties above, and end the cycle unless the stalled-item \
-         inventory names an action."
+         inventory, finish the Concern and request-task duties above, and end the cycle unless \
+         the stalled-item inventory or saved requests name an action."
     } else {
         ""
     };
@@ -645,7 +645,7 @@ fn handle_at(
          Triage every CI-RED, CONFLICTED, READY_TO_PROMOTE, or `escalation_due` open PR; \
          advance one or escalate with the reason. A READY_TO_PROMOTE \
          row is advanced by running `pr.ready` on it, with no user confirmation. \
-         Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
+         {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
          Concern, and submit its structured result and owner progress with `concern.measure`. \
          Build a stalled-item inventory covering `needs_human`, decision waits, ownerless PRs, \
          red or escalation-due PRs, and quiet agents; advance at least one item with a concrete \
@@ -678,12 +678,13 @@ fn handle_at(
          include the question, your recommendation and rationale, and a copy-paste answer \
          example in full details. An unchanged wait or non-empty inventory alone creates no new Report. \
          {steering_clause} {clause} \
-         If the snapshot shows nothing actionable, stop again — the loop parks on its own \
+         If nothing is actionable after request-task reconciliation, stop again — the loop parks on its own \
          after repeated empty cycles (a cycle whose monitor snapshot changed — new launches, \
          escalations, or undigested failures — does not count as empty; an unchanged snapshot \
          counts as empty even while launches run).{unchanged_clause}{refresh_context}",
         steering_clause = pm_registry::PM_STEERING_CLAUSE,
         execution_clause = pm_registry::PM_GWTD_EXECUTION_CLAUSE,
+        request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
         clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
     ));
     // Refresh can outlive a Pause toggle. Recheck under Pause's prefs lock
@@ -1408,6 +1409,18 @@ mod tests {
         let HookOutput::StopBlock { reason } = output else {
             panic!("expected the loop to continue, got {output:?}");
         };
+        assert!(
+            reason.contains("pm.request_tasks.read"),
+            "a forced resident cycle must reconcile saved requests: {reason}"
+        );
+        assert!(
+            reason.contains("absent or unreadable is unresolved"),
+            "a missing task store must not be mistaken for completion: {reason}"
+        );
+        assert!(
+            reason.contains("nothing is actionable after request-task reconciliation"),
+            "the Monitor snapshot alone must not end the cycle: {reason}"
+        );
         assert!(
             reason.contains(pm_registry::PM_CYCLE_REPORTING_CLAUSE),
             "the forced continuation must carry the shared clause; got: {reason}"
@@ -2617,9 +2630,24 @@ mod tests {
                 let early_end = reason
                     .find("end the cycle unless")
                     .expect("fixture must exercise the unchanged-snapshot early-end clause");
+                let task_duty = reason
+                    .find("pm.request_tasks.read")
+                    .expect("an unchanged Monitor snapshot still requires task reconciliation");
                 assert!(
                     concern_duty < early_end,
                     "Concern duties must run before the unchanged-snapshot early end: {reason}"
+                );
+                assert!(
+                    task_duty < early_end,
+                    "task reconciliation must run before the unchanged-snapshot early end: {reason}"
+                );
+                assert!(
+                    reason.contains("finish the Concern and request-task duties above"),
+                    "unchanged Monitor state must not skip saved requests: {reason}"
+                );
+                assert!(
+                    reason[early_end..].contains("or saved requests name an action"),
+                    "saved requests can also prevent the unchanged-cycle early end: {reason}"
                 );
             }
             other => panic!("second identical cycle still continues once: {other:?}"),

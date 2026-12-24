@@ -1255,6 +1255,79 @@ mod delivered_owner_launch_tests {
         );
     }
 
+    // Issue #4777, agent-registry AC-028: a tool that cannot skip permission
+    // prompts is refused only where a new session starts undelivered work on an
+    // Issue. Every other launch starts, and keeps the tool's own prompts.
+    #[test]
+    fn a_tool_without_permission_skipping_is_refused_only_for_new_undelivered_issue_work() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        delivered_worktree(dir.path());
+        let key = gwt_core::daemon::RuntimeScope::from_project_root(
+            dir.path(),
+            gwt_core::daemon::RuntimeTarget::Host,
+        )
+        .unwrap()
+        .repo_hash;
+        // What the Launch Wizard asks for: skip whenever the tool can.
+        let config = |issue: Option<u64>, mode: gwt_agent::SessionMode| {
+            let mut builder = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::OpenClaw)
+                .working_dir(dir.path())
+                .branch("work/issue-3290")
+                .session_mode(mode)
+                .skip_permissions(true);
+            if let Some(number) = issue {
+                builder = builder.linked_issue_number(number);
+            }
+            builder.build()
+        };
+        let refused = |config: &gwt_agent::LaunchConfig| {
+            super::check_launch_permission(
+                dir.path(),
+                &key,
+                "operation",
+                config,
+                &std::sync::atomic::AtomicBool::new(true),
+            )
+            .unwrap()
+            .is_some()
+        };
+        use gwt_agent::SessionMode::{Continue, Normal, Resume};
+
+        // The base contains every change here, so only the Issue's own state
+        // tells whether the work is delivered.
+        cache_owner_state(dir.path(), 3290, "open");
+        assert!(refused(&config(Some(3290), Normal)), "merged, still open");
+        cache_owner_state(dir.path(), 3290, "closed");
+        assert!(!refused(&config(Some(3290), Normal)), "delivered Issue");
+        let mut follow_up = config(Some(3290), Normal);
+        follow_up.explicit_follow_up = true;
+        assert!(refused(&follow_up), "a follow-up is new work again");
+
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/new.rs"), "pub fn x() {}\n").unwrap();
+        git(dir.path(), &["add", "src/new.rs"]);
+        git(dir.path(), &["commit", "-qm", "undelivered"]);
+        for state in ["open", "closed"] {
+            cache_owner_state(dir.path(), 3290, state);
+            assert!(refused(&config(Some(3290), Normal)), "undelivered: {state}");
+            for mode in [Resume, Continue] {
+                assert!(!refused(&config(Some(3290), mode)), "{mode:?}: {state}");
+            }
+        }
+        let unlinked = config(None, Normal);
+        assert!(!refused(&unlinked), "no Issue");
+        assert!(!unlinked.permission_decision.effective_skip_permissions);
+
+        // Without a readable base a closed Issue is opened to look at.
+        git(
+            dir.path(),
+            &["update-ref", "-d", "refs/remotes/origin/develop"],
+        );
+        assert!(!refused(&config(Some(3290), Normal)), "closed, no base");
+    }
+
     // AC-1 / AS-217: an explicit follow-up is the one intent that produces
     // against a delivered owner.
     #[test]
@@ -1520,7 +1593,7 @@ pub fn maybe_register_codex_managed_hook_trust_for_launch(
             };
             // Issue #3967 AC-1: trust every managed hooks file that can exist
             // on disk, not just the one this launch would generate. The
-            // `Both`-mode managed-asset writers (startup self-heal, hook front
+            // `Both`-mode managed-asset writers (launch preparation, hook front
             // door, health repair, SessionStart re-materialization) keep the
             // worktree-local copy refreshed even when generation targets the
             // workspace-home copy, and Codex discovers whichever it finds

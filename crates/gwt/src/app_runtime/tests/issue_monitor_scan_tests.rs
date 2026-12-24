@@ -776,13 +776,13 @@ fn dependency_completion_fixture() -> (
             author_login: None,
             number,
             title: format!("Issue {number}"),
-            labels: if number == 44 {
-                vec!["gwt-spec".to_string()]
-            } else {
-                Vec::new()
-            },
+            labels: vec![],
             state: gwt::IssueMonitorIssueState::Open,
-            body: (number == 42).then(|| "Blocked-by: #44".to_string()),
+            body: match number {
+                42 => Some("Blocked-by: #44".into()),
+                44 => Some("<!-- gwt-spec id=44 version=1 -->".into()),
+                _ => None,
+            },
             url: None,
             readiness: gwt::IssueMonitorReadiness::NotApplicable,
             updated_at: Some("2026-10-23T00:00:00Z".to_string()),
@@ -811,10 +811,9 @@ fn issue_6746_local_completion_timeout_defers_only_its_candidate() {
     let (mut monitor, mut loaded) = dependency_completion_fixture();
     monitor.set_max_active_agents(1);
     monitor.terminal_queue_push(&[44], "test", "2026-10-23T00:00:00Z");
-    loaded.issues[0].body = None;
-    loaded.issues[0].labels = vec!["gwt-spec".to_string()];
+    loaded.issues[0].body = Some("<!-- gwt-spec id=42 version=1 -->".into());
     loaded.issues[0].readiness = gwt::IssueMonitorReadiness::ReadyWithCompletedTasks;
-    loaded.issues[1].labels.clear();
+    loaded.issues[1].body = None;
     gwt::scan_issue_monitor_candidates(&mut monitor, &loaded.issues, "2026-10-23T00:00:00Z");
     let probed = Arc::new(Mutex::new(Vec::new()));
     let _hook = super::super::set_local_completion_probe_test_hook({

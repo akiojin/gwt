@@ -13,8 +13,12 @@ const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8"
 const projectA = { id: "tab-a", project_key: "0123456789abcdef", title: "Alpha", kind: "git" };
 const projectB = { id: "tab-b", project_key: "fedcba9876543210", title: "Beta", kind: "git" };
 
+const originalWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = originalWindow; });
+
 function fixture(action = "", popupBlocked = false) {
   const { document, window } = parseHTML(indexHtml);
+  globalThis.window = window;
   const sockets = [];
   class FakeSocket {
     static OPEN = 1;
@@ -206,6 +210,21 @@ test("Issue #8079: a project's states are separate items with space between them
   }
 });
 
+test("Issue #8706 the Hub footer follows its socket across views without project metrics", () => {
+  const { app, document, sockets } = fixture();
+  const strip = document.querySelector("footer.app-foot .op-status-strip");
+  assert.equal(strip?.textContent, "Connecting");
+  sockets[0].open();
+  for (const surface of ["home", "projects", "environments", "setup"]) {
+    app.showView(surface);
+    assert.equal(strip.textContent, "Connected");
+    assert.equal(document.querySelectorAll("footer.app-foot .op-status-strip").length, 1);
+    assert.equal(document.querySelectorAll("#op-strip-running").length, 0);
+  }
+  sockets[0].handlers.close();
+  assert.equal(strip.textContent, "Disconnected");
+});
+
 test("a disconnected force stop is reported and never replayed on reconnect", async () => {
   const { app, document, sockets, timers } = fixture();
   app.showView("projects");
@@ -269,7 +288,13 @@ test("a failed open is reported without a link", () => {
   const alert = document.querySelector(".gwt-hub__error");
   assert.equal(alert.hidden, false);
   assert.equal(alert.getAttribute("role"), "alert");
-  assert.equal(alert.textContent, "not a git repository");
+  assert.match(alert.textContent, /could not open.*not a Git repository.*Choose/i);
+  sockets[0].deliver({ kind: "project_open_error", message: "TypeError: repo_0x56" });
+  assert.match(alert.textContent, /could not open.*unavailable.*Check/i);
+  assert.doesNotMatch(alert.textContent, /TypeError|repo_0x56/);
+  sockets[0].deliver({ kind: "issue_monitor_toast", level: "error", message: "Error: raw_id" });
+  assert.match(alert.textContent, /Issues.*failed.*out of date.*Open/i);
+  assert.doesNotMatch(alert.textContent, /raw_id/);
   sockets[0].deliver(hubState([projectA]));
   assert.equal(document.querySelector(".gwt-hub__notice").hidden, true);
 });
@@ -286,7 +311,7 @@ test("Clone reserves a tab on submit and opens the committed Project", () => {
   assert.equal(dialog.getAttribute("aria-modal"), "true");
   sockets[0].deliver({ kind: "clone_project_parent_selected", path: "/tmp/parent" });
   document.getElementById("clone-project-url-input").value = "https://github.com/o/r.git";
-  document.getElementById("clone-project-url-input").dispatchEvent(new document.defaultView.Event("input"));
+  document.getElementById("clone-project-url-input").dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
   document.getElementById("clone-project-start").click();
   assert.equal(tabs.length, 1);
   assert.equal(tabs[0].opener, null);
@@ -307,7 +332,7 @@ function submitClone(document) {
   for (const [id, value] of [["clone-project-url-input", "https://github.com/o/r.git"], ["clone-project-parent-input", "/tmp/parent"]]) {
     const input = document.getElementById(id);
     input.value = value;
-    input.dispatchEvent(new document.defaultView.Event("input"));
+    input.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
   }
   document.getElementById("clone-project-start").click();
 }
@@ -373,7 +398,7 @@ test("Hub reconnect recovers a lost repository search without duplicating its of
   document.querySelector('[data-clone-mode="search"]').click();
   const query = document.getElementById('clone-project-search-input');
   query.value = ' fixture ';
-  query.dispatchEvent(new document.defaultView.Event('input'));
+  query.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   document.querySelector('.clone-project-search-row button').click();
   document.querySelector('[data-clone-mode="url"]').click();
   sockets[0].readyState = 3;
@@ -394,11 +419,11 @@ test("Hub reconnect recovers a lost repository search without duplicating its of
   document.querySelector('[data-hub-action="clone"]').click();
   let draft = document.getElementById('clone-project-search-input');
   draft.value = 'other';
-  draft.dispatchEvent(new document.defaultView.Event('input'));
+  draft.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   document.querySelector('.clone-project-search-row button').click();
   draft = document.getElementById('clone-project-search-input');
   draft.value = 'fixture';
-  draft.dispatchEvent(new document.defaultView.Event('input'));
+  draft.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   sockets[2].open();
   assert.deepEqual(sockets[2].sent, [{ kind: 'frontend_ready' }, { kind: 'github_repository_search', query: 'fixture' }, { kind: 'github_repository_search', query: 'other' }]);
   sockets[2].deliver({ kind: 'github_repository_search_error', query: 'fixture', message: 'Unavailable' });
@@ -410,14 +435,14 @@ test("Hub reconnect recovers a lost repository search without duplicating its of
   document.querySelector('.clone-project-search-row button').click();
   const clearedQuery = document.getElementById('clone-project-search-input');
   clearedQuery.value = '';
-  clearedQuery.dispatchEvent(new document.defaultView.Event('input'));
+  clearedQuery.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   sockets[3].readyState = 3;
   sockets[3].handlers.close();
   timers.at(-1)();
   sockets[4].open();
   const nextQuery = document.getElementById('clone-project-search-input');
   nextQuery.value = 'next';
-  nextQuery.dispatchEvent(new document.defaultView.Event('input'));
+  nextQuery.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   assert.equal(document.querySelector('.clone-project-search-row button').disabled, false, 'an empty draft settles the lost search');
   assert.deepEqual(sockets[4].sent, [{ kind: 'frontend_ready' }]);
 });
@@ -491,17 +516,17 @@ test("manual open and clone destination work without a native picker", () => {
   const path = document.querySelector('[data-open-project-path]');
   assert.ok(path);
   path.value = 'E:\\repos\\alpha';
-  path.dispatchEvent(new document.defaultView.Event('input'));
+  path.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   document.querySelector('[data-open-project-submit]').click();
   assert.deepEqual(sockets[0].sent.at(-1), { kind: 'reopen_recent_project', path: 'E:\\repos\\alpha' });
   document.querySelector('[data-hub-action="clone"]').click();
   const parent = document.querySelector('#clone-project-parent-input');
   assert.ok(parent);
   parent.value = 'E:\\repos';
-  parent.dispatchEvent(new document.defaultView.Event('input'));
+  parent.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   const url = document.querySelector('#clone-project-url-input');
   url.value = 'https://github.com/o/r.git';
-  url.dispatchEvent(new document.defaultView.Event('input'));
+  url.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   assert.equal(document.querySelector('#clone-project-start').disabled, false);
   document.querySelector('#clone-project-start').click();
   assert.deepEqual(sockets[0].sent.at(-1), { kind: 'clone_project_start', url: url.value, parent_path: parent.value });
@@ -657,4 +682,19 @@ test("the Hub opens the execution environments screen and asks for its definitio
   sockets[0].deliver({ kind: "provider_usage", accounts: [], sessions: [], consumption: [] });
   app.showView("home");
   assert.equal(screen.hidden, true);
+});
+
+test("unnamed projects keep their links without displaying their keys", () => {
+  const { document, sockets } = fixture();
+  sockets[0].open();
+  const unnamed = { ...projectA, title: projectA.project_key };
+  sockets[0].deliver(hubState([unnamed], [{ ...projectB, title: "" }]));
+  for (const project of [projectA, projectB]) {
+    const link = document.querySelector(`a[data-project-key="${project.project_key}"]`);
+    assert.match(link.textContent, /Untitled project/);
+    assert.equal(link.getAttribute("href"), `/p/${project.project_key}`);
+  }
+  sockets[0].deliver({ ...unnamed, kind: "project_opened" });
+  assert.match(document.querySelector(".gwt-hub__notice").textContent, /Opened Untitled project/);
+  assert.doesNotMatch(document.body.textContent, /0123456789abcdef|fedcba9876543210/);
 });

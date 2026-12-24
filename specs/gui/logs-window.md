@@ -3,7 +3,7 @@ id: logs-window
 title: Logs & 診断ウィンドウ — ログ表示・フィルタリング・通知・severity
 area: gui
 version: 1
-revision: 2
+revision: 4
 status: current
 depends_on:
   - notification-error-bus
@@ -90,6 +90,11 @@ supersedes_issues:
 - **FR-010**: 端末全体のログ（gwt 本体・更新・端末全体の動き）を見る画面を、プロジェクト内のログとは別に用意する。その画面への導線は端末側（アプリ設定）に置き、更新に失敗したときの導線も端末全体のログへ向ける（#7007 項目205）。
 - **FR-011**: ログのプロセス絞り込みは、どのプロジェクトでも同じに使えるプロジェクト共通の機能として揃え、プロジェクトごとの機能差（あるプロジェクトにだけ無い等）を作らない。索引の再構築（範囲ごと・すべて）と索引の状態の内訳表示も同じくプロジェクト共通の機能とし、その画面側の定めは検索画面の仕様（`search-window`、#7007 項目15、バッチ B26 で作成）と相互参照する（#7007 項目212）。
 
+### 欠落からの回復と読み込み量（2026-12-23、#5016 T-LGAP）
+
+- **FR-012**: 転送中の欠落の通知（`log_stream_gap`）を受けて行う自動の読み直しは、利用者の既読操作として扱わない。未読の error / warn は残し、取り戻した error / warn も未読に数える。自動の読み直しの途中で利用者が再読込や範囲の切り替えをしたときは、利用者の読み込みとして扱い、応答の時点で未読を 0 にする。その範囲をまだ一度も読めていないときは、過去の error / warn を未読に数えない。同じ error / warn が live と snapshot の両方で届いても、届く順序によらず 1 件と数え、既読のものを未読に戻さない。両者を同じ 1 件と判定できるように、live の行は、ファイルに書いた時刻と同じ `timestamp` を持つ。読み込み中に欠落の通知が届いたときは、その応答の後に 1 回だけ読み直し、同じウィンドウの読み込みを重ねない。再接続後の読み直しの扱いは変えない。
+- **FR-013**: ログの snapshot は、画面が保持する最新 1000 件だけを canonical log file の末尾から読んで送る。1 日分の全件を読まない。壊れた行の件数は、読んだ範囲だけを数える。読み取りには `gwt-core::logging` の公開 reader を使い、ファイルが伸びても同じ行の `id` は変わらない。
+
 ## 受け入れ基準
 
 - **AC-001**: Logs ウィンドウでログのリアルタイム閲覧ができる（原典 SC-001）。
@@ -103,6 +108,11 @@ supersedes_issues:
 
 - **AC-007**: アプリ設定から端末全体のログの画面へ移動でき、更新に失敗したときの導線も同じ画面へ向く（検証方法：画面の導線確認）（#7007 項目205）。
 - **AC-008**: どのプロジェクトのログでもプロセス絞り込みが同じに使え、プロジェクトによって絞り込み機能の有無が変わらない（検証方法：複数プロジェクトでの表示確認）（#7007 項目212）。
+
+### 欠落からの回復と読み込み量（2026-12-23、#5016 T-LGAP）
+
+- **AC-009**: 欠落の通知による読み直しの後も未読バッジが残り、取り戻した error / warn が未読に加わる。通知が続けて届いても、同じウィンドウで進行中の読み込みは 1 件までで、範囲を切り替えた直後でも古い範囲の応答を表示しない。読み直しの途中の範囲切り替えと再読込、最初の読み込みの失敗の後でも、既読の error / warn が未読に戻らず、再読込で未読が消える（検証方法：`logs-scope-facet.test.mjs` の `log_stream_gap` の 3 件と、`each alert counts once however its file and live copies interleave`、`a scope round trip during a gap re-read keeps old alerts read`、`a refresh during a gap re-read reads the alerts, and a failed refresh does not`、`a gap after a failed first load reads old alerts and keeps live ones unread`、`a gap re-read after a project migration reads the alerts of the new project`、`gwt-core` の `init_writes_tracing_events_as_jsonl_to_gwt_log`）。
+- **AC-010**: 1000 件を超えるログがあるとき、snapshot は最新 1000 件だけを含む（検証方法：`load_log_entries_from_dir_is_bounded_to_the_latest_entries`、`tail_returns_the_latest_entries_without_decoding_older_lines`）。
 
 ## 非機能要件
 
@@ -126,4 +136,6 @@ supersedes_issues:
 
 - v1（2026-12-04、#8148）：Issue #2019 から転記。本体＋2026-05-20 Update（Process Console Facet）を含む。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目205・212 を統合し、FR-010・FR-011・AC-007・AC-008 を追記した。対応表は specs/MIGRATION.md を参照。
+- v1 r3（2026-12-23、#5016）：T-LGAP の独立レビューで見つかった実害 3 件の修正に合わせ、FR-012・FR-013・AC-009・AC-010 を追加した。既存の FR / AC の文面と ID は変えていない。
+- v1 r4（2026-12-24、#5016）：PR #8965 の独立レビューの指摘 3 件に合わせ、FR-012 と AC-009 に、読み直し中の利用者の操作、最初の読み込みに失敗した後の扱い、同じ警告を 1 件と数えることを追記した。
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2011（GUI SPEC: Coordination and Diagnostics Windows）を本仕様と board-window（#2018）へ束ねた。根拠は #2011 本文自身の SUPERSEDED 宣言（#2018・#2019 への分割）とクローズコメント（issuecomment-4249404174）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2011 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Logs & 診断ウィンドウ分（ドメイン所有 #1924）は本仕様が引き継ぎ、#2011 の plan が定めた原則（error／notification を window 単位で回復可能に扱う）は本仕様の通知・severity 契約が担う。

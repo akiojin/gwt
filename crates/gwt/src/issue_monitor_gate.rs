@@ -103,30 +103,12 @@ impl AcceptanceCriteria {
             && external
     }
 
-    /// Issue #7954: ids whose every criterion text carries an external
-    /// verification tag. Those are confirmed after merge, so a pre-merge
-    /// independent review cannot prove them.
-    pub fn external_verification_ids(&self) -> Vec<String> {
-        external_verification_ids(&self.ids, &self.criterion_texts)
-    }
-
-    /// Issue #7954 AC-1: the ids an independent review must cover — every id
-    /// except the externally verified ones.
-    pub fn review_required_ids(&self) -> Vec<String> {
-        let external = self.external_verification_ids();
-        self.ids
-            .iter()
-            .filter(|id| !external.contains(id))
-            .cloned()
-            .collect()
-    }
-
     /// Actionable rejection reason naming the missing element (Issue #3930
     /// AC-2), or `None` when the criteria are machine-checkable.
     pub fn rejection_reason(&self) -> Option<String> {
         Some(match self.defect.as_ref()? {
             AcceptanceDefect::MissingHeading => "no acceptance criteria heading found (the Issue \
-                 body is scanned, plus the `spec` section of a gwt-spec Issue wherever it is \
+                 body is scanned, plus the `spec` section of a SPEC Issue wherever it is \
                  stored); add a `## 受け入れ基準` / `## 受け入れ条件` / `## Acceptance Criteria` \
                  heading followed by `- [ ] AC-1: ...` checklist items (`## 成功基準` is not \
                  scanned)"
@@ -179,6 +161,17 @@ impl AcceptanceSnapshot {
             .as_ref()
             .map(|texts| external_verification_ids(&self.ids, texts))
             .unwrap_or_default()
+    }
+
+    /// Issue #7954 AC-1: the ids an independent review must cover — every id
+    /// except the externally verified ones.
+    pub fn review_required_ids(&self) -> Vec<String> {
+        let external = self.external_verification_ids();
+        self.ids
+            .iter()
+            .filter(|id| !external.contains(id))
+            .cloned()
+            .collect()
     }
 
     /// Fail-closed equality: the current criteria match the snapshot iff they
@@ -480,6 +473,33 @@ pub struct AutonomousGateInputs {
 pub fn evaluate_autonomous_gate(inputs: &AutonomousGateInputs) -> GateDecision {
     use crate::issue_monitor_review::ReviewGateOutcome;
 
+    let checks = evaluate_required_checks(inputs);
+    if checks != GateDecision::Pass {
+        return checks;
+    }
+    if inputs.review != ReviewGateOutcome::Pass {
+        return GateDecision::Fail("independent review did not pass".to_string());
+    }
+
+    if !inputs.acceptance_unchanged {
+        return GateDecision::Fail("acceptance criteria changed after launch".to_string());
+    }
+
+    if inputs.reviewed_sha.is_empty() || inputs.reviewed_sha != inputs.head_sha {
+        return GateDecision::Fail(format!(
+            "reviewed SHA {:?} is not the head SHA {:?} (TOCTOU)",
+            inputs.reviewed_sha, inputs.head_sha
+        ));
+    }
+
+    if let Some(reason) = unmergeable_reason(inputs.mergeability) {
+        return GateDecision::Fail(reason.to_string());
+    }
+
+    GateDecision::Pass
+}
+
+fn evaluate_required_checks(inputs: &AutonomousGateInputs) -> GateDecision {
     let required_checks = match &inputs.branch_protection {
         gwt_git::branch_protection::BranchProtectionStatus::Verified { required_checks }
             if !required_checks.is_empty() =>
@@ -509,25 +529,6 @@ pub fn evaluate_autonomous_gate(inputs: &AutonomousGateInputs) -> GateDecision {
         .find(|required| !passed_checks.iter().any(|passed| passed == *required))
     {
         return GateDecision::Fail(format!("required check {missing} did not pass"));
-    }
-
-    if inputs.review != ReviewGateOutcome::Pass {
-        return GateDecision::Fail("independent review did not pass".to_string());
-    }
-
-    if !inputs.acceptance_unchanged {
-        return GateDecision::Fail("acceptance criteria changed after launch".to_string());
-    }
-
-    if inputs.reviewed_sha.is_empty() || inputs.reviewed_sha != inputs.head_sha {
-        return GateDecision::Fail(format!(
-            "reviewed SHA {:?} is not the head SHA {:?} (TOCTOU)",
-            inputs.reviewed_sha, inputs.head_sha
-        ));
-    }
-
-    if let Some(reason) = unmergeable_reason(inputs.mergeability) {
-        return GateDecision::Fail(reason.to_string());
     }
 
     GateDecision::Pass
@@ -752,6 +753,13 @@ pub fn route_autonomous_gate(inputs: &AutonomousGateInputs) -> GateAction {
     {
         return GateAction::WaitForCi;
     }
+    if inputs.review == crate::issue_monitor_review::ReviewGateOutcome::Findings
+        && evaluate_required_checks(inputs) == GateDecision::Pass
+    {
+        return GateAction::Remediate(
+            "Independent review found defects outside the acceptance criteria".into(),
+        );
+    }
     GateAction::Hold(FAILED_CHECK_STEERING.to_string())
 }
 
@@ -764,7 +772,7 @@ mod tests {
         let c = classify_acceptance_criteria(
             "## Acceptance Criteria\n- [ ] AC-1: implement\n- [ ] AC-2: PM checks main [main-verification]\n- [ ] AC-3: Windows (host-verification)\n- [ ] AC-4: release [release-verification]\n- [ ] AC-5: observe (measurement)\n",
         );
-        assert_eq!(c.review_required_ids(), ["AC-1", "AC-5"]);
+        assert_eq!(c.snapshot().review_required_ids(), ["AC-1", "AC-5"]);
         assert_eq!(
             c.snapshot().external_verification_ids(),
             ["AC-2", "AC-3", "AC-4"]

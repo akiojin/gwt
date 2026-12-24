@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFile, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
 import { writeFixtureNodeCommand } from "./_helpers/exact-relaunch";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
@@ -20,7 +20,7 @@ test.describe("managed browser preflight from the normal isolated source", () =>
   let fixture: Awaited<ReturnType<typeof startIssueQueueLaunchFixture>> | undefined;
   let receipt: any;
   let source: any;
-  let bootstrap: Page | undefined;
+  let bootstrapContext: BrowserContext | undefined;
   const errors: string[] = [];
   const sockets: WebSocket[] = [];
   const captureErrors = (page: Page) => {
@@ -112,7 +112,8 @@ test.describe("managed browser preflight from the normal isolated source", () =>
       });
       // Let the existing frontend render and acknowledge its own startup.
       // This bootstrap page is setup, separate from the measured page below.
-      bootstrap = await (await browser.newContext()).newPage();
+      bootstrapContext = await browser.newContext();
+      const bootstrap = await bootstrapContext.newPage();
       captureErrors(bootstrap);
       await gotoLiveGwt(bootstrap, fixture.url, { enableTestBridge: true });
       const hub = await connect(new URL("/ws", fixture.url).toString().replace(/^http/, "ws"));
@@ -142,11 +143,11 @@ test.describe("managed browser preflight from the normal isolated source", () =>
       expect(receipt.before).toMatchObject({ result: "proceed", context: "current", normal_completion: "normal", convergence: "converged" });
       expect(receipt.after).toMatchObject({ result: "proceed", context: "current", normal_completion: "normal", convergence: "converged" });
       await info.attach("actual-source-preflight", { body: JSON.stringify(receipt), contentType: "application/json" });
-      await bootstrap.context().close();
-      bootstrap = undefined;
+      await bootstrapContext.close();
+      bootstrapContext = undefined;
     } catch (error) {
       for (const socket of sockets) socket.close();
-      await bootstrap?.context().close();
+      await bootstrapContext?.close();
       if (fixture) await fixture.stop();
       fixture = undefined;
       throw error;
@@ -155,7 +156,7 @@ test.describe("managed browser preflight from the normal isolated source", () =>
 
   test.afterAll(async () => {
     for (const socket of sockets) socket.close();
-    await bootstrap?.context().close();
+    await bootstrapContext?.close();
     if (fixture) await fixture.stop();
     expect(errors, "console/page errors including setup and cleanup").toEqual([]);
   });

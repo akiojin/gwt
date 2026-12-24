@@ -1627,6 +1627,84 @@ fn app_runtime_bootstrap_auto_resume_dedupes_and_skips_stale_without_count_cap()
     );
 }
 
+/// Issue #8938 (AC-4): a seat the startup sweep refuses never comes back, so
+/// its restore wait ends instead of holding the seat until the deadline.
+#[test]
+fn issue_8938_a_seat_refused_by_the_startup_sweep_ends_its_restore_wait() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let mut persisted = empty_workspace_state();
+    for (window, session) in [("agent-stale", "stale"), ("agent-fresh", "fresh")] {
+        let mut row = sample_window(window, WindowPreset::Agent, WindowProcessStatus::Stopped);
+        row.session_id = Some(session.to_string());
+        persisted.windows.push(row);
+    }
+    persisted.next_z_index = 3;
+    let mut tab = sample_project_tab("tab-repo", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-repo"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("prefs");
+    for (session_id, issue, age_hours) in [("stale", 42_u64, 48), ("fresh", 43, 0)] {
+        let mut session = gwt_agent::Session::new(&repo, "work/seat", gwt_agent::AgentId::Codex);
+        session.id = session_id.to_string();
+        session.agent_session_id = Some(format!("native-{session_id}"));
+        session.linked_issue_number = Some(issue);
+        session.launch_route = gwt_agent::LaunchRoute::Autonomous;
+        session.restore_window_on_startup = true;
+        session.last_activity_at = now - time::Duration::hours(age_hours);
+        session.save(&runtime.sessions_dir).expect("save session");
+        prefs.restore_waits.insert(
+            issue,
+            gwt::IssueMonitorRestoreWait {
+                candidate: gwt::IssueMonitorRestoreCandidate {
+                    window_id: format!("project::agent-{session_id}"),
+                    claim_id: format!("claim-{issue}"),
+                    confirmed_at: (now - time::Duration::hours(49)).to_rfc3339(),
+                    session_id: session_id.to_string(),
+                    generation_id: "generation".to_string(),
+                    worktree: repo.clone(),
+                    agent_member_id: format!("member-{issue}"),
+                },
+                expires_at: (now + time::Duration::seconds(300)).to_rfc3339(),
+                released: None,
+                restored_at: None,
+                admitted_at: None,
+                admitted_by: None,
+            },
+        );
+    }
+    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save prefs");
+
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    let queued = std::mem::take(
+        &mut *tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for task in queued {
+        task();
+    }
+
+    let waits = gwt::load_issue_monitor_prefs(&prefs_path)
+        .expect("prefs")
+        .restore_waits;
+    assert_eq!(
+        waits[&42].released.as_deref(),
+        Some("restore refused: stale")
+    );
+    assert_eq!(waits[&43].released, None, "the fresh seat is coming back");
+}
+
 #[test]
 fn app_runtime_resume_workspace_journal_populates_quick_start_entries_from_prior_sessions() {
     // SPEC-2359 US-44 (Issue #2757) follow-on: when the user clicks
