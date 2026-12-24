@@ -2990,8 +2990,6 @@ pub struct PmExecutionEnvironmentsView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionEnvironmentsView {
-    pub model_choices:
-        std::collections::BTreeMap<String, Vec<crate::launch_wizard::LaunchWizardOptionView>>,
     pub accounts: Vec<ExecutionAccountView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     pub active_sessions: Vec<PoolAccountSessionView>,

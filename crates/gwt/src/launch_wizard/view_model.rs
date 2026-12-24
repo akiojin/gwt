@@ -1,7 +1,6 @@
 use super::*;
 
-/// Shared by the launch wizard and the editable runtime settings (#8925).
-pub fn model_choices_for_tool(tool: &str) -> Vec<LaunchWizardOptionView> {
+fn model_choices_for_tool(tool: &str) -> Vec<LaunchWizardOptionView> {
     model_display_options(tool)
         .into_iter()
         .map(|option| LaunchWizardOptionView {
