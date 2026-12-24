@@ -473,6 +473,25 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
     if (timedOut || !stdout.trim()) throw new Error(`Fixture ${operation} returned no envelope: ${stderr}`);
     return JSON.parse(stdout);
   }
+  /** Issue #7662: the reporter prints a text attachment only for a failed test,
+   * so the job log alone tells why a queued Issue did not launch. */
+  async function attachMonitorState() {
+    const lines: string[] = [];
+    try {
+      const { output } = await Promise.race([operationAsync("issue.monitor.status"),
+        delay(10_000).then(() => { throw new Error("no answer in 10 s"); })]);
+      const status = typeof output === "string" ? JSON.parse(output) : output;
+      lines.push(JSON.stringify({ ...status, inbox: status.inbox?.map(({ issue_number, state, exclusion_reason,
+        retry_not_before, error_message }: any) => ({ issue_number, state, exclusion_reason, retry_not_before, error_message })) }).slice(0, 6_000));
+    } catch (error) { lines.push(`issue.monitor.status failed: ${error}`); }
+    const events: string[] = [];
+    for await (const row of logRows()) {
+      const text = JSON.stringify(row);
+      if (/"level":"(?:WARN|ERROR)"|gwt\.launch|Issues (?:control|scan|admission)|scan/i.test(text)) events.push(text.slice(0, 400));
+    }
+    lines.push(...events.sort().slice(-60));
+    await info.attach("fixture-monitor-state", { body: lines.join("\n"), contentType: "text/plain" });
+  }
   async function closeIssue() {
     if (!options.terminalConvergence) throw new Error("Closing requires the isolated terminal fixture");
     // The loopback HTTP server runs on this worker. A synchronous child would
@@ -622,6 +641,7 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
       return active.restart();
     },
     async stop() {
+      await attachMonitorState().catch(error => console.warn(`fixture monitor state: ${error}`));
       try {
         if (options.targetRefreshGate) await writeFile(join(active.home, "target-refresh.release"), "");
       } finally {
