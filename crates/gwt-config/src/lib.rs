@@ -27,8 +27,8 @@ pub use agent_config::{
 };
 pub use ai_settings::AISettings;
 pub use board_config::{
-    BoardConfig, BoardProviderKind, ProjectBoardConfig, SlackConfig, TeamsConfig,
-    DEFAULT_OAUTH_REDIRECT_PORT, PROJECT_BOARD_FILE,
+    BoardConfig, BoardDiscussionsConfig, BoardProviderKind, ProjectBoardConfig, SlackConfig,
+    TeamsConfig, DEFAULT_OAUTH_REDIRECT_PORT, PROJECT_BOARD_FILE,
 };
 pub use build_artifact_gc_config::BuildArtifactGcConfig;
 pub use error::{ConfigError, Result};

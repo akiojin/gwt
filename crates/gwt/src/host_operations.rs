@@ -384,7 +384,15 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("RepairPmRegistration", CHOOSE_PM),
     ("SaveCopilotAccount", SIGN_IN),
     ("SaveFirstRunSetup", CHOOSE_PM),
+    (
+        "SaveGitIdentity",
+        "Set the name and email address Git records on this computer: git config --global user.name and user.email.",
+    ),
     ("SignInPoolAccount", SIGN_IN),
+    (
+        "StartGithubSignIn",
+        "Sign in to GitHub on this computer: gh auth login.",
+    ),
     (
         "StartMigration",
         "Open the project in gwt and choose Migrate in the dialog that shows the backup.",
@@ -392,6 +400,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("TestAgentBackendConnection", ENTER_KEY),
     ("TestBackendConnection", ENTER_KEY),
     ("UpdateAgentBackend", ENTER_KEY),
+    (
+        "UpdateBoardDiscussions",
+        "The user turns this on in ~/.gwt/config.toml; gwt's README shows how. In a public repository it makes Board posts public.",
+    ),
     ("UpdateBoardOauthPort", BOARD),
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),

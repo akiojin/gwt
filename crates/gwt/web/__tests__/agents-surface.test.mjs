@@ -558,6 +558,20 @@ test("Issue #8526: Agents assigns a waiting issue once with the revisions it rea
     expected_queue_revision: "queue-v1:one", expected_schedule_revision: 7 }]);
 });
 
+test("Issue #8526: Agents does not assign on plans newer than the ones shown", async () => {
+  const schedule = planned();
+  schedule.snapshot = { ...schedule.snapshot, unassigned: [{ issue_number: 6001, cause: "undecided", since: "2026-12-24T00:00:00Z" }] };
+  const f = await fixture({ schedule });
+  const row = f.surface.element.querySelector('[aria-label="Waiting for an assignment"] li');
+  const select = row.querySelector("select");
+  select.querySelector('option[value="m2"]').selected = true;
+  select.dispatchEvent(new f.window.Event("change", { bubbles: true }));
+  await Promise.resolve();
+  f.scheduleModel.update(state => ({ ...state, snapshot: { ...state.snapshot, schedule_revision: 8 } }));
+  row.querySelector("button").click();
+  assert.equal(f.reassigned.length, 0);
+});
+
 test("Agents refuses stale plan controls and preserves plans with Refresh recovery on errors", async () => {
   const f = await fixture({ schedule: planned() });
   const stale = await chooseTarget(f);

@@ -346,6 +346,7 @@ test("monitor state renderer is exhaustive and never aliases an unknown state to
     ["agent_failed", ["Agent failed", "blocked"]],
     ["blocked_by_claim", ["Blocked by claim", "needs-input"]],
     ["blocked_by_dependency", ["Blocked by dependency", "needs-input"]],
+    ["bundled_with", ["Bundled", "idle"]],
     ["skipped", ["Skipped", "idle"]],
     ["needs_human", ["Needs your attention", "needs-input"]],
   ]);
@@ -1804,6 +1805,25 @@ test("Issue #3165: dependency warnings update without changing queue order", asy
     dependency: { blocked_by: [], cycle: false, bundle_with: [] } }]);
   assert.doesNotMatch(row().textContent, /Dependency cycle|Blocked by #44/);
   assertOrder();
+});
+
+test("issues one agent works on together show each other", async (t) => {
+  const { body, surface, load } = await makeFixture();
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue",
+    request_id: load.request_id, entries: [knowledgeEntry(42, "queued", 1), knowledgeEntry(43, "queued", 2)],
+    refresh_enabled: true });
+  surface.applyIssueMonitorStatus({ terminal_queue: [{ number: 42 }, { number: 43 }] });
+  surface.applyIssueMonitorInbox([
+    { issue: { number: 42 }, state: "queued", exclusion_reason: null,
+      dependency: { blocked_by: [], cycle: false, bundle_with: [43, 44] } },
+    { issue: { number: 43 }, state: "bundled_with", exclusion_reason: "Bundled with #42",
+      start_waits: [{ code: "bundled_with", message: "Worked on together with #42.", blocked_by: [42] }],
+      dependency: { blocked_by: [], cycle: false, bundle_with: [], bundled_with: 42 } }]);
+  const row = (number) => body.querySelector(`[data-queue-column="queued"] [data-issue-number="${number}"]`);
+  assert.match(row(42).textContent, /With #43, #44/);
+  assert.equal(row(43).querySelector(".knowledge-row-badge").textContent, "Bundled");
+  assert.match(row(43).textContent, /Worked on together with #42\./);
 });
 
 test("AC34 a proven local child moves a queued row to Active while retaining terminal queue operations", async (t) => {

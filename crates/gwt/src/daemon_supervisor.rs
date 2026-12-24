@@ -1047,7 +1047,7 @@ impl<'a> UpdateDaemonRetirement<'a> {
         self.runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(2), async {
                 for connection in self.connections {
-                    crate::daemon_subscriber::close_project_owner_for_quit(connection).await?;
+                    crate::daemon_subscriber::close_project_owner_for_update(connection).await?;
                 }
                 Ok::<_, String>(())
             })

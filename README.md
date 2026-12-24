@@ -1153,6 +1153,13 @@ keeping other running panes connected. Set a positive
 that delay. A failed retry leaves its exact cleanup pending and records a
 `needs_human` diagnostic in `errors.list`.
 
+Set `[project_owner].seat_host = true` in the same file to run each new agent in
+a small process of its own. The agent then keeps working while gwt is updated or
+after gwt or gwtd ends unexpectedly, and gwt shows it again once it is back.
+Quitting gwt still ends its agents. If gwt does not come back within 24 hours,
+the agents end by themselves; the `daemon.stop_seats` operation ends all of them
+at once. This is off by default and has no effect on Windows yet.
+
 `Agent` is the live process window for coding-agent sessions. `Board` is the
 coordination surface agents use to expose status, decisions, handoffs, and
 requests. The Work Item Knowledge Bridge uses the local Issue cache and semantic
@@ -2262,23 +2269,23 @@ unchanged.
   checks apply: manual close must be allowed and that Work must have no active
   agents. Closing records terminal history and retains its branch and worktree.
 
-You can ask the PM to enable Board Discussion sharing, create a standalone Discussion, adjust required checks
-on `develop` or `main`, or change global Auto-apply updates. These actions use a
+You can ask the PM to enable Board Discussion sharing, create a standalone Discussion,
+or change global Auto-apply updates. These actions use a
 recorded instruction scoped to the requested action or an OS-native approval
 dialog. Choose **Approve once** or remember approval for that repository and
 operation kind; ask the PM to inspect or revoke saved approvals through
-`pm.approval.status` / `pm.approval.revoke`. Required-check changes use
-`repository.required_checks.update` and preserve the branch's strict policy and
-retained checks' app bindings. Branch protection toggles (`allow_force_pushes`,
-`required_conversation_resolution`, `enforce_admins`, `strict`) on `develop` or
-`main` use `repository.branch_protection.update`, which keeps every other
-protection field unchanged.
+`pm.approval.status` / `pm.approval.revoke`.
+
+You change repository settings, branch protection and required checks yourself on
+GitHub. The PM prepares the exact difference and checks the result, but
+`repository.settings.set`, `repository.branch_protection.update` and
+`repository.required_checks.update` refuse even with your instruction. The part
+that may later be delegated, and what it waits for, is in
+[the PM operations spec](specs/pm/pm-self-completion-operations.md).
 
 The same scoped permission route supports `pr.reopen` for a chosen PR,
-`pr.review.submit` for an authorized GitHub review, `release.metadata.set` for
-existing release name/notes/prerelease, and `repository.settings.set` for
-supported reversible metadata, features, merge preferences and archive status.
-Topic replacements use `topics` alone. Existing review and CI checks remain in
+`pr.review.submit` for an authorized GitHub review, and `release.metadata.set` for
+existing release name/notes/prerelease. Existing review and CI checks remain in
 force; release publishing, assets and latest selection use the gated workflow.
 
 For an external fork PR excluded by repository merge automation, the owner can
@@ -2663,6 +2670,35 @@ Rate limits, expired authentication, and network errors leave the local Board
 usable and are reported by `board.sync`; failures retry after five minutes,
 subject to the shared budget. An offline peer receives saved posts on a later
 synchronization. Remove `[github_discussion]` to disable sharing.
+
+### Keep the whole Board on GitHub Discussions (preview, off by default)
+
+The section above mirrors milestones, one Discussion per topic. A second mode
+makes the repository's Discussions the shared home of the whole Board. It is off
+until this machine's `~/.gwt/config.toml` turns it on, and it then replaces the
+mirror for every project on this machine:
+
+```toml
+[board.discussions]
+enabled = true
+category = "General" # optional; this is the default
+```
+
+- Only posts written while it is on are sent. Older posts stay on this machine.
+- Each Issue gets one Discussion, and posts without an Issue share one named
+  `gwt Board`. Replies hang under the post they answer.
+- An open question stays local until it is closed. The question, its answers,
+  and the conclusion are then sent together.
+- Reading and posting never wait for GitHub. Posts that cannot be sent stay in a
+  local queue. `board.sync` reports the reason and when it is tried again;
+  `"params":{"retry":true}` retries now, except while a rate limit lasts.
+- Credentials and personal values such as mail addresses and home folders are
+  masked before sending. Names of other projects are not detected, and in a
+  public repository everything that is sent is public.
+- Posts appear under the GitHub account that `gh` is signed in to, and only
+  accounts that can write to the repository can send.
+- Projects that use Slack or Teams, or that have no GitHub repository, keep their
+  current Board.
 
 ## Board providers (Local / Slack / Teams)
 

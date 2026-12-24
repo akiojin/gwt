@@ -99,8 +99,10 @@ export function unassignedIssues({ members = [], pmMemberIds = [], schedule = {}
   }));
 }
 
-function UnassignedIssue({ row, targets, blockedReason, onAssign }) {
-  const [target, setTarget] = useState("");
+function UnassignedIssue({ row, targets, snapshot, blockedReason, onAssign }) {
+  const [chosen, setTarget] = useState("");
+  // A member that was removed after it was chosen is no choice any more.
+  const target = targets.some(member => member.member_id === chosen) ? chosen : "";
   const reason = blockedReason || (!targets.length ? "Register a member to assign this issue."
     : !target ? "Choose a member to assign this issue." : undefined);
   return (
@@ -112,14 +114,14 @@ function UnassignedIssue({ row, targets, blockedReason, onAssign }) {
         {row.suggested ? ` · Suggested: ${row.suggested}` : ""}
       </span>
       <div className="roster-plan-controls">
-        <select aria-label={`Assign issue #${row.issueNumber} to member`} disabled={!!blockedReason || !targets.length}
+        <select value={target} aria-label={`Assign issue #${row.issueNumber} to member`} disabled={!!blockedReason || !targets.length}
           onChange={event => setTarget(event.currentTarget.value)}>
           <option value="">Choose member</option>
           {targets.map(member => <option key={member.member_id} value={member.member_id}>{member.name}</option>)}
         </select>
         <button type="button" disabled={!!reason} aria-description={reason} title={reason}
           aria-label={`Assign issue #${row.issueNumber}`}
-          onClick={() => onAssign(row.issueNumber, target)}>Assign</button>
+          onClick={() => onAssign(row.issueNumber, target, snapshot)}>Assign</button>
       </div>
     </li>
   );
@@ -198,7 +200,7 @@ function HistoryPlans({ store, onAssign, onOpenIssue }) {
             <ol aria-label="Waiting for an assignment">
               {waiting.map(row => (
                 <UnassignedIssue key={`${row.issueNumber}:${row.since}`} row={row} targets={targets}
-                  blockedReason={model.assignBlockedReason} onAssign={onAssign} />
+                  snapshot={model.schedule?.snapshot} blockedReason={model.assignBlockedReason} onAssign={onAssign} />
               ))}
             </ol>
           </>

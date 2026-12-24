@@ -524,6 +524,26 @@ impl AppRuntime {
         self.board_auth_status_events(client_id, message)
     }
 
+    /// Save the canonical Board's switch and category, then reply with the
+    /// refreshed view.
+    pub(super) fn board_discussions_update_events(
+        &self,
+        client_id: ClientId,
+        enabled: Option<bool>,
+        category: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let message = match gwt_config::Settings::global_config_path() {
+            None => "unable to resolve home directory (`~/.gwt/config.toml`)".to_string(),
+            Some(path) => {
+                match gwt::system_settings::write_board_discussions(&path, enabled, category) {
+                    Ok(()) => "Saved Board sharing settings.".to_string(),
+                    Err(error) => format!("Failed to save Board sharing settings: {error}"),
+                }
+            }
+        };
+        self.board_auth_status_events(client_id, Some(message))
+    }
+
     /// SPEC-2963: begin OAuth sign-in for a remote Board provider by opening the
     /// browser to the authorize URL (redirect back to the embedded server).
     pub(super) fn board_provider_sign_in_events(

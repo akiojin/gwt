@@ -212,6 +212,9 @@ pub enum DaemonCommand {
     },
     /// `daemon.status` — print whether a daemon is registered for cwd scope.
     Status,
+    /// `daemon.stop_seats` — end every agent that a seat host keeps running,
+    /// in all projects, also when no daemon is left to end it.
+    StopSeats,
     /// `daemon.subscribe` — connect to the running daemon,
     /// subscribe to one or more broadcast channels, and print received events
     /// to stdout one JSON line at a time. Useful for debugging the Phase H1+

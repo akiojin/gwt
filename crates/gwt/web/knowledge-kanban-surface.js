@@ -186,6 +186,7 @@ const MONITOR_STATE_VIEWS = Object.freeze({
   agent_failed: Object.freeze({ label: "Agent failed", tone: "blocked" }),
   blocked_by_claim: Object.freeze({ label: "Blocked by claim", tone: "needs-input" }),
   blocked_by_dependency: Object.freeze({ label: "Blocked by dependency", tone: "needs-input" }),
+  bundled_with: Object.freeze({ label: "Bundled", tone: "idle" }),
   skipped: Object.freeze({ label: "Skipped", tone: "idle" }),
   needs_human: Object.freeze({ label: "Needs your attention", tone: "needs-input" }),
 });
@@ -530,6 +531,12 @@ function issueRowSecondaryItems({ entry, work, attention, primary, localLive = n
     const title = reason === exclusion && startWaits.length > 1
       ? startWaits.map(issueStartWaitLabel).join("\n") : "";
     items.push({ kind: "reason", key: "reason", label: reason, ...(title ? { title } : {}) });
+  }
+  // The Issues the agent of this one works on too.
+  const bundle = Array.isArray(entry?.dependency?.bundle_with) ? entry.dependency.bundle_with : [];
+  if (bundle.length && !entry.dependency.bundled_with) {
+    items.push({ kind: "chip", key: "bundle", label: `With ${bundle.map((number) => `#${number}`).join(", ")}`,
+      title: "One agent works on these issues together." });
   }
   if (recovery) items.push({ kind: "reason", key: "recovery", label: recovery, title: recovery });
   if (localLive === false && entry?.blocked_by_owner) {
@@ -3596,6 +3603,7 @@ export function createKnowledgeKanbanSurface({
             entries.set(issue.number, { number: issue.number, title: issue.title,
               state: issue.state, labels, is_spec: issue.is_spec === true,
               monitor_state: live.state, exclusion_reason: live.exclusion_reason, start_waits: live.start_waits,
+              dependency: live.dependency,
               meta: "", linked_branch_count: 0, related_work_count: 0, related_session_count: 0 });
           }
         }
@@ -3615,7 +3623,7 @@ export function createKnowledgeKanbanSurface({
           issueMonitorModel.read().humanAttention.byIssue[entry.number] ?? null,
           steering_attention: issueMonitorModel.read().steeringAttention.byIssue[entry.number] ?? null,
           state: live.issue.state ?? entry.state, monitor_state: live.state,
-          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], blocked_by_owner: live.blocked_by_owner ?? null };
+          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null };
         const diagnosis = live?.error_message;
         entry = { ...entry, error_message: typeof diagnosis === "string" ? diagnosis : null,
           readiness_diagnosis: typeof diagnosis === "string" &&

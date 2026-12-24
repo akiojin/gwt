@@ -79,12 +79,17 @@ pub(crate) use restore_wait::admit_issue_restore;
 pub use restore_wait::{
     refuse_issue_restores, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait, RestoreHost,
 };
+mod bundle;
 pub(crate) mod closed_history;
 mod retention;
 use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
 mod start_wait;
 mod tiers;
+pub use bundle::{
+    append_issue_monitor_delivery_notes, issue_monitor_launch_delivery_notes,
+    issue_monitor_pending_launch_bundle, IssueMonitorLaunchDeliveryNotes,
+};
 pub use start_wait::{grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES};
 pub(crate) use tiers::record_work_done_tier_landing;
 pub use tiers::{
@@ -350,6 +355,10 @@ pub enum IssueMonitorEffectPayload {
         expires_at: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launched_work_id: Option<String>,
+        /// FR-089: the Issues bundled with this one. A live claim of another
+        /// owner on any of them blocks the whole bundle.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        bundle: Vec<u64>,
     },
     /// Retain an existing claim; success must never create a launch delivery.
     RenewClaim {
@@ -2280,6 +2289,9 @@ pub struct PendingIssueMonitorLaunchDelivery {
     /// no operator requeue preceded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requeue_reason: Option<String>,
+    /// FR-089: the Issues this launch takes on beside its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundle: Vec<u64>,
 }
 
 /// Backward-compat: the first shipped shape was a bare id array. A parse
@@ -3321,8 +3333,11 @@ pub struct IssueMonitorDependencyBlocker {
 pub struct IssueMonitorDependencyStatus {
     pub blocked_by: Vec<IssueMonitorDependencyBlocker>,
     pub cycle: bool,
-    /// D1 parses bundle declarations; D2 owns their execution semantics.
+    /// The Issues this one declares it is worked on with.
     pub bundle_with: Vec<u64>,
+    /// The open primary whose agent also works on this Issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundled_with: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3387,6 +3402,9 @@ pub enum MonitorInboxState {
     AgentFailed,
     BlockedByClaim,
     BlockedByDependency,
+    /// The agent of another Issue also works on this one, so it does not start
+    /// by itself. A read-only projection like `BlockedByDependency`.
+    BundledWith,
     Skipped,
     /// SPEC #3200 FR-027: autonomous resolution exhausted its bounded retries,
     /// hit a terminal review failure, or could not verify its safety gates, and
@@ -6001,6 +6019,8 @@ pub struct IssueMonitorState {
     /// are rebuilt from source observations, never restored as completion proof.
     #[serde(skip)]
     dependency_facts: BTreeMap<u64, IssueMonitorDependencyFacts>,
+    /// The Issues of `dependency_facts` whose body carries `Bundle-with:`.
+    bundle_declarers: BTreeSet<u64>,
     #[serde(skip)]
     dependency_completions: BTreeMap<u64, IssueMonitorDependencyObservation>,
     /// Issues whose current facts are exactly what this scan's bulk observation
@@ -6584,7 +6604,7 @@ pub fn autonomous_eligibility(
             gwt_git::branch_protection::BranchProtectionStatus::Unreadable(detail) => {
                 format!("branch protection could not be verified (permissions): {detail}")
             }
-            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check (repository.required_checks.update) and force pushes disabled (repository.branch_protection.update with allow_force_pushes:false)".to_string(),
+            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check and force pushes disabled; the owner sets both on GitHub under Settings > Branches".to_string(),
         };
         return EligibilityDecision::NotReady(reason);
     }
@@ -7843,26 +7863,6 @@ fn sanitize_requeue_reason(reason: &str) -> String {
         "{kept}\n[truncated: {} more characters; the full reason is kept in Issues requeue audit]",
         total - ISSUE_MONITOR_REQUEUE_REASON_MAX_CHARS
     )
-}
-
-/// The operator requeue reason carried by the exact durable launch delivery
-/// being materialized (Issue #4630). `None` when there is no delivery id, the
-/// delivery is gone, or no operator requeue preceded it; an unreadable prefs
-/// file degrades to the ordinary prompt rather than refusing the launch.
-pub fn issue_monitor_launch_delivery_requeue_reason(
-    prefs_path: &Path,
-    issue_number: u64,
-    delivery_id: Option<&str>,
-) -> Option<String> {
-    let delivery_id = delivery_id?;
-    load_issue_monitor_prefs(prefs_path)
-        .ok()?
-        .pending_launch_deliveries
-        .into_iter()
-        .find(|delivery| {
-            delivery.issue_number == issue_number && delivery.delivery_id == delivery_id
-        })?
-        .requeue_reason
 }
 
 pub fn issue_monitor_launch_plan(issue: &IssueMonitorIssue) -> IssueMonitorLaunchPlan {
@@ -9683,6 +9683,7 @@ impl IssueMonitorState {
             gui_window_open: false,
             inbox: Vec::new(),
             dependency_facts: BTreeMap::new(),
+            bundle_declarers: BTreeSet::new(),
             dependency_completions: BTreeMap::new(),
             scan_observed_dependency_facts: BTreeSet::new(),
             dependency_sources: IssueMonitorDependencySources::default(),
@@ -16204,6 +16205,7 @@ impl IssueMonitorState {
     /// never inherits positive or inconclusive completion observations.
     pub fn observe_dependency_candidates(&mut self, issues: &[IssueMonitorIssue]) {
         self.dependency_facts.clear();
+        self.bundle_declarers.clear();
         self.scan_observed_dependency_facts.clear();
         self.dependency_completions.clear();
         // An Issue whose inputs equal the ones read last time has the same
@@ -16252,6 +16254,7 @@ impl IssueMonitorState {
         if self.dependency_facts.get(&number) != Some(&facts) {
             self.dependency_completions.remove(&number);
         }
+        self.track_bundle_declaration(number, &facts);
         self.dependency_facts.insert(number, facts);
     }
 
@@ -16464,16 +16467,25 @@ impl IssueMonitorState {
         delivery: Option<&PendingIssueMonitorLaunchDelivery>,
     ) -> Option<IssueMonitorDependencyStatus> {
         let facts = self.dependency_facts.get(&number)?;
-        if facts.declarations.blocked_by.is_empty() && facts.declarations.bundle_with.is_empty() {
+        let bundled_with = self.bundle_primary(number);
+        if facts.declarations.blocked_by.is_empty()
+            && facts.declarations.bundle_with.is_empty()
+            && bundled_with.is_none()
+        {
             return None;
         }
         let mut status = IssueMonitorDependencyStatus {
             blocked_by: Vec::new(),
             cycle: false,
             bundle_with: facts.declarations.bundle_with.clone(),
+            bundled_with,
         };
+        // One agent does the whole bundle, so its Issues do not wait for each
+        // other.
+        let bundle = self.bundle_members(number);
         for &blocker in &facts.declarations.blocked_by {
-            if self.dependency_is_done(blocker)
+            if bundle.contains(&blocker)
+                || self.dependency_is_done(blocker)
                 || matches!(
                     self.dependency_outcome(blocker, delivery),
                     Some(Some(true) | None)
@@ -16539,6 +16551,9 @@ impl IssueMonitorState {
             {
                 return Some("Saved Work is waiting for confirmed dependency completion".into());
             }
+        }
+        if let Some(reason) = self.bundle_exclusion(number) {
+            return Some(reason);
         }
         let status = self.dependency_status(number, delivery)?;
         (!status.blocked_by.is_empty()).then(|| {
@@ -16612,11 +16627,20 @@ impl IssueMonitorState {
 
     fn project_dependency_status(&self, item: &mut IssueMonitorInboxItem) {
         if item.state != MonitorInboxState::Queued {
+            // A started primary still shows which Issues its agent works on.
+            item.dependency = self.bundle_status(item.issue.number);
             return;
         }
         item.dependency = self.dependency_status(item.issue.number, None);
         if let Some(reason) = self.scan_dependency_exclusion(item.issue.number) {
-            item.state = MonitorInboxState::BlockedByDependency;
+            item.state = match item
+                .dependency
+                .as_ref()
+                .and_then(|status| status.bundled_with)
+            {
+                Some(_) => MonitorInboxState::BundledWith,
+                None => MonitorInboxState::BlockedByDependency,
+            };
             item.exclusion_reason = Some(reason);
         }
         if item.dependency.as_ref().is_some_and(|status| status.cycle) {
@@ -16626,6 +16650,20 @@ impl IssueMonitorState {
                 None => warning.to_string(),
             });
         }
+    }
+
+    /// The inbox with the waits for an assignment named, as the PM is woken by
+    /// them. The stored rows do not carry that reason.
+    pub fn inbox_with_assignment_waits(&self) -> Vec<IssueMonitorInboxItem> {
+        let mut rows = self.inbox.clone();
+        for item in &mut rows {
+            if item.state == MonitorInboxState::Queued && item.exclusion_reason.is_none() {
+                item.exclusion_reason = self
+                    .assignment_wait(item.issue.number)
+                    .map(|wait| wait.describe());
+            }
+        }
+        rows
     }
 
     /// Read-only projection; dependency waits preserve stored queue membership.
@@ -23436,6 +23474,7 @@ impl IssueMonitorState {
                         heartbeat_at: now.to_string(),
                         expires_at: expiry_from_now_lexical(now, self.config.claim_ttl_secs),
                         launched_work_id: Some(launched_work_id),
+                        bundle: self.bundle_members(issue_number),
                     },
                 )
                 .is_some()
@@ -24278,6 +24317,12 @@ impl IssueMonitorState {
             });
             let dependency_observations =
                 self.dependency_observations_for_delivery(issue_number, None);
+            // FR-089: one launch does the bundle, so its members leave the
+            // queue with it.
+            let bundle = self.bundle_members(issue_number);
+            if !bundle.is_empty() {
+                self.terminal_queue_remove(&bundle, now);
+            }
             self.pending_launch_deliveries
                 .push_back(PendingIssueMonitorLaunchDelivery {
                     agent_member_id,
@@ -24298,6 +24343,7 @@ impl IssueMonitorState {
                     launch_session_strategy,
                     created_at: now.to_string(),
                     requeue_reason,
+                    bundle,
                 });
         }
         true
@@ -28290,6 +28336,19 @@ impl IssueMonitorState {
                 .insert(release.issue_number, release.clone());
             self.merge_requeue_audit(std::iter::once(release.clone()));
             self.apply_failure_release(release.issue_number, true);
+            // The release and the PM's resume count were written together. A
+            // person's resume sets the count back to zero the same way.
+            let saved = disk
+                .autonomous_records
+                .iter()
+                .find(|record| record.issue_number == release.issue_number);
+            if let Some((local, saved)) = self
+                .autonomous_records
+                .get_mut(&release.issue_number)
+                .zip(saved)
+            {
+                local.pm_resumes = saved.pm_resumes;
+            }
         }
         self.failure_release_version = observed.max(disk.failure_release_version);
     }
@@ -37670,6 +37729,7 @@ mod tests {
                 heartbeat_at: now.to_string(),
                 expires_at: "2026-09-07T00:30:00Z".to_string(),
                 launched_work_id: None,
+                bundle: Vec::new(),
             },
         )));
         assert!(monitor.pending_effects().is_empty());
@@ -37895,6 +37955,7 @@ mod tests {
             heartbeat_at: "2026-08-22T02:00:00Z".to_string(),
             expires_at: "2026-08-22T02:30:00Z".to_string(),
             launched_work_id: None,
+            bundle: Vec::new(),
         };
         let has_prepared_claim = |monitor: &IssueMonitorState| {
             monitor.pending_effects().iter().any(|effect| {
@@ -38367,6 +38428,7 @@ mod tests {
                     heartbeat_at: "2026-08-22T02:00:00Z".to_string(),
                     expires_at: "2026-08-22T02:30:00Z".to_string(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepared claim");
@@ -38380,6 +38442,7 @@ mod tests {
                     heartbeat_at: "2026-08-22T02:00:00Z".to_string(),
                     expires_at: "2026-08-22T02:30:00Z".to_string(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             )
             .expect("attempting claim");
@@ -38842,6 +38905,7 @@ mod tests {
             heartbeat_at: "2026-08-22T03:00:00Z".to_string(),
             expires_at: "2026-08-22T03:30:00Z".to_string(),
             launched_work_id: None,
+            bundle: Vec::new(),
         };
 
         assert!(!monitor.prepare_effect(PendingIssueMonitorEffect::prepared(
@@ -38865,6 +38929,7 @@ mod tests {
                     heartbeat_at: "2026-08-22T04:00:01Z".to_string(),
                     expires_at: "2026-08-22T04:30:01Z".to_string(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             )
             .is_some());
@@ -43574,21 +43639,22 @@ mod tests {
         std::fs::write(&path, serde_json::to_string(&driver.prefs()).unwrap()).unwrap();
 
         assert_eq!(
-            issue_monitor_launch_delivery_requeue_reason(&path, 42, Some("launch:effect-42"))
+            issue_monitor_launch_delivery_notes(&path, 42, Some("launch:effect-42"))
+                .requeue_reason
                 .as_deref(),
             Some("use the new base")
         );
         assert_eq!(
-            issue_monitor_launch_delivery_requeue_reason(&path, 42, Some("launch:other")),
-            None
+            issue_monitor_launch_delivery_notes(&path, 42, Some("launch:other")),
+            IssueMonitorLaunchDeliveryNotes::default()
         );
         assert_eq!(
-            issue_monitor_launch_delivery_requeue_reason(&path, 42, None),
-            None
+            issue_monitor_launch_delivery_notes(&path, 42, None),
+            IssueMonitorLaunchDeliveryNotes::default()
         );
         assert_eq!(
-            issue_monitor_launch_delivery_requeue_reason(&temp.path().join("missing"), 42, None),
-            None
+            issue_monitor_launch_delivery_notes(&temp.path().join("missing"), 42, None),
+            IssueMonitorLaunchDeliveryNotes::default()
         );
     }
 
@@ -43700,6 +43766,36 @@ mod tests {
         monitor.requeue_failed_issue(42, "the owner looked at it", now);
         spend(&mut monitor);
         assert_eq!(monitor.pm_resume_refusal(42), None);
+    }
+
+    /// Issue #8526: the daemon holds its own copy of the record. It takes the
+    /// resume count together with the release, or its next save would erase it.
+    #[test]
+    fn issue_8526_the_daemon_takes_the_resume_count_with_the_release() {
+        let now = "2026-12-24T00:00:00Z";
+        let mut daemon = launched_monitor(42, "tab-1::agent-1");
+        daemon.set_autonomous_mode(true);
+        daemon.autonomous_tuning.max_attempts = 1;
+        let caller = |prefs: IssueMonitorPrefs| {
+            test_monitor_with_prefs(
+                IssueMonitorConfig::default(),
+                serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap(),
+            )
+        };
+        let resumes = |monitor: &IssueMonitorState| monitor.autonomous_records[&42].pm_resumes;
+        for expected in 1..=PM_RESUME_LIMIT {
+            daemon.record_autonomous_failure(42, "still failing", now);
+            let mut pm = caller(daemon.prefs());
+            pm.requeue_failed_issue_by_pm(42, "try again", now);
+            daemon.rebase_daemon_driver_prefs(&pm.prefs());
+            assert_eq!(resumes(&daemon), expected);
+        }
+        daemon.record_autonomous_failure(42, "still failing", now);
+        assert!(daemon.pm_resume_refusal(42).is_some());
+        let mut person = caller(daemon.prefs());
+        person.requeue_failed_issue(42, "the owner looked at it", now);
+        daemon.rebase_daemon_driver_prefs(&person.prefs());
+        assert_eq!(resumes(&daemon), 0);
     }
 
     /// Issue #8526: with registered members, a failure of the work ends the
@@ -44618,6 +44714,7 @@ mod tests {
                     heartbeat_at: "2026-08-26T00:00:00Z".to_string(),
                     expires_at: "2026-08-26T00:30:00Z".to_string(),
                     launched_work_id: Some("work/issue-42".to_string()),
+                    bundle: Vec::new(),
                 },
             )
             .expect("prepare old claim");
@@ -45382,6 +45479,7 @@ mod tests {
                 heartbeat_at: "2026-08-26T00:00:00Z".to_string(),
                 expires_at: "2026-08-26T00:10:00Z".to_string(),
                 launched_work_id: None,
+                bundle: Vec::new(),
             },
         };
         let unrelated = PendingIssueMonitorEffect {
@@ -46754,6 +46852,7 @@ mod tests {
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         };
         let mut enabled = test_monitor_with_prefs(
@@ -48521,6 +48620,7 @@ mod tests {
                     heartbeat_at: "2026-11-27T00:00:00Z".into(),
                     expires_at: "2026-11-27T01:00:00Z".into(),
                     launched_work_id: None,
+                    bundle: Vec::new(),
                 },
             ));
         assert!(monitor.agent_schedule_launch_exclusion(42).is_some());
@@ -50385,6 +50485,7 @@ mod tests {
                         heartbeat_at: "2026-08-01T00:00:00Z".into(),
                         expires_at: "2026-08-01T00:30:00Z".into(),
                         launched_work_id: None,
+                        bundle: Vec::new(),
                     },
                 )
                 .unwrap();
@@ -50529,6 +50630,7 @@ mod tests {
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-42".to_string()),
+                bundle: Vec::new(),
             },
         );
         let mut attempting = PendingIssueMonitorEffect::prepared(
@@ -50541,6 +50643,7 @@ mod tests {
                 heartbeat_at: "2026-07-27T00:00:00Z".to_string(),
                 expires_at: "2026-07-27T00:30:00Z".to_string(),
                 launched_work_id: Some("work/issue-43".to_string()),
+                bundle: Vec::new(),
             },
         );
         attempting.state = IssueMonitorEffectState::Attempting;
@@ -50765,14 +50868,14 @@ mod tests {
                     reason.contains("branch protection"),
                     "names branch protection: {reason}"
                 );
-                // Issue #7311: the reason names the checked conditions and the
-                // canonical operations that clear them, so the PM does not
-                // guess at unrelated protection fields.
+                // Issue #7311 / #8617: the reason names the checked conditions
+                // and where the owner clears them, so nobody guesses at
+                // unrelated protection fields.
                 for needle in [
                     "required status check",
                     "force pushes",
-                    "repository.required_checks.update",
-                    "repository.branch_protection.update",
+                    "owner",
+                    "Settings > Branches",
                 ] {
                     assert!(reason.contains(needle), "names {needle}: {reason}");
                 }
@@ -54961,6 +55064,7 @@ mod tests {
             heartbeat_at: "2026-06-26T00:00:00Z".into(),
             expires_at: "2026-06-26T00:30:00Z".into(),
             launched_work_id: None,
+            bundle: Vec::new(),
         };
         assert!(monitor
             .prepare_pending_effect("prepared-before-pr-read", payload.clone())
