@@ -8,6 +8,7 @@
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const liveUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 
@@ -36,7 +37,7 @@ test.describe("Execution environments", () => {
   test("Issue #8713 shares the tool sections across the ledger, settings and environment screens", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
-    await page.locator('[data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     const nav = page.getByRole("navigation", { name: "Tool sections" });
     const current = async (label: string) => {
       await expect(nav).toHaveCount(1);
@@ -59,17 +60,17 @@ test.describe("Execution environments", () => {
     await page.screenshot({ path: info.outputPath("tool-sections-390.png") });
     await nav.getByText("Execution environments").click();
     await current("Execution environments");
-    await page.locator('#op-rail [data-surface="agents"]').click();
+    await chooseInNavigation(page, '#op-rail [data-surface="agents"]');
     await expect(page.locator('.agents-surface[data-view="project"]')).toBeVisible();
     await expect(nav).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 
-  test("the top bar opens the screen and every environment's state is visible (AC-1)", async ({ page }, info) => {
+  test("the navigation opens the screen and every environment's state is visible (AC-1)", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page);
     await expect(page.locator("html")).toHaveAttribute("data-theme", info.project.name.includes("light") ? "light" : "dark");
-    const entry = page.locator(".project-bar").getByRole("button", { name: "Environments" });
+    const entry = page.locator(".workspace-tools").getByRole("button", { name: "Environments" });
     await expect(entry).not.toHaveAttribute("aria-current", "page");
     await entry.click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();
@@ -105,7 +106,7 @@ test.describe("Execution environments", () => {
   test("every environment opens its detail with usage, reset and limit state (AC-2)", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     await surface(page).getByRole("button", { name: "Details for Codex 1" }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Codex 1" })).toBeFocused();
     await expect(surface(page).getByRole("region", { name: "Tool and connection" })).toContainText("Signed in · pro");
@@ -144,7 +145,7 @@ test.describe("Execution environments", () => {
   test("two sign-ins of a tool are two rows with their own usage, sign-in and limits (Issue #7841)", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page, false, true);
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     await emitProviderUsage(page, [
       { provider: "codex", pool_account_id: "codex", plan: "pro",
         windows: [{ kind: "weekly", used_percent: 29, resets_at: "2030-01-06T03:04:05Z" }], state: { kind: "ok" } },
@@ -207,7 +208,7 @@ test.describe("Execution environments", () => {
   test("Claude usage collection lives in the environment detail and follows snapshots", async ({ page }) => {
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     const checkbox = surface(page).getByRole("checkbox", { name: "Read how much of the Claude plan is left" });
     await expect(checkbox).toBeChecked();
@@ -269,7 +270,7 @@ test.describe("Execution environment definitions", () => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     const cards = surface(page).locator("[data-environment]");
     await expect(cards).toHaveCount(2);
 
@@ -335,7 +336,7 @@ test.describe("Execution environment definitions", () => {
   test("#8925 suggests Claude families and keeps Codex versions separate", async ({ page }) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     const editor = surface(page);
     for (const [name, expected] of [
       ["Claude Code 1", ["opus", "fable", "sonnet", "haiku"]],
@@ -356,7 +357,7 @@ test.describe("Execution environment definitions", () => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await surface(page).getByText("Advanced", { exact: true }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Claude Code 1" })).toBeFocused();
@@ -394,7 +395,7 @@ test.describe("Execution environment definitions", () => {
     const errors = captureUsageErrors(page);
     await open(page);
     await page.evaluate(() => (window as any).__setEnvironmentRuntime("claude", { model: "opus", skip_permissions: true, fast_mode: true }));
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await surface(page).getByText("Advanced", { exact: true }).click();
     await expect(surface(page)).toContainText("Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
@@ -491,7 +492,7 @@ test.describe("Execution environment definitions", () => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
-    await page.locator('.app-head [data-destination="environments"]').click();
+    await chooseInNavigation(page, '[data-destination="environments"]');
     const list = surface(page).locator('[data-environment-list="project"]');
     const names = list.locator(".project-environments__name");
     await expect(names).toHaveText(["1. Codex 1", "2. Claude Code 1"]);

@@ -87,7 +87,7 @@ test.describe("The first setup in two steps", () => {
     await openHub(page, info);
     const setup = page.locator("[data-initial-setup]");
     await expect(setup.getByRole("heading", { level: 2, name: "Everything is ready" })).toBeVisible();
-    await expect(page.locator("#app-head")).toBeHidden();
+    await expect(page.locator(".app-head")).toBeHidden();
     await picture(page, info, "setup-connect");
     await setup.getByRole("button", { name: "Next" }).click();
     await expect(setup.getByRole("heading", { level: 2 })).toBeFocused();
@@ -105,7 +105,7 @@ test.describe("The first setup in two steps", () => {
 
     await setup.getByRole("button", { name: "Start" }).click();
     await expect(page.locator("[data-home]")).toBeVisible();
-    await expect(page.locator("#app-head")).toBeVisible();
+    await expect(page.locator(".app-head")).toBeVisible();
     const started = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "start_first_run_setup"));
     expect(started).toEqual([{ kind: "start_first_run_setup", crew: {
       pm: { name: "Mio" },

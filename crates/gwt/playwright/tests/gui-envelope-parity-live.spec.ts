@@ -81,7 +81,7 @@ test("gwtd opens a Project and places its Agent in the live Kanban", async ({ pa
     const projectPath = `/p/${key}`;
     await page.goto(liveGwtProjectsUrl(base!));
     await expect(page.locator("[data-hub]")).toBeVisible();
-    const projectLink = page.locator(`[data-hub-list="open"] a[href="${projectPath}"]`);
+    const projectLink = page.locator(`[data-hub-list="open"] a.gwt-hub__project[href="${projectPath}"]`);
     await expect(projectLink).toHaveCount(0);
 
     const opened = envelope("project.open", { path: root });

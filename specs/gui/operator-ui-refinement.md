@@ -2,7 +2,7 @@
 id: operator-ui-refinement
 title: Operator UI Refinement — Command Rail / Telemetry Tabs / Close Guard / Full-surface polish
 area: gui
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -46,7 +46,7 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 ## 用語
 
 - **Operator**: gwt の WebView GUI シェル全体（project bar / sidebar / canvas / status strip）。
-- **Command Rail**: 本仕様で導入する常時表示の 56px アイコンレール（旧 `.op-sidebar` の置き換え）。
+- **Command Rail**: 本仕様で導入する常時表示の左の案内（旧 `.op-sidebar` の置き換え）。
 - **Flyout**: レールアイテムのホバー時に右側へ表示するラベル + ショートカットのチップ。
 - **Telemetry Tab**: エージェント色リムと短い状態ピルを持つウィンドウタブ（`.window-tab` の刷新）。
 - **Close Guard**: ウィンドウを閉じる前に常に表示する確認モーダル。
@@ -60,7 +60,7 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 
 オペレーターとして、主要機能（Start Work / Work / Board / Logs / ウィンドウ操作 / Palette / Update）へ常時 1 クリックでアクセスしたい。隠れたサイドバーを探したり、開いたパネルにウィンドウを覆われたりしたくない。
 
-1. アプリ起動時、左端に 56px の Command Rail が常時表示され、キャンバスはレールの右側で完結する（オーバーレイしない）
+1. アプリ起動時、幅 861px 以上では左端に Command Rail（左の案内）が常時表示され、キャンバスはレールの右側で完結する（オーバーレイしない）
 2. レールアイテムにポインタを乗せると、ラベルと実在するキーボードショートカットを示すフライアウトチップが右側に表示される
 3. Start Work / Work / Board / Logs / Tile / Stack / Align / Windows 一覧 / Add window / Command Palette / Update（利用可能時のみ）が Unicode シンボルのアイコンで表示され、既存のクリック動作がすべて機能する（2026-06-20 Update で Board / Logs のレールボタンは撤去され、Work 入口は 2026-06-12 Update で「Workspace」表記に読み替える。下記の差異注記を参照）
 4. Windows アイテムには開いているウィンドウ数のバッジが表示される（2026-06-20 Update で全プロジェクトタブ横断の合計に改訂。下記の差異注記を参照）
@@ -112,7 +112,7 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 
 ## 機能要件
 
-- **FR-001**: `#app` グリッドを 2 カラム化（`56px 1fr`）し、Command Rail を `"projectbar projectbar" / "rail canvas" / "strip strip"` のレイアウトでドックする
+- **FR-001**: `#app` グリッドを 2 カラム化（左の案内と残り。幅・並び・幅 860px 以下の形は gui-full-refresh の FR-009 に従う）し、Command Rail を `"projectbar projectbar" / "rail canvas" / "strip strip"` のレイアウトでドックする
 - **FR-002**: Command Rail は既存の操作 ID（`#tile-button` `#stack-button` `#align-button` `#window-list-button` `#add-button` `#op-palette-button` `#update-cta-anchor` `#op-workspace-overview-entry`）と `data-cmd` 属性を維持し、app.js の配線変更を不要にする（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-003**: レールアイテムは 40×40 の ghost ボタン + Unicode シンボルアイコンで構成し、ホバーでフライアウトチップ（ラベル + 実在ショートカット）を表示する（2026-06-20 Update で Board / Logs のレール列挙は撤去された。下記の差異注記を参照）
 - **FR-004**: `.op-sidebar-peek` 要素、`html[data-op-sidebar]` 属性管理、operator-shell.js の sidebar hover-reveal ロジックを撤去する
@@ -146,7 +146,7 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 
 ## 受け入れ基準
 
-- **AC-001**: AS-1.1 — アプリ起動時、左端に 56px の Command Rail が常時表示され、キャンバスはレールの右側で完結する（オーバーレイしない）。
+- **AC-001**: AS-1.1 — アプリ起動時、幅 861px 以上では左端に Command Rail（左の案内）が常時表示され、キャンバスはレールの右側で完結する（オーバーレイしない）。
 - **AC-002**: AS-1.2 — レールアイテムにポインタを乗せると、ラベルと実在するキーボードショートカットを示すフライアウトチップが右側に表示される。
 - **AC-003**: AS-1.3 — Start Work / Work / Board / Logs / Tile / Stack / Align / Windows 一覧 / Add window / Command Palette / Update（利用可能時のみ）が Unicode シンボルのアイコンで表示され、既存のクリック動作がすべて機能する（2026-06-12／06-20 Update による読み替えは機能要件の差異注記に従う）。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-004**: AS-1.4 — Windows アイテムには開いているウィンドウ数のバッジが表示される（2026-06-20 Update で全プロジェクトタブ横断の合計に改訂）。（廃止済み：設計正本 #7007 項目 3 の決定「複数プロジェクトの横断統一はしない」により、この行のうち「横断統一」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -198,3 +198,4 @@ SPEC-2356（Operator Design System、operator-design-system）で導入された
 - v2 r1（2026-12-08、#8149）：原典（Issue #3038 のコメント 4755929626）と箇条単位で照合し、切り詰められていた受け入れ基準 2 件（AC-005・AC-015）の文面を原典の全文へ差し替えた（AC-005 は「クリックで既存の更新 CTA フローが開く」、AC-015 はヒントバーの文言の括弧書きが落ちていた）。機能要件の差異注記（2026-06-20 Update、Windows 一覧）に、落ちていた「データソース整合」の箇条を原文で追記した。追加 0 件。
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 7 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-002、AC-003、AC-015、AC-018、FR-005、AC-004、AC-025。文面は変えていない。
 - v4 r1（2026-12-23、#8516）：狭い画面のステータスストリップに FR-020・AC-035 を追加した。
+- v5 r1（2026-12-25、#7007、全体のモックの反映）：Command Rail の幅の記述（56px）を外し、幅・並び・狭い画面の形を gui-full-refresh の FR-009 に一本化した。
