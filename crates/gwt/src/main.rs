@@ -2181,6 +2181,9 @@ fn issue_monitor_daemon_user_event(
                 status: Box::new(status),
             })
         }
+        "status_unchanged" => Some(UserEvent::IssueMonitorDaemonUnchanged {
+            project_root: project_root.to_path_buf(),
+        }),
         "inbox" => {
             let items: Vec<gwt::IssueMonitorInboxItem> = serde_json::from_value(payload).ok()?;
             // SPEC-3431 T-093: routed through the runtime (not straight to a
@@ -2639,6 +2642,10 @@ enum UserEvent {
         context: app_runtime::ProjectContext,
         revision: (u64, u64),
         update: gwt::agent_capacity::CapacityUpdate,
+    },
+    /// The daemon's periodic observation when its status says nothing new.
+    IssueMonitorDaemonUnchanged {
+        project_root: PathBuf,
     },
     IssueMonitorDaemonStatus {
         project_root: PathBuf,
@@ -4010,6 +4017,22 @@ mod tests {
             }
             other => panic!("unexpected Issues status event: {other:?}"),
         }
+
+        let unchanged_event = super::daemon_broadcast_user_event(
+            gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+            gwt::runtime_daemon_events::issue_monitor_payload(
+                "status_unchanged",
+                serde_json::json!({}),
+                42,
+            ),
+            project_root,
+            99,
+        );
+        assert!(matches!(
+            unchanged_event,
+            Some(UserEvent::IssueMonitorDaemonUnchanged { project_root: actual })
+                if actual == project_root
+        ));
 
         let launch_payload = gwt::runtime_daemon_events::issue_monitor_payload(
             "launch_request",
@@ -12478,6 +12501,9 @@ fn main() -> std::io::Result<()> {
                 status,
             }) => {
                 clients.dispatch(app.issue_monitor_daemon_status_events(&project_root, status));
+            }
+            Event::UserEvent(UserEvent::IssueMonitorDaemonUnchanged { project_root }) => {
+                clients.dispatch(app.retry_pm_wake_for_cached_inbox_events(&project_root));
             }
             Event::UserEvent(UserEvent::IssueMonitorDaemonInbox {
                 project_root,
