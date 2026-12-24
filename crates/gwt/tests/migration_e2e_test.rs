@@ -167,6 +167,82 @@ fn t143_e2e_remote_ahead_migration_preserves_local_head() {
     );
 }
 
+/// A clone of `origin` knows nothing of what the person kept locally. All of
+/// it has to reach the new repository, because the old one is deleted.
+#[test]
+fn cloned_origin_migration_keeps_stashes_config_excludes_and_lfs_objects() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let remote = sandbox.path().join("remote.git");
+    let project = sandbox.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    init_repo_with_commit(&project);
+    let branch = current_branch(&project);
+    run_git(
+        sandbox.path(),
+        &[
+            "clone",
+            "--bare",
+            project.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    );
+    run_git(
+        &project,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    run_git(
+        &project,
+        &["remote", "add", "backup", "https://example.invalid/b.git"],
+    );
+    for value in [
+        "+refs/heads/a:refs/remotes/backup/a",
+        "+refs/tags/*:refs/tags/*",
+    ] {
+        run_git(&project, &["config", "--add", "remote.backup.fetch", value]);
+    }
+    run_git(&project, &["config", "core.hooksPath", ".husky"]);
+    std::fs::write(project.join(".git/info/exclude"), "private.txt\n").unwrap();
+    std::fs::create_dir_all(project.join(".git/lfs/objects/aa")).unwrap();
+    std::fs::write(project.join(".git/lfs/objects/aa/object"), "large").unwrap();
+    for message in ["first", "second", "third"] {
+        std::fs::write(project.join("README.md"), message).unwrap();
+        run_git(&project, &["stash", "push", "-m", message]);
+    }
+    let stash_format = ["stash", "list", "--date=raw", "--format=%H %gd %gs"];
+    let stashes = git_stdout(&project, &stash_format);
+    assert_eq!(stashes.lines().count(), 3);
+    let backup_config = git_stdout(&project, &["config", "--get-regexp", r"^remote\.backup\."]);
+
+    let outcome = execute_migration(&project, MigrationOptions::default(), |_phase, _pct| {})
+        .expect("execute_migration");
+
+    let worktree = project.join(&branch);
+    assert_eq!(git_stdout(&worktree, &stash_format), stashes);
+    run_git(&worktree, &["stash", "apply", "stash@{2}"]);
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("README.md")).unwrap(),
+        "first"
+    );
+    assert_eq!(
+        git_stdout(&worktree, &["config", "--get-regexp", r"^remote\.backup\."]),
+        backup_config
+    );
+    assert_eq!(
+        git_stdout(&worktree, &["config", "core.hooksPath"]).trim(),
+        ".husky"
+    );
+    std::fs::write(worktree.join("private.txt"), "private").unwrap();
+    assert!(!git_stdout(&worktree, &["status", "--porcelain"]).contains("private.txt"));
+    assert_eq!(
+        std::fs::read_to_string(outcome.bare_repo_path.join("lfs/objects/aa/object")).unwrap(),
+        "large"
+    );
+    assert_eq!(
+        git_stdout(&worktree, &["for-each-ref", "refs/gwt-migration"]),
+        ""
+    );
+}
+
 #[test]
 fn t101_dirty_normal_repo_preserves_uncommitted_changes_after_migration() {
     // SPEC-1934 US-6.3: ファイルが modified / untracked の状態で migration し
