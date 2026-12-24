@@ -1894,14 +1894,18 @@ dependencies = [
 name = "gwt-terminal"
 version = "9.186.0"
 dependencies = [
+ "anyhow",
  "gwt-core",
  "libc",
  "nix 0.32.0",
  "portable-pty",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "vt100",
  "windows",
 ]

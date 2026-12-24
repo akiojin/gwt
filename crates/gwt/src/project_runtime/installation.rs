@@ -1292,6 +1292,10 @@ pub fn install_agent_launch(
         remove_env: process_launch.remove_env,
         cwd: process_launch.cwd,
     };
+    let spawn_config = gwt_terminal::pty::PtySpawn {
+        config: spawn_config,
+        seat_host: crate::seat_host::launch_for_agent(&session_id),
+    };
     let incarnation = input.incarnation;
     let monitor_admission = pm_root.is_none()
         && input
