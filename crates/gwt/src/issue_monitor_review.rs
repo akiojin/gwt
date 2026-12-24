@@ -20,6 +20,27 @@ pub(crate) fn review_submission_ci_ready(
     pr_number: u64,
     reviewed_sha: &str,
 ) -> Result<(), String> {
+    required_ci(repo_path, repository, pr_number, reviewed_sha, false)
+}
+
+/// issue-completion-settlement FR-011: whether `reviewed_sha` is what this PR
+/// merged and every required check passed on it.
+pub(crate) fn merged_required_ci_passed(
+    repo_path: &std::path::Path,
+    repository: &str,
+    pr_number: u64,
+    reviewed_sha: &str,
+) -> Result<(), String> {
+    required_ci(repo_path, repository, pr_number, reviewed_sha, true)
+}
+
+fn required_ci(
+    repo_path: &std::path::Path,
+    repository: &str,
+    pr_number: u64,
+    reviewed_sha: &str,
+    merged: bool,
+) -> Result<(), String> {
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let deadline = gwt_core::operation_deadline::current().map_or(limit, |outer| outer.min(limit));
     let read = |args: &[&str]| -> Result<serde_json::Value, String> {
@@ -60,6 +81,12 @@ pub(crate) fn review_submission_ci_ready(
     {
         return Err("reviewed PR identity is unavailable".into());
     }
+    if merged
+        && (snapshot["headRefOid"].as_str() != Some(reviewed_sha)
+            || snapshot["state"].as_str() != Some("MERGED"))
+    {
+        return Err(format!("PR #{pr_number} did not merge the reviewed head"));
+    }
     if snapshot["headRefOid"].as_str() != Some(reviewed_sha)
         || snapshot["state"].as_str() == Some("CLOSED")
     {
@@ -87,52 +114,101 @@ pub(crate) fn review_submission_ci_ready(
         &format!("repos/{repository}/branches/{encoded_base}/protection"),
         "--hostname",
         "github.com",
-    ])?;
-    let gwt_git::branch_protection::BranchProtectionStatus::Verified { required_checks } =
-        gwt_git::branch_protection::parse_branch_protection(&protection.to_string())
-    else {
-        return Err("required CI policy is unavailable".into());
-    };
+    ]);
     let rollup = snapshot["statusCheckRollup"]
         .as_array()
         .ok_or("required CI evidence is unavailable")?;
+    let policy = protection.map(|protection| {
+        gwt_git::branch_protection::parse_branch_protection(&protection.to_string())
+    });
+    let required_checks = match policy {
+        Ok(gwt_git::branch_protection::BranchProtectionStatus::Verified { required_checks }) => {
+            required_checks
+        }
+        Err(error) if merged => required_without_policy(&error, rollup)?,
+        Err(error) => return Err(error),
+        Ok(_) => return Err("required CI policy is unavailable".into()),
+    };
     // Issue #8041: the verdict being submitted is what completes the review
     // check, so waiting for it here would wait for itself.
-    for required in submission_blocking_checks(required_checks) {
-        let mut checks = rollup
-            .iter()
-            .filter(|check| {
-                check["name"].as_str().or_else(|| check["context"].as_str()) == Some(&required)
-            })
-            .peekable();
-        if checks.peek().is_none() {
-            return Err(format!("required CI {required} has not reported"));
+    submission_blocking_checks(required_checks)
+        .try_for_each(|required| required_check(rollup, &required, merged))
+}
+
+/// What a merged PR must have passed when its base branch's policy cannot be
+/// read: nothing on an unprotected branch, and otherwise (the caller may not
+/// see the policy) every check that reported.
+fn required_without_policy(
+    error: &str,
+    rollup: &[serde_json::Value],
+) -> Result<Vec<String>, String> {
+    if error.contains("Branch not protected") {
+        return Ok(Vec::new());
+    }
+    let reported = rollup
+        .iter()
+        .filter_map(|check| check["name"].as_str().or_else(|| check["context"].as_str()))
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>();
+    if reported.is_empty() {
+        return Err(error.to_string());
+    }
+    Ok(reported.into_iter().collect())
+}
+
+/// One required check in a PR's rollup: finished before a review verdict is
+/// published, and passed (`merged`) before the merge proves a criterion.
+fn required_check(
+    rollup: &[serde_json::Value],
+    required: &str,
+    merged: bool,
+) -> Result<(), String> {
+    let mut checks = rollup
+        .iter()
+        .filter(|check| {
+            check["name"].as_str().or_else(|| check["context"].as_str()) == Some(required)
+        })
+        .peekable();
+    if checks.peek().is_none() {
+        return Err(format!("required CI {required} has not reported"));
+    }
+    if merged {
+        // A rerun leaves the earlier result beside the one that passed.
+        if !checks.any(|check| {
+            check["state"].as_str() == Some("SUCCESS")
+                || matches!(
+                    check["conclusion"].as_str(),
+                    Some("SUCCESS" | "NEUTRAL" | "SKIPPED")
+                )
+        }) {
+            return Err(format!("required CI {required} did not pass"));
         }
-        // Same-name CheckRuns and legacy StatusContexts can both be required.
-        for check in checks {
-            let terminal = if let Some(state) = check["state"].as_str() {
-                matches!(state, "SUCCESS" | "FAILURE" | "ERROR")
-            } else {
-                check["status"].as_str() == Some("COMPLETED")
-                    && matches!(
-                        check["conclusion"].as_str(),
-                        Some(
-                            "SUCCESS"
-                                | "NEUTRAL"
-                                | "SKIPPED"
-                                | "FAILURE"
-                                | "ERROR"
-                                | "TIMED_OUT"
-                                | "CANCELLED"
-                                | "ACTION_REQUIRED"
-                                | "STARTUP_FAILURE"
-                                | "STALE"
-                        )
+        return Ok(());
+    }
+    // Same-name CheckRuns and legacy StatusContexts can both be required.
+    for check in checks {
+        let terminal = if let Some(state) = check["state"].as_str() {
+            matches!(state, "SUCCESS" | "FAILURE" | "ERROR")
+        } else {
+            check["status"].as_str() == Some("COMPLETED")
+                && matches!(
+                    check["conclusion"].as_str(),
+                    Some(
+                        "SUCCESS"
+                            | "NEUTRAL"
+                            | "SKIPPED"
+                            | "FAILURE"
+                            | "ERROR"
+                            | "TIMED_OUT"
+                            | "CANCELLED"
+                            | "ACTION_REQUIRED"
+                            | "STARTUP_FAILURE"
+                            | "STALE"
                     )
-            };
-            if !terminal {
-                return Err(format!("required CI {required} is pending or unknown"));
-            }
+                )
+        };
+        if !terminal {
+            return Err(format!("required CI {required} is pending or unknown"));
         }
     }
     Ok(())
@@ -598,6 +674,36 @@ mod tests {
 
     /// Issue #8041: every required check blocks the verdict except the one
     /// the verdict itself completes.
+    #[test]
+    fn a_merged_pr_proves_its_required_ci_by_a_passed_run() {
+        let rollup = serde_json::json!([
+            {"name":"Test","status":"COMPLETED","conclusion":"FAILURE"},
+            {"name":"Test","status":"COMPLETED","conclusion":"SUCCESS"},
+            {"name":"Lint","status":"COMPLETED","conclusion":"FAILURE"},
+            {"context":"legacy","state":"SUCCESS"},
+        ]);
+        let rollup = rollup.as_array().unwrap();
+        assert!(required_check(rollup, "Test", true).is_ok());
+        assert!(required_check(rollup, "legacy", true).is_ok());
+        assert!(required_check(rollup, "Build", true).is_err());
+        assert!(required_check(rollup, "Lint", true).is_err());
+        assert!(
+            required_check(rollup, "Lint", false).is_ok(),
+            "a verdict only waits for the checks to finish"
+        );
+
+        assert!(
+            required_without_policy("gh: Branch not protected (HTTP 404)", rollup)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            required_without_policy("gh: Not Found (HTTP 404)", rollup).unwrap(),
+            ["Lint", "Test", "legacy"]
+        );
+        assert!(required_without_policy("gh: Not Found (HTTP 404)", &[]).is_err());
+    }
+
     #[test]
     fn verdict_submission_does_not_wait_for_its_own_review_check() {
         let required = vec![

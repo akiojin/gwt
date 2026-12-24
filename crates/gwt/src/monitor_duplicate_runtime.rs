@@ -1916,6 +1916,83 @@ mod stop_tests {
         });
     }
 
+    /// issue-monitor-autonomous-mode FR-091: the Issue leaves its slot, its
+    /// process ends, and the queue goes on with it later.
+    #[test]
+    fn a_launch_stopped_for_memory_returns_to_the_queue() {
+        with_stop_fixture(|fixture| {
+            let StopFixture {
+                project,
+                entry,
+                child_pid,
+                ..
+            } = fixture;
+            let root = project.path().to_path_buf();
+            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let window = "closed-tab::holder";
+            let mut monitor = crate::IssueMonitorState::with_prefs(
+                crate::IssueMonitorConfig::default(),
+                crate::IssueMonitorPrefs {
+                    enabled: true,
+                    launched_issues: vec![crate::issue_monitor::IssueMonitorLaunchedIssue {
+                        issue_number: 4168,
+                        window_id: window.into(),
+                    }],
+                    launch_confirmations: std::collections::BTreeMap::from([(
+                        4168,
+                        crate::issue_monitor::IssueMonitorLaunchConfirmation {
+                            window_id: window.into(),
+                            claim_id: None,
+                            tier: None,
+                            delivery_id: None,
+                            confirmed_at: "2026-12-24T00:00:00Z".into(),
+                        },
+                    )]),
+                    ..Default::default()
+                },
+            );
+            monitor.terminal_queue_push(&[4168], "pm", "2026-12-24T00:00:00Z");
+            crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+
+            let launches =
+                crate::machine_memory_guard::newest_launches(std::slice::from_ref(&root));
+            assert_eq!(launches.len(), 1);
+            let (_, target) = &launches[0];
+            assert!(crate::cli::issue::suspend_launch_for_memory(&root, target).unwrap());
+            assert!(
+                !crate::cli::issue::suspend_launch_for_memory(&root, target).unwrap(),
+                "it no longer runs for the queue"
+            );
+
+            let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+            assert_eq!(prefs.monitor_runtime_stop_requests.len(), 1);
+            let record = &prefs.autonomous_records[0];
+            assert_eq!(record.attempts, 0, "the work did not fail");
+            assert_eq!(
+                record.retry_hold_reason.as_deref(),
+                Some(crate::issue_monitor::MEMORY_SUSPEND_REASON)
+            );
+            let monitor =
+                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            assert!(monitor.running_launches().is_empty());
+            assert_eq!(monitor.local_terminal_queue_numbers(), vec![4168]);
+
+            // The owning host ends exactly the runtime that was captured.
+            assert!(
+                super::stop_requested_runtimes(&root, std::slice::from_ref(entry)).unwrap(),
+                "the host acts on the request"
+            );
+            assert!(entry.handle.try_wait().unwrap().is_some());
+            // test-hygiene: allow-wall-clock-deadline Bound the real OS descendant exit after the host's captured-tree cleanup.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            // test-hygiene: allow-wall-clock-deadline Observe process exit directly; elapsed time only caps a failed fixture.
+            while is_process_alive(*child_pid) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(!is_process_alive(*child_pid));
+        });
+    }
+
     #[test]
     fn retained_runtime_stop_reaps_tree_and_preserves_active_execution() {
         with_stop_fixture(|fixture| {

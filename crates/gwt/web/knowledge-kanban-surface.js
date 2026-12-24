@@ -485,7 +485,6 @@ function issueRowPrimaryView({ entry, attention, inlineWindow, surfaceWindow, lo
 
 function issueQueuePriorityLabel(entry) {
   if (entry.priority_reason === "pm_demoted") return "Normal · PM demoted";
-  if (entry.priority_reason === "urgent_limit_reached") return "Normal · Urgent limit reached";
   return entry.priority === "urgent" ? "Urgent" : "Normal";
 }
 
@@ -545,8 +544,7 @@ function issueRowSecondaryItems({ entry, work, attention, primary, localLive = n
       key: "queue",
       label: `Queue ${entry.queue_position}${terminal ? ` · ${terminal}` : ""}${entry.queued_by ? ` · ${entry.queued_by}` : ""}`,
     });
-    if (entry.priority === "urgent" || entry.priority_reason === "pm_demoted" ||
-        entry.priority_reason === "urgent_limit_reached") {
+    if (entry.priority === "urgent" || entry.priority_reason === "pm_demoted") {
       items.push({ kind: "chip", key: "queue-priority", label: issueQueuePriorityLabel(entry) });
     }
   }

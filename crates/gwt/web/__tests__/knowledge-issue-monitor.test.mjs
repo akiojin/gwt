@@ -1980,10 +1980,10 @@ test("queue priority displays canonical reasons and observed assignment without 
     request_id: load.request_id, entries: [1, 2, 3].map(number => knowledgeEntry(number, "queued", number)), refresh_enabled: true });
   surface.applyIssueMonitorStatus({ terminal_queue: [
     { number: 1, queued_by: "urgent", priority: "urgent", priority_reason: "urgent", assigned_by: "alice", assigned_at: "2026-10-03T01:00:00Z" },
-    { number: 2, priority: "normal", priority_reason: "urgent_limit_reached" },
+    { number: 2, priority: "normal", priority_reason: "normal_order" },
     { number: 3, priority: "normal", priority_reason: "pm_demoted", assigned_by: "pm-session", assigned_at: "2026-10-03T02:00:00Z" },
   ] });
-  for (const [number, label] of [[1, "Urgent"], [2, "Normal · Urgent limit reached"], [3, "Normal · PM demoted"]]) {
+  for (const [number, label] of [[1, "Urgent"], [2, undefined], [3, "Normal · PM demoted"]]) {
     const row = body.querySelector(`[data-issue-number="${number}"]`);
     assert.equal(row.querySelector('[data-key="queue-priority"]')?.textContent, label);
     assert.equal(row.querySelector('[data-key="queue"]')?.textContent, `Queue ${number}${number === 1 ? " · urgent" : ""}`);

@@ -548,8 +548,9 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
             issue_updated_at: None,
             reopened_after_close: false,
         }]
+        .into()
     } else {
-        vec![]
+        vec![].into()
     };
     gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed exact Monitor delivery");
     // The real owner publishes its first census on the five-second cadence.
@@ -849,7 +850,8 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
                 evidence: gwt::issue_monitor::IssueClosureEvidence::DirectRelease,
                 issue_updated_at: None,
                 reopened_after_close: false,
-            }],
+            }]
+            .into(),
             ..gwt::IssueMonitorPrefs::default()
         },
     )
@@ -927,7 +929,7 @@ fn app_runtime_startup_auto_resume_refuses_closed_issue_window_and_disables_rest
         &gwt::issue_monitor_prefs_path_for_repo_path(&worktree),
         &gwt::IssueMonitorPrefs {
             enabled: true,
-            merged_issues: vec![42],
+            merged_issues: vec![42].into(),
             ..gwt::IssueMonitorPrefs::default()
         },
     )

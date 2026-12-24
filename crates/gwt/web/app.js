@@ -2081,7 +2081,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const data = workspaceWindowById(windowId);
         if (!data) return;
         windowCatalogModel.update(state => ({ ...state, pendingSurface: null, navigation: {
-          windowId, notifyFocus, ...(wait ? { wait } : {}), serial: (state.navigation?.serial || 0) + 1,
+          windowId, notifyFocus, serial: (state.navigation?.serial || 0) + 1, ...(wait ? { wait } : {}),
         } }));
       }
 

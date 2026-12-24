@@ -1983,16 +1983,16 @@ test("T-F2: exact running profile stays distinct from the next override in both 
   await expect(tiers).not.toContainText("gpt-6-luna");
 });
 
-test("urgent priority, cap fallback and PM demotion preserve assignment provenance", async ({page}) => {
+test("the urgent mark and PM demotion preserve assignment provenance", async ({page}) => {
   await confirm(page, [3, 4, 1], { terminal_queue: [
     {number: 3, queued_by: "operator", priority: "urgent", priority_reason: "urgent", assigned_by: "alice", assigned_at: "2026-10-03T01:00:00Z"},
-    {number: 4, queued_by: "auto-refill", priority: "normal", priority_reason: "urgent_limit_reached"},
+    {number: 4, queued_by: "auto-refill", priority: "normal", priority_reason: "normal"},
     {number: 1, queued_by: "operator", priority: "normal", priority_reason: "pm_demoted", assigned_by: "pm-session", assigned_at: "2026-10-03T02:00:00Z"},
   ]});
   await expect.poll(() => column(page, "queued").locator(".knowledge-row").evaluateAll(rows => rows.map(row => row.getAttribute("data-issue-number")))).toEqual(["3", "4", "1"]);
+  await expect(row(page, 4).locator('[data-key="queue-priority"]')).toHaveCount(0);
   for (const [number, label, actor, time] of [
     [3, "Urgent", "alice", "2026-10-03T01:00:00Z"],
-    [4, "Normal · Urgent limit reached", "Unknown", "Not observed"],
     [1, "Normal · PM demoted", "pm-session", "2026-10-03T02:00:00Z"],
   ] as const) {
     const card = row(page, number);
