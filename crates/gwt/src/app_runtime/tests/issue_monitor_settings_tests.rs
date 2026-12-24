@@ -3668,6 +3668,41 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
             .monitor_enabled,
         "the newer status still owns the Hub"
     );
+
+    // Run a second, independent drain. A capacity sample published after the
+    // stop worker reads prefs still carries the pre-stop count and target.
+    gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
+    let draining = gwt::IssueMonitorState::with_prefs(Default::default(), prefs).status_view();
+    assert!(draining.drain.is_some());
+    runtime.remember_issue_monitor_status(Some(&repo), &draining);
+    runtime.handle_frontend_event("client".into(), request(1, "tab-1::agent-live"));
+    let (context, revision, _) = runtime.capacity_observation_contexts().pop().unwrap();
+    let mut measured = draining;
+    measured.agent_capacity.reason = "new capacity sample".into();
+    let update = gwt::agent_capacity::CapacityUpdate::from_status(&measured);
+    let events = run_worker(&runtime, &|| {
+        assert_eq!(
+            runtime
+                .issue_monitor_capacity_changed_events(&context, revision, update.clone())
+                .len(),
+            1
+        );
+    });
+    assert!(!active());
+    assert!(tasks.lock().unwrap().is_empty(), "no second stop or retry");
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::IssueMonitorToast { .. })));
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::IssueMonitorStatus { status }
+            if status.active_count == 0 && status.drain.is_none()
+                && status.agent_capacity == measured.agent_capacity
+    )));
+    let hub = runtime.hub_state_view();
+    let autonomy = hub.projects[0].autonomy.as_ref().unwrap();
+    assert_eq!(autonomy.active_agents, 0);
+    assert!(autonomy.drain.is_none());
 }
 
 #[test]

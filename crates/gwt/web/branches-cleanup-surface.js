@@ -83,11 +83,13 @@ export function createBranchesCleanupSurface({
           name: candidate.branch,
           cleanup_ready: true,
           cleanup: {
-            availability: "safe",
+            // Not "safe": the row comes from a background scan. The backend
+            // judges the worktree itself once the cleanup runs.
+            availability: "ready",
             upstream: candidate.remote_delete_available
               ? `origin/${candidate.branch}`
               : null,
-            merge_target: { kind: "workspace", reference: "Work complete" },
+            merge_target: { kind: "judged_on_run" },
             execution_branch: candidate.branch,
             risks: [],
           },
@@ -735,6 +737,9 @@ export function createBranchesCleanupSurface({
         }
         if (target.kind === "gone") {
             return "upstream is gone";
+        }
+        if (target.kind === "judged_on_run") {
+          return "Checked again before anything is deleted. It stays if its work is not in the base branch or if anything would be lost.";
         }
         return target.reference ? `merged to ${target.reference}` : "";
       }

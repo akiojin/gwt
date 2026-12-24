@@ -44,6 +44,9 @@ pub enum HookOutput {
     /// Agent-visible advisory on a tool boundary; never denies the tool.
     PreToolUseAdditionalContext(String),
     SystemMessage(String),
+    /// Context for the prompt in the shape Hermes Agent reads:
+    /// `{"context":"<text>"}`.
+    HermesContext(String),
     Silent,
     /// Stop-hook block envelope: `{"decision":"block","reason":"<reason>"}`.
     /// Claude Code / Codex interpret this as "do not stop; continue with
@@ -161,6 +164,7 @@ impl HookOutput {
             Self::HookSpecificAdditionalContext { .. }
             | Self::PreToolUseAdditionalContext(_)
             | Self::SystemMessage(_)
+            | Self::HermesContext(_)
             | Self::Silent
             | Self::StopBlock { .. } => 0,
         }
@@ -216,6 +220,10 @@ impl HookOutput {
                     },
                 };
                 serde_json::to_writer(&mut *writer, &payload)?;
+                writer.write_all(b"\n")?;
+            }
+            Self::HermesContext(text) => {
+                serde_json::to_writer(&mut *writer, &serde_json::json!({"context": text}))?;
                 writer.write_all(b"\n")?;
             }
             Self::Silent => {}

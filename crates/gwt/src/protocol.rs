@@ -1141,6 +1141,24 @@ pub enum FrontendEvent {
         #[serde(default)]
         agent_session_id: Option<String>,
     },
+    /// Read a saved Session of this project: its record, one page of its
+    /// conversation, and on request the last output of its terminal.
+    LoadSessionHistory {
+        request_id: u64,
+        session_id: String,
+        /// Oldest message already shown; the page before it is added.
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        include_output: bool,
+    },
+    /// Resume a saved Session with `text` as the first thing its agent reads.
+    ContinueSession {
+        /// Retry correlation only; this value grants no authority.
+        operation_id: String,
+        session_id: String,
+        text: String,
+    },
     /// Start or recover the producing Execution for one opaque Work identity.
     ///
     /// Caller-controlled Session/conversation/generation/binding identifiers
@@ -1735,6 +1753,9 @@ pub struct WorkspaceView {
     // the owner for work item / history payloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_items: Vec<WorkspaceHistoryView>,
+    /// Windows whose agent is still being started, or never started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launches: Vec<crate::launch_stage::WindowLaunchView>,
 }
 
 /// Select the owning project's log or process-wide diagnostics.
@@ -3600,6 +3621,27 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadSessionHistory`].
+    SessionHistory {
+        request_id: u64,
+        session_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        history: Option<Box<crate::session_history::SessionHistoryView>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
+    /// taken unless the outcome is `refused`.
+    SessionContinueResult {
+        operation_id: String,
+        session_id: String,
+        outcome: crate::session_history::SessionContinueOutcome,
+        /// The window the agent comes back in, when it is already known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        window_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// Strong, exactly-correlated result for [`FrontendEvent::ContinueWork`].
     /// Success variants are emitted only after their required Host/ledger/Work
     /// readback; scheduling or PTY allocation is never success.
@@ -3616,6 +3658,12 @@ pub enum BackendEvent {
     LaunchProgress {
         id: String,
         message: String,
+        /// Absent for a note that belongs to no stage. The workspace state
+        /// carries the same launch for a screen that opens later.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage: Option<crate::launch_stage::LaunchStage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage_started_at_ms: Option<u64>,
     },
     ProjectIndexStatus {
         project_root: String,
@@ -4527,6 +4575,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    BackendEventPolicy::new(
+        "session_history",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "session_continue_result",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
     // SPEC-2359 W-17 (FR-398): Resume started ack — one-shot, client-scoped,
     // always-deliver (same transport guarantee as errors).
     BackendEventPolicy::new(
@@ -4867,6 +4925,8 @@ impl BackendEvent {
             BackendEvent::LaunchWizardState { .. } => "launch_wizard_state",
             BackendEvent::WorkspaceResumableAgents { .. } => "workspace_resumable_agents",
             BackendEvent::WorkspaceResumeAgentError { .. } => "workspace_resume_agent_error",
+            BackendEvent::SessionHistory { .. } => "session_history",
+            BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
             BackendEvent::ContinueWorkOutcome { .. } => "continue_work_outcome",
             BackendEvent::LaunchProgress { .. } => "launch_progress",

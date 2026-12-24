@@ -80,6 +80,38 @@ fn merge_replaces_canonical_sections_and_preserves_unknown_sections() {
 }
 
 #[test]
+fn merge_keeps_every_text_the_patch_does_not_name() {
+    let existing = concat!(
+        "# Title\n\nIntroduction before the first heading.\n\n",
+        "## Notes\n\nfirst\n\n",
+        "## Background\n\nold background\n\n",
+        "## Edge Cases\n\n- one\n\n",
+        "## Edge Cases\n\n- two\n\n",
+        "## Plan\n\n```text\n## Background\nsample\n```\n",
+    );
+    let patch = StructuredSpecInput {
+        background: Some(TextBlock::Text("new background".to_string())),
+        success_criteria: Some(vec!["it works".to_string()]),
+        ..StructuredSpecInput::default()
+    };
+
+    let merged = merge_structured_spec(existing, &patch);
+
+    assert_eq!(
+        merged,
+        concat!(
+            "# Title\n\nIntroduction before the first heading.\n\n",
+            "## Notes\n\nfirst\n\n",
+            "## Background\n\nnew background\n\n",
+            "## Edge Cases\n\n- one\n\n",
+            "## Edge Cases\n\n- two\n\n",
+            "## Success Criteria\n\n- **SC-001**: it works\n\n",
+            "## Plan\n\n```text\n## Background\nsample\n```\n",
+        )
+    );
+}
+
+#[test]
 fn merge_removes_canonical_section_when_patch_renders_empty() {
     let existing = "# Title\n\n## Edge Cases\n\n- old edge\n";
     let patch = StructuredSpecInput {

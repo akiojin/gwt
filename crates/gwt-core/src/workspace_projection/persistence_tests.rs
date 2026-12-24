@@ -11666,6 +11666,59 @@ fn apply_prune_plan_refuses_corrupt_state_after_planning() {
 }
 
 #[test]
+fn apply_prune_plan_deletes_the_projection_and_keeps_every_other_record() {
+    for works in [
+        Vec::new(),
+        vec![seeded_work_item(
+            "work-kept",
+            None,
+            WorkspaceStatusCategory::Active,
+            false,
+            UtcTimestamp::now(),
+        )],
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let project_dir = tmp.path().join("project");
+        let state_dir = project_dir.join("project-state");
+        write_projection_at(
+            &state_dir,
+            &WorkspaceProjection::default_for_project(&project_dir),
+        );
+        let has_works = !works.is_empty();
+        let works_path = state_dir.join("works.json");
+        std::fs::write(
+            &works_path,
+            serde_json::to_vec(&WorkItemsProjection {
+                updated_at: UtcTimestamp::now(),
+                work_items: works,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let others = ["issue-monitor.json", "agents.json", "work-events.jsonl"];
+        for name in others {
+            std::fs::write(state_dir.join(name), name).unwrap();
+        }
+        let plan = classify_workspace_projections(
+            tmp.path(),
+            &WorkspaceRetentionConfig::default(),
+            UtcTimestamp::now(),
+            |_| false,
+        )
+        .unwrap();
+
+        let summary = apply_prune_plan(&plan, false).expect("apply prune");
+
+        assert_eq!(summary.deleted, 1);
+        assert!(!state_dir.join("current.json").exists());
+        assert_eq!(works_path.exists(), has_works, "recorded Works survive");
+        for name in others {
+            assert_eq!(std::fs::read_to_string(state_dir.join(name)).unwrap(), name);
+        }
+    }
+}
+
+#[test]
 fn apply_prune_plan_dry_run_counts_without_filesystem_change() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let scan_root = tmp.path().to_path_buf();

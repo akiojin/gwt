@@ -1260,6 +1260,12 @@ impl WorktreeManager {
         let (remote, branch) = normalized
             .split_once('/')
             .ok_or_else(|| GwtError::Git(format!("invalid remote ref: {normalized}")))?;
+        // The upstream may carry another name than the local branch.
+        if crate::is_protected_branch(branch) {
+            return Err(GwtError::Git(format!(
+                "refusing to delete protected remote branch: {branch}"
+            )));
+        }
 
         let mut command = gwt_core::process::hidden_command("git");
         command
@@ -1274,6 +1280,72 @@ impl WorktreeManager {
         }
 
         Ok(RemoteDeleteOutcome::Deleted)
+    }
+
+    /// The commit `branch` points to on `origin` now, or `None` when `origin`
+    /// has no such branch. Asks the remote, not the tracking ref, and at the
+    /// address a push goes to, which `remote.origin.pushurl` can set apart.
+    pub fn origin_branch_tip(&self, branch: &str) -> Result<Option<String>> {
+        let refname = format!("refs/heads/{branch}");
+        let push_url = run_git_observing_operation_deadline(
+            &["remote", "get-url", "--push", "origin"],
+            &self.repo_path,
+        )
+        .map_err(|error| GwtError::Git(format!("remote get-url: {error}")))?;
+        if !push_url.success {
+            return Err(GwtError::Git(format!(
+                "remote get-url: {}",
+                String::from_utf8_lossy(&push_url.stderr).trim()
+            )));
+        }
+        let push_url = String::from_utf8_lossy(&push_url.stdout).trim().to_string();
+        let action = format!("git ls-remote origin {refname}");
+        let mut command = gwt_core::process::hidden_command("git");
+        command
+            .args(["ls-remote", "--", &push_url, &refname])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .current_dir(&self.repo_path);
+        let output = run_command_with_timeout(&mut command, &action, REMOTE_DELETE_TIMEOUT)?;
+        if !output.status.success() {
+            return Err(GwtError::Git(format!(
+                "{action}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, name)| *name == refname)
+            .map(|(tip, _)| tip.to_string()))
+    }
+
+    /// Delete `branch` on `origin` only while it still points to `tip`.
+    pub fn delete_origin_branch_at(&self, branch: &str, tip: &str) -> Result<()> {
+        if crate::is_protected_branch(branch) {
+            return Err(GwtError::Git(format!(
+                "refusing to delete protected remote branch: {branch}"
+            )));
+        }
+        let refname = format!("refs/heads/{branch}");
+        let action = format!("git push origin --delete {branch}");
+        let mut command = gwt_core::process::hidden_command("git");
+        command
+            .args([
+                "push",
+                &format!("--force-with-lease={refname}:{tip}"),
+                "origin",
+                &format!(":{refname}"),
+            ])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .current_dir(&self.repo_path);
+        let output = run_command_with_timeout(&mut command, &action, REMOTE_DELETE_TIMEOUT)?;
+        if !output.status.success() {
+            return Err(GwtError::Git(format!(
+                "{action}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(())
     }
 
     /// Create a local worktree branch from a remote-tracking branch.
@@ -4158,6 +4230,43 @@ prunable gitdir file points to non-existent location
             .is_err());
         // The protected remote branch must still exist.
         assert!(manager.remote_branch_exists("origin/develop").unwrap());
+    }
+
+    /// `git worktree add -b work/x origin/develop` makes `origin/develop` the
+    /// upstream of `work/x`.
+    #[test]
+    fn delete_remote_branch_refuses_a_protected_upstream() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_path = tmp.path().join("repo");
+        let remote_path = tmp.path().join("origin.git");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        init_git_repo(&repo_path);
+        init_bare_git_repo(&remote_path);
+        git_add_remote(&repo_path, "origin", &remote_path);
+        git_commit_allow_empty(&repo_path, "initial commit");
+        git_checkout_new_branch(&repo_path, "develop");
+        git_push_branch(&repo_path, "develop");
+
+        let manager = WorktreeManager::new(&repo_path);
+        manager.fetch_origin().unwrap();
+
+        assert!(manager
+            .delete_remote_branch("work/issue-1", Some("origin/develop"))
+            .is_err());
+        assert!(manager.origin_branch_tip("develop").unwrap().is_some());
+        assert_eq!(manager.origin_branch_tip("work/issue-1").unwrap(), None);
+
+        // The branch is deleted by a push, so the push address is asked.
+        let push_path = tmp.path().join("push.git");
+        init_bare_git_repo(&push_path);
+        let set_push_url = gwt_core::process::hidden_command("git")
+            .args(["config", "remote.origin.pushurl"])
+            .arg(&push_path)
+            .current_dir(&repo_path)
+            .status()
+            .unwrap();
+        assert!(set_push_url.success());
+        assert_eq!(manager.origin_branch_tip("develop").unwrap(), None);
     }
 
     #[test]

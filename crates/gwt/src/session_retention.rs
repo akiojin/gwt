@@ -108,10 +108,41 @@ pub(crate) fn prune_session_ledger(
             Err(_) => continue,
         };
         if matches!(result, Ok(true)) {
+            if let Err(error) = gwt::session_output::forget(sessions_dir, &session.id) {
+                tracing::warn!(%error, "the pruned Session's last output was kept");
+            }
             stats.sessions_pruned += 1;
         }
     }
+    prune_orphan_outputs(sessions_dir, now, |id| sessions.contains_key(id))?;
     Ok(stats)
+}
+
+/// Another path may remove a Session record. Its output then has no reader.
+fn prune_orphan_outputs(
+    sessions_dir: &Path,
+    now: UtcTimestamp,
+    recorded: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    let entries = match fs::read_dir(sessions_dir.join("output")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".ansi")) else {
+            continue;
+        };
+        if recorded(id) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let modified = UtcTimestamp::from(entry.metadata()?.modified()?);
+        if modified < now - Duration::days(RETENTION_DAYS) {
+            gwt::session_output::forget(sessions_dir, id)?;
+        }
+    }
+    Ok(())
 }
 
 fn expired_stopped_session(session: &Session, now: UtcTimestamp) -> bool {
@@ -377,10 +408,18 @@ mod tests {
             fs::write(path, "unreadable evidence must be retained").unwrap();
         }
         fs::write(sessions.join("broken.toml"), "broken = [").unwrap();
+        let output = |id: &str| sessions.join("output").join(format!("{id}.ansi"));
+        fs::create_dir_all(sessions.join("output")).unwrap();
+        for id in ["expired", "recent", "unrecorded"] {
+            fs::write(output(id), "last screen").unwrap();
+        }
 
         prune_session_ledger(&sessions, now).unwrap();
 
         assert!(!sessions.join("expired.toml").exists());
+        assert!(!output("expired").exists(), "output leaves with its record");
+        assert!(output("recent").exists());
+        assert!(output("unrecorded").exists(), "a record may still be saved");
         for id in [
             "running",
             "interrupted",
@@ -395,6 +434,9 @@ mod tests {
         }
         assert!(sessions.join(".expired.lock").exists());
         assert!(gwt_agent::runtime_state_path_for_pid(&sessions, 12345, "runtime").exists());
+
+        prune_session_ledger(&sessions, now + Duration::days(super::RETENTION_DAYS + 1)).unwrap();
+        assert!(!output("unrecorded").exists());
     }
 
     #[test]
