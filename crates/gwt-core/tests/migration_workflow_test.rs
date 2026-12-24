@@ -1141,6 +1141,55 @@ mod store_consolidation {
             .exists());
     }
 
+    /// A later rebuild starts from the event logs and never opens a quarantined
+    /// store, so the absorbed events have to be in a log it does read.
+    #[test]
+    fn absorbed_history_survives_a_later_rebuild() {
+        let fixture = SplitStoreFixture::new("https://example.invalid/acme/later-rebuild.git");
+        let mut done = start_event("work-orphaned", "Work only the split store knows");
+        done.kind = WorkEventKind::Done;
+        done.id = "event-orphaned-done".into();
+        done.updated_at = gwt_core::timestamp::UtcTimestamp::now();
+        write_events(
+            &fixture
+                .orphan_store
+                .join("project-state/work-events-closed.jsonl"),
+            &[done],
+        );
+        let closed = fixture
+            .canonical_works
+            .with_file_name("work-events-closed.jsonl");
+        write_events(&closed, &[start_event("work-canonical", "Already here")]);
+        let plan = plan_store_consolidation(&fixture.layout_root).expect("plan");
+        apply_store_consolidation(&fixture.layout_root, &review(&plan), TEST_SESSION)
+            .expect("consolidate");
+
+        std::fs::remove_file(&fixture.canonical_works).expect("lose the projection");
+        gwt_core::work_events_intake::rebuild_work_events_contents(
+            &fixture.canonical_works,
+            [],
+            Some(&std::fs::read_to_string(&closed).expect("closed log")),
+        )
+        .expect("rebuild");
+
+        assert_eq!(
+            fixture.canonical_work_ids(),
+            vec!["work-canonical".to_string(), "work-orphaned".to_string()]
+        );
+        let projection = gwt_core::workspace_projection::load_workspace_work_items_from_path(
+            &fixture.canonical_works,
+        )
+        .unwrap()
+        .unwrap();
+        let orphaned = projection
+            .work_items
+            .iter()
+            .find(|item| item.id == "work-orphaned")
+            .unwrap();
+        assert_eq!(orphaned.status_category, WorkspaceStatusCategory::Done);
+        assert_eq!(orphaned.events.len(), 2);
+    }
+
     #[test]
     fn failed_consolidation_restores_detachment_receipts() {
         let fixture = SplitStoreFixture::new("https://example.invalid/acme/receipt-rollback.git");
@@ -1173,6 +1222,10 @@ mod store_consolidation {
             .unwrap_err();
         assert_eq!(error.refusal, StoreConsolidationRefusal::ReadbackFailed);
         assert_eq!(std::fs::read(&receipt).unwrap(), before);
+        assert!(!fixture
+            .canonical_works
+            .with_file_name("work-events-closed.jsonl")
+            .exists());
         assert_eq!(std::fs::read_to_string(&overlay).unwrap(), updates);
         assert!(fixture.orphan_store.exists());
     }

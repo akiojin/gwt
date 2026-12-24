@@ -5239,6 +5239,16 @@ pub fn classify_nonlocal_active_owner_liveness_batch_at<'a>(
                 continue;
             }
             match gwt_agent::SessionRuntimeState::load(&sidecar.path()) {
+                // Another process took over the PID after a restart.
+                Ok(runtime)
+                    if runtime
+                        .host_started_at
+                        .filter(|started| *started > 0)
+                        .zip(gwt::process::host_process_start_time(host_pid))
+                        .is_some_and(|(recorded, current)| recorded != current) =>
+                {
+                    state.saw_dead_runtime = true;
+                }
                 Ok(runtime)
                     if matches!(
                         runtime.status,

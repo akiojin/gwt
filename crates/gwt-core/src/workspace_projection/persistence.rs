@@ -7658,7 +7658,10 @@ fn append_workspace_journal_entries_if_missing(
     Ok(())
 }
 
-fn append_workspace_work_events_if_missing(path: &Path, events: &[WorkEvent]) -> Result<()> {
+pub(super) fn append_workspace_work_events_if_missing(
+    path: &Path,
+    events: &[WorkEvent],
+) -> Result<()> {
     let mut seen = existing_jsonl_ids(path)?;
     let missing = events
         .iter()
@@ -10313,7 +10316,7 @@ fn read_workspace_work_event_shard_records_from_dir(
 
     let mut records = Vec::new();
     for path in paths {
-        if is_workspace_work_event_writer_temp_residue(&path) {
+        if is_ignorable_workspace_work_event_entry(&path) {
             if fs::symlink_metadata(&path)?.file_type().is_file() {
                 continue;
             }
@@ -10357,7 +10360,7 @@ fn read_workspace_work_event_shard_records_from_dir(
             .collect::<std::io::Result<Vec<_>>>()?;
         bucket_paths.sort();
         for shard_path in bucket_paths {
-            if is_workspace_work_event_writer_temp_residue(&shard_path) {
+            if is_ignorable_workspace_work_event_entry(&shard_path) {
                 if fs::symlink_metadata(&shard_path)?.file_type().is_file() {
                     continue;
                 }
@@ -10463,10 +10466,14 @@ fn is_lowercase_sha256_hex(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn is_workspace_work_event_writer_temp_residue(path: &Path) -> bool {
+/// A writer's own temporary file, or a file manager's marker.
+fn is_ignorable_workspace_work_event_entry(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
+    if matches!(name, ".DS_Store" | "Thumbs.db") {
+        return true;
+    }
     let Some(rest) = name.strip_prefix('.') else {
         return false;
     };

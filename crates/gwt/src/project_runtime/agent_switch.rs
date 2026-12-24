@@ -577,6 +577,24 @@ fn drive_switch(
         })?;
         return Ok(false);
     }
+    // A source that ended its turn without saving says nothing more by itself.
+    if intent.checkpoint_is_overdue(gwt_core::timestamp::UtcTimestamp::now())
+        && current_switch_runtime(root, intent, sessions).unwrap_or(false)
+    {
+        gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            if prefs.agent_switch_intents.get(&intent.request.operation_id) == Some(intent) {
+                prefs
+                    .transition_agent_switch(
+                        &intent.request.operation_id,
+                        Failed,
+                        Some("The agent finished its turn without saving a checkpoint. Current work is kept; request another switch.".into()),
+                    )
+                    .map_err(switch_io)?;
+            }
+            Ok(())
+        })?;
+        return Ok(false);
+    }
     if matches!(intent.stage, Requested | CheckpointVerified) {
         let Some(proof) = intent.runtime_stop.as_ref() else {
             return Ok(false);

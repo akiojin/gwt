@@ -461,7 +461,15 @@ pub fn update_project_board_config(
     tenant: Option<Option<String>>,
 ) -> std::io::Result<BoardRouting> {
     let work_dir = gwt_repo_local_work_dir(worktree_root);
-    let mut cfg = ProjectBoardConfig::load_from_work_dir(&work_dir);
+    let mut cfg = ProjectBoardConfig::try_load_from_work_dir(&work_dir).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "{} cannot be read, so it was not changed; correct it first: {error}",
+                work_dir.join(gwt_config::PROJECT_BOARD_FILE).display()
+            ),
+        )
+    })?;
     let trim_nonempty = |value: Option<String>| {
         value
             .map(|v| v.trim().to_string())
@@ -1045,6 +1053,26 @@ mod tests {
         assert_eq!(a.tenant.as_deref(), Some("acme"));
         assert_eq!(b.channel.as_deref(), Some("C-BBB"));
         assert_ne!(a.channel, b.channel, "two projects resolve to two channels");
+    }
+
+    /// Reading a broken file as empty is right for routing. Writing that back
+    /// would erase the settings the file still holds.
+    #[test]
+    fn update_project_board_config_leaves_an_unreadable_file_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work_dir = gwt_repo_local_work_dir(dir.path());
+        std::fs::create_dir_all(&work_dir).expect("work dir");
+        let path = work_dir.join(gwt_config::PROJECT_BOARD_FILE);
+        let broken = "provider = slack\n\n[github_discussion]\nowner = \"o\"\nrepo = \"r\"\n";
+        std::fs::write(&path, broken).expect("board.toml");
+
+        for provider in [None, Some(BoardProviderKind::Slack)] {
+            let error = update_project_board_config(dir.path(), Some(provider), None, None)
+                .expect_err("the file cannot be read");
+            assert!(error.to_string().contains("board.toml"), "{error}");
+        }
+
+        assert_eq!(std::fs::read_to_string(&path).expect("kept"), broken);
     }
 
     #[test]
