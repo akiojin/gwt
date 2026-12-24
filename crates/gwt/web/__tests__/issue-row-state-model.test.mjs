@@ -109,15 +109,15 @@ test("Issue #7536 external verification waits stay in Backlog without a human de
   assert.deepEqual(model.actions, ["requeue-issue", "configure-issue"]);
 });
 
-test("Issue #4862 launch diagnoses retain the cause and name the next operation", async () => {
+test("Issue #4862 launch diagnoses retain the cause and say what to do next in plain words", async () => {
   const { issueQueueColumn, issueRowStateModel } = await importSurfaceModule();
   for (const [monitor_state, error_message, recovery] of [
-    ["launch_failed", "cannot launch successor of Work work-42: successor work-42-next has invalid lineage", "Work lineage · Next: workspace.close (superseded), then issue.monitor.requeue"],
-    ["agent_failed", "cannot launch successor of Work work-43: owner or execution container mismatch", "Work owner mismatch · Next: workspace.candidates"],
-    ["needs_human", "autonomous launch attempts exhausted (3/3) with an unchanging failure: Launch timed out: no window was created within 120s; delivery second", "Window timeout · Next: issue.monitor.requeue"],
-    ["needs_human", "autonomous launch attempts exhausted (3/3) with an unchanging failure: successor work-44-next is duplicated; use workspace.close", "Launch failure · Next: issue.monitor.status"],
-    ["launch_failed", "launch provider unavailable", "Launch failure · Next: issue.monitor.status"],
-    ["agent_failed", "agent process exited", "Agent failure · Next: issue.monitor.status"],
+    ["launch_failed", "cannot launch successor of Work work-42: successor work-42-next has invalid lineage", "The branch belongs to older work. Close that work under Related Work, then return the issue to the queue."],
+    ["agent_failed", "cannot launch successor of Work work-43: owner or execution container mismatch", "Another piece of work owns this branch. Check Related Work before starting again."],
+    ["needs_human", "autonomous launch attempts exhausted (3/3) with an unchanging failure: Launch timed out: no window was created within 120s; delivery second", "No agent window opened in time. Return the issue to the queue to try again."],
+    ["needs_human", "autonomous launch attempts exhausted (3/3) with an unchanging failure: successor work-44-next is duplicated; use workspace.close", "Fix the cause, then return the issue to the queue."],
+    ["launch_failed", "launch provider unavailable", "Fix the cause, then return the issue to the queue."],
+    ["agent_failed", "agent process exited", "Check the agent output, then return the issue to the queue."],
   ]) {
     const model = issueRowStateModel({ entry: knowledgeEntry(4862, { monitor_state, error_message }) });
     assert.deepEqual(model.secondary.map(item => [item.key, item.label]), [["reason", error_message], ["recovery", recovery]]);
@@ -218,7 +218,7 @@ test("Issue #6141 Active metric follows the displayed cards and errors explain t
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   fixture.surface.applyIssueMonitorStatus({ active_count: 7, max_active_agents: 8 });
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(6141, { state: "closed" })]);
-  assert.equal(fixture.body.querySelector('[data-queue-column="active"] h3').textContent, "Active · 1 issue");
+  assert.equal(fixture.body.querySelector('[data-queue-column="active"] h3').textContent, "Running · 1");
   const metric = fixture.body.querySelector('[data-metric="active"]');
   assert.equal(metric.textContent, "Active 1 · 1 issue · PM 0");
   assert.match(metric.dataset.issueExplanation, /capacity.*7\/8/i);
@@ -227,6 +227,8 @@ test("Issue #6141 Active metric follows the displayed cards and errors explain t
   fixture.surface.applyIssueMonitorInbox([{ issue: { number: 6141, state: "closed" },
     state: "agent_failed", error_message: "Agent exited with code 42" }]);
   fixture.surface.renderAllKnowledgeBridgeWindows();
+  assert.equal(fixture.body.querySelector('[data-issue-list-filter="done"]').textContent, "Done 1");
+  fixture.body.querySelector('[data-issue-list-filter="done"]').click();
   assert.equal(fixture.body.querySelector('[data-queue-column="done"] h3').textContent, "Done · 1");
   assert.equal(metric.textContent, "Active 0 · 0 issues · PM 0");
   assert.match(fixture.body.querySelector('.knowledge-row .knowledge-row-badge').dataset.issueExplanation, /Agent exited with code 42/);
@@ -881,8 +883,11 @@ test("every rendered Issue row has one primary badge, at most two secondary item
     knowledgeEntry(51, { state: "closed" }),
   ]);
 
-  // #4499: all states are visible in the queue columns.
-  const rows = [...fixture.body.querySelectorAll(".knowledge-row")];
+  // #4499: all states are visible in the list; the finished ones behind their filter.
+  const rows = ["done", "open"].flatMap(filter => {
+    fixture.body.querySelector(`[data-issue-list-filter="${filter}"]`).click();
+    return [...fixture.body.querySelectorAll(".knowledge-row")];
+  });
   assert.equal(rows.length, 8);
   for (const row of rows) {
     const number = row.dataset.issueNumber;
@@ -955,7 +960,7 @@ test("every rendered Issue row has one primary badge, at most two secondary item
   assert.deepEqual(secondaryItems(row47), [{ kind: "reason", text: "Resolve blocker" }, { kind: "chip", text: "Recorded work" }]);
   assert.deepEqual(visibleActions(row47), ["continue-work", "resume-work"]);
 
-  const row50 = fixture.body.querySelector('[data-issue-number="50"]');
+  const row50 = rows.find(row => row.dataset.issueNumber === "50");
   assert.equal(row50.querySelector(".knowledge-row-badge").textContent, "Merged");
   assert.deepEqual(secondaryItems(row50), [{ kind: "chip", text: "PR #3699 · merged" }]);
   assert.deepEqual(visibleActions(row50), ["cleanup-work", "resume-work"]);
@@ -973,7 +978,7 @@ test("every rendered Issue row has one primary badge, at most two secondary item
   assert.deepEqual(secondaryItems(row49), []);
   assert.deepEqual(visibleActions(row49), ["queue-push", "launch-agent"]);
 
-  const row51 = fixture.body.querySelector('[data-issue-number="51"]');
+  const row51 = rows.find(row => row.dataset.issueNumber === "51");
   assert.equal(row51.querySelector(".knowledge-row-badge").textContent, "Closed");
   assert.equal(row51.querySelector(".knowledge-row-badge").dataset.tone, "done");
   assert.deepEqual(visibleActions(row51), []);

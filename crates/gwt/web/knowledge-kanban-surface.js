@@ -343,16 +343,18 @@ function issueLaunchRecovery(entry) {
   if (!["queued", "launch_failed", "agent_failed", "needs_human"].includes(entry?.monitor_state)) return "";
   const message = String(entry?.error_message || "");
   if (/has invalid lineage|unrelated Work lineage/.test(message)) {
-    return "Work lineage · Next: workspace.close (superseded), then issue.monitor.requeue";
+    return "The branch belongs to older work. Close that work under Related Work, then return the issue to the queue.";
   }
   if (/owner mismatch|owner or execution container mismatch/.test(message)) {
-    return "Work owner mismatch · Next: workspace.candidates";
+    return "Another piece of work owns this branch. Check Related Work before starting again.";
   }
   if (message.includes("Launch timed out: no window was created within")) {
-    return "Window timeout · Next: issue.monitor.requeue";
+    return "No agent window opened in time. Return the issue to the queue to try again.";
   }
   if (message.trim() && (["launch_failed", "agent_failed"].includes(entry.monitor_state) || issueLaunchAttemptsExhausted(entry))) {
-    return `${entry.monitor_state === "agent_failed" ? "Agent failure" : "Launch failure"} · Next: issue.monitor.status`;
+    return entry.monitor_state === "agent_failed"
+      ? "Check the agent output, then return the issue to the queue."
+      : "Fix the cause, then return the issue to the queue.";
   }
   return "";
 }
@@ -368,6 +370,55 @@ export function issueQueueColumn(entry, work = null, localLive = false) {
   if (["needs_human", "awaiting_measurement", "awaiting_verification", "blocked_by_claim", "launch_failed", "agent_failed"].includes(entry.monitor_state)) return "backlog";
   if (work?.status_category === "blocked") return "backlog";
   return isIssueInTerminalQueue(entry) ? "queued" : "backlog";
+}
+
+// FR-046: the headings of the Issues list, in the order a person should look at
+// them. They say where to look first; the state itself stays on each row.
+// `queued` and `backlog` keep their queue names because they are the two sides
+// of the launch queue, the only headings a row can be moved between.
+const ISSUE_LIST_GROUPS = Object.freeze([
+  Object.freeze({ key: "needs", label: "Needs you",
+    help: "Work that waits for a person: a decision, or an agent that asked for input." }),
+  Object.freeze({ key: "error", label: "Error",
+    help: "The agent could not be started or did not complete the issue." }),
+  Object.freeze({ key: "active", label: "Running",
+    help: "Issues with a live agent on this terminal." }),
+  Object.freeze({ key: "stopped", label: "Stopped",
+    help: "Issues that cannot move on yet. Each row says what it waits for." }),
+  Object.freeze({ key: "queued", label: "Waiting to start",
+    help: "Issues waiting to launch. Their queue positions show the launch order." }),
+  Object.freeze({ key: "backlog", label: "Not in the queue",
+    help: "Open issues that are not queued and have no running agent." }),
+  Object.freeze({ key: "done", label: "Done",
+    help: "Closed issues or issues the monitor reports as merged or released." }),
+]);
+
+// FR-047: which headings each filter button shows.
+const ISSUE_LIST_FILTERS = Object.freeze([
+  Object.freeze({ key: "open", label: "Open", groups: ["needs", "error", "active", "stopped", "queued", "backlog"] }),
+  Object.freeze({ key: "active", label: "Active", groups: ["needs", "error", "active", "stopped"] }),
+  Object.freeze({ key: "waiting", label: "Waiting", groups: ["queued", "backlog"] }),
+  Object.freeze({ key: "done", label: "Done", groups: ["done"] }),
+]);
+
+const ISSUE_STOPPED_MONITOR_STATES = new Set([
+  "awaiting_measurement", "awaiting_verification", "blocked_by_claim", "blocked_by_dependency",
+]);
+
+// `agentStatuses` are the reported states of the windows of the live agents.
+function issueListGroup(entry, work = null, localLive = false, agentStatuses = []) {
+  const column = issueQueueColumn(entry, work, localLive);
+  if (column === "active") {
+    if (issueEntryStateKey(entry) === "closed") return "active";
+    if (entry?.human_attention || agentStatuses.includes("waiting")) return "needs";
+    return agentStatuses.length > 0 && agentStatuses.every(status => status === "error") ? "error" : "active";
+  }
+  if (column !== "backlog") return column;
+  if (issueStopReason(entry) !== null) return "stopped";
+  if (entry?.monitor_state === "needs_human") return "needs";
+  if (["launch_failed", "agent_failed"].includes(entry?.monitor_state)) return "error";
+  return ISSUE_STOPPED_MONITOR_STATES.has(entry?.monitor_state) || work?.status_category === "blocked"
+    ? "stopped" : "backlog";
 }
 
 function issueEntryHasLabel(entry, name) {
@@ -897,6 +948,13 @@ export function createKnowledgeKanbanSurface({
   resolveSurfaceError = () => {},
   reportSurfaceNotice = () => {},
   openSurfaceNotice = () => false,
+  // FR-050: the ways from an Issue to Home and to its theme.
+  openHome = () => {},
+  openDecisions = () => {},
+  askProjectManager = () => {},
+  openTheme = () => {},
+  // The label of the agent in a window: its name and how its avatar is drawn.
+  agentForWindow = () => null,
 }) {
       const knowledgeBridgeStateMap = new Map();
       let knowledgeTransportOnline = false;
@@ -2091,6 +2149,7 @@ export function createKnowledgeKanbanSurface({
             // localStorage so the user's preference survives reloads;
             hideDone: readKanbanHideDonePreference(),
             issueStateFilter: "open",
+            issueListFilter: "open",
             issueLaneFilter: "all",
             autoRefreshTimer: null,
             eventRefreshDirty: false,
@@ -3017,7 +3076,7 @@ export function createKnowledgeKanbanSurface({
       function knowledgeSearchPlaceholder(kind) {
         switch (kind) {
           case "issue":
-            return "Semantic search work items";
+            return "Search by number, title or meaning";
           case "spec":
             return "Semantic search work items";
           default:
@@ -3523,6 +3582,136 @@ export function createKnowledgeKanbanSurface({
         return Boolean(agentActivityModel?.read().byIssue[entry.number]?.length);
       }
 
+      function issueListGroupForEntry(entry, windowId) {
+        const localLive = issueHasLocalAgent(entry);
+        return issueListGroup(entry, issueWorkRowForEntry(getActiveWorkProjection?.(), entry), localLive,
+          localLive ? issueCurrentAgentWindows(issueProjectWindows(windowId), entry)
+            .map(target => issuePreviewStatusView(target).status) : []);
+      }
+
+      // Only an issue whose place in the launch queue a person decides can be moved.
+      const issueQueueMovable = (entry, windowId) =>
+        ["backlog", "queued"].includes(issueQueueColumnForEntry(entry, windowId));
+
+      function sendIssueQueueChange(windowId, state, message) {
+        const explain = text => {
+          state.queueFeedback = text;
+          issueWindowViewModel.update(() => ({windowId}));
+        };
+        try {
+          const outcome = send(message);
+          explain(outcome === "unavailable" || outcome === false
+            ? "Queue change could not be sent. Reconnect and try again."
+            : outcome === "queued"
+              ? "Queue change is waiting for reconnection; it has not been confirmed."
+              : "Queue change requested; waiting for server confirmation.");
+          return outcome !== "unavailable" && outcome !== false;
+        } catch (error) {
+          explain(`Queue change could not be sent: ${error.message || error}`);
+          return false;
+        }
+      }
+
+      // FR-048: what can be done with the selected rows. Every selected issue
+      // goes in one message, and nothing moves until the server confirms it.
+      function renderIssueBulkBar(windowId, state, list, board, entries) {
+        const selected = entries.filter(entry => state.queueSelection.has(entry.number));
+        let bar = list.querySelector(".issue-bulk-bar");
+        if (!selected.length) {
+          // Never drop the focused control without a place for the focus to go.
+          if (bar?.contains(document.activeElement)) (bar.closest(".issue-bridge-root")?.querySelector(".knowledge-search"))?.focus();
+          bar?.remove();
+          return;
+        }
+        const queued = canonicalQueuedKnowledgeEntries(state).map(entry => entry.number);
+        const inQueue = selected.filter(entry => queued.includes(entry.number)).map(entry => entry.number);
+        const outside = selected.filter(entry => !queued.includes(entry.number)).map(entry => entry.number);
+        const front = [...queued.filter(number => inQueue.includes(number)), ...queued.filter(number => !inQueue.includes(number))];
+        const actions = [
+          ["bulk-queue-push", "Add to queue", outside.length > 0,
+            { kind: "issue_monitor_queue_push", issue_numbers: outside }],
+          ["bulk-queue-front", "Move to front", front.some((number, index) => number !== queued[index]),
+            { kind: "reorder_issue_monitor_issues", issue_numbers: front }],
+          ["bulk-queue-remove", "Remove from queue", inQueue.length > 0,
+            { kind: "issue_monitor_queue_remove", issue_numbers: inQueue }],
+        ];
+        if (!bar) {
+          bar = createNode("div", "issue-bulk-bar");
+          bar.setAttribute("role", "toolbar");
+          bar.setAttribute("aria-label", "Selected issues");
+          bar.appendChild(createNode("b", "issue-bulk-count"));
+          for (const [action, label] of [...actions, ["bulk-clear", "Clear"]]) {
+            const button = createNode("button", "wizard-button is-compact", label);
+            button.type = "button";
+            button.dataset.action = action;
+            bar.appendChild(button);
+          }
+          board.before(bar);
+        }
+        bar.querySelector(".issue-bulk-count").textContent = `${selected.length} selected`;
+        for (const [action, , enabled, message] of actions) {
+          const button = bar.querySelector(`[data-action="${action}"]`);
+          button.disabled = !enabled;
+          button.onclick = () => {
+            if (sendIssueQueueChange(windowId, state, message)) state.queueSelection.clear();
+            issueWindowViewModel.update(() => ({windowId}));
+          };
+        }
+        bar.querySelector('[data-action="bulk-clear"]').onclick = () => {
+          state.queueSelection.clear();
+          issueWindowViewModel.update(() => ({windowId}));
+        };
+      }
+
+      function renderIssueListFilters(windowId, state, counts) {
+        const root = windowMap.get(windowId);
+        for (const button of root?.querySelectorAll("[data-issue-list-filter]") || []) {
+          const filter = ISSUE_LIST_FILTERS.find(item => item.key === button.dataset.issueListFilter);
+          const total = filter.groups.reduce((sum, group) => sum + counts[group], 0);
+          const text = `${filter.label} ${total}`;
+          if (button.textContent !== text) button.textContent = text;
+          const selected = state.issueListFilter === filter.key;
+          button.classList.toggle("is-active", selected);
+          button.setAttribute("aria-pressed", String(selected));
+        }
+      }
+
+      // One message for a list that shows nothing, with the way out of it.
+      function renderIssueListEmpty(windowId, state, list, board, entries, visible) {
+        let empty = list.querySelector(".issue-list-empty");
+        const query = state.query.trim();
+        const kind = visible || state.loading || state.error ? ""
+          : query ? "search" : entries.length ? "filter" : "none";
+        if (empty?.dataset.kind !== kind) { empty?.remove(); empty = null; }
+        if (!kind) return;
+        const text = kind === "search" ? `No issues match “${query}” here.`
+          : kind === "filter" ? "No issues are in this state."
+            : "No issues yet. Ask the Project Manager on Home for what you want done; it sorts the work into issues that appear here.";
+        if (!empty) {
+          empty = createNode("div", "knowledge-empty issue-list-empty");
+          empty.dataset.kind = kind;
+          empty.append(createNode("p"), createNode("button", "wizard-button is-compact",
+            kind === "search" ? "Clear search" : kind === "filter" ? "Show open issues" : "Go to Home"));
+          const button = empty.querySelector("button");
+          button.type = "button";
+          button.dataset.action = `issue-list-${kind}`;
+          button.addEventListener("click", () => {
+            if (kind === "none") { openHome(); return; }
+            if (kind === "search") {
+              const search = windowMap.get(windowId)?.querySelector(".knowledge-search");
+              search.value = state.query = "";
+              scheduleKnowledgeSearch(windowId, state.kind);
+              search.focus();
+              return;
+            }
+            state.issueListFilter = "open";
+            issueWindowViewModel.update(() => ({windowId}));
+          });
+          board.before(empty);
+        }
+        if (empty.firstElementChild.textContent !== text) empty.firstElementChild.textContent = text;
+      }
+
       function renderIssueQueueBoard(windowId, state, list, entries) {
         const feedback = list.querySelector(".issue-queue-feedback") || createNode("div", "issue-queue-feedback");
         feedback.setAttribute("role", "status");
@@ -3532,22 +3721,33 @@ export function createKnowledgeKanbanSurface({
         // Drop handlers read this current snapshot, never a previous render's array.
         state.queueBoardEntries = entries;
         state.queueSelection ??= new Set();
+        const groups = Object.fromEntries(ISSUE_LIST_GROUPS.map(group => [group.key, []]));
+        const movable = new Set();
+        for (const entry of entries) {
+          groups[issueListGroupForEntry(entry, windowId)].push(entry);
+          if (issueQueueMovable(entry, windowId)) movable.add(entry.number);
+        }
+        // A selected issue that started, finished or left the list is no longer selectable.
+        for (const number of state.queueSelection) if (!movable.has(number)) state.queueSelection.delete(number);
+        const shown = ISSUE_LIST_FILTERS.find(filter => filter.key === state.issueListFilter).groups;
+        renderIssueListFilters(windowId, state,
+          Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, items.length])));
+        renderIssueBulkBar(windowId, state, list, board, entries);
+        renderIssueListEmpty(windowId, state, list, board, entries, shown.some(key => groups[key].length > 0));
         const queued = canonicalQueuedKnowledgeEntries(state);
         const focusedNumber = Number(document.activeElement?.closest?.("[data-issue-number]")?.dataset.issueNumber);
         const queuePositions = new Map(queued.map((entry, index) => [entry.number, index]));
-        for (const phase of ["backlog", "queued", "active", "done"]) {
+        for (const { key: phase, label, help } of ISSUE_LIST_GROUPS) {
           const column = board.querySelector(`[data-queue-column="${phase}"]`) || createNode("section", "issue-queue-column");
           column.dataset.queueColumn = phase;
-          const label = phase[0].toUpperCase() + phase.slice(1);
-          column.setAttribute("aria-label", `${label} column`);
-          const items = entries.filter(entry => issueQueueColumnForEntry(entry, windowId) === phase);
+          column.setAttribute("aria-label", label);
+          const items = shown.includes(phase) ? groups[phase] : [];
           if (phase === "queued") items.sort((a,b) => a.queue_position - b.queue_position);
-          const explanations = {
-            backlog: "Open issues that are not queued and have no running agent.",
-            queued: "Issues waiting to launch. Their queue positions show the launch order.",
-            active: "Issues with a live agent on this terminal. Card output is a read-only preview; the Active badge counts agents including PM.",
-            done: "Closed issues or issues the monitor reports as merged or released.",
-          };
+          // The queue keeps its heading while empty: it says why nothing starts.
+          // The other side stays while there is a queued row to drag out to it.
+          const keepsHeading = !state.query.trim() && entries.length > 0 &&
+            (phase === "queued" || (phase === "backlog" && groups.queued.length > 0));
+          column.hidden = !shown.includes(phase) || (!items.length && !keepsHeading);
           let heading = column.querySelector("h3");
           let body = column.querySelector(".issue-queue-items");
           if (!heading) {
@@ -3555,15 +3755,13 @@ export function createKnowledgeKanbanSurface({
             body = createNode("div", "issue-queue-items");
             column.append(heading, body);
           }
-          const headingText = `${label} · ${items.length}${phase === "active" ? (items.length === 1 ? " issue" : " issues") : ""}`;
+          const headingText = `${label} · ${items.length}`;
           if (heading.textContent !== headingText) heading.textContent = headingText;
-          explainIssueControl(heading, explanations[phase], `column-${phase}`);
+          explainIssueControl(heading, help, `column-${phase}`);
           let rule = column.querySelector(".issue-queue-rule");
-          if (!rule) {
-            rule = createNode("div", "issue-queue-rule", {
-              backlog:"Will not launch", queued:"Launches from top to bottom",
-              active:"System controlled", done:"System controlled",
-            }[phase]);
+          if (!rule && ["queued", "backlog"].includes(phase)) {
+            rule = createNode("div", "issue-queue-rule",
+              phase === "queued" ? "Launches from top to bottom" : "Will not launch until added to the queue");
             heading.after(rule);
           }
           const noticeText = state.queueColumnNotice?.phase === phase ? state.queueColumnNotice.message : "";
@@ -3572,7 +3770,7 @@ export function createKnowledgeKanbanSurface({
             if (!notice) {
               notice = createNode("div", "issue-queue-column-notice");
               notice.setAttribute("role", "status");
-              rule.after(notice);
+              (rule || heading).after(notice);
             }
             if (notice.textContent !== noticeText) notice.textContent = noticeText;
           } else notice?.remove();
@@ -3608,7 +3806,9 @@ export function createKnowledgeKanbanSurface({
                 work ? workAttentionFor?.(work) : null,
                 issueTierChips(entry.number), queuePositions.has(entry.number) ? [queuePositions.get(entry.number), queued.length] : null,
                 agentActivityModel?.read().byIssue[entry.number], parentThemeForIssue(entry.number)?.title,
-                phase === "active" ? issueCurrentAgentWindows(issueProjectWindows(windowId), entry) : null]);
+                movable.has(entry.number),
+                issueHasLocalAgent(entry) ? issueCurrentAgentWindows(issueProjectWindows(windowId), entry)
+                  .map(target => [target, agentForWindow(target)]) : null]);
             },
             update: (row, entry) => {
               row.classList.toggle("selected", state.selectedNumber === entry.number);
@@ -3623,7 +3823,7 @@ export function createKnowledgeKanbanSurface({
               const row = renderIssueRow(windowId, state, entry);
               row.dataset.queueSource = entry.queued_by === "auto-refill" ? "auto"
                 : entry.queued_by === "operator" ? "manual" : "other";
-              if (phase === "active") {
+              if (issueHasLocalAgent(entry)) {
                 const work = issueWorkRowForEntry(getActiveWorkProjection?.(), entry);
                 const updated = work?.updated_at || entry.updated_at;
                 row.appendChild(createNode("div", "issue-card-updated",
@@ -3652,7 +3852,7 @@ export function createKnowledgeKanbanSurface({
                   row.appendChild(output);
                 }
               }
-              if (phase === "backlog" || phase === "queued") {
+              if (issueQueueMovable(entry, windowId)) {
                 const selection = createNode("label", "issue-queue-select");
                 const checkbox = createNode("input");
                 checkbox.type = "checkbox";
@@ -3663,9 +3863,10 @@ export function createKnowledgeKanbanSurface({
                   event.stopPropagation();
                   if (state.queueSelection.has(entry.number)) state.queueSelection.delete(entry.number);
                   else state.queueSelection.add(entry.number);
+                  issueWindowViewModel.update(() => ({windowId}));
                 });
                 selection.addEventListener("click", event => event.stopPropagation());
-                selection.append(checkbox, createNode("span", "", "Select"));
+                selection.append(checkbox);
                 row.prepend(selection);
                 row.draggable = true;
                 row.addEventListener("dragstart", event => {
@@ -3676,7 +3877,7 @@ export function createKnowledgeKanbanSurface({
             },
           });
           let empty = column.querySelector(".knowledge-empty");
-          if (!items.length) {
+          if (!items.length && (phase === "queued" || phase === "backlog")) {
             if (!empty) {
               empty = createNode("div", "knowledge-empty");
               column.appendChild(empty);
@@ -3686,20 +3887,19 @@ export function createKnowledgeKanbanSurface({
             const stopped = !monitorStatus.enabled;
             // Issue #7813 AC-2: name the gate instead of promising a scan.
             const hold = monitorStatus.terminal_queue_refill_hold;
-            empty.textContent = phase === "queued"
-              ? (refill && stopped ? "Start the project to begin Auto-refill."
+            empty.textContent = phase === "backlog" ? "Every open issue is in the queue or already started."
+              : refill && stopped ? "Start the project to begin Auto-refill."
                 : refill && hold === "limit_reached"
                   ? `Auto-refill is at its refill limit (${monitorStatus.terminal_queue_auto_refill_limit ?? 0}). Raise the limit in Issues settings to queue more.`
                 : refill && hold === "no_candidates"
-                  ? "The last Issues scan found no eligible Backlog issue to add. Auto-refill skips held, label-excluded, and removed issues."
-                : refill ? "Auto-refill adds eligible Backlog issues on the next Issues scan."
-                  : "Nothing will launch until an issue is queued. Move cards from Backlog, or turn on Auto-refill above.")
-              : `No ${phase} items`;
-          } else if (items.length) empty?.remove();
+                  ? "The last Issues scan found no eligible issue to add. Auto-refill skips held, label-excluded, and removed issues."
+                : refill ? "Auto-refill adds eligible issues on the next Issues scan."
+                  : "Nothing will launch until an issue is queued. Select issues below and add them to the queue, or turn on Auto-refill above.";
+          } else empty?.remove();
           if (column.parentNode) continue;
-          const refuses = phase === "active" || phase === "done";
-          // Approved mock: accepting columns light up while a card is over them;
-          // Active/Done refuse with dropEffect=none and explain at their top.
+          const refuses = phase !== "queued" && phase !== "backlog";
+          // The two sides of the queue light up while a row is over them; the
+          // other headings refuse with dropEffect=none and explain at their top.
           const hover = event => {
             column.dataset.dropState = refuses ? "reject" : "accept";
             if (refuses) {
@@ -3725,13 +3925,13 @@ export function createKnowledgeKanbanSurface({
             const raw = event.dataTransfer?.getData("text/plain") || "";
             const number = /^\d+$/.test(raw) ? Number(raw) : NaN;
             if (!Number.isSafeInteger(number) || number <= 0) {
-              explain("Drop an issue card into Backlog or Queued.");
+              explain("Drop an issue into Waiting to start or Not in the queue.");
               return;
             }
             const currentEntries = state.queueBoardEntries || [];
             const entry = currentEntries.find(item => item.number === number);
             if (!entry) {
-              explain(`Issue #${number} is no longer on this board. Refresh and try again.`);
+              explain(`Issue #${number} is no longer in this list. Refresh and try again.`);
               return;
             }
             if (refuses) {
@@ -3740,7 +3940,7 @@ export function createKnowledgeKanbanSurface({
             }
             const origin = issueQueueColumnForEntry(entry, windowId);
             if (origin !== "backlog" && origin !== "queued") {
-              explain("Active and Done issues cannot be moved into the queue.");
+              explain("Running and done issues cannot be moved into the queue.");
               return;
             }
             let message;
@@ -3758,16 +3958,7 @@ export function createKnowledgeKanbanSurface({
               explain(`Issue #${number} is already in ${label}.`);
               return;
             }
-            try {
-              const outcome = send(message);
-              explain(outcome === "unavailable" || outcome === false
-                ? "Queue change could not be sent. Reconnect and try again."
-                : outcome === "queued"
-                  ? "Queue change is waiting for reconnection; it has not been confirmed."
-                  : "Queue change requested; waiting for server confirmation.");
-            } catch (error) {
-              explain(`Queue change could not be sent: ${error.message || error}`);
-            }
+            sendIssueQueueChange(windowId, state, message);
           });
           board.appendChild(column);
         }
@@ -3780,7 +3971,10 @@ export function createKnowledgeKanbanSurface({
       }
 
       const QUEUE_COLUMN_REFUSAL_REASONS = Object.freeze({
-        active: "The system controls issues while an implementation agent runs. To stop one, use Stop agent on its card.",
+        needs: "An issue appears here while it waits for a person. Answer it to move it on.",
+        error: "An issue appears here when its agent fails. Use Return to queue on the issue.",
+        stopped: "An issue appears here while it waits for something else. The issue says what it waits for.",
+        active: "The system controls issues while an implementation agent runs. To stop one, use Stop agent on its row.",
         done: "Landed issues cannot be moved. Start new work with a fresh launch.",
       });
       const QUEUE_COLUMN_NOTICE_MS = 4000;
@@ -4234,6 +4428,101 @@ export function createKnowledgeKanbanSurface({
         return block;
       }
 
+      // FR-049: a failure reads as what happened, what it means and what to do,
+      // above everything else the detail holds.
+      function renderIssueDetailFailure(entry, work, localLive) {
+        const group = issueListGroup(entry, work, localLive);
+        const recovery = issueStopReason(entry) === null ? issueLaunchRecovery(entry) : "";
+        if (group !== "error" && !recovery) return null;
+        const cause = String(entry?.error_message || "").trim();
+        const block = createNode("section", "issue-detail-failure");
+        block.setAttribute("aria-label", `Issue #${entry.number} failure`);
+        const facts = createNode("dl");
+        for (const [term, text] of [
+          ["What happened", cause || "The agent reported an error without any details."],
+          ["Impact", localLive ? "The agent stopped working on this issue. Other issues go on."
+            : "No agent is working on this issue. Other issues go on."],
+          ["Next", recovery || "Check the agent output, then return the issue to the queue."],
+        ]) facts.append(createNode("dt", "", term), createNode("dd", "", text));
+        block.appendChild(facts);
+        return block;
+      }
+
+      // An agent is a name, an icon and a character (owner decision,
+      // 2026-12-24). The tool belongs to the run on this issue, not to the agent.
+      function renderIssueAgentAvatar(target) {
+        const agent = agentForWindow(target);
+        const name = agent?.name || windowRoleBadgeLabel?.(target) || "Agent";
+        const node = createNode("span", "issue-agent-avatar");
+        node.setAttribute("role", "img");
+        node.setAttribute("aria-label", name);
+        node.title = name;
+        const view = agent?.avatar || { glyph: Array.from(name)[0] };
+        if (view.imageUrl) {
+          const image = createNode("img");
+          image.alt = "";
+          image.src = view.imageUrl;
+          node.appendChild(image);
+        } else node.textContent = view.glyph;
+        return node;
+      }
+
+      // FR-049: everyone working on this issue, each with the way to its terminal.
+      function renderIssueDetailAgents(windowId, entry) {
+        const targets = issueCurrentAgentWindows(issueProjectWindows(windowId), entry);
+        if (!targets.length) return null;
+        const section = createNode("section", "knowledge-section issue-detail-agents");
+        section.setAttribute("aria-label", `Agents on Issue #${entry.number}`);
+        section.appendChild(createNode("div", "knowledge-section-title",
+          `Agents · ${targets.length}`));
+        const list = createNode("ul", "issue-detail-agent-list");
+        for (const target of targets) {
+          const name = agentForWindow(target)?.name || windowDisplayTitle?.(target) || target.id;
+          const status = issuePreviewStatusView(target);
+          const row = createNode("li", "issue-detail-agent");
+          row.dataset.windowId = target.id;
+          row.appendChild(renderIssueAgentAvatar(target));
+          const copy = createNode("div", "issue-detail-agent-copy");
+          copy.append(createNode("span", "issue-detail-agent-name", name),
+            createNode("span", "issue-detail-agent-tool", `This run uses ${windowRoleBadgeLabel?.(target) || target.agent_id || "an unknown tool"}`));
+          const activity = String(windowActivityDetail?.(target) || "").trim();
+          if (activity) copy.appendChild(createNode("span", "issue-detail-agent-activity", activity));
+          row.appendChild(copy);
+          const badge = createNode("span", "knowledge-row-badge", status.label);
+          badge.dataset.tone = status.tone;
+          row.appendChild(badge);
+          const open = createNode("button", "wizard-button is-compact", "Open terminal");
+          open.type = "button";
+          open.dataset.action = "open-agent-terminal";
+          open.setAttribute("aria-label", `Open the terminal of ${name}`);
+          open.addEventListener("click", () => runIssueRowAction("open-window", { windowId, entry, target,
+            ...(isContainedPlacement(target) ? { inlineWindow: target } : { surfaceWindow: target }) }));
+          row.appendChild(open);
+          list.appendChild(row);
+        }
+        section.appendChild(list);
+        return section;
+      }
+
+      // FR-050: an answer is given on Home, and a question about an issue
+      // starts there with the issue quoted. Nothing is sent from here.
+      function renderIssueDetailHomeLinks(entry) {
+        const row = createNode("div", "issue-detail-home");
+        if (entry.monitor_state === "needs_human" && issueStopReason(entry) === null) {
+          const answer = createNode("button", "wizard-button is-compact primary", "Answer on Home");
+          answer.type = "button";
+          answer.dataset.action = "answer-on-home";
+          answer.addEventListener("click", () => openDecisions());
+          row.appendChild(answer);
+        }
+        const ask = createNode("button", "wizard-button is-compact", "Ask the PM about this");
+        ask.type = "button";
+        ask.dataset.action = "ask-pm";
+        ask.addEventListener("click", () => askProjectManager({ number: entry.number, title: entry.title }));
+        row.appendChild(ask);
+        return row;
+      }
+
       function renderIssueDetailActions(context) {
         const model = issueDetailActionModel(context);
         const band = createNode("div", "knowledge-detail-actions issue-detail-actions");
@@ -4379,6 +4668,8 @@ export function createKnowledgeKanbanSurface({
           relatedActions, parent && [parent.number, parent.title, parent.url, parent.total, parent.completed],
           agentPreview && state.issueDetailView === "output" && Boolean(isAgentsSurfaceMounted()),
           queue.findIndex(item => item.number === entry?.number), queue.length,
+          entry ? issueCurrentAgentWindows(issueProjectWindows(windowId), entry).map(target => [target.id, target.status,
+            agentForWindow(target), windowRoleBadgeLabel?.(target), windowActivityDetail?.(target)]) : [],
           [faces.inlineWindow, faces.surfaceWindow].map(target => target ? [
             target.id, target.status, windowDisplayTitle?.(target) || target.title,
             windowRoleBadgeLabel?.(target) || target.agent_id,
@@ -4575,7 +4866,10 @@ export function createKnowledgeKanbanSurface({
           header.appendChild(createNode("div", "issue-detail-priority-assignment", `Priority assigned by: ${entry.assigned_by || "Unknown"} · Assigned at: ${entry.assigned_at || "Not observed"}`));
         }
         header.appendChild(renderIssueDetailActions(context));
+        header.appendChild(renderIssueDetailHomeLinks(entry));
         detailPane.appendChild(header);
+        const failure = renderIssueDetailFailure(entry, work, context.localLive);
+        if (failure) detailPane.appendChild(failure);
 
         const acceptance = renderIssueDetailAcceptance(detail);
         if (acceptance) detailPane.appendChild(acceptance);
@@ -4592,11 +4886,18 @@ export function createKnowledgeKanbanSurface({
             total: parent.total,
           });
           if (progress) {
-            const link = createNode("a", null, `${parent.title} (#${parent.number})`);
+            const links = createNode("div", "issue-detail-theme");
+            const open = createNode("button", "wizard-button is-compact", parent.title);
+            open.type = "button";
+            open.dataset.action = "open-theme";
+            open.setAttribute("aria-label", `Open the theme ${parent.title}`);
+            open.addEventListener("click", () => openTheme(parent.number));
+            const link = createNode("a", null, `#${parent.number} on GitHub`);
             link.href = parent.url;
             link.target = "_blank";
             link.rel = "noopener noreferrer";
-            progress.prepend(link);
+            links.append(open, link);
+            progress.prepend(links);
             scroll.appendChild(progress);
           }
         }
@@ -4648,6 +4949,8 @@ export function createKnowledgeKanbanSurface({
           );
         }
         scroll.insertBefore(renderIssueDetailOperations(context, detail), scroll.firstChild);
+        const agents = renderIssueDetailAgents(windowId, entry);
+        if (agents) scroll.insertBefore(agents, scroll.firstChild);
         detailPane.appendChild(scroll);
       }
 
@@ -5206,6 +5509,12 @@ export function createKnowledgeKanbanSurface({
         badge.dataset.tone = model.primary.tone;
         badge.dataset.stateKey = model.primary.key;
         explainIssueControl(badge, issueStateExplanation(model.primary, entry), `row-state-${entry.number}`, false);
+        const agents = issueHasLocalAgent(entry) ? issueCurrentAgentWindows(issueProjectWindows(windowId), entry) : [];
+        if (agents.length) {
+          const avatars = createNode("span", "issue-row-agents");
+          avatars.append(...agents.map(renderIssueAgentAvatar));
+          main.appendChild(avatars);
+        }
         main.appendChild(badge);
         select.appendChild(main);
 
@@ -5317,7 +5626,7 @@ export function createKnowledgeKanbanSurface({
         // replacing it between pointerdown and pointerup loses the user's click.
         const other = list.querySelector(".issue-other-group");
         for (const child of Array.from(list.childNodes)) {
-          if (child === other || (!splitMode && (child.classList?.contains("issue-queue-board") || child.classList?.contains("issue-queue-feedback")))) continue;
+          if (child === other || (!splitMode && ["issue-queue-board", "issue-queue-feedback", "issue-bulk-bar", "issue-list-empty"].some(name => child.classList?.contains(name)))) continue;
           for (const host of child.querySelectorAll?.(".issue-queue-items") || []) keyedKnowledgeLists.get(host)?.dispose();
           child.remove();
         }
@@ -5330,6 +5639,7 @@ export function createKnowledgeKanbanSurface({
           progress.setAttribute("role", "status");
           list.insertBefore(progress, other);
         }
+        for (const filters of element.querySelectorAll(".issue-list-filters")) filters.hidden = splitMode;
         if (splitMode) {
           const pairs = visibleEntries
             .map((entry) => renderIssueSplitPair(windowId, state, entry))
@@ -5530,7 +5840,7 @@ export function createKnowledgeKanbanSurface({
                     <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Issues</span><span class="knowledge-row-badge knowledge-monitor-pill" data-tone="idle" aria-live="polite" aria-disabled="true">Stopped</span></div>
                     <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Agent slots</span><span class="issue-monitor-stat-value"><span class="knowledge-monitor-metric" data-metric="capacity">0 of 1</span><span class="knowledge-monitor-metric issue-monitor-census" data-metric="active">Active —</span></span></div>
                     <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Queued</span><span class="knowledge-monitor-metric" data-metric="queue">Queue 0</span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Backlog</span><span class="knowledge-monitor-metric" data-metric="backlog">—</span></div>
+                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Not in the queue</span><span class="knowledge-monitor-metric" data-metric="backlog">—</span></div>
                     <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Verification slots</span><span class="knowledge-monitor-metric" data-metric="verification">Unavailable</span></div>
                     <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Last scan</span><span class="knowledge-monitor-metric" data-metric="last-scan">Not yet</span></div>
                   </div>
@@ -5558,11 +5868,13 @@ export function createKnowledgeKanbanSurface({
                     <div class="knowledge-heading">${knowledgeHeading(knowledgeKind)}</div>
                     <input class="knowledge-search" type="search" placeholder="${knowledgeSearchPlaceholder(knowledgeKind)}" />
                     <div class="knowledge-state-filter knowledge-view-mode" role="group" aria-label="Issue view mode">
-                      <button type="button" data-issue-view="list">Kanban</button>
+                      <button type="button" data-issue-view="list">List</button>
                       <button type="button" data-issue-view="split">Split</button>
                     </div>
 
-                    <span class="issue-filter-hint">Columns show issue state</span>
+                    <div class="knowledge-state-filter issue-list-filters" role="group" aria-label="Filter issues by state">
+                      ${ISSUE_LIST_FILTERS.map(filter => `<button type="button" data-issue-list-filter="${filter.key}">${filter.label}</button>`).join("")}
+                    </div>
                   </div>
                   <div class="workspace-toolbar-actions">
                     <button type="button" class="wizard-button is-compact" data-action="toggle-issue-preview" aria-expanded="false" hidden>Close preview</button>
@@ -5637,10 +5949,10 @@ export function createKnowledgeKanbanSurface({
           if (knowledgeKind === "issue") {
             bindIssueControlExplanations(windowData.id, body.querySelector(".issue-bridge-root"));
             for (const [selector, text] of [
-              ['[data-action="monitor-auto-refill"]', "Automatically add eligible Backlog issues to the queue up to the refill limit. Change the limit in Issues settings; turning on with 0 uses 3. Start the project to begin Auto-refill."],
+              ['[data-action="monitor-auto-refill"]', "Automatically add eligible issues to the queue up to the refill limit. Change the limit in Issues settings; turning on with 0 uses 3. Start the project to begin Auto-refill."],
               ['[data-action="monitor-autonomous"]', "Allow eligible issues to run without waiting for human approval."],
               ['[data-role="monitor-state"]', "Whether Issues assigns queued issues. Stop or start the project in Settings > Issues or the project list."],
-              ['[data-issue-view="list"]', "Show issues by their execution queue state with a read-only output preview."],
+              ['[data-issue-view="list"]', "Show issues in one list, grouped by what they wait for."],
               ['[data-issue-view="split"]', "Pair issues with interactive terminal views."],
             ]) explainIssueControl(body.querySelector(selector), text);
             publishIssueControlExplanations(windowData.id);
@@ -5686,6 +5998,13 @@ export function createKnowledgeKanbanSurface({
               renderKnowledgeBridge(
                 windowData.id,
               );
+            });
+          }
+          for (const button of body.querySelectorAll("[data-issue-list-filter]")) {
+            button.addEventListener("click", event => {
+              event.stopPropagation();
+              state.issueListFilter = button.dataset.issueListFilter;
+              renderKnowledgeBridge(windowData.id);
             });
           }
           if (knowledgeKind === "issue") {

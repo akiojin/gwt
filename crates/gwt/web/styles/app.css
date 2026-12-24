@@ -6628,26 +6628,78 @@ a.gwt-hub__project:hover,
 }
 .knowledge-monitor-controls { flex: 0 0 auto; }
 .knowledge-monitor-status { padding-right: var(--space-3); border-right: 1px solid var(--color-border); }
-.issue-queue-board { display: grid; grid-template-columns: repeat(4, minmax(262px, 1fr)); gap: var(--space-2); align-items: start; }
-.issue-queue-column { min-width: 0; background: var(--color-surface-elevated); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: var(--space-2); }
-.issue-queue-heading { font-size: var(--type-sm); color: var(--color-text-strong); margin: 0 0 var(--space-2); }
-.issue-queue-column .knowledge-row { margin-bottom: var(--space-2); }
-.issue-queue-select { display: flex; gap: var(--space-1); align-items: center; font-size: var(--type-xs); color: var(--color-text-muted); }
+/* FR-046: one list; the headings part it by what each issue waits for. */
+.issue-queue-board { display: flex; flex-direction: column; }
+.issue-queue-column { min-width: 0; border: 1px solid transparent; padding: 0; }
+.issue-queue-column[hidden] { display: none; }
+.issue-queue-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--type-xs);
+  font-weight: 600;
+}
+.issue-queue-select { display: flex; align-items: center; justify-content: center; }
+.issue-bulk-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  background: color-mix(in oklab, var(--color-accent) 12%, var(--color-surface));
+  font-size: var(--type-xs);
+}
+.issue-list-empty { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-5) var(--space-3); }
+.issue-list-empty p { margin: 0; max-width: 60ch; }
 .issue-queue-feedback { font-size: var(--type-xs); color: var(--color-text-muted); }
 .issue-queue-feedback:not(:empty) { padding: var(--space-2); }
 .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(240px, 28%); }
-.issue-queue-column .knowledge-row { grid-template-columns: minmax(0, 1fr); }
-.issue-queue-column .knowledge-row-actions { flex-wrap: wrap; }
-.issue-queue-column .knowledge-row-main { flex-wrap: wrap; }
-.issue-queue-column .knowledge-row.has-live-output {
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-1);
-  padding: var(--space-2);
+/* A row is one line: selection, number and title, who works on it, state, actions. */
+.issue-queue-column .knowledge-row {
+  position: relative;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 0 var(--space-2);
+  min-height: 38px;
+  padding: var(--space-1) var(--space-3);
 }
-.knowledge-row.has-live-output > .knowledge-row-actions { grid-column: 2; grid-row: 1; align-self: start; }
-.issue-card-output { min-width: 0; grid-column: 1 / -1; color: var(--color-text); padding: var(--space-1); }
+.issue-queue-column .knowledge-row > .issue-queue-select { grid-column: 1; grid-row: 1; }
+.issue-queue-column .knowledge-row > .knowledge-row-select { grid-column: 2; grid-row: 1; gap: 0; }
+.issue-queue-column .knowledge-row > .knowledge-row-actions { grid-column: 3; grid-row: 1; }
+.issue-queue-column .knowledge-row-main { align-items: center; }
+.issue-queue-column .knowledge-row-main > div { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; }
+.issue-queue-column .knowledge-row-number { flex: 0 0 auto; min-width: 7ch; }
+.issue-queue-column .knowledge-row-title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.issue-queue-column .issue-card-labels { flex: 0 1 auto; flex-wrap: nowrap; margin: 0; overflow: hidden; }
+.issue-queue-column .knowledge-row-secondary { padding-left: calc(7ch + var(--space-2)); }
+.issue-queue-column .knowledge-row > :is(.issue-agent-status, .issue-card-updated) { grid-column: 2 / -1; }
+.issue-row-agents { display: flex; flex: 0 0 auto; gap: var(--space-0-5); }
+.issue-agent-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-elevated);
+  color: var(--color-text);
+  font-size: var(--type-xs);
+  line-height: 1;
+}
+.issue-agent-avatar img { width: 100%; height: 100%; object-fit: cover; }
+/* FR-034: the recent output of a running issue shows while its row is pointed at. */
+.issue-card-output { min-width: 0; color: var(--color-text); padding: 0; }
 .issue-card-output-label { color: var(--color-text-muted); font-size: var(--type-xs); }
-.issue-card-output-screen { position: relative; grid-column: 1 / -1; }
+.issue-card-output-screen { position: relative; display: none; grid-column: 1 / -1; }
+.knowledge-row:is(:hover, :focus-within) .issue-card-output-screen { display: block; }
 .issue-card-output-screen::after {
   content: "";
   position: absolute;
@@ -6688,7 +6740,15 @@ a.gwt-hub__project:hover,
     min-height: 44px;
   }
   .issue-bridge-root .workspace-toolbar-main { flex-basis: 100%; grid-template-columns: minmax(0, 1fr) max-content; }
-  .issue-bridge-root .issue-filter-hint { grid-column: 1 / -1; }
+  .issue-bridge-root .issue-list-filters { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(4, minmax(0, 1fr)); justify-self: stretch; }
+  .issue-bridge-root .issue-list-filters button { padding-inline: var(--space-1); }
+  .issue-bulk-bar button { min-height: 44px; }
+  .issue-bridge-root .issue-queue-select { min-width: 44px; }
+  .issue-queue-column .knowledge-row { grid-template-columns: 44px minmax(0, 1fr) auto; padding-inline: 0 var(--space-2); }
+  .issue-queue-column .knowledge-row-main { flex-wrap: wrap; }
+  .issue-queue-column .knowledge-row-main > div { flex-basis: 100%; }
+  .issue-queue-column .knowledge-row-title { white-space: normal; }
+  .issue-queue-column .issue-card-labels { display: none; }
 }
 
 .issue-bridge-root[data-preview-hidden="true"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
@@ -6740,26 +6800,22 @@ a.gwt-hub__project:hover,
 .issue-monitor-limit input { width: 6ch; min-height: 30px; padding: var(--space-1); border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-text); font-family: var(--font-mono); }
 .issue-monitor-limit input:disabled { color: var(--color-text-muted); }
 .issue-bridge-root .settings-issues-options:not([open]) { display: none; }
-.issue-filter-hint { color: var(--color-text-muted); font-size: var(--type-xs); }
-.issue-queue-rule { margin-bottom: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); }
-.issue-queue-column[data-queue-column="active"] .issue-queue-heading,
-.issue-queue-column[data-queue-column="done"] .issue-queue-heading { color: var(--color-text-muted); }
-.issue-queue-column .knowledge-row { border-left: 3px solid var(--color-border); }
+.issue-list-filters { justify-self: start; }
+.issue-bridge-root .issue-list-filters[hidden] { display: none; }
+.issue-queue-rule { padding: var(--space-1) var(--space-3); color: var(--color-text-muted); font-size: var(--type-xs); }
+.issue-queue-column[data-queue-column="needs"] .issue-queue-heading { color: var(--color-state-needs-input); }
+.issue-queue-column[data-queue-column="error"] .issue-queue-heading { color: var(--color-state-blocked); }
 .issue-queue-column .knowledge-row-secondary-item[data-key="queue-priority"] {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.issue-queue-column[data-queue-column="queued"] .knowledge-row[data-queue-source="manual"] { border-left-color: var(--color-state-needs-input); }
-.issue-queue-column[data-queue-column="queued"] .knowledge-row[data-queue-source="auto"] { border-left-color: var(--color-accent); }
-.issue-queue-column[data-queue-column="active"] .knowledge-row { border-left-color: var(--color-state-success); }
-.issue-queue-column[data-queue-column="done"] .knowledge-row { border-left-color: var(--color-state-done); }
 .issue-card-labels { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
 .issue-card-label, .issue-card-provenance { padding: 0 var(--space-1); border: 1px solid var(--color-border); color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .knowledge-row[data-queue-source="manual"] .issue-card-provenance { color: var(--color-state-needs-input); }
 .knowledge-row[data-queue-source="auto"] .issue-card-provenance { color: var(--color-accent); }
 .issue-card-updated { color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .issue-backlog-more { width: 100%; }
-.issue-queue-column[data-queue-column="queued"] > .knowledge-empty { padding: var(--space-3); border: 1px dashed var(--color-border-strong); }
+.issue-queue-column > .knowledge-empty { margin: var(--space-2) var(--space-3); padding: var(--space-3); border: 1px dashed var(--color-border-strong); }
 .issue-queue-column[data-drop-state="accept"] { border-color: var(--color-state-active); background: color-mix(in oklab, var(--color-state-active) 8%, var(--color-surface-elevated)); }
 .issue-queue-column[data-drop-state="reject"] { border-color: var(--color-state-blocked); background: color-mix(in oklab, var(--color-state-blocked) 8%, var(--color-surface-elevated)); }
 .issue-queue-column-notice { margin-block: var(--space-2); padding: var(--space-2); border: 1px solid var(--color-state-blocked); border-left-width: 3px; color: var(--color-text); font-size: var(--type-xs); }
@@ -6778,12 +6834,6 @@ a.gwt-hub__project:hover,
 }
 .issue-bridge-root .modal-header.issue-detail-tabs { align-items: center; }
 .issue-preview-close { margin-left: auto; }
-.issue-queue-column .knowledge-row-title {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-}
 .issue-preview-shell .knowledge-detail-title {
   display: block;
   -webkit-line-clamp: unset;
@@ -6802,7 +6852,26 @@ a.gwt-hub__project:hover,
     box-shadow: var(--shadow-2);
   }
 }
+/* On a phone the detail takes the whole list area; its close button leads back. */
+@container (max-width: 600px) {
+  .issue-bridge-root[data-view-mode="list"] .modal-shell.issue-preview-shell { width: 100%; }
+}
 /* /Issue #5321 */
+/* FR-049 / FR-050: failure, agents and ways out of one Issue's detail. */
+.issue-detail-failure { flex-shrink: 0; margin: 0 var(--space-3) var(--space-2); padding: var(--space-2) var(--space-3); border-left: 3px solid var(--color-state-blocked); background: color-mix(in oklab, var(--color-state-blocked) 10%, transparent); }
+.issue-detail-failure dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--type-sm); }
+.issue-detail-failure dt { color: var(--color-text-muted); }
+.issue-detail-failure dd { margin: 0; max-height: 9em; overflow: auto; overflow-wrap: anywhere; }
+.issue-detail-home, .issue-detail-theme { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.issue-detail-agent-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.issue-detail-agent { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); }
+.issue-detail-agent-copy { display: grid; min-width: 0; }
+.issue-detail-agent-name { color: var(--color-text-strong); font-size: var(--type-sm); overflow-wrap: anywhere; }
+.issue-detail-agent-tool, .issue-detail-agent-activity { overflow: hidden; color: var(--color-text-muted); font-size: var(--type-xs); text-overflow: ellipsis; white-space: nowrap; }
+@container (max-width: 600px) {
+  .issue-detail-agent { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .issue-detail-agent > button { grid-column: 2 / -1; justify-self: start; }
+}
 .issue-detail-tabs { flex-shrink: 0; padding: var(--space-2); }
 .issue-detail-provenance { color: var(--color-text-muted); font-size: var(--type-xs); }
 

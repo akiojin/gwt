@@ -55,7 +55,7 @@ test.describe("Issue preview placement", () => {
     await info.attach("Issue assigned agent", { path: screenshot, contentType: "image/png" });
   });
 
-  test("Active cards show all three live tails without selecting their terminals", async ({ page }, info) => {
+  test("Running rows show their live tail while pointed at, without selecting their terminals", async ({ page }, info) => {
     // Match the Issue controls fixture's viewport and fixed window height.
     await page.setViewportSize({ width: 1600, height: 1100 });
     if (!liveUrl) await installEmbeddedRoutes(page);
@@ -75,6 +75,8 @@ test.describe("Issue preview placement", () => {
     });
     for (let index = 0; index < 3; index += 1) {
       const output = outputs.nth(index);
+      await expect(output.locator("pre"), "the output is not always on the list (FR-034)").toBeHidden();
+      await output.hover();
       await expect(output.locator("pre")).toHaveText(`agent ${index + 1} first\n  second\n<third>`);
       await expect(output).toHaveAttribute("aria-label", /Read-only/);
       await expect(output.locator("pre")).toBeInViewport({ ratio: 1 });
@@ -99,6 +101,7 @@ test.describe("Issue preview placement", () => {
     await expect(outputs.nth(2).locator("pre")).toHaveText("agent 3 first\n  second\n<third>");
     await expect(search).toBeFocused();
     await page.screenshot({ path: info.outputPath("active-live-tails.png") });
+    await outputs.first().hover();
     await outputs.first().locator("pre").click();
     await page.keyboard.type("no input");
     expect(await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input"))).toEqual([]);
@@ -608,6 +611,7 @@ test.describe("Issue preview placement", () => {
     );
 
     // Clicking the status row is not a selection gesture.
+    await first.hover();
     await first.locator(".issue-card-output-text").click();
     await expect(page.locator(".surface-knowledge .knowledge-row.selected")).toHaveAttribute(
       "data-issue-number",

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 
+import { keepHomeQuote } from "../home-quote.js";
 import { mountHubApp } from "../hub-app.js";
 
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -31,7 +32,7 @@ const settle = async () => {
 };
 const click = async node => { node.click(); await settle(); };
 
-function fixture(search = "") {
+function fixture(search = "", sessionStorage = undefined) {
   const { document, window } = parseHTML(indexHtml);
   globalThis.document = document;
   globalThis.window = window;
@@ -46,7 +47,7 @@ function fixture(search = "") {
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   mountHubApp({ document, window: Object.assign(window, {
-    location: { href: `http://127.0.0.1:4545/${search}`, pathname: "/" }, WebSocket: FakeSocket,
+    location: { href: `http://127.0.0.1:4545/${search}`, pathname: "/" }, WebSocket: FakeSocket, sessionStorage,
     setTimeout: () => 1, clearTimeout() {}, setInterval: callback => ticks.push(callback), clearInterval() {},
   }) });
   socket.readyState = 1;
@@ -235,4 +236,17 @@ test("a refused read keeps the three places", async () => {
   await settle();
   assert.ok(home.$(".gwt-places"));
   assert.match(home.messages()[0].textContent, /On track/);
+});
+
+test("an issue quoted on its project's page waits in that project's message box and is not sent", async () => {
+  const items = new Map();
+  const sessionStorage = { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value), removeItem: key => items.delete(key) };
+  for (const all of [undefined, overall([])]) {
+    keepHomeQuote({ sessionStorage }, { project: BETA, number: 12, title: "Export fails" });
+    const home = fixture(`?project=${BETA}`, sessionStorage);
+    await home.load([projectView(ALPHA, "alpha"), projectView(BETA, "beta")], all);
+    assert.equal(home.draft(), "About issue #12 “Export fails”:\n");
+    assert.deepEqual(home.sent("home_pm_send"), []);
+    assert.equal(items.size, 0, "a reload does not quote it again");
+  }
 });

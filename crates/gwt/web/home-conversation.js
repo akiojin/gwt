@@ -5,6 +5,7 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
 import { HUB_DECISIONS_URL_PATH, projectUrlPath } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
+import { takeHomeQuote } from "./home-quote.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). Rendered by the React surface `HomeConversation`
@@ -526,12 +527,12 @@ function placesView(state) {
 
 // What Home shows: the one conversation, or the place the user is in.
 function homeView(state, route) {
-  const base = homeConversationView(state, route);
+  const base = { ...homeConversationView(state, route), quote: route.quote };
   if (!state.all || route.decisions) return base;
   const places = placesView(state);
   const current = (state.place === "channels" && state.channel ? channelView(state) : null) ?? overallView(state);
   const scope = current.channel?.key ?? OVERALL_PM;
-  return { ...current, places, scope, waiting: current.waiting, total: { waiting: base.waiting, atLeast: base.waitingAtLeast },
+  return { ...current, quote: route.quote?.project === scope ? route.quote : null, places, scope, waiting: current.waiting, total: { waiting: base.waiting, atLeast: base.waitingAtLeast },
     composer: { ...current.composer, sentCount: state.sentBy[scope] || 0 } };
 }
 
@@ -540,7 +541,8 @@ export function createHomeConversation({
   onOpenProjects = () => {}, onOpenTasks = () => {}, scheduleFrame,
 }) {
   const query = new URL(win.location.href).searchParams;
-  const route = { decisions: query.get("view") === "decisions", project: query.get("project"), message: query.get("message") };
+  const route = { decisions: query.get("view") === "decisions", project: query.get("project"), message: query.get("message"),
+    quote: takeHomeQuote(win) };
   // A link to a project's message opens that project's channel.
   const state = createUiStateStore(route.project ? { ...EMPTY_STATE, place: "channels", channel: route.project, jump: route.message } : EMPTY_STATE);
   const model = createUiStateStore(homeView(EMPTY_STATE, route), { scheduleFrame });

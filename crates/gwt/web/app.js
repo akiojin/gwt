@@ -25,6 +25,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderRouteNotFound,
         routeWebSocketUrl,
       } from "/frontend-route.js";
+      import { agentAvatar } from "/agent-avatar.js";
+      import { keepHomeQuote } from "/home-quote.js";
       import { createStartupMetrics } from "/startup-metrics.js";
 
       import {
@@ -4018,6 +4020,21 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         resolveSurfaceError: (key) => notificationCenter.resolveError(key, activeProjectTab()?.project_root),
         reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ category: "info", ...notice, projectRoot: activeProjectTab()?.project_root }),
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
+        openHome: () => window.location.assign(HUB_URL_PATH),
+        openDecisions: openHomeDecisions,
+        askProjectManager: issue => {
+          keepHomeQuote(window, { project: activeProjectKey(), ...issue });
+          window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
+        },
+        openTheme: number => {
+          projectThemes.openTheme(number);
+          openSurface("themes");
+        },
+        agentForWindow: windowData => {
+          const member = windowData?.session_id && rosterModel.read().members.find(member =>
+            !member.is_pm && member.assignment?.session_id === windowData.session_id);
+          return member ? { name: member.name, avatar: agentAvatar(member) } : null;
+        },
       });
       issueMonitorModel.subscribe(model => model.status, status =>
         updateCtaController.handleIssueMonitorStatus(status));
@@ -6266,6 +6283,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         [member.member_id, member.name, member.assignment?.session_id, member.pm_project_key])]), names => {
         if (renderedRosterNames !== null) renderWorkspace(activeWorkspace());
         renderedRosterNames = names;
+        renderAllKnowledgeBridgeWindows();
       });
       rosterModel.subscribe(state => state.revision, () => {
         if (rosterHost && !scheduleModel.read().pending) requestAgentSchedule();

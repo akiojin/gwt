@@ -29,7 +29,7 @@ test.beforeEach(async ({ page }, info) => {
     narrowSettings,
     inboxFirst: info.title.startsWith("Issue #5287"),
     includeAgent: info.title.startsWith("AC-M1/M2:") || info.title.startsWith("T-F2:") || info.title.startsWith("T-7a:") || info.title.startsWith("T-7b.2b.2:") || info.title.startsWith("Issue #4862") || info.title.startsWith("Issue #6141"),
-    observeSkipped: info.title.startsWith("four columns preserve"),
+    observeSkipped: info.title.startsWith("the list headings preserve"),
     includeTheme: info.title.startsWith("Issue #7645"),
     holdMonitorStatus: info.title.startsWith("Issue #7988"),
   });
@@ -66,7 +66,7 @@ test.describe("Issues touch navigation", () => {
     const heights = async () => (await controlSizes()).map(size => size.height);
     await row(page, 1).locator(".knowledge-row-select").click();
     await expect(detail).toContainText("Description for #1");
-    await expect(controls).toHaveCount(5);
+    await expect(controls).toHaveCount(9);
     const desktopHeights = await heights();
     await page.setViewportSize({ width: 601, height: 900 });
     expect(await heights(), "601px retains desktop control heights").toEqual(desktopHeights);
@@ -80,14 +80,14 @@ test.describe("Issues touch navigation", () => {
       await expect(root).toHaveAttribute("data-view-mode", "list");
       await row(page, 1).locator(".knowledge-row-select").tap();
       await expect(detail).toContainText("Description for #1");
-      await expect(controls).toHaveCount(5);
+      await expect(controls).toHaveCount(9);
       const main = (await root.locator(".workspace-toolbar-main").boundingBox())!;
       const actions = (await root.locator(".workspace-toolbar-actions").boundingBox())!;
       expect(actions.y, "toolbar actions do not cover the mode tabs").toBeGreaterThanOrEqual(main.y + main.height);
-      expect(await root.locator(".issue-filter-hint").evaluate(node => node.scrollWidth <= node.clientWidth),
-        "the existing view hint fits its column").toBe(true);
+      expect(await root.locator(".issue-list-filters").evaluate(node => node.scrollWidth <= node.clientWidth),
+        "the filters fit their row").toBe(true);
       const sizes = await controlSizes();
-      expect(sizes).toHaveLength(5);
+      expect(sizes).toHaveLength(9);
       for (const size of sizes) {
         expect(size.width, `${size.label} width at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(size.height, `${size.label} height at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -192,7 +192,7 @@ test.describe("Issues touch navigation", () => {
   });
 });
 
-test("Issue #6994 merged work awaits measurement in Backlog with an explicit requeue action", async ({ page }) => {
+test("Issue #6994 merged work awaits measurement under Stopped with an explicit requeue action", async ({ page }) => {
   const reason = "Waiting for one day of production observations: AC-4";
   await page.evaluate(reason => {
     const fixture = window as any;
@@ -202,7 +202,7 @@ test("Issue #6994 merged work awaits measurement in Backlog with an explicit req
     fixture.__queueConfirm([6994]);
     fixture.__queueInbox([{ issue: { number: 6994 }, state: "awaiting_measurement", exclusion_reason: reason }]);
   }, reason);
-  const waiting = column(page, "backlog").locator('[data-issue-number="6994"]');
+  const waiting = column(page, "stopped").locator('[data-issue-number="6994"]');
   await expect(waiting).toBeVisible();
   const badge = waiting.locator(".knowledge-row-badge");
   await expect(badge).toHaveText("Awaiting measurement");
@@ -229,7 +229,7 @@ test("Issue #7536 merged work awaits external verification without taking attent
         review_dispatch_hold: { reason: "Old dispatch hold" }, steering: { reason: "Old steering request" } }] });
     fixture.__queueInbox([{ issue: { number: 7536 }, state: "awaiting_verification", exclusion_reason: reason }]);
   }, reason);
-  const waiting = column(page, "backlog").locator('[data-issue-number="7536"]');
+  const waiting = column(page, "stopped").locator('[data-issue-number="7536"]');
   await expect(waiting).toBeVisible();
   const badge = waiting.locator(".knowledge-row-badge");
   await expect(badge).toHaveText("Awaiting verification");
@@ -237,7 +237,7 @@ test("Issue #7536 merged work awaits external verification without taking attent
   await expect(waiting).toContainText(reason);
   await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed|Old dispatch hold|Old steering request/);
   await expect(page.locator(".knowledge-monitor-pill")).toHaveAttribute("title", /Awaiting attention 0/);
-  await expect(column(page, "active").locator("h3")).toHaveText("Active · 0 issues");
+  await expect(column(page, "active").locator("h3")).toHaveText("Running · 0");
   await expect(column(page, "queued").locator('[data-issue-number="7536"]')).toHaveCount(0);
   await waiting.locator('[data-action="requeue-issue"]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages
@@ -320,7 +320,7 @@ test("Issue #6690 delivered open parent waits without an Agent failed badge", as
   await parent.locator(".knowledge-row-select").click();
   await page.locator('.knowledge-detail-pane [data-issue-detail-view="output"]').click();
   await expect(page.locator(".knowledge-detail-pane .issue-preview-empty")).toHaveText("Waiting in queue. No agent has started.");
-  await expect(column(page, "backlog").locator('[data-issue-number="43"] .knowledge-row-badge')).toHaveText("Agent failed");
+  await expect(column(page, "error").locator('[data-issue-number="43"] .knowledge-row-badge')).toHaveText("Agent failed");
 });
 
 test("AC34 local agent census separates five live agents from eighteen recorded Works", async ({ page }) => {
@@ -514,7 +514,7 @@ test("Issue #5401 large collections retain scroll, selection and native keyboard
   }))));
   const pane = page.locator(".knowledge-list-pane");
   const mounted = () => page.locator(".knowledge-row").count();
-  await expect(column(page, "backlog").locator("h3")).toHaveText("Backlog · 1545");
+  await expect(column(page, "backlog").locator("h3")).toHaveText("Not in the queue · 1545");
   await column(page, "backlog").getByRole("button", {name:"1540 more · Show all",exact:true}).click();
   expect(await mounted()).toBeLessThan(200);
   await pane.evaluate(node => { node.scrollTop = 10000; });
@@ -779,7 +779,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(root.locator(".knowledge-search")).toBeVisible();
   await expect(root.locator('[data-action="issue-new"]')).toBeVisible();
   await expect(root.locator('[data-action="refresh-knowledge"]')).toBeVisible();
-  await expect(root.locator("[data-queue-column]")).toHaveCount(4);
+  await expect(root.locator("[data-queue-column]")).toHaveCount(7);
   await expect(root.locator(".knowledge-detail-pane")).toBeHidden();
   await capture("issues");
   await root.locator(".knowledge-search").fill("First");
@@ -1061,8 +1061,9 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
       { issue: { number: 43 }, state: "blocked_by_claim" },
     ]);
   }, reason);
-  await expect(column(page, "active").locator("h3")).toHaveText("Active · 0 issues");
-  await expect(column(page, "backlog").locator("h3")).toHaveText("Backlog · 2");
+  await expect(column(page, "active").locator("h3")).toHaveText("Running · 0");
+  await expect(column(page, "needs").locator("h3")).toHaveText("Needs you · 1");
+  await expect(column(page, "stopped").locator("h3")).toHaveText("Stopped · 1");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle · 1 queued · 0 of 2 active");
   await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs your attention");
@@ -1082,10 +1083,11 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
       { issue: { number: 44 }, state: "launching" },
     ]);
   });
-  await expect(column(page, "active").locator("h3")).toHaveText("Active · 1 issue");
+  await expect(column(page, "active").locator("h3")).toHaveText("Running · 1");
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(1);
   await expect(column(page, "active").locator('[data-issue-number="44"]')).toBeVisible();
-  await expect(column(page, "backlog").locator("h3")).toHaveText("Backlog · 2");
+  await expect(column(page, "needs").locator("h3")).toHaveText("Needs you · 1");
+  await expect(column(page, "stopped").locator("h3")).toHaveText("Stopped · 1");
   await expect(page.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 1 queued · 1 of 2 active");
 });
@@ -1105,7 +1107,7 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
       fixture.__queueAgentState(status);
     }, status);
     await expect(column(page, "active").locator('[data-issue-number="5"]')).toBeVisible();
-    await expect(column(page, "active").locator("h3")).toHaveText("Active · 1 issue");
+    await expect(column(page, "active").locator("h3")).toHaveText("Running · 1");
     await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(1);
     await expect(column(page, "done").locator('[data-issue-number="5"]')).toHaveCount(0);
     await expect(row(page, 5).locator(".knowledge-row-badge")).toHaveText(label);
@@ -1123,9 +1125,10 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
     fixture.__queueAgentState("stopped");
     fixture.__queueInbox([{ issue: { number: 5, state: "closed" }, state: "released" }]);
   });
+  await page.locator('[data-issue-list-filter="done"]').click();
   await expect(column(page, "done").locator('[data-issue-number="5"]')).toBeVisible();
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(0);
-  await expect(column(page, "active").locator("h3")).toHaveText("Active · 0 issues");
+  await expect(column(page, "active").locator("h3")).toHaveText("Running · 0");
   await expect(activeMetric).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(row(page, 5)).not.toContainText("Session cleanup pending");
 
@@ -1187,11 +1190,11 @@ test("Issue #4862 failed launches with no window show their reason outside Activ
     state: index ? "agent_failed" : "launch_failed", launched_window_id: null,
     error_message: `Issue ${number}: successor has invalid lineage` }))));
   for (const [number, badge] of [[42, "Launch failed"], [43, "Agent failed"]] as const) {
-    const failed = column(page, "backlog").locator(`[data-issue-number="${number}"]`);
+    const failed = column(page, "error").locator(`[data-issue-number="${number}"]`);
     await expect(failed).toBeVisible();
     await expect(failed.locator(".knowledge-row-badge")).toHaveText(badge);
     await expect(failed.locator('[data-key="reason"]')).toHaveText(`Issue ${number}: successor has invalid lineage`);
-    await expect(failed.locator('[data-key="recovery"]')).toHaveText("Work lineage · Next: workspace.close (superseded), then issue.monitor.requeue");
+    await expect(failed.locator('[data-key="recovery"]')).toHaveText("The branch belongs to older work. Close that work under Related Work, then return the issue to the queue.");
     await expect(failed.locator('[data-action="requeue-issue"]')).toBeVisible();
     await expect(column(page, "active").locator(`[data-issue-number="${number}"]`)).toHaveCount(0);
   }
@@ -1199,10 +1202,10 @@ test("Issue #4862 failed launches with no window show their reason outside Activ
     { issue: { number: 42 }, state: "agent_failed", error_message: "cannot launch successor of Work work-42: owner or execution container mismatch" },
     { issue: { number: 43 }, state: "needs_human", error_message: "autonomous launch attempts exhausted (3/3) with an unchanging failure: Launch timed out: no window was created within 120s" },
   ]));
-  await expect(row(page, 42).locator('[data-key="recovery"]')).toHaveText("Work owner mismatch · Next: workspace.candidates");
-  await expect(row(page, 43).locator('[data-key="recovery"]')).toHaveText("Window timeout · Next: issue.monitor.requeue");
+  await expect(row(page, 42).locator('[data-key="recovery"]')).toHaveText("Another piece of work owns this branch. Check Related Work before starting again.");
+  await expect(row(page, 43).locator('[data-key="recovery"]')).toHaveText("No agent window opened in time. Return the issue to the queue to try again.");
   await expect(row(page, 43).locator('[data-key="reason"]')).toContainText("autonomous launch attempts exhausted (3/3)");
-  await expect(column(page, "backlog").locator('[data-issue-number="43"]')).toBeVisible();
+  await expect(column(page, "needs").locator('[data-issue-number="43"]')).toBeVisible();
   await expect(column(page, "active").locator('[data-issue-number="43"]')).toHaveCount(0);
   // Issue #6689: a recovered timeout is queued even while its backoff reason
   // remains observable; the previous Agent failed badge must disappear.
@@ -1214,9 +1217,9 @@ test("Issue #4862 failed launches with no window show their reason outside Activ
   await expect(row(page, 43)).not.toContainText("Agent failed");
   await page.evaluate(() => (window as any).__queueInbox([{ issue: { number: 43 }, state: "needs_human",
     error_message: "autonomous launch attempts exhausted (3/3) with an unchanging failure: successor work-43-next is duplicated; use workspace.close" }]));
-  await expect(column(page, "backlog").locator('[data-issue-number="43"]')).toBeVisible();
-  await expect(row(page, 43).locator('[data-key="recovery"]')).toHaveText("Launch failure · Next: issue.monitor.status");
-  await expect(page.locator('[data-queue-column]')).toHaveCount(4);
+  await expect(column(page, "needs").locator('[data-issue-number="43"]')).toBeVisible();
+  await expect(row(page, 43).locator('[data-key="recovery"]')).toHaveText("Fix the cause, then return the issue to the queue.");
+  await expect(page.locator('[data-queue-column]')).toHaveCount(7);
 });
 
 test("Issue #4862 PM stop stays Held outside the queue while a stale pane lingers", async ({ page }) => {
@@ -1235,7 +1238,7 @@ test("Issue #4862 PM stop stays Held outside the queue while a stale pane linger
     (window as any).__queueActivity([]);
     (window as any).__queueInbox([{ issue: { number: 5 }, state: "needs_human", error_message: "stopped: PM paused for investigation" }]);
   });
-  const held = column(page, "backlog").locator('[data-issue-number="5"]');
+  const held = column(page, "stopped").locator('[data-issue-number="5"]');
   await expect(held).toBeVisible();
   await expect(held.locator(".knowledge-row-badge")).toHaveText("Held");
   await expect(held.locator(".knowledge-row-badge")).toHaveAttribute("data-tone", "idle");
@@ -1263,7 +1266,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
   const filter=root.locator(".workspace-toolbar");
   await expect(status.locator("button,input,select")).toHaveCount(0);
   await expect(status.locator(".issue-monitor-stat-label")).toHaveText([
-    "Issues","Agent slots","Queued","Backlog","Verification slots","Last scan"]);
+    "Issues","Agent slots","Queued","Not in the queue","Verification slots","Last scan"]);
   await expect(status.locator('[data-metric="capacity"]')).toHaveText("1 of 3");
   await expect(status.locator('[data-metric="backlog"]')).toHaveText("7");
   await expect(status.locator('[data-metric="last-scan"]')).toHaveText("00:00:00 UTC");
@@ -1276,13 +1279,11 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
   await expect(controls.getByRole("spinbutton",{name:"Agent limit"})).toHaveCount(0);
   await expect(controls.locator('[data-role="agent-consumption"]')).toContainText("This project");
   await expect(column(page,"backlog").locator(".knowledge-row")).toHaveCount(5);
-  await expect(column(page,"backlog").locator(".issue-queue-rule")).toHaveText("Will not launch");
+  await expect(column(page,"backlog").locator(".issue-queue-rule")).toHaveText("Will not launch until added to the queue");
   await expect(column(page,"queued").locator(".issue-queue-rule")).toHaveText("Launches from top to bottom");
-  for(const phase of ["active","done"]) await expect(column(page,phase).locator(".issue-queue-rule")).toHaveText("System controlled");
   for(const [number,source,label] of [[3,"manual","You"],[4,"auto","Auto"]] as const) {
     await expect(row(page,number)).toHaveAttribute("data-queue-source",source);
     await expect(row(page,number).locator(".issue-card-provenance")).toHaveText(label);
-    await expect(row(page,number)).toHaveCSS("border-left-width","3px");
     expect(await row(page,number).locator(".knowledge-row-number").evaluate(node=>node.nextElementSibling?.className)).toBe("knowledge-row-title");
   }
   await expect(row(page,3).locator(".issue-card-label")).toHaveText("design");
@@ -1304,8 +1305,8 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
   await expect(row(page,105).locator('.knowledge-row-select')).toBeFocused();
 });
 
-test("four columns preserve labelled controls, provenance, empty guidance and narrow scrolling", async ({ page }) => {
-  await expect(page.locator("[data-queue-column]")).toHaveCount(4);
+test("the list headings preserve labelled controls, provenance, empty guidance and narrow scrolling", async ({ page }) => {
+  await expect(page.locator("[data-queue-column]")).toHaveCount(7);
   await expect(column(page,"backlog")).toContainText("First backlog issue");
   await expect(row(page,1)).toContainText("Skipped");
   await expect(row(page,1)).toContainText("not selected in this terminal queue");
@@ -1314,9 +1315,11 @@ test("four columns preserve labelled controls, provenance, empty guidance and na
   await expect(column(page,"queued")).toContainText("operator");
   await expect(column(page,"queued")).toContainText("auto-refill");
   await expect(column(page,"active")).toContainText("Running issue");
+  await page.locator('[data-issue-list-filter="done"]').click();
   await expect(column(page,"done")).toContainText("Completed issue");
+  await page.locator('[data-issue-list-filter="open"]').click();
   await expect(page.locator('[data-issue-filter], [data-issue-lane-filter]')).toHaveCount(0);
-  await expect(page.getByRole("button", {name:"Kanban",exact:true})).toBeVisible();
+  await expect(page.getByRole("button", {name:"List",exact:true})).toBeVisible();
   await expect(page.getByRole("button", {name:"Split",exact:true})).toBeVisible();
   const searchBox=await page.locator(".knowledge-search").boundingBox();
   const modeBox=await page.locator(".knowledge-view-mode").boundingBox();
@@ -1347,12 +1350,7 @@ test("four columns preserve labelled controls, provenance, empty guidance and na
   expect(Math.abs(hiddenWidth-(await page.locator(".issue-list-shell").boundingBox())!.width), "hidden preview gives the board full width").toBeLessThan(2);
   await expect(page.locator(".knowledge-detail-pane")).not.toBeVisible();
   await page.setViewportSize({ width: 900, height: 1000 });
-  for (const phase of ["backlog","queued","active","done"]) {
-    expect((await column(page,phase).boundingBox())!.width).toBeGreaterThanOrEqual(262);
-  }
-  expect(await pane.evaluate(element=>element.scrollWidth>element.clientWidth)).toBe(true);
-  await column(page,"done").scrollIntoViewIfNeeded();
-  await expect(column(page,"done")).toBeVisible();
+  expect(await pane.evaluate(element=>element.scrollWidth<=element.clientWidth), "the list never scrolls sideways").toBe(true);
   await confirm(page,[]);
   await expect(column(page,"queued").locator(".knowledge-row")).toHaveCount(0);
   await column(page,"queued").scrollIntoViewIfNeeded();
@@ -1394,7 +1392,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   await expect(popup).not.toBeVisible();
   await expect(autonomous).toBeFocused();
 
-  for (const phase of ["backlog", "queued", "active", "done"]) {
+  for (const phase of ["backlog", "queued", "active"]) {
     const heading = column(page, phase).locator(".issue-queue-heading");
     await heading.focus();
     await expect(heading).toBeFocused();
@@ -1410,14 +1408,14 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   await page.mouse.move(hoverPopup!.x + 20, hoverPopup!.y + 10);
   await expect(popup).toHaveText(await backlog.getAttribute("aria-description") as string);
   await confirm(page, [3, 4, 1]);
-  await expect(column(page, "queued").locator(".issue-queue-heading")).toHaveText("Queued · 3");
+  await expect(column(page, "queued").locator(".issue-queue-heading")).toHaveText("Waiting to start · 3");
   await expect(column(page, "queued").locator(".issue-queue-heading")).toBeFocused();
   await expect(popup).toHaveText(await backlog.getAttribute("aria-description") as string);
   await page.mouse.move(1590, 1090);
   await expect(popup).toBeVisible();
   await page.keyboard.press("Escape");
   await confirm(page, [3, 4, 1, 2]);
-  await expect(column(page, "queued").locator(".issue-queue-heading")).toHaveText("Queued · 4");
+  await expect(column(page, "queued").locator(".issue-queue-heading")).toHaveText("Waiting to start · 4");
   await expect(column(page, "queued").locator(".issue-queue-heading")).toBeFocused();
   await expect(popup).not.toBeVisible();
   await expect(popup).toContainText("launch order");
@@ -1435,7 +1433,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await expect(popup).toBeVisible();
   await confirm(page, [3, 4]);
-  await expect(queued).toHaveText("Queued · 2");
+  await expect(queued).toHaveText("Waiting to start · 2");
   await expect(popup).toBeVisible();
   await expect(queued).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
   await page.mouse.move(1590, 1090);
@@ -1764,6 +1762,66 @@ test("T-7b.2b.2: Running tier uses exact live window and clears stale explanatio
   expect(controls, "observing launch facts sends no controls").toEqual([]);
 });
 
+// SPEC issue-window-sole-work-surface FR-046..FR-049.
+test("the list groups issues by what they wait for and fits every width", async ({ page }, info) => {
+  await page.evaluate(() => {
+    const fixture = window as any;
+    fixture.__queueSetEntries([
+      { number: 11, title: "Choose the export format", state: "open", labels: ["design"] },
+      { number: 12, title: "Import fails for large files with a title that is long enough to be cut on one line", state: "open", labels: ["bug"] },
+      { number: 5, title: "Running issue", state: "open", labels: [] },
+      { number: 13, title: "Waits for another terminal", state: "open", labels: [] },
+      { number: 3, title: "Queued first", state: "open", labels: [] },
+      { number: 4, title: "Queued second", state: "open", labels: [] },
+      { number: 1, title: "Not queued yet", state: "open", labels: [] },
+      { number: 6, title: "Completed issue", state: "closed", labels: [] },
+    ]);
+    fixture.__queueInbox([
+      { issue: { number: 11, state: "open" }, state: "needs_human", error_message: "Which format should the export use?" },
+      { issue: { number: 12, state: "open" }, state: "launch_failed", error_message: "Launch timed out: no window was created within 120s" },
+      { issue: { number: 13, state: "open" }, state: "blocked_by_claim" },
+    ]);
+  });
+  await expect(page.locator(".issue-queue-heading:visible")).toHaveText(["Needs you · 1", "Error · 1", "Running · 1",
+    "Stopped · 1", "Waiting to start · 2", "Not in the queue · 1"]);
+  await expect(page.locator('[data-issue-list-filter="open"]')).toHaveText("Open 7");
+  await expect(page.locator('[data-issue-list-filter="done"]')).toHaveText("Done 1");
+  await page.mouse.move(1590, 1090);
+  for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height });
+    await expect(row(page, 11)).toBeVisible();
+    expect(await page.locator(".issue-bridge-root .knowledge-list-pane").evaluate(node => node.scrollWidth <= node.clientWidth),
+      `the list does not scroll sideways at ${width}px`).toBe(true);
+    const listShot = info.outputPath(`issues-list-${width}.png`);
+    await page.screenshot({ path: listShot });
+    await info.attach(`issues-list-${width}`, { path: listShot, contentType: "image/png" });
+    await row(page, 12).locator(".knowledge-row-select").click();
+    const failure = page.locator(".issue-detail-failure");
+    await expect(failure).toContainText("What happened");
+    await expect(failure).toContainText("Return the issue to the queue to try again.");
+    const detailShot = info.outputPath(`issues-detail-${width}.png`);
+    await page.screenshot({ path: detailShot });
+    await info.attach(`issues-detail-${width}`, { path: detailShot, contentType: "image/png" });
+    await page.locator('.knowledge-detail-pane [data-action="close-issue-preview"]').click();
+  }
+});
+
+test("selected issues are moved from the bar without dragging", async ({ page }) => {
+  await row(page, 1).getByRole("checkbox").check();
+  await row(page, 2).getByRole("checkbox").check();
+  const bar = page.getByRole("toolbar", { name: "Selected issues" });
+  await expect(bar).toContainText("2 selected");
+  await bar.getByRole("button", { name: "Add to queue" }).click();
+  await expect.poll(() => messages(page)).toEqual([{ kind: "issue_monitor_queue_push", issue_numbers: [1, 2] }]);
+  await expect(column(page, "backlog").locator(".knowledge-row")).toHaveCount(2);
+  await confirm(page, [3, 4, 1, 2]);
+  await expect(column(page, "queued").locator(".knowledge-row")).toHaveCount(4);
+  await row(page, 2).getByRole("checkbox").check();
+  await bar.getByRole("button", { name: "Clear" }).click();
+  await expect(bar).toHaveCount(0);
+  await expect(row(page, 2).getByRole("checkbox")).not.toBeChecked();
+});
+
 test("card selection keeps issue body, acceptance and provenance beside switchable output", async ({page}) => {
   const detail=page.locator(".knowledge-detail-pane");
   for (const [number,source] of [[3,"Operator"],[4,"Auto-refill"]] as const) {
@@ -1776,6 +1834,7 @@ test("card selection keeps issue body, acceptance and provenance beside switchab
   }
   await page.getByRole("button",{name:"Output",exact:true}).click();
   await expect(detail.locator(".issue-preview-empty")).toHaveText("Waiting in queue. No agent has started.");
+  await page.locator('[data-issue-list-filter="done"]').click();
   await row(page,6).locator(".knowledge-row-select").click();
   await expect(page.getByRole("button",{name:"Output",exact:true})).toHaveAttribute("aria-pressed","true");
   await expect(detail.locator(".issue-preview-empty")).toHaveText("This issue is completed. No agent is running.");
@@ -1787,7 +1846,7 @@ test("card selection keeps issue body, acceptance and provenance beside switchab
 test("Issue #7645 shows delayed theme progress and edits issue subtasks", async ({ page }) => {
   const detail = page.locator(".knowledge-detail-pane");
   await row(page, 3).locator(".knowledge-row-select").click();
-  const parent = detail.getByRole("link", { name: "Project theme (#70)" });
+  const parent = detail.getByRole("link", { name: "#70 on GitHub" });
   await expect(parent).toHaveCount(0);
   const title = detail.getByLabel("Subtask title");
   await title.fill("Verify the change");
@@ -1926,11 +1985,8 @@ test("bulk drag and reorder wait for confirmation, forbidden and rejected change
   await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #2: removed from the queue.");
   await expect(column(page,"backlog").locator('[data-issue-number="2"]')).toHaveCount(1);
   const before=(await messages(page)).length;
-  for(const phase of ["active","done"]) {
-    await drag(page,2,column(page,phase).locator("h3"));
-    await expect(column(page,phase).locator(".issue-queue-column-notice"))
-      .toContainText(phase==="active" ? "The system controls issues" : "Landed issues cannot be moved");
-  }
+  await drag(page,2,column(page,"active").locator("h3"));
+  await expect(column(page,"active").locator(".issue-queue-column-notice")).toContainText("The system controls issues");
   expect((await messages(page)).length).toBe(before);
   await drag(page,2,column(page,"queued").locator("h3"));
   await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",
@@ -1954,11 +2010,11 @@ test("Issue #4499 drag response: accepting columns light up, Active/Done refuse 
   }
   await expect(column(page, "queued")).not.toHaveAttribute("data-drop-state", /.+/);
   const refusing = await column(page, "active").evaluate(element => getComputedStyle(element).borderTopColor);
-  const idle = await column(page, "done").evaluate(element => getComputedStyle(element).borderTopColor);
+  const idle = await column(page, "backlog").evaluate(element => getComputedStyle(element).borderTopColor);
   expect(refusing, "the refusing column is drawn in a distinct color").not.toBe(idle);
   await page.mouse.up();
   const notice = column(page, "active").locator(".issue-queue-column-notice");
-  await expect(notice).toHaveText("The system controls issues while an implementation agent runs. To stop one, use Stop agent on its card.");
+  await expect(notice).toHaveText("The system controls issues while an implementation agent runs. To stop one, use Stop agent on its row.");
   const refusalShot = info.outputPath(`drag-refusal-${info.project.name}.png`);
   await page.screenshot({ path: refusalShot });
   await info.attach(`drag-refusal-${info.project.name}`, { path: refusalShot, contentType: "image/png" });
@@ -2014,7 +2070,7 @@ test("Issue #4499 a card missing at drop time explains why it cannot move", asyn
   await expect(row(page,1)).toHaveCount(0);
   const before = (await messages(page)).length;
   await column(page,"queued").dispatchEvent("drop",{dataTransfer:transfer});
-  await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #1 is no longer on this board. Refresh and try again.");
+  await expect(page.locator(".issue-queue-feedback")).toHaveText("Issue #1 is no longer in this list. Refresh and try again.");
   expect((await messages(page)).length).toBe(before);
   await transfer.dispose();
 });

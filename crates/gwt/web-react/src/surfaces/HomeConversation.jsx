@@ -153,7 +153,9 @@ export function HomeConversation({ store, actions, drafts }) {
   const view = useStoreSelector(store, selectView);
   const kept = drafts?.get(view.scope);
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
-  const [draft, setDraft] = useState(restored?.draft ?? "");
+  // An issue quoted on its project's page starts the message, once.
+  const quote = kept ? null : view.quote;
+  const [draft, setDraft] = useState(restored?.draft ?? quote?.text ?? "");
   const [attachments, setAttachments] = useState(restored?.attachments ?? []);
   const [attachmentError, setAttachmentError] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -162,7 +164,7 @@ export function HomeConversation({ store, actions, drafts }) {
   const nextAttachmentId = useRef(0);
   const fileInputRef = useRef(null);
   const [fileSelection, setFileSelection] = useState(0);
-  const [chosenProject, setChosenProject] = useState("");
+  const [chosenProject, setChosenProject] = useState(quote?.project ?? "");
   const [query, setQuery] = useState("");
   const [removing, setRemoving] = useState(null);
   const [highlight, setHighlight] = useState(null);

@@ -511,8 +511,8 @@ test("Issue #3884: every launched Issue row shows a read-only agent status row w
   const rows = [...fixture.body.querySelectorAll(".issue-agent-status")];
   assert.deepEqual(
     rows.map((row) => row.dataset.windowId),
-    ["agent-1", "agent-2"],
-    "one status row per running agent, none for the Issue without an agent",
+    ["agent-2", "agent-1"],
+    "the agent that waits for input comes first; one status row per running agent, none for the Issue without an agent",
   );
   for (const row of rows) {
     const issueRow = row.closest(".knowledge-row");
@@ -524,7 +524,7 @@ test("Issue #3884: every launched Issue row shows a read-only agent status row w
   }
   assert.equal(fixture.terminalMounts.length, 0, "no terminal is mounted while nothing is selected");
 
-  const first = rows[0];
+  const first = rows[1];
   assert.equal(first.querySelector(".issue-agent-status-title").textContent, "Agent agent-1");
   assert.equal(first.querySelector(".issue-agent-status-meta").textContent, "Read-only · codex");
   // SPEC #3885 AC-5: the agent state is the Issue row's single primary badge;
@@ -536,7 +536,7 @@ test("Issue #3884: every launched Issue row shows a read-only agent status row w
   assert.equal(first.querySelector(".issue-card-output-text").textContent, "Waiting for output");
   assert.equal(first.querySelector(".issue-agent-status-elapsed").textContent, "7m");
 
-  const second = rows[1];
+  const second = rows[0];
   assert.equal(
     second.closest(".knowledge-row").querySelector(".knowledge-row-badge").textContent,
     "Needs input",
@@ -610,8 +610,7 @@ test("queue output explains queued and completed issues without agents", async (
   }
 });
 
-test("queue columns keep 262px minimum and hidden preview gives board full width", () => {
+test("the hidden preview gives the Issues list the full width", () => {
   const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
-  assert.match(css, /\.issue-queue-board\s*\{[^}]*minmax\(262px,/);
   assert.match(css, /\[data-preview-hidden="true"\] \.issue-list-shell\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
 });
