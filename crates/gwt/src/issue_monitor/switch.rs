@@ -1259,6 +1259,8 @@ mod tests {
                 assignment: Some(intent.source.assignment.clone()),
                 traits: Default::default(),
                 avatar: Default::default(),
+                only_projects: Default::default(),
+                left_out: false,
             }],
         });
         prefs.launched_issues.push(IssueMonitorLaunchedIssue {

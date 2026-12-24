@@ -38,6 +38,10 @@ const ROOT_MODULES = new Set([
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
+  "agent-editor-model.js",
+  "crew-settings.js",
+  "initial-setup.js",
+  "open-project.js",
   "project-execution-environments.js",
   "project-specs.js",
   "project-themes.js",
@@ -58,6 +62,7 @@ const ROOT_MODULES = new Set([
   // SPEC #3206 v2 — notification center (bell + unread badge + drawer).
   "notification-center.js",
   "notification-settings.js",
+  "project-agents.js",
   "notification-storage.js",
   // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface.
   "board-logs-surface.js",

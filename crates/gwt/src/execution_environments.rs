@@ -192,6 +192,39 @@ pub fn carries_own_account(tool: &str) -> bool {
     )
 }
 
+/// The service an account of `tool` signs in to, as people know it.
+pub fn service_name(tool: &str) -> Option<&'static str> {
+    Some(match gwt_agent::resolve_agent_id(tool)? {
+        gwt_agent::AgentId::ClaudeCode => "Claude",
+        gwt_agent::AgentId::Codex => "ChatGPT",
+        gwt_agent::AgentId::GrokBuild => "xAI",
+        gwt_agent::AgentId::Antigravity => "Google",
+        gwt_agent::AgentId::Copilot => "GitHub Copilot",
+        _ => return None,
+    })
+}
+
+/// Why the plan behind an account of `tool` may not be used through
+/// `via_tool`, going by what its provider says in public. An environment
+/// saved before this rule stays; only a new pair is refused.
+pub fn plan_refusal(tool: &str, via_tool: &str) -> Option<Refusal> {
+    use gwt_agent::AgentId::{Codex, Copilot, OpenCode};
+    let account = gwt_agent::resolve_agent_id(tool)?;
+    let via = gwt_agent::resolve_agent_id(via_tool)?;
+    match account {
+        Codex => None,
+        Copilot if via == OpenCode => None,
+        gwt_agent::AgentId::ClaudeCode => Some(Refusal(
+            "Anthropic allows a Claude plan only in its own apps.".into(),
+        )),
+        _ => Some(Refusal(format!(
+            "{} has not said that this plan can be used in {}.",
+            service_name(tool).unwrap_or("The provider"),
+            via.display_name()
+        ))),
+    }
+}
+
 impl Store {
     pub fn account(&self, id: &str) -> Option<&Account> {
         self.accounts.iter().find(|account| account.id == id)
@@ -201,6 +234,29 @@ impl Store {
         self.environments
             .iter()
             .find(|environment| environment.id == id)
+    }
+
+    /// Rename the account. The environment of its own tool carries the same
+    /// name while this is the tool's only account.
+    pub fn rename_account(&mut self, account_id: &str, name: &str) -> Result<(), Refusal> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Refusal("Enter a name.".into()));
+        }
+        let account = self
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == account_id)
+            .ok_or_else(|| Refusal("This sign-in is no longer registered.".into()))?;
+        account.name = name.to_string();
+        let tool = account.tool.clone();
+        let only = self.accounts.iter().filter(|a| a.tool == tool).count() == 1;
+        for environment in &mut self.environments {
+            if only && environment.account_id == account_id && environment.via_tool == tool {
+                environment.name = name.to_string();
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn environment_was_deleted(&self, id: &str) -> bool {
@@ -344,7 +400,7 @@ impl Store {
         match self.account(account_id) {
             None => Some(Refusal("This account is no longer registered.".into())),
             Some(account) if account.credential_home.is_none() => Some(Refusal(
-                "Sign out in the provider's CLI to disconnect the native account.".into(),
+                "This is the tool's own sign-in. Sign out in the tool itself to remove it.".into(),
             )),
             Some(_) => None,
         }
@@ -414,6 +470,30 @@ impl Store {
             .iter()
             .chain(&pool[..start])
             .find_map(|&account| usable(account).map(|launch| (account, launch)))
+    }
+
+    pub(crate) fn for_project(mut self, root: &Path) -> io::Result<Self> {
+        let off =
+            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?
+                .sign_ins_off;
+        self.accounts.retain(|account| !off.contains(&account.id));
+        Ok(self)
+    }
+
+    /// Why a project cannot turn `account_id` off, if it cannot: its tool
+    /// would have no sign-in left.
+    pub fn sign_in_off_refusal(&self, account_id: &str, off: &BTreeSet<String>) -> Option<Refusal> {
+        let Some(account) = self.account(account_id) else {
+            return Some(Refusal("This sign-in is no longer registered.".into()));
+        };
+        let another = self.accounts.iter().any(|other| {
+            other.tool == account.tool && other.id != account_id && !off.contains(&other.id)
+        });
+        (!another).then(|| {
+            Refusal(
+                "Keep at least one sign-in on, or turn the whole environment off instead.".into(),
+            )
+        })
     }
 
     /// A managed account can provide credentials even when the CLI's default
@@ -585,6 +665,21 @@ impl Store {
             );
         }
         Ok(())
+    }
+
+    /// Put `list` in the machine's order.
+    pub(crate) fn order_environments(
+        &self,
+        list: &mut [crate::issue_monitor::ProjectExecutionEnvironment],
+    ) {
+        let registered = self.environments.iter().map(|environment| &environment.id);
+        let order: Vec<_> = self.pm_environment_ids.iter().chain(registered).collect();
+        list.sort_by_key(|entry| {
+            order
+                .iter()
+                .position(|id| **id == entry.environment_id)
+                .unwrap_or(usize::MAX)
+        });
     }
 
     fn record_environment_deletions(&mut self, deleted: &[String]) {
@@ -796,6 +891,12 @@ pub fn adopt_signed_in_accounts() -> io::Result<Store> {
     adopt_default_accounts(&ADOPTABLE_TOOLS)
 }
 
+/// The definitions as the project at `root` uses them: without the sign-ins it
+/// turned off. Nothing is removed from this computer.
+pub fn load_for_project(root: &Path) -> io::Result<Store> {
+    load()?.for_project(root)
+}
+
 /// Discover a native sign-in before registering the isolated account so its
 /// priority does not depend on whether the Accounts view finished loading.
 pub fn enroll_pool_account(tool: &str) -> io::Result<Account> {
@@ -805,7 +906,7 @@ pub fn enroll_pool_account(tool: &str) -> io::Result<Account> {
     let tool = tool_command(tool).expect("supported pool tool");
     if tool == "gh" {
         return Err(io::Error::other(
-            "Enter a fine-grained token in Accounts to add a Copilot account.",
+            "Enter a fine-grained token in Execution environments to add a Copilot sign-in.",
         ));
     }
     adopt_default_accounts(&[&tool])?;
@@ -971,7 +1072,8 @@ pub fn candidate_as_started(
         .and_then(|core| core.runtime_target);
     let own_speed = prefs.agent_roster.iter().any(|roster| {
         roster.members.iter().any(|member| {
-            Some(member.agent_member_id.as_str()) == member_id && member.traits.speed.is_some()
+            Some(member.agent_member_id.as_str()) == member_id
+                && prefs.project_crew.traits(member).speed.is_some()
         })
     });
     match load() {
@@ -979,8 +1081,10 @@ pub fn candidate_as_started(
             // Issue #4777: Docker services differ by project, so these come
             // from the project's own list and not from the environment.
             let tool = tool_command(&profile.agent_id);
-            if let Some((entry, service)) = prefs
-                .execution_environments
+            let list = prefs
+                .followed_environments(&store)
+                .unwrap_or_else(|| prefs.execution_environments.clone());
+            if let Some((entry, service)) = list
                 .iter()
                 .find(|entry| Some(&entry.tool) == tool.as_ref())
                 .filter(|entry| !store.environment_was_deleted(&entry.environment_id))
@@ -991,9 +1095,7 @@ pub fn candidate_as_started(
                     profile.docker_lifecycle_intent = lifecycle;
                 }
             }
-            if let Some(environment) =
-                environment_for_candidate(&store, &prefs.execution_environments, &profile.agent_id)
-            {
+            if let Some(environment) = environment_for_candidate(&store, &list, &profile.agent_id) {
                 let mut runtime = environment.runtime.clone();
                 runtime.fast_mode &= !own_speed;
                 runtime.runtime_target = runtime
@@ -1035,6 +1137,9 @@ pub fn project_list(
     store: &Store,
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
 ) -> (bool, Vec<crate::issue_monitor::ProjectExecutionEnvironment>) {
+    if let Some(followed) = prefs.followed_environments(store) {
+        return (true, followed);
+    }
     let saved = crate::issue_monitor::normalize_project_execution_environments(
         prefs.execution_environments.clone(),
     );
@@ -1170,6 +1275,46 @@ mod tests {
         store
     }
 
+    /// runtime-environment-model FR-020: a project uses every sign-in but the
+    /// ones it turned off, and at least one per tool.
+    #[test]
+    fn a_project_does_not_use_the_sign_ins_it_turned_off() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut ids = Vec::new();
+        mutate(|store| {
+            store.register_account("codex");
+            ids.push("codex".to_string());
+            ids.push(store.add_pool_account("codex")?.id);
+            Ok(())
+        })
+        .unwrap();
+        let used = |root: &Path| {
+            let store = load_for_project(root).unwrap();
+            store
+                .accounts
+                .iter()
+                .map(|account| account.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(used(&root), ids);
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let off = BTreeSet::from([ids[0].clone()]);
+        crate::mutate_issue_monitor_prefs(&path, |prefs| prefs.sign_ins_off = off.clone()).unwrap();
+        assert_eq!(used(&root), ids[1..]);
+        let store = load().unwrap();
+        assert_eq!(store.accounts.len(), 2, "this computer keeps both");
+        assert!(store.sign_in_off_refusal(&ids[1], &off).is_some());
+        assert!(store
+            .sign_in_off_refusal(&ids[1], &BTreeSet::new())
+            .is_none());
+        // A sign-in added later is used without asking.
+        mutate(|store| store.add_pool_account("codex").map(|_| ())).unwrap();
+        assert_eq!(used(&root).len(), 2);
+    }
+
     #[test]
     fn registering_an_account_creates_its_own_environment_once() {
         let mut store = Store::default();
@@ -1183,6 +1328,34 @@ mod tests {
         assert_eq!(environment.via_tool, "claude");
         assert_eq!(store.kind(environment), EnvironmentKind::Set);
         assert_eq!(environment.runtime, RuntimeOptions::default());
+    }
+
+    #[test]
+    fn a_plan_is_offered_only_where_its_provider_allows_it() {
+        let allowed = |tool, via| plan_refusal(tool, via).is_none();
+        for via in ["hermes", "openclaw", "opencode"] {
+            assert!(!allowed("claude", via), "{via}");
+            assert!(allowed("codex", via), "{via}");
+            assert!(!allowed("grok", via), "{via}");
+            assert_eq!(allowed("gh", via), via == "opencode", "{via}");
+        }
+    }
+
+    #[test]
+    fn renaming_a_sign_in_renames_the_environment_only_while_it_is_the_only_one() {
+        let mut store = store_with(&["claude", "codex"]);
+        store.rename_account("claude", "  Work  ").unwrap();
+        assert_eq!(store.account("claude").unwrap().name, "Work");
+        assert_eq!(store.environment("claude").unwrap().name, "Work");
+        assert!(store.rename_account("claude", " ").is_err());
+        assert!(store.rename_account("gone", "x").is_err());
+
+        let mut second = store.account("claude").unwrap().clone();
+        second.id = "claude-2".into();
+        store.accounts.push(second);
+        store.rename_account("claude", "Home").unwrap();
+        assert_eq!(store.account("claude").unwrap().name, "Home");
+        assert_eq!(store.environment("claude").unwrap().name, "Work");
     }
 
     #[test]

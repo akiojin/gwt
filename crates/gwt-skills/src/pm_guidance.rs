@@ -2918,8 +2918,9 @@ They work only from the registered PM session. Read `status` in the reply:
   `agent.backend.delete {agent, id}`,
   `settings.agent_resource.set {agent_resource}`,
   `settings.board_provider.set {board_provider}`,
-  `settings.autostart.set {enabled}`, `settings.notifications.set {settings}`,
-  `usage.claude_account.set {enabled}`,
+  `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
+  `settings.machine.set {terminal_shell?, measurement_enabled?,
+  measurement_retention_days?}`, `settings.notifications.set {settings}`,
   `update.download {version}`, `update.apply_when_idle {version}`.
   - The first call changes nothing, puts a card in Decide and returns
     `confirmation_required`. Tell the user what waits there and continue
@@ -2928,8 +2929,8 @@ They work only from the registered PM session. Read `status` in the reply:
   - Never answer that card yourself. Only the user's own press on the screen
     counts. After `declined`, do not ask again unless the user brings it up.
 - Read first: `settings.system.read`, `settings.autostart.read`,
-  `settings.board_auth.read`, `settings.notifications.read`,
-  `project.environment_set.read`,
+  `settings.machine.read`, `settings.notifications.read`,
+  `settings.board_auth.read`, `project.environment_set.read`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,
   `metrics.landed`.

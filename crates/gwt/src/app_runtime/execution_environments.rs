@@ -5,6 +5,7 @@
 //! screens show and applies their requests.
 
 use std::{
+    collections::BTreeSet,
     io::Read,
     sync::{mpsc, Arc},
 };
@@ -42,6 +43,27 @@ fn tool_name(tool: &str) -> String {
         || tool.to_string(),
         |agent| agent.display_name().to_string(),
     )
+}
+
+fn service_name(tool: &str) -> String {
+    environments::service_name(tool).map_or_else(|| tool_name(tool), str::to_string)
+}
+
+/// The tools a person can meet on these screens that gwt's hooks do not reach.
+fn tools_without_hooks(store: &Store) -> Vec<String> {
+    let tools: std::collections::BTreeSet<&str> = POOL_PROVIDER_CHOICES
+        .into_iter()
+        .chain(TOOLS_THAT_READ_THEIR_OWN_SETTINGS)
+        .chain(store.environments.iter().map(|item| item.via_tool.as_str()))
+        .collect();
+    tools
+        .into_iter()
+        .filter(|tool| {
+            gwt_agent::resolve_agent_id(tool)
+                .is_none_or(|agent| !gwt::managed_assets::has_managed_hooks(&agent))
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 fn project_root(context: Option<&ProjectContext>) -> Option<String> {
@@ -120,8 +142,8 @@ pub(crate) fn execution_environments_view(
                 ExecutionEnvironmentViaOptionView {
                     account_id: account.id.clone(),
                     via_tool: tool.to_string(),
-                    blocked_reason: store
-                        .via_refusal(&account.id, tool)
+                    blocked_reason: environments::plan_refusal(&account.tool, tool)
+                        .or_else(|| store.via_refusal(&account.id, tool))
                         .map(|refusal| refusal.0)
                         .or_else(|| {
                             (!installed(tool)).then(|| {
@@ -140,6 +162,7 @@ pub(crate) fn execution_environments_view(
             |(project, (saved, list))| ProjectExecutionEnvironmentsView {
                 project_root: project.root.display().to_string(),
                 saved: *saved,
+                follows: project.prefs.environments_off.is_some(),
                 entries: list
                     .iter()
                     .map(|entry| ProjectExecutionEnvironmentView {
@@ -154,6 +177,7 @@ pub(crate) fn execution_environments_view(
                     })
                     .collect(),
                 docker_services: Vec::new(),
+                sign_ins_off: project.prefs.sign_ins_off.iter().cloned().collect(),
             },
         );
     let (pm_saved, pm_list) = store.pm_list();
@@ -185,6 +209,7 @@ pub(crate) fn execution_environments_view(
         pm,
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
+        tools_without_hooks: tools_without_hooks(store),
         pool_providers: Vec::new(),
         active_sessions: Vec::new(),
         accounts: store
@@ -195,6 +220,7 @@ pub(crate) fn execution_environments_view(
                 name: account.name.clone(),
                 tool: account.tool.clone(),
                 tool_name: tool_name(&account.tool),
+                service_name: service_name(&account.tool),
                 sign_in: match signed_in(account) {
                     Some(true) => AccountSignInView::SignedIn,
                     Some(false) => AccountSignInView::SignedOut,
@@ -375,14 +401,34 @@ pub(crate) fn project_list_for_ids(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let normalized = gwt::normalize_project_execution_environments(list.clone());
-    if normalized.len() != list.len() {
-        return Err(
-            "Two environments on the list start sessions with the same tool. Keep one of them."
-                .into(),
-        );
+    Ok(gwt::normalize_project_execution_environments(list))
+}
+
+/// What the project leaves out of this computer's environments once it uses
+/// `list`, or `None` when it keeps a list of its own: one it saved before, or
+/// one with a tool that is not registered as an environment.
+pub(crate) fn environments_left_out(
+    store: &Store,
+    prefs: &gwt::IssueMonitorPrefs,
+    list: &[ProjectExecutionEnvironment],
+) -> Option<BTreeSet<String>> {
+    let registered = || {
+        list.iter()
+            .all(|entry| store.environment(&entry.environment_id).is_some())
+    };
+    if prefs.environments_off.is_none()
+        && !(prefs.execution_environments.is_empty() && registered())
+    {
+        return None;
     }
-    Ok(normalized)
+    Some(
+        store
+            .environments
+            .iter()
+            .map(|environment| environment.id.clone())
+            .filter(|id| !list.iter().any(|entry| entry.environment_id == *id))
+            .collect(),
+    )
 }
 
 /// `list` with the given Docker values of one entry replaced.
@@ -407,7 +453,8 @@ pub(crate) fn project_list_with_docker(
 
 /// Each project's list once `environment_ids` are deleted, for the projects
 /// whose list has to change. A list that would become empty is left alone:
-/// that project goes back to choosing from its launch candidates.
+/// that project goes back to choosing from its launch candidates. A project
+/// that uses this computer's environments has no list to change.
 pub(crate) fn lists_without_environments(
     store: &Store,
     projects: &[KnownProject],
@@ -415,6 +462,7 @@ pub(crate) fn lists_without_environments(
 ) -> Vec<(PathBuf, Vec<ProjectExecutionEnvironment>)> {
     projects
         .iter()
+        .filter(|project| project.prefs.environments_off.is_none())
         .filter_map(|project| {
             let (_, list) = environments::project_list(store, &project.prefs);
             let kept: Vec<_> = list
@@ -554,11 +602,12 @@ impl AppRuntime {
                     .map(|&tool| PoolAccountProviderView {
                         tool: tool.to_owned(),
                         tool_name: tool_name(tool),
+                        service_name: service_name(tool),
                         blocked_reason: Store::pool_add_refusal(tool)
                             .map(|reason| reason.0)
                             .or_else(|| {
                                 (!is_installed(tool))
-                                    .then(|| "Install this tool before adding an account.".into())
+                                    .then(|| "This tool is not installed. Install it first.".into())
                             }),
                     })
                     .collect();
@@ -728,20 +777,61 @@ impl AppRuntime {
         project_root: &Path,
         list: Vec<ProjectExecutionEnvironment>,
     ) -> Result<(), String> {
-        let publication = self.publish_issue_monitor_control(
+        self.save_project_environment_control(
             project_root,
             serde_json::json!({ "execution_environments": list }),
-        );
-        match publication {
+            |monitor| {
+                monitor.set_execution_environments(list);
+            },
+        )
+    }
+
+    fn save_project_environment_control(
+        &self,
+        project_root: &Path,
+        control: serde_json::Value,
+        local: impl FnOnce(&mut gwt::IssueMonitorState),
+    ) -> Result<(), String> {
+        match self.publish_issue_monitor_control(project_root, control) {
             Ok(()) => Ok(()),
             Err(error) if error.allows_local_fallback() => self
-                .commit_local_issue_monitor_control_for_project(project_root, |monitor| {
-                    monitor.set_execution_environments(list);
-                })
+                .commit_local_issue_monitor_control_for_project(project_root, local)
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    /// Use one sign-in of this computer in the project, or stop using it
+    /// there. The sign-in itself stays.
+    fn set_project_sign_in(
+        &self,
+        project_root: &Path,
+        account_id: &str,
+        on: bool,
+    ) -> Result<(), String> {
+        let store = environments::load().map_err(|error| error.to_string())?;
+        let mut off = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+            project_root,
+        ))
+        .map_err(|error| error.to_string())?
+        .sign_ins_off;
+        off.retain(|id| store.account(id).is_some());
+        if on {
+            off.remove(account_id);
+        } else {
+            if let Some(refusal) = store.sign_in_off_refusal(account_id, &off) {
+                return Err(refusal.0);
+            }
+            off.insert(account_id.to_string());
+        }
+        self.save_project_environment_control(
+            project_root,
+            serde_json::json!({ "sign_ins_off": off }),
+            |monitor| {
+                monitor.set_sign_ins_off(off);
+            },
+        )
     }
 
     pub(super) fn execution_environment_events(
@@ -844,6 +934,11 @@ impl AppRuntime {
                         .map(|_| ())
                 });
             }
+            FrontendEvent::RenamePoolAccount { account_id, name } => {
+                environments::mutate(|store| Ok(store.rename_account(&account_id, &name)?))
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
             FrontendEvent::DeletePoolAccount { account_id } => {
                 return match self.delete_pool_account(&account_id) {
                     Ok(()) => {
@@ -859,6 +954,12 @@ impl AppRuntime {
                 via_tool,
                 name,
             } => environments::mutate(|store| {
+                if let Some(refusal) = store
+                    .account(&account_id)
+                    .and_then(|account| environments::plan_refusal(&account.tool, &via_tool))
+                {
+                    return Err(refusal.into());
+                }
                 store.register_via(&account_id, &via_tool, name.as_deref())?;
                 Ok(())
             })
@@ -900,6 +1001,18 @@ impl AppRuntime {
                     },
                 ),
                 None => Err("Open a project to change its execution environments.".into()),
+            },
+            FrontendEvent::UseComputerEnvironments => match context {
+                Some(context) => self.follow_computer_environments(
+                    &context.project_root,
+                    BTreeSet::new(),
+                    Some(BTreeSet::new()),
+                ),
+                None => Err("Open a project to change its execution environments.".into()),
+            },
+            FrontendEvent::SetProjectSignIn { account_id, on } => match context {
+                Some(context) => self.set_project_sign_in(&context.project_root, &account_id, on),
+                None => Err("Open a project to change its sign-ins.".into()),
             },
             FrontendEvent::SetPmExecutionEnvironments { environment_ids } => {
                 environments::mutate(|store| Ok(store.set_pm_list(&environment_ids)?))
@@ -1102,6 +1215,34 @@ impl AppRuntime {
         client_id: &str,
         add_permission: bool,
     ) -> Vec<OutboundEvent> {
+        self.start_setup_sign_in(
+            client_id,
+            "github",
+            Ok(gwt::setup_checks::github_login(add_permission)),
+        )
+    }
+
+    /// Open the sign-in of an agent tool itself. The tool stores it at its
+    /// end, so leaving half way changes nothing either.
+    pub(super) fn start_tool_sign_in_events(
+        &mut self,
+        client_id: &str,
+        tool: &str,
+    ) -> Vec<OutboundEvent> {
+        let command = if gwt::setup_checks::SETUP_TOOLS.contains(&tool) {
+            account_homes::own_login_command(tool).map_err(|error| error.to_string())
+        } else {
+            Err("Sign in to this tool from its own command line.".into())
+        };
+        self.start_setup_sign_in(client_id, tool, command)
+    }
+
+    fn start_setup_sign_in(
+        &mut self,
+        client_id: &str,
+        id: &str,
+        command: Result<account_homes::AccountLogin, String>,
+    ) -> Vec<OutboundEvent> {
         self.close_pool_account_login(client_id);
         let login_id = uuid::Uuid::new_v4().to_string();
         self.pool_account_logins.insert(
@@ -1111,9 +1252,8 @@ impl AppRuntime {
                 active: None,
             },
         );
-        let command = gwt::setup_checks::github_login(add_permission);
-        let event = self
-            .open_login_terminal(client_id, &login_id, "github", command)
+        let event = command
+            .and_then(|command| self.open_login_terminal(client_id, &login_id, id, command))
             .unwrap_or_else(|message| {
                 self.close_pool_account_login(client_id);
                 BackendEvent::FirstRunSetupError { message }
@@ -1183,9 +1323,39 @@ impl AppRuntime {
         project_root: &Path,
         environment_ids: &[String],
     ) -> Result<(), String> {
-        self.change_project_execution_environments(project_root, |store, current| {
-            project_list_for_ids(store, &current, environment_ids)
-        })
+        let store = environments::load().map_err(|error| error.to_string())?;
+        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+            project_root,
+        ))
+        .map_err(|error| error.to_string())?;
+        let (_, current) = environments::project_list(&store, &prefs);
+        let list = project_list_for_ids(&store, &current, environment_ids)?;
+        match environments_left_out(&store, &prefs, &list) {
+            Some(off) => self.follow_computer_environments(project_root, off, None),
+            None => self.save_project_execution_environments(project_root, list),
+        }
+    }
+
+    /// Use this computer's environments without `off`, and without
+    /// `sign_ins_off` when it is given.
+    fn follow_computer_environments(
+        &self,
+        project_root: &Path,
+        off: BTreeSet<String>,
+        sign_ins_off: Option<BTreeSet<String>>,
+    ) -> Result<(), String> {
+        self.save_project_environment_control(
+            project_root,
+            serde_json::json!({
+                "environments_off": { "off": off, "sign_ins_off": sign_ins_off }
+            }),
+            |monitor| {
+                monitor.follow_environments(off);
+                if let Some(ids) = sign_ins_off {
+                    monitor.set_sign_ins_off(ids);
+                }
+            },
+        )
     }
 
     fn change_project_execution_environments(
@@ -1372,6 +1542,18 @@ mod tests {
 
     // Issue #7841 AC-1: each account says whether it is signed in, and says
     // so when gwt cannot tell.
+    // agents-and-environments-screens AC-008.
+    #[test]
+    fn tools_gwt_cannot_check_are_named() {
+        let named = view(&[], None).tools_without_hooks;
+        for tool in ["gh", "agy", "qwen"] {
+            assert!(named.iter().any(|item| item == tool), "{tool}: {named:?}");
+        }
+        for tool in ["claude", "codex", "grok", "hermes", "openclaw", "opencode"] {
+            assert!(!named.iter().any(|item| item == tool), "{tool}: {named:?}");
+        }
+    }
+
     #[test]
     fn each_account_reports_its_sign_in_state() {
         let mut store = store();
@@ -1595,7 +1777,48 @@ mod tests {
 
         assert!(save(&[]).unwrap_err().contains("at least one"));
         assert!(save(&["gone"]).unwrap_err().contains("no longer exists"));
-        assert!(save(&["codex", "codex"]).unwrap_err().contains("same tool"));
+        assert_eq!(save(&["codex", "codex"]).unwrap().len(), 1);
+    }
+
+    /// runtime-environment-model FR-015: the first choice leaves out what is
+    /// switched off, and a list saved before stays the project's own.
+    #[test]
+    fn a_first_choice_follows_the_computer_and_a_saved_list_stays() {
+        let left_out = |known: &KnownProject, ids: &[&str]| {
+            let store = store();
+            let (_, current) = environments::project_list(&store, &known.prefs);
+            let ids: Vec<_> = ids.iter().map(|id| id.to_string()).collect();
+            let list = project_list_for_ids(&store, &current, &ids).unwrap();
+            environments_left_out(&store, &known.prefs, &list)
+        };
+        let off = |ids: &[&str]| Some(ids.iter().map(|id| id.to_string()).collect());
+        let mut new = project("new", &["codex"], &[]);
+        assert_eq!(
+            left_out(&new, &["codex", "claude"]),
+            off(&["claude:hermes"])
+        );
+        let own = project("own", &["codex"], &[("codex", "codex")]);
+        assert_eq!(left_out(&own, &["codex", "claude"]), None);
+        // A tool without an environment can only stand on a list.
+        let custom = project("custom", &["my-agent"], &[]);
+        assert_eq!(left_out(&custom, &["my-agent", "codex"]), None);
+
+        new.prefs.environments_off = Some(BTreeSet::from(["claude".to_string()]));
+        assert_eq!(
+            left_out(&new, &["claude"]),
+            off(&["codex", "claude:hermes"])
+        );
+        let shown = view(std::slice::from_ref(&new), Some("/projects/new"))
+            .project
+            .unwrap();
+        assert!(shown.follows);
+        let ids: Vec<_> = shown
+            .entries
+            .iter()
+            .map(|entry| entry.environment_id.as_str())
+            .collect();
+        assert_eq!(ids, ["codex", "claude:hermes"]);
+        assert!(lists_without_environments(&store(), &[new], &["codex".into()]).is_empty());
     }
 
     /// Issue #4777 AC-DK1 and AC-DK2.

@@ -8435,6 +8435,8 @@ pub(super) fn seed_owner_fixture_roster(project: &Path, capacity: usize) {
             assignment: None,
             traits: Default::default(),
             avatar: Default::default(),
+            only_projects: Default::default(),
+            left_out: false,
         })
         .collect(),
     });

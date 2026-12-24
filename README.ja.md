@@ -54,8 +54,8 @@ Agent workspace を materialize するために worktree を使いますが、�
   自分で配送済みの Issue を開くとき、セッションを再開・継続するとき、Issue なしで起動するときは拒否せず、
   ツール自身の権限確認が残ります。配送済みとは、Issue が閉じていて、未配送の変更が見つからない状態です。
   変更がすべて merge 済みでも、Issue が開いたままなら配送済みではありません。自身の設定ファイルを読むツールの値は読み取り専用で
-  表示します。Settings → Issues execution settings と、プロジェクトを開いた状態の
-  Environments 画面の **Available execution environments** には、プロジェクトが使う実行環境を優先度順に並べます。セッションは
+  表示します。Settings → This project と、プロジェクトを開いた状態の
+  Environments 画面の **Available execution environments** には、プロジェクトが使う実行環境をスイッチで選びます。試す順は、このコンピューターの順です。セッションは
   使える最初の実行環境で始まり、制限で保留中のものや未サインインのものは飛ばします。
   リストを保存したプロジェクトでは、登録済みのエージェントも、登録時のツールに
   かかわらずこの順で決まった実行環境のツールで始まります。
@@ -291,7 +291,7 @@ gwt の画面では次の用語を使います。括弧内は #7007 の GUI 設�
 | **Session**（セッション） | ある Issue でエージェントを 1 回ターミナル上で動かしたもの。 |
 | **Board**（掲示板） | エージェントとあなたの投稿（状況・判断・引き継ぎ・詰まり）の記録。作業を管理する場所ではなく記録です。 |
 | **Notifications**（通知） | 対応が必要な出来事。ヘッダーから開きます。 |
-| **Issues runtime** | 準備のできた Issue を選んでエージェントを起動する背景の仕組み。**Issues execution settings** で設定します。 |
+| **Issues runtime** | 準備のできた Issue を選んでエージェントを起動する背景の仕組み。**Settings → This project** で設定します。 |
 | **Reports** | プロジェクトについての PM の状況報告。ホームの会話ではなくプロジェクトの **Board** に並び、会話には返答・判断・完了の要点だけを残します。 |
 
 ## 使い方
@@ -388,7 +388,7 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
   （Settings → **Supported Agents**）。アカウントを追加してもツールは導入されません。
 - **Settings** — **Application settings**（System、Supported Agents、Custom Agents、
   Agent Backends、Usage & Limits）と、開いているプロジェクトの **Project settings**
-  （Issues execution settings、Hook Center）があります。
+  （This project、Hook Center）があります。
 
 Autostart は **Settings > System > Launch GWT at login** で切り替えます。
 有効にすると `auto-launch` crate 経由で macOS LaunchAgent / Windows HKCU
@@ -1032,8 +1032,8 @@ signal で停止できます。
   (Auto は OS locale を参照し、`C` / `POSIX` や未設定時は English にフォール
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
-  アプリ全体とプロジェクトごとの設定は区別して表示します。`Issues execution settings` では
-  Autonomous、Monitoring、キュー補充、許可ラベルを編集できます。
+  アプリ全体とプロジェクトごとの設定は区別して表示します。`This project` では
+  Autonomous、開始と停止、キュー補充、許可ラベル、使う実行環境、環境変数を編集できます。
   新しい Issue の担当は PM が決めます。**Agent roster** の並び順は、PM に示す推奨候補の順に使います。
   Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
   `System > Auto-apply updates` は全プロジェクト共通で、開いて
@@ -1152,9 +1152,8 @@ Active バッジは PM を含むエージェント人数を数え、Issue 数と
 Waiting（Full / Hold / Empty）、Stopped（停止）、Error の状態、Active / Queue の件数、
 容量通知へのリンク、隣り合う Auto-refill と Autonomous、Start / Stop、**Issues settings** を表示します。
 スイッチの On / Off はサーバーで確定した状態を示します。現在の障害だけを赤く表示し、
-エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → Issues execution settings** を開き、
-**Launch control（起動制御）**で Autonomous・Monitoring、**Refill（補充）**で Auto-refill と上限、
-**Target（対象）**で Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
+エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → This project** を開き、
+**How work runs** で、開始と停止、Autonomous、Auto-refill と上限、Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 Issues と Settings は独立した面で、Split view で並べても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 メンバーは **Agent roster** で登録します。Project settings では名簿人数や機械上限を変更しません。
@@ -1199,7 +1198,7 @@ machine 上限を Auto に戻すには **Agent limit** の隣の **Auto** ボタ
 `max_active_last_change` は最後の明示的な設定変更の `changed_at` と
 `source`（`gui` / `json_operation`）を返し、自動計測による上限更新ではこの記録を保持します。
 
-**Settings → Issues execution settings** の **Allowed labels** では、GitHub のラベル名と色を見ながら
+**Settings → This project** の **Allowed labels** では、GitHub のラベル名と色を見ながら
 チェックボックスで複数選択できます。保存済みリストのいずれかに一致する Issue が対象になります。
 ラベル一覧はキャッシュされ、**Refresh labels** で再取得できます。取得に失敗するとエラーを表示し、
 保存済みの選択は保持します。GitHub 側で削除・改名された選択済みラベルには **Unavailable on GitHub**

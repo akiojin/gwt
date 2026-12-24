@@ -3839,6 +3839,11 @@ enum IssueMonitorControl {
     },
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::issue_monitor::ProjectExecutionEnvironment>),
+    SignInsOff(std::collections::BTreeSet<String>),
+    EnvironmentsOff(
+        std::collections::BTreeSet<String>,
+        Option<std::collections::BTreeSet<String>>,
+    ),
     TierSet {
         issue_number: u64,
         tier: u8,
@@ -5164,6 +5169,17 @@ fn apply_routine_issue_monitor_control(
         }
         IssueMonitorControl::ExecutionEnvironments(list) => {
             monitor.set_execution_environments(list);
+            true
+        }
+        IssueMonitorControl::EnvironmentsOff(off, sign_ins_off) => {
+            monitor.follow_environments(off);
+            if let Some(ids) = sign_ins_off {
+                monitor.set_sign_ins_off(ids);
+            }
+            true
+        }
+        IssueMonitorControl::SignInsOff(ids) => {
+            monitor.set_sign_ins_off(ids);
             true
         }
         IssueMonitorControl::TerminalQueueRemove(issue_numbers) => {
@@ -8371,6 +8387,17 @@ fn decode_issue_monitor_control_in_repo(
                 return serde_json::from_value(list.clone())
                     .ok()
                     .map(IssueMonitorControl::ExecutionEnvironments);
+            }
+            if let Some(choice) = payload.get("environments_off") {
+                return Some(IssueMonitorControl::EnvironmentsOff(
+                    serde_json::from_value(choice.get("off")?.clone()).ok()?,
+                    serde_json::from_value(choice.get("sign_ins_off")?.clone()).ok()?,
+                ));
+            }
+            if let Some(ids) = payload.get("sign_ins_off") {
+                return serde_json::from_value(ids.clone())
+                    .ok()
+                    .map(IssueMonitorControl::SignInsOff);
             }
             if let Some(tier) = payload.get("tier_set") {
                 let issue_number = tier.get("number")?.as_u64()?;

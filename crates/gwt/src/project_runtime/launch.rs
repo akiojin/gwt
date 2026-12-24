@@ -392,6 +392,7 @@ pub fn prepare_agent_launch(
             pm_provider_runtime_dir(&config).unwrap_or_else(|| worktree_path.clone());
         let selected_account = gwt::account_switch::pool_account_for_launch(
             &mut config,
+            Some(Path::new(&project_root)),
             predecessor.as_ref(),
             &provider_cwd,
             |message| emit(AgentLaunchEvent::Progress { message }),

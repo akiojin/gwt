@@ -582,6 +582,32 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 None => action,
             }
         }
+        // What the person wrote about their agents stays out of the log.
+        FrontendEvent::StartFirstRunSetup { crew } => {
+            FrontendUserActionLog::new("start_first_run_setup", "first_run_setup")
+                .target(format!("agents:{}", crew.agents.len()))
+        }
+        FrontendEvent::ChangeCrew { change } => FrontendUserActionLog::new(
+            match change.as_ref() {
+                gwt::first_run_setup::CrewChange::Save { .. } => "save_agent",
+                gwt::first_run_setup::CrewChange::Remove { .. } => "remove_agent",
+            },
+            "agents",
+        ),
+        FrontendEvent::ChangeProjectCrew { change, .. } => FrontendUserActionLog::new(
+            match change.as_ref() {
+                gwt::ProjectCrewChange::Off { .. } => "leave_out_project_agent",
+                gwt::ProjectCrewChange::On { .. } => "use_project_agent",
+                gwt::ProjectCrewChange::Reset { .. } => "reset_project_agent",
+                gwt::ProjectCrewChange::ResetAll => "reset_project_agents",
+                gwt::ProjectCrewChange::Change { .. } => "change_project_agent",
+                gwt::ProjectCrewChange::Save { .. } => "save_project_agent",
+            },
+            "agents",
+        ),
+        FrontendEvent::StartToolSignIn { tool } => {
+            FrontendUserActionLog::new("start_tool_sign_in", "first_run_setup").agent(tool)
+        }
         // The name and email address stay out of the log.
         FrontendEvent::SaveGitIdentity { .. } => {
             FrontendUserActionLog::new("save_git_identity", "first_run_setup")
@@ -608,6 +634,18 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             "set_project_execution_environments",
             "execution_environments",
         ),
+        FrontendEvent::UseComputerEnvironments => {
+            FrontendUserActionLog::new("use_computer_environments", "execution_environments")
+        }
+        FrontendEvent::SetProjectSignIn { account_id, on } => FrontendUserActionLog::new(
+            if *on {
+                "use_project_sign_in"
+            } else {
+                "leave_out_project_sign_in"
+            },
+            "execution_environments",
+        )
+        .target(account_id.clone()),
         FrontendEvent::SetProjectEnvironmentDocker { environment_id, .. } => {
             FrontendUserActionLog::new("set_project_environment_docker", "execution_environments")
                 .target(environment_id.clone())
@@ -719,6 +757,12 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("update_system_settings", "settings")
             .target(language)
             .force(codex_trust_managed_hooks.unwrap_or(false)),
+        FrontendEvent::GetMachineSettings => {
+            FrontendUserActionLog::new("get_machine_settings", "settings")
+        }
+        FrontendEvent::UpdateMachineSettings { .. } => {
+            FrontendUserActionLog::new("update_machine_settings", "settings")
+        }
         FrontendEvent::GetAutostartStatus => {
             FrontendUserActionLog::new("get_autostart_status", "settings")
         }
@@ -947,6 +991,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::SaveCopilotAccount { .. }
         | FrontendEvent::MovePoolAccount { .. }
         | FrontendEvent::UsePoolAccount { .. }
+        | FrontendEvent::RenamePoolAccount { .. }
         | FrontendEvent::DeletePoolAccount { .. }
         | FrontendEvent::ResumeNextPoolAccount { .. }
         | FrontendEvent::PoolAccountLoginInput { .. }
@@ -955,6 +1000,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::GetSetupChecks
+        | FrontendEvent::InspectProject { .. }
         | FrontendEvent::PasteImage { .. }
         | FrontendEvent::PasteImageUploaded { .. }
         | FrontendEvent::AttachmentUploadFailed { .. }

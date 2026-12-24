@@ -11,13 +11,15 @@ use gwt_core::{operation_deadline::NamedFileLock, repo_hash::ProjectKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod crew;
+pub(crate) use crew::change_crew;
 mod dedicated_pm;
 mod final_storage;
 use crate::issue_monitor::closed_history;
 pub use dedicated_pm::{ensure_pm_for_launch, prepare_agent_storage};
 mod initial_setup;
-pub(crate) use initial_setup::initialize_setup_team;
 use initial_setup::{add_dedicated_pm, dedicated_member};
+pub(crate) use initial_setup::{initialize_crew, initialize_setup_team};
 mod pm_repair;
 pub(crate) use final_storage::with_agents_file_lock;
 pub use final_storage::{
@@ -724,6 +726,8 @@ fn store_project_roster(
     let mut selected = None;
     let mut history = BTreeMap::new();
     for member in &mut roster.members {
+        // Which agents a project leaves out is that project's own record.
+        member.left_out = false;
         if registry.store.project_records {
             // Schema 5: the project's own record keeps what its members last did.
             if member
@@ -2278,46 +2282,10 @@ fn try_mutate_pm_selection(
                     }
                 }
             }
-            // Issue #7646: deletion reads the live PM and assignment state of
-            // every project, so the guard follows a reassignment by itself.
             AgentRosterAction::Remove { .. } => {
-                if member_has_pm_duty(&registry, member_id)? {
-                    return Err(invalid(format!(
-                        "Agent {} is a Project Manager; select another Project Manager before deleting this member",
-                        member.name
-                    )));
-                }
-                if let Some(project) =
-                    registry
-                        .project_assignments
-                        .iter()
-                        .find_map(|(project, assignments)| {
-                            assignments.contains_key(member_id).then_some(project)
-                        })
-                {
-                    return Err(invalid(format!(
-                        "Agent {} retains an assignment in project {project}; wait for it to finish before deleting this member",
-                        member.name
-                    )));
-                }
+                removal_guard(&registry, member)?;
                 for (source_key, source) in &registry.sources {
                     let prefs = project(&registry, source_key, Some(&source.after_json))?;
-                    let pinned = prefs
-                        .pending_launch_deliveries
-                        .iter()
-                        .any(|delivery| delivery.agent_member_id.as_deref() == Some(member_id))
-                        || prefs
-                            .agent_issue_schedule
-                            .reservations
-                            .iter()
-                            .any(|entry| entry.agent_member_id == member_id)
-                        || prefs
-                            .agent_switch_intents
-                            .values()
-                            .any(|intent| intent.request.member_id == member_id);
-                    if pinned {
-                        return Err(invalid(format!("Agent {} is starting work in project {source_key}; wait for its launch before deleting this member", member.name)));
-                    }
                     if is_replaceable_candidate(
                         &registry, source_key, source, &prefs, member, &key,
                     )? {
@@ -2402,6 +2370,49 @@ fn try_mutate_pm_selection(
         .get(&key)
         .map(|source| source.after_json.as_str());
     project(&registry, &key, source)
+}
+
+/// Issue #7646: why `member` cannot leave the roster now. It reads the live PM
+/// and assignment state of every project, so it follows a reassignment by
+/// itself. Being a launch candidate is judged by [`is_replaceable_candidate`].
+fn removal_guard(registry: &Registry, member: &AgentMember) -> io::Result<()> {
+    let member_id = member.agent_member_id.as_str();
+    if member_has_pm_duty(registry, member_id)? {
+        return Err(invalid(format!(
+            "Agent {} is a Project Manager; select another Project Manager before deleting this member",
+            member.name
+        )));
+    }
+    if let Some(project) = registry
+        .project_assignments
+        .iter()
+        .find_map(|(project, assignments)| assignments.contains_key(member_id).then_some(project))
+    {
+        return Err(invalid(format!(
+            "Agent {} retains an assignment in project {project}; wait for it to finish before deleting this member",
+            member.name
+        )));
+    }
+    for (source_key, source) in &registry.sources {
+        let prefs = project(registry, source_key, Some(&source.after_json))?;
+        let pinned = prefs
+            .pending_launch_deliveries
+            .iter()
+            .any(|delivery| delivery.agent_member_id.as_deref() == Some(member_id))
+            || prefs
+                .agent_issue_schedule
+                .reservations
+                .iter()
+                .any(|entry| entry.agent_member_id == member_id)
+            || prefs
+                .agent_switch_intents
+                .values()
+                .any(|intent| intent.request.member_id == member_id);
+        if pinned {
+            return Err(invalid(format!("Agent {} is starting work in project {source_key}; wait for its launch before deleting this member", member.name)));
+        }
+    }
+    Ok(())
 }
 
 fn normalized_pm_path(path: &Path) -> PathBuf {
@@ -4126,6 +4137,8 @@ pub(crate) fn ensure_current_pm_identity(root: &Path, sessions: &Path) -> io::Re
                         assignment: None,
                         traits: Default::default(),
                         avatar: Default::default(),
+                        only_projects: Default::default(),
+                        left_out: false,
                     });
                 if !configured {
                     registry
@@ -4479,17 +4492,20 @@ impl SessionMemberSnapshot {
     /// Issue #7731: `(member id, name)` of every registered member on this
     /// machine, in ledger order. Empty while the registry is not active.
     pub fn registered_members(&self) -> Vec<(String, String)> {
+        self.members()
+            .iter()
+            .map(|member| (member.agent_member_id.clone(), member.name.clone()))
+            .collect()
+    }
+
+    /// Every registered member on this machine, in ledger order. Empty while
+    /// the registry is not active.
+    pub fn members(&self) -> &[AgentMember] {
         self.registry
             .as_ref()
             .filter(|registry| registry.phase == RegistryPhase::Active)
             .and_then(|registry| registry.roster.as_ref())
-            .map(|roster| {
-                roster
-                    .members
-                    .iter()
-                    .map(|member| (member.agent_member_id.clone(), member.name.clone()))
-                    .collect()
-            })
+            .map(|roster| roster.members.as_slice())
             .unwrap_or_default()
     }
 
@@ -4798,7 +4814,8 @@ fn project_decoded(
 ) -> io::Result<IssueMonitorPrefs> {
     project_identity(registry, key, &mut prefs)?;
     prefs.agent_roster = project_roster(registry, key);
-    if let Some(roster) = &prefs.agent_roster {
+    if let Some(roster) = &mut prefs.agent_roster {
+        prefs.project_crew.mark(roster, key);
         prefs.max_active_agents = roster.enabled_count();
     }
     prefs.schema_version = 2;
@@ -5553,7 +5570,8 @@ impl RegistryWrite {
             self.core_lock = None;
         }
         candidate.agent_roster = project_roster(&next, key);
-        if let Some(roster) = &candidate.agent_roster {
+        if let Some(roster) = &mut candidate.agent_roster {
+            candidate.project_crew.mark(roster, key);
             candidate.max_active_agents = roster.enabled_count();
         }
         project_profiles(&next, key, &mut candidate);
@@ -8844,6 +8862,7 @@ mod tests {
             kind: AgentAvatarKind::Preset,
             preset_id: Some("fox".into()),
             image: None,
+            ..Default::default()
         };
         let saved = crate::agent_names::mutate_project_roster(
             &root,
@@ -8873,16 +8892,19 @@ mod tests {
                 kind: AgentAvatarKind::Preset,
                 preset_id: Some("unicorn".into()),
                 image: None,
+                ..Default::default()
             },
             AgentAvatar {
                 kind: AgentAvatarKind::Preset,
                 preset_id: None,
                 image: None,
+                ..Default::default()
             },
             AgentAvatar {
                 kind: AgentAvatarKind::Upload,
                 preset_id: None,
                 image: None,
+                ..Default::default()
             },
         ] {
             let error = crate::agent_names::mutate_project_roster(

@@ -68,7 +68,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
-      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice } from "/update-cta.js";
+      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateCheckLabel } from "/update-cta.js";
       // SPEC-2356 Anshin Addendum (FR-040): the in-app attention toaster ships
       // alongside the server-intent desktop notifier in the same module.
       import {
@@ -102,6 +102,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createNotificationCenter } from "/notification-center.js";
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
+      import { createProjectAgents } from "/project-agents.js";
       // SPEC-3064 Phase 3 (E6b): the Branches window & cleanup surface moved
       // to /branches-cleanup-surface.js.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
@@ -517,6 +518,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             request_id: request.request_id, message: "Name could not be sent. Retry when connected." });
         },
       });
+      const projectAgents = createProjectAgents({ projectKey: routeProjectKey, rosterModel, send,
+        createCanvas: () => document.createElement("canvas"), onOpenAgents: () => openAgents("ledger") });
+      const projectCrewReplyModel = createUiStateStore(null);
+      projectCrewReplyModel.subscribe(reply => reply, reply => projectAgents.answered(reply));
       const tuningController = createMemberTuningModel(routeProjectKey, { onSave: request => {
         if (send(request) !== "sent") throw new Error("Profile could not be sent");
       } });
@@ -1019,7 +1024,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1516,6 +1521,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         closeProjectController.connectionLost();
         projectViewReadiness.connectionLost();
         projectExecutionPolicy.connectionLost();
+        projectAgents.connectionLost();
         socketReceiveDispatcherGeneration += 1;
         socketReceiveDispatcher?.dispose?.();
         socketReceiveDispatcher = null;
@@ -4938,7 +4944,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const toolActions = {
         agents: () => openAgents("ledger"),
         tools: () => openToolSettings("supported-agents"),
-        accounts: () => openExecutionEnvironments("accounts"),
         envs: () => openExecutionEnvironments(),
         hooks: () => openToolSettings("hooks"),
       };
@@ -4948,6 +4953,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyHookDoctorEvent,
         applyGlobalUpdateSettings,
         applyUpdateApplyFailure,
+        applyUpdateCheckLabel,
+        applyMachineSettings,
+        applySetupChecks,
         applyIssueSettingsStatus,
         applySettingsRepositoryLabels,
         applySettingsLabelsFailure,
@@ -4988,6 +4996,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onOpenAgents: () => pmSettingsPanel.openAgents(),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         renderPmEnvironments: renderPmExecutionEnvironments,
+        mountEnvironmentSets: mountProfileWindow,
+        mountNotificationSettings: host => notificationSettings.mount(host),
+        mountProjectAgents: host => {
+          requestAgentRoster();
+          return projectAgents.mount(host);
+        },
+        getThemeManager: () => window.__operatorShell?.themeManager,
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
@@ -5728,9 +5743,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "agent_roster_error":
             tuningController.applyRosterTuningError(event);
             applyAgentRosterError(event);
+            projectCrewReplyModel.update(() => event);
             break;
           case "agent_roster": {
             const accepted = applyAgentRosterSnapshot(event.roster, event.request_id);
+            projectCrewReplyModel.update(() => event);
             tuningController.applyRosterTuningSnapshot(event.roster, event.request_id, { accepted });
             break;
           }
@@ -6003,6 +6020,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "update_check_result":
             updateCheckResultModel.update(() => event);
+            applyUpdateCheckLabel(updateCheckLabel(event));
             break;
           case "update_progress":
             applyUpdateProgress({
@@ -6095,6 +6113,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "system_settings_error":
             applyGlobalUpdateSettings(event);
             applySystemSettingsEvent(event);
+            break;
+          case "machine_settings":
+            applyMachineSettings(event);
+            break;
+          case "setup_checks":
+          case "first_run_setup_error":
+            applySetupChecks(event);
             break;
           case "autostart_status":
             applyAutostartStatus(event);

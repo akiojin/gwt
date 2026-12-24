@@ -151,6 +151,9 @@ export function accountRows(snapshot, now = Date.now()) {
       limitReached,
       lastLimit: limit,
       usingCredits: Boolean(credits?.active),
+      // Issue #4777: what is left is shown per window, never as one number.
+      windows: readable(account) ? account.windows || [] : [],
+      credits: readable(account) && account.credits ? creditBalance(account.credits) : null,
       severity: limitPending ? "danger" : usageSeverity(account),
       collectionEnabled: status.kind !== "disabled",
     };
@@ -265,6 +268,8 @@ export function environmentRows(view, snapshot, agents, now = Date.now()) {
       usageProvider: account?.provider || null,
       via: environment.via_tool_name,
       viaTool: environment.via_tool,
+      accountId: environment.account_id,
+      installed: Boolean(environment.tool_installed),
       toolVersion: agent?.installed_version?.trim() || null,
       updateAvailable: Boolean(agent?.update_available),
       availability,
@@ -279,7 +284,119 @@ export function environmentRows(view, snapshot, agents, now = Date.now()) {
   });
 }
 
-const VIEWS = new Set(["environments", "accounts", "account", "add", "edit", "delete"]);
+// What a row says about whether it can be used now. The first reason wins.
+function rowState({ installed, signIn, usage }) {
+  if (!installed) return { kind: "not_installed", label: "Tool not installed" };
+  if (signIn.kind === "signed_out") return { kind: "signed_out", label: "Sign-in needed" };
+  if (usage?.limitReached) return { kind: "limit", label: "Limit reached" };
+  if (usage?.usingCredits) return { kind: "credits", label: `Using credits · ${usage.credits}` };
+  if (!usage || !["ok", "stale"].includes(usage.status.kind)) {
+    return { kind: "unknown", label: usage ? usage.status.label : "Usage unknown" };
+  }
+  return { kind: "available", label: usage.status.kind === "stale" ? usage.status.label : "" };
+}
+
+// The screen's rows: one per tool and what it connects to. A tool with two
+// sign-ins has two rows. They follow the machine's order, and the rows of one
+// tool stay together because its sign-ins are tried one after another.
+export function connectionRows(view, pools, environments) {
+  const order = (view?.pm?.entries || []).map(entry => entry.environment_id);
+  const place = environment => {
+    const index = order.indexOf(environment.id);
+    return index < 0 ? order.length : index;
+  };
+  const accounts = view?.accounts || [];
+  const services = new Map(accounts.map(account => [account.id, account.service_name || account.tool_name]));
+  const groups = [...environments].sort((left, right) => place(left) - place(right));
+  const rows = groups.flatMap((environment, groupIndex) => {
+    const pool = environment.kind === "set"
+      ? pools.find(candidate => candidate.tool === environment.viaTool) : null;
+    const listed = order.includes(environment.id);
+    const base = {
+      environment,
+      tool: environment.viaTool,
+      toolName: environment.via,
+      hookNote: hookNote(view, environment.viaTool),
+      listed,
+      canMoveGroupUp: listed && groupIndex > 0,
+      canMoveGroupDown: listed && groupIndex < order.length - 1,
+    };
+    if (!pool) {
+      const signIn = SIGN_IN.unknown;
+      const service = services.get(environment.accountId) || environment.accountName;
+      return [{
+        ...base, id: environment.id, account: null, name: environment.name,
+        connection: `${service} plan, set up in ${environment.via}`, signIn, usage: null,
+        state: rowState({ installed: environment.installed, signIn, usage: null }),
+        canMoveUp: base.canMoveGroupUp, canMoveDown: base.canMoveGroupDown,
+        deleteBlockedReason: environment.deleteBlockedReason, deleteImpact: environment.deleteImpact,
+      }];
+    }
+    return pool.accounts.map((account, index) => ({
+      ...base, id: account.id, account,
+      name: pool.accounts.length === 1 ? environment.name : account.name,
+      connection: `${services.get(account.id) || pool.toolName} sign-in`,
+      signIn: account.signIn, usage: account.usage,
+      state: rowState({ installed: environment.installed, signIn: account.signIn, usage: account.usage }),
+      canMoveUp: index > 0 || base.canMoveGroupUp,
+      canMoveDown: index < pool.accounts.length - 1 || base.canMoveGroupDown,
+      deleteBlockedReason: account.deleteBlockedReason, deleteImpact: account.deleteImpact,
+    }));
+  });
+  return rows.map((row, index) => ({ ...row, place: row.listed ? index + 1 : null }));
+}
+
+// The request that moves a row: inside its tool's sign-ins, or the whole tool.
+export function moveRequest(row, rows, direction) {
+  const step = direction === "up" ? -1 : 1;
+  const neighbor = rows[rows.indexOf(row) + step];
+  if (row.account && neighbor?.account && neighbor.tool === row.tool) {
+    return { kind: "move_pool_account", account_id: row.account.id, direction };
+  }
+  const ids = [...new Set(rows.filter(item => item.listed).map(item => item.environment.id))];
+  const from = ids.indexOf(row.environment.id);
+  if (from < 0 || from + step < 0 || from + step >= ids.length) return null;
+  [ids[from], ids[from + step]] = [ids[from + step], ids[from]];
+  return { kind: "set_pm_execution_environments", environment_ids: ids };
+}
+
+// Tools gwt's hooks do not reach run without its checks on commands.
+const NO_HOOKS = "gwt cannot stop a forbidden command in this tool.";
+const hookNote = (view, tool) => view?.tools_without_hooks?.includes(tool) ? NO_HOOKS : null;
+
+// What the Add steps offer: each tool, and what it can connect to. A choice
+// that is not available stays listed with its reason.
+export function addChoices(view) {
+  const tools = [];
+  const toolOf = (id, name) => {
+    let tool = tools.find(item => item.id === id);
+    if (!tool) tools.push(tool = { id, name, note: hookNote(view, id), connections: [] });
+    return tool;
+  };
+  for (const option of view?.pool_providers || []) {
+    toolOf(option.tool, option.tool_name).connections.push({
+      id: "sign-in", kind: "sign_in", label: `Sign in to ${option.service_name || option.tool_name}`,
+      hint: "Uses the plan you sign in with.", blockedReason: option.blocked_reason || null,
+    });
+  }
+  const accounts = view?.accounts || [];
+  for (const option of view?.via_options || []) {
+    const account = accounts.find(item => item.id === option.account_id);
+    const service = account?.service_name || account?.tool_name || option.account_id;
+    const several = accounts.filter(item => item.tool === account?.tool).length > 1;
+    toolOf(option.via_tool, option.via_tool_name).connections.push({
+      id: `account:${option.account_id}`, kind: "account", accountId: option.account_id,
+      label: `${service} plan${several ? ` (${account.name})` : ""}`,
+      name: `${service} (${option.via_tool_name})`,
+      hint: "Shares what is left of the plan.", blockedReason: option.blocked_reason || null,
+    });
+  }
+  return tools;
+}
+
+const VIEWS = new Set(["environments", "detail", "add"]);
+// Links from before sign-ins and environments became one list.
+const FORMER_VIEWS = { accounts: "environments", account: "detail", edit: "detail" };
 
 // The ledger and Settings still own their DOM. Mount the same React
 // navigation before their content and release it with the owning screen.
@@ -316,14 +433,10 @@ export function createExecutionEnvironments({
     return {
       loaded: definitions != null,
       definitions,
-      accounts,
-      pools: accountPools(definitions, accounts),
-      poolProviders: definitions?.pool_providers,
+      rows: connectionRows(definitions, accountPools(definitions, accounts), environmentRows(definitions, snapshot, agents)),
+      choices: addChoices(definitions),
       activeSessions: definitions?.active_sessions || [],
-      environments: environmentRows(definitions, snapshot, agents),
       providerUsage: providerRows(snapshot),
-      registeredAccounts: definitions?.accounts || [],
-      viaOptions: definitions?.via_options || [],
     };
   };
   const model = createUiStateStore({
@@ -334,13 +447,14 @@ export function createExecutionEnvironments({
   if (supportedAgentsModel) releases.push(supportedAgentsModel.subscribe(state => state.agents, refresh));
   // What to show once the pending request is answered.
   let afterSave = null;
-  function open(name = "environments", key = null) {
+  function open(requested = "environments", key = null) {
+    const name = FORMER_VIEWS[requested] || requested;
     if (!VIEWS.has(name)) return;
-    if (name !== "accounts") closeLogin(false);
+    closeLogin(false);
     afterSave = null;
     model.update(state => ({
       ...state, error: null, saved: false,
-      view: { name, key: ["account", "edit", "delete"].includes(name) ? key : null },
+      view: { name, key: name === "detail" ? key : null },
     }));
   }
   function request(message, next = null) {
@@ -377,7 +491,7 @@ export function createExecutionEnvironments({
       }
       login = { id: event.login_id, chunks: [], terminal: null };
       model.update(state => ({
-        ...state, error: null, view: { name: "accounts", key: null },
+        ...state, error: null, saving: false, view: state.view.name === "add" ? { name: "environments", key: null } : state.view,
         login: { id: event.login_id, accountId: event.account_id, finished: false },
       }));
       return;
@@ -428,13 +542,33 @@ export function createExecutionEnvironments({
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
     onSetProjectEnvironments: ids => request({ kind: "set_project_execution_environments", environment_ids: ids }),
+    onUseComputerEnvironments: () => request({ kind: "use_computer_environments" }),
+    onSetProjectSignIn: (id, on) => request({ kind: "set_project_sign_in", account_id: id, on }),
     onSetProjectDocker: (id, docker) => request({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
+    onMove: (id, direction) => {
+      const { rows } = model.read();
+      const row = rows.find(item => item.id === id);
+      const message = row && moveRequest(row, rows, direction);
+      if (message) request(message);
+    },
+    onUseForPm: (id, used) => {
+      const { rows } = model.read();
+      const row = rows.find(item => item.id === id);
+      if (!row) return;
+      const listed = [...new Set(rows.filter(item => item.listed).map(item => item.environment.id))].filter(item => item !== row.environment.id);
+      const environment_ids = used ? [...listed, row.environment.id] : listed;
+      if (environment_ids.length) request({ kind: "set_pm_execution_environments", environment_ids });
+    },
+    onRename: (id, name) => {
+      const row = model.read().rows.find(item => item.id === id);
+      if (row?.account) request({ kind: "rename_pool_account", account_id: id, name });
+      else if (row) request({ kind: "update_execution_environment", environment_id: row.environment.id, name });
+    },
     onAddPoolAccount: tool => request({ kind: "add_pool_account", tool }),
     onSignInPoolAccount: account_id => request({ kind: "sign_in_pool_account", account_id }),
     onSaveCopilotAccount: (account_id, login, token) => request({ kind: "save_copilot_account", account_id, login, token }),
-    onMovePoolAccount: (account_id, direction) => request({ kind: "move_pool_account", account_id, direction }),
     onUsePoolAccount: account_id => request({ kind: "use_pool_account", account_id }),
-    onDeletePoolAccount: account_id => request({ kind: "delete_pool_account", account_id }),
+    onDeletePoolAccount: account_id => request({ kind: "delete_pool_account", account_id }, { name: "environments", key: null }),
     onResumeNextPoolAccount: id => request({ kind: "resume_next_pool_account", id }),
     onMountLoginTerminal: mountLoginTerminal, onCloseLogin: () => closeLogin(),
   });
@@ -448,7 +582,7 @@ export function createExecutionEnvironments({
     send({ kind: "get_execution_environments" });
   }
   function refreshVisibleAccounts() {
-    if (!container.hidden && !pending && model.read().view.name === "accounts") reload();
+    if (!container.hidden && !pending && model.read().view.name === "environments") reload();
   }
   function connectionLost() {
     loginEventModel?.update(() => null);
