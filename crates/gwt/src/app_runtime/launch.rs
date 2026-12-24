@@ -1174,6 +1174,10 @@ impl AppRuntime {
                 pm_restore_prior: None,
             },
             move |event| match event {
+                AgentLaunchEvent::Stage(stage) => event_proxy.send(UserEvent::LaunchProgress {
+                    window_id: event_window_id.clone(),
+                    message: stage.message().into(),
+                }),
                 AgentLaunchEvent::Progress { message } => {
                     event_proxy.send(UserEvent::LaunchProgress {
                         window_id: event_window_id.clone(),

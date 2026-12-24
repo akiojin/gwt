@@ -3701,6 +3701,71 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     );
 }
 
+/// SPEC #3340 FR-013, FR-035: words written to a stopped agent are the first
+/// thing its resumed conversation reads, and what the agent showed last stays
+/// readable after its window is gone.
+#[test]
+fn a_restarted_agent_reads_the_written_words_first_and_leaves_its_output() {
+    use gwt::project_runtime::{events::OwnerCommand, test_support::OwnerLaunchStage};
+
+    let _lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let _custom = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let (owner, source, _) = managed_bound_resume_source(temp.path());
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    assert!(
+        gwt::session_output::load(&sessions, &source.id).is_some(),
+        "the closed predecessor left its last output"
+    );
+    let restore = |id: String, operation: &str| OwnerCommand::RestoreSavedSession {
+        id,
+        operation_id: operation.into(),
+        source_session_id: source.id.clone(),
+        expected_source: Box::new(source.clone()),
+        origin: gwt_agent::SessionLaunchOrigin::UserRestart,
+        cols: 80,
+        rows: 24,
+    };
+    let id = owner.pane_id("written-words");
+    let checkpoint = owner_fixture_block_on(
+        owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+    )
+    .unwrap();
+    let (receipt, session) = owner_fixture_block_on(async {
+        tokio::join!(
+            owner.command(
+                restore(id.clone(), "restart-with-words")
+                    .with_first_message(Some("Continue with the second file.".into()))
+            ),
+            async {
+                // test-hygiene: allow-wall-clock-deadline hang guard for the actual owner materialization checkpoint
+                let evidence = tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+                    .await
+                    .unwrap();
+                checkpoint.release();
+                evidence.session.expect("actual restarted Session")
+            }
+        )
+    });
+    let incarnation = receipt.unwrap()["incarnation"].as_u64().unwrap();
+    let pane = owner_fixture_block_on(owner.probe(&id, incarnation)).unwrap();
+    pane_control_tests::control_close(&owner, &pane);
+    // A health check takes no words: they would start nothing.
+    let refused = owner_fixture_block_on(
+        owner.command(OwnerCommand::Health.with_first_message(Some("lost".into()))),
+    );
+    owner_fixture_block_on(Arc::try_unwrap(owner).ok().unwrap().shutdown());
+
+    assert_eq!(
+        session.launch_args.last().map(String::as_str),
+        Some("Continue with the second file.")
+    );
+    assert!(refused.unwrap_err().contains("first message"));
+}
+
 #[test]
 fn production_bound_agent_launch_rejects_replaced_identity_without_runtime_sidecar_rewrite() {
     use gwt::project_runtime::events::OwnerCommand;
