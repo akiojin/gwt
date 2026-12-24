@@ -388,6 +388,9 @@ pub enum OwnerEvent {
         id: String,
         incarnation: u64,
         message: String,
+        /// Absent for a note that belongs to no stage.
+        #[serde(default)]
+        stage: Option<crate::launch_stage::LaunchStage>,
     },
     PreparationOutput {
         operation_id: String,

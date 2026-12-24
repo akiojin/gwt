@@ -1753,6 +1753,9 @@ pub struct WorkspaceView {
     // the owner for work item / history payloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_items: Vec<WorkspaceHistoryView>,
+    /// Windows whose agent is still being started, or never started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launches: Vec<crate::launch_stage::WindowLaunchView>,
 }
 
 /// Select the owning project's log or process-wide diagnostics.
@@ -3654,6 +3657,12 @@ pub enum BackendEvent {
     LaunchProgress {
         id: String,
         message: String,
+        /// Absent for a note that belongs to no stage. The workspace state
+        /// carries the same launch for a screen that opens later.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage: Option<crate::launch_stage::LaunchStage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage_started_at_ms: Option<u64>,
     },
     ProjectIndexStatus {
         project_root: String,

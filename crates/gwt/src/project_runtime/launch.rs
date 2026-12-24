@@ -12,6 +12,7 @@ use super::{
     },
 };
 use crate as gwt;
+use crate::launch_stage::LaunchStage;
 use crate::{
     agent_capability::AgentCapabilityIssuer,
     docker_launch::{
@@ -89,6 +90,7 @@ pub struct AgentLaunchInput {
 
 /// Public display updates emitted while owner-local launch preparation runs.
 pub enum AgentLaunchEvent {
+    Stage(LaunchStage),
     Progress {
         message: String,
     },
@@ -301,9 +303,7 @@ pub fn prepare_agent_launch(
             );
         }
         let phase = LaunchPhaseTimer::start("worktree");
-        emit(AgentLaunchEvent::Progress {
-            message: "Preparing worktree...".to_string(),
-        });
+        emit(AgentLaunchEvent::Stage(LaunchStage::Worktree));
         resolve_launch_worktree(Path::new(&project_root), &mut config)?;
         let managed_codex_worktree = if issue_monitor_trust_candidate.is_some()
             && config.agent_id == gwt_agent::AgentId::Codex
@@ -327,18 +327,16 @@ pub fn prepare_agent_launch(
         phase.finish();
 
         let phase = LaunchPhaseTimer::start("docker");
-        emit(AgentLaunchEvent::Progress {
-            message: "Starting Docker service...".to_string(),
-        });
-        let docker_launch_binding =
-            prepare_docker_runtime_for_launch(Path::new(&project_root), &mut config)?;
+        let docker_launch_binding = prepare_docker_runtime_for_launch(
+            Path::new(&project_root),
+            &mut config,
+            &mut |stage| emit(AgentLaunchEvent::Stage(stage)),
+        )?;
         phases.mark("docker");
         phase.finish();
 
         let phase = LaunchPhaseTimer::start("environment");
-        emit(AgentLaunchEvent::Progress {
-            message: "Configuring work...".to_string(),
-        });
+        emit(AgentLaunchEvent::Stage(LaunchStage::Configuration));
         let worktree_path = gwt_core::paths::normalize_windows_child_process_path(
             &config
                 .working_dir
@@ -1028,6 +1026,7 @@ pub fn prepare_agent_launch(
             phases.mark("codex_pace");
             phase.finish();
         }
+        emit(AgentLaunchEvent::Stage(LaunchStage::AgentStart));
         Ok((
             process_launch,
             session_id,

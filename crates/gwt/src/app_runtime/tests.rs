@@ -2137,6 +2137,7 @@ fn sample_runtime_with_events(
 
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
+        window_launches: HashMap::new(),
         initial_launch_workers: HashMap::new(),
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
@@ -13254,6 +13255,8 @@ mod issue_monitor_scan_tests;
 mod issue_monitor_settings_tests;
 #[cfg(test)]
 mod knowledge_tests;
+#[cfg(test)]
+mod launch_stage_tests;
 #[cfg(test)]
 mod managed_codex_config_tests;
 #[cfg(test)]

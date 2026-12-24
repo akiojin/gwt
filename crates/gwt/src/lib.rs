@@ -60,6 +60,7 @@ pub mod issue_monitor_review_check;
 pub mod issue_monitor_settlement;
 pub mod issue_monitor_worker;
 pub mod knowledge_bridge;
+pub mod launch_stage;
 mod launch_trace;
 pub mod launch_wizard;
 mod local_control;

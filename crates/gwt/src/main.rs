@@ -5365,6 +5365,7 @@ mod tests {
             workspace: gwt::WorkspaceView {
                 windows: Vec::new(),
                 work_items: Vec::new(),
+                launches: Vec::new(),
             },
             execution: None,
             running_agent_count: 1,
@@ -5637,6 +5638,7 @@ mod tests {
             pending_fresh_execution_launches: HashMap::new(),
 
             inflight_launches: HashMap::new(),
+            window_launches: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
@@ -12509,6 +12511,8 @@ fn main() -> std::io::Result<()> {
                         BackendEvent::LaunchProgress {
                             id: window_id,
                             message,
+                            stage: None,
+                            stage_started_at_ms: None,
                         },
                     )]);
                 }

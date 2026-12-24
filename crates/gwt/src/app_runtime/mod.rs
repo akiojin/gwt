@@ -2420,6 +2420,8 @@ pub struct AppRuntime {
     /// pending window instead of spawning a duplicate. Entries clear on
     /// launch completion/failure or after a TTL.
     pub(crate) inflight_launches: HashMap<String, (String, std::time::Instant)>,
+    /// How far each queued launch has come, kept until its agent runs.
+    pub(crate) window_launches: HashMap<String, gwt::launch_stage::WindowLaunchView>,
     /// Initial launch threads owned by the current window generation. A normal
     /// return leaves `None` until its queued completion reaches the GUI.
     pub(crate) initial_launch_workers: HashMap<String, Option<std::thread::JoinHandle<()>>>,
@@ -5588,6 +5590,7 @@ impl AppRuntime {
             launch_wizard_cache,
             pending_workspace_resume_contexts: HashMap::new(),
             inflight_launches: HashMap::new(),
+            window_launches: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
@@ -15035,7 +15038,36 @@ impl AppRuntime {
                 })
                 .collect(),
             work_items: Vec::new(),
+            launches: self.window_launch_views(tab),
         }
+    }
+
+    /// Launches of this tab that have no running agent, with the reason when
+    /// one failed. A window whose agent runs has left this list.
+    fn window_launch_views(
+        &self,
+        tab: &ProjectTabRuntime,
+    ) -> Vec<gwt::launch_stage::WindowLaunchView> {
+        tab.workspace
+            .persisted()
+            .windows
+            .iter()
+            .filter_map(|window| {
+                let id = combined_window_id(&tab.id, &window.id);
+                if self.runtimes.contains_key(&id) {
+                    return None;
+                }
+                let mut launch = self.window_launches.get(&id)?.clone();
+                let going_on = self
+                    .pending_launch_completions
+                    .get(&id)
+                    .is_some_and(|pending| pending.launch_in_flight);
+                if !going_on {
+                    launch.failure = Some(self.launch_error_terminal_details.get(&id)?.clone());
+                }
+                Some(launch)
+            })
+            .collect()
     }
 
     pub(crate) fn workspace_state_broadcast(&self, context: &ProjectContext) -> OutboundEvent {
@@ -16651,6 +16683,7 @@ impl AppRuntime {
                 incarnation,
                 operation_id,
                 message,
+                stage,
             } => {
                 let Some(id) = self
                     .window_id_for_owner_pane(context, identity, &id, incarnation)
@@ -16658,9 +16691,19 @@ impl AppRuntime {
                 else {
                     return Vec::new();
                 };
+                let mut stage_started_at_ms = None;
+                if let Some((launch, stage)) = self.window_launches.get_mut(&id).zip(stage) {
+                    launch.enter(stage);
+                    stage_started_at_ms = Some(launch.stage_started_at_ms);
+                }
                 vec![OutboundEvent::project(
                     context.project_key.clone(),
-                    BackendEvent::LaunchProgress { id, message },
+                    BackendEvent::LaunchProgress {
+                        id,
+                        message,
+                        stage,
+                        stage_started_at_ms,
+                    },
                 )]
             }
             OwnerEvent::PreparationOutput {
@@ -17196,6 +17239,12 @@ impl AppRuntime {
                     acknowledgement: None,
                 },
             }));
+        self.window_launches
+            .retain(|id, _| self.window_lookup.contains_key(id));
+        self.window_launches.insert(
+            window_id.clone(),
+            gwt::launch_stage::WindowLaunchView::new(window_id.clone()),
+        );
         self.pending_launch_completions.insert(
             window_id.clone(),
             launch::PendingLaunchCompletion {

@@ -5870,12 +5870,13 @@ impl OwnerState {
                     &root,
                     &mut config,
                     &current,
-                    |message| {
+                    |stage| {
                         let _ = events.send(OwnerEvent::LaunchProgress {
                             operation_id: operation_id.clone(),
                             id: id.clone(),
                             incarnation,
-                            message: message.into(),
+                            message: stage.message().into(),
+                            stage: Some(stage),
                         });
                     },
                 )
@@ -6998,12 +6999,22 @@ impl OwnerState {
                         },
                         move |event| {
                             let event = match event {
+                                super::launch::AgentLaunchEvent::Stage(stage) => {
+                                    OwnerEvent::LaunchProgress {
+                                        operation_id: output_operation_id.clone(),
+                                        id: output_id.clone(),
+                                        incarnation,
+                                        message: stage.message().into(),
+                                        stage: Some(stage),
+                                    }
+                                }
                                 super::launch::AgentLaunchEvent::Progress { message } => {
                                     OwnerEvent::LaunchProgress {
                                         operation_id: output_operation_id.clone(),
                                         id: output_id.clone(),
                                         incarnation,
                                         message,
+                                        stage: None,
                                     }
                                 }
                                 super::launch::AgentLaunchEvent::TerminalOutput { data } => {
@@ -10189,6 +10200,7 @@ impl OwnerState {
                 workspace: crate::WorkspaceView {
                     windows: wire_rows,
                     work_items: Vec::new(),
+                    launches: Vec::new(),
                 },
                 running_agent_count: running_agents.len() as u32,
                 running_agents,
