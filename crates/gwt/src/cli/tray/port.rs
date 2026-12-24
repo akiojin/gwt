@@ -93,10 +93,16 @@ pub enum StablePortError {
 }
 
 impl StablePortError {
-    fn is_addr_in_use(&self) -> bool {
+    /// Another process holds the port, or the OS keeps it: Windows reserves
+    /// port ranges for its own use and answers with a permission error. The
+    /// saved port stays unusable either way, so another one replaces it.
+    fn is_port_taken(&self) -> bool {
         matches!(
             self,
-            Self::Bind { source, .. } if source.kind() == io::ErrorKind::AddrInUse
+            Self::Bind { source, .. } if matches!(
+                source.kind(),
+                io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+            )
         )
     }
 }
@@ -165,7 +171,7 @@ where
     if let Some(saved_port) = settings.server.embedded_port {
         match bind_once(&mut bind, saved_port.get(), StablePortOutcome::Reused) {
             Ok(prepared) => return Ok(prepared),
-            Err(error) if error.is_addr_in_use() => {
+            Err(error) if error.is_port_taken() => {
                 let prepared = bind_once(
                     &mut bind,
                     0,
@@ -437,7 +443,42 @@ mod tests {
     }
 
     #[test]
-    fn non_addr_in_use_bind_error_propagates_without_save() {
+    fn saved_port_reserved_by_the_os_is_replaced() {
+        let saved_port = NonZeroU16::new(49152).expect("fixture port");
+        let persisted = RefCell::new(settings_with_port(saved_port.get()));
+        let bind = |persisted: &RefCell<Settings>| {
+            bind_stable_port_with_store(
+                request(None, false),
+                || Ok(persisted.borrow().clone()),
+                |settings| {
+                    *persisted.borrow_mut() = settings.clone();
+                    Ok(())
+                },
+                |port| {
+                    if port == saved_port.get() {
+                        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                    }
+                    bind_loopback(port)
+                },
+            )
+        };
+
+        let outcome = bind(&persisted).expect("a reserved port falls back");
+        assert_eq!(
+            outcome.outcome(),
+            StablePortOutcome::Replaced {
+                previous: saved_port
+            }
+        );
+        assert_eq!(
+            persisted.borrow().server.embedded_port,
+            Some(outcome.port()),
+            "the next start uses the new port"
+        );
+    }
+
+    #[test]
+    fn other_bind_errors_propagate_without_save() {
         let saved_port = NonZeroU16::new(49152).expect("fixture port");
         let settings = settings_with_port(saved_port.get());
         let save_count = Cell::new(0);
@@ -451,17 +492,14 @@ mod tests {
             },
             |requested| {
                 assert_eq!(requested, saved_port.get());
-                Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "injected permission denial",
-                ))
+                Err(io::Error::from(io::ErrorKind::AddrNotAvailable))
             },
         )
-        .expect_err("non-AddrInUse errors are fatal");
+        .expect_err("errors that are not about this port are fatal");
 
         match error {
             StablePortError::Bind { source, .. } => {
-                assert_eq!(source.kind(), io::ErrorKind::PermissionDenied)
+                assert_eq!(source.kind(), io::ErrorKind::AddrNotAvailable)
             }
             other => panic!("unexpected error: {other}"),
         }

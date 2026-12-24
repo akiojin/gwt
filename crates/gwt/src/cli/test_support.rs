@@ -251,7 +251,7 @@ fn main() -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
-        [run, view, run_id, log_flag] if run == "run" && view == "view" && log_flag == "--log" => {
+        [run, view, run_id, log_flag, ..] if run == "run" && view == "view" && log_flag == "--log" => {
             println!("run log {run_id}");
             return ExitCode::SUCCESS;
         }
