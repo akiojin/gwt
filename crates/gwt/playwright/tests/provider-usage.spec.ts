@@ -411,7 +411,7 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  // SPEC settings-and-profiles FR-031: a project chooses; the order is this computer's.
+  // SPEC settings-and-profiles FR-034: a project chooses; the order is this computer's.
   test("a project turns its available execution environments on and off (AC-2)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);

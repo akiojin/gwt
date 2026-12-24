@@ -52,6 +52,24 @@ function projectCatalog(wins = windows, version = 1) {
   const value = catalog(wins, version); value.appState.tabs[0].project_key = "project"; return value;
 }
 
+test("A work asked for before its live activity arrives opens once it does, unless the list was asked for", async () => {
+  const empty = { agents: [], count: null };
+  for (const leave of [false, true]) {
+    const f = await fixture(null, catalog(windows), undefined, false, empty);
+    const full = f.surface.element.querySelector(".works-full");
+    assert.equal(f.surface.openWork("one", { wait: true }), false);
+    assert.equal(full.hidden, true);
+    if (leave) f.surface.showList();
+    f.activityModel.update(() => ({ agents: live, count: 2 })); f.flush();
+    assert.equal(full.hidden, leave);
+    if (!leave) assert.match(full.querySelector(".works-full-name").textContent, /One/);
+  }
+  const plain = await fixture(null, catalog(windows), undefined, false, empty);
+  plain.surface.openWork("one");
+  plain.activityModel.update(() => ({ agents: live, count: 2 })); plain.flush();
+  assert.equal(plain.surface.element.querySelector(".works-full").hidden, true, "an ordinary open does not wait");
+});
+
 test("Works preserves same-identity full presentation across unavailable activity and clear, revoking input before render", async () => {
   const f = await fixture(null, projectCatalog(), undefined, true);
   f.surface.openWork(live[0]);

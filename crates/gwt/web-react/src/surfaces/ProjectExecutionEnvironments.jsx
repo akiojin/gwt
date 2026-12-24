@@ -17,7 +17,7 @@ const PM = Object.freeze({
   removeLastReason: "Keep at least one. The Project Manager cannot start a session without an execution environment.",
 });
 
-// SPEC settings-and-profiles FR-031: a project only chooses which of this
+// SPEC settings-and-profiles FR-034: a project only chooses which of this
 // machine's execution environments it uses; it has no order of its own.
 const PROJECT = Object.freeze({
   title: "Available execution environments",

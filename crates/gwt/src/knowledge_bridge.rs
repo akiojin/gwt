@@ -1556,14 +1556,6 @@ mod tests {
         cwd_log: &Path,
         project_root_log: &Path,
     ) {
-        use std::os::unix::fs::PermissionsExt;
-
-        let legacy_python = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
-            .join(".gwt")
-            .join("runtime")
-            .join("chroma-venv")
-            .join("bin")
-            .join("python3");
         let script = format!(
             "#!/bin/sh\n\
 for arg in \"$@\"; do\n\
@@ -1610,17 +1602,7 @@ exit 1\n",
             expected_cwd.display(),
             expected_cwd.display()
         );
-        let pythons: [PathBuf; 2] = [
-            legacy_python,
-            gwt_core::runtime::project_index_python_path(),
-        ];
-        for python in pythons {
-            fs::create_dir_all(python.parent().expect("fake python parent"))
-                .expect("create fake python dir");
-            fs::write(&python, &script).expect("write fake python");
-            fs::set_permissions(&python, fs::Permissions::from_mode(0o755))
-                .expect("chmod fake python");
-        }
+        gwt_core::test_support::write_fake_project_index_python(&script);
     }
 
     fn issue_snapshot(
@@ -2430,8 +2412,6 @@ Extra context.
     /// and accepting repair/index actions (SPEC #3170 T-944/T-945).
     #[cfg(unix)]
     fn write_fake_canonical_batch_python(payload: &str, log: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-
         let script = format!(
             "#!/bin/sh\n\
 for arg in \"$@\"; do\n\
@@ -2461,23 +2441,7 @@ exit 1\n",
             log = log.display(),
             payload = payload,
         );
-        let legacy_python = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
-            .join(".gwt")
-            .join("runtime")
-            .join("chroma-venv")
-            .join("bin")
-            .join("python3");
-        let pythons: [PathBuf; 2] = [
-            legacy_python,
-            gwt_core::runtime::project_index_python_path(),
-        ];
-        for python in pythons {
-            fs::create_dir_all(python.parent().expect("fake python parent"))
-                .expect("create fake python dir");
-            fs::write(&python, &script).expect("write fake python");
-            fs::set_permissions(&python, fs::Permissions::from_mode(0o755))
-                .expect("chmod fake python");
-        }
+        gwt_core::test_support::write_fake_project_index_python(&script);
     }
 
     #[cfg(unix)]

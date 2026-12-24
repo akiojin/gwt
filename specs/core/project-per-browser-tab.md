@@ -154,7 +154,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **EC-004 — unbound client**: Hub または未 bind の client が project-scoped mutation、terminal input、window action を送った場合は client-only error とし、global active project へ fallback しない。
 - **EC-005 — reconnect identity**: reconnect は新しい client_id として登録し、URL scope を bind してから full sync する。切断済み client の queue/binding は除去し、Project runtime/Agent は停止しない。
 - **EC-006 — close/reopen race**: Project close 後に同じ repo-hash を reopen した場合は新しい runtime generation/epoch として扱い、旧 generation の非同期完了・status・snapshot・projection を新 runtime へ適用しない。
-- **EC-007 — invalid saved port**: 保存値が未設定または 0 の場合は未保存として扱い、implicit 起動で空き port を確保して実際の port を atomic に保存する。保存済み非 0 port の bind が `AddrInUse` の場合だけ空き port へ fallback し、警告と保存更新を行う。他の bind error または既存 config 自体の parse error は理由を失わず起動 error とし、config の他 field を default で上書きしない。
+- **EC-007 — invalid saved port**: 保存値が未設定または 0 の場合は未保存として扱い、implicit 起動で空き port を確保して実際の port を atomic に保存する。保存済み非 0 port の bind が `AddrInUse` の場合と、OS がその port を予約していて権限のエラーになる場合（Windows の予約範囲など）だけ空き port へ fallback し、警告と保存更新を行う。他の bind error または既存 config 自体の parse error は理由を失わず起動 error とし、config の他 field を default で上書きしない。
 - **EC-008 — explicit ephemeral port**: 明示的な `--port 0` は transient な ephemeral 指定として扱い、保存済み port を参照せず、確保結果も保存しない。
 - **EC-009 — stale tray event**: Projects submenu rebuild 前の menu id が遅延到着しても、現 generation の id map に無ければ無視し、別 Project を開かない。
 - **EC-010 — notification permission**: Project client が 1 件以上接続中の Browser Notification 経路では `granted` の client だけを候補にし、`default` / `denied` / unknown しか無ければ OS notification を抑止する。Project client が 0 件の native 経路も、同じ gwt process lifetime 中に該当 Project の client が `granted` を報告済みの場合だけ候補にする。Acceptance Scenario 12 の「通知が発火した」Given はこの事前 grant と native OS adapter 自身の permission/availability を満たす状態を含む。permission 履歴は process exit で破棄し、disk へ保存しない。（v6 で FR-040・FR-041 に改訂。）
@@ -280,3 +280,4 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-002、FR-003、AC-002。文面は変えていない。
 - v5 r1（2026-12-22、#8126）FR-010 と AC-006 に連続切断時の再試行と復旧表示の条件を追記。
 - v6 r1（2026-12-25）：Issue #3287 の 2026-10-26 の裁定を反映し、通知の許可を求める経路と、タブがある時の配送を FR-039〜FR-042、AC-062〜AC-064 として加えた。
+- v6 r1（2026-12-24、#3287）：意味変更。EC-007 に、OS が保存済みの port を予約している場合も別の port へ移ることを加えた。

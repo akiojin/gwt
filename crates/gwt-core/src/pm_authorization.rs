@@ -39,15 +39,57 @@ pub const OPERATIONS: &[&str] = &[
     "project.execution.choose",
 ];
 
+/// Screen actions the PM asks the running gwt to perform (Issue #7518). The
+/// flag says whether the user must approve each exact run first. gwt's
+/// `host_operations` table owns their parameters and handlers.
+pub const HOST_OPERATIONS: &[(&str, bool)] = &[
+    ("agent.backend.delete", true),
+    ("agent.custom.delete", true),
+    ("agent.tool.auto_update.set", true),
+    ("agent.tool.maintain", true),
+    ("pm.loop_interval.set", true),
+    ("pm.theme.delete", true),
+    ("project.clone", true),
+    ("project.environment_set.set", true),
+    ("settings.agent_resource.set", true),
+    ("settings.autostart.set", true),
+    ("settings.board_provider.set", true),
+    ("settings.machine.set", true),
+    ("settings.notifications.set", true),
+    ("settings.system.set", false),
+    ("update.apply_when_idle", true),
+    ("update.auto_apply.cancel", false),
+    ("update.download", true),
+    ("update.download.cancel", false),
+    ("usage.claude_account.set", true),
+    ("usage.refresh", false),
+];
+
+/// Whether an operation runs only after the user approved that exact run.
+/// Neither autonomous authority, an instruction nor a stored approval replaces
+/// it.
+pub fn needs_confirmation(operation: &str) -> bool {
+    HOST_OPERATIONS
+        .iter()
+        .any(|(name, confirm)| *name == operation && *confirm)
+}
+
+fn is_supported(operation: &str) -> bool {
+    OPERATIONS.contains(&operation) || HOST_OPERATIONS.iter().any(|(name, _)| *name == operation)
+}
+
 /// Permission stage of an operation that ran without a human authority id.
 pub const AUTONOMOUS: &str = "autonomous";
+
+/// Permission stage of an operation the user approved on its Decide card.
+pub const CONFIRMED: &str = "confirmation";
 
 /// Operations whose autonomous runs leave a keep-or-undo Decide card.
 /// Routine PR delivery stays gated by CI, reviewers and branch protection,
 /// message relay and build-artifact cleanup have nothing to undo, and a
 /// rollback is itself the undo of an earlier change.
 pub fn needs_ratification(operation: &str) -> bool {
-    OPERATIONS.contains(&operation)
+    is_supported(operation)
         && !matches!(
             operation,
             "pr.auto_merge.enable"
@@ -56,6 +98,9 @@ pub fn needs_ratification(operation: &str) -> bool {
                 | "worktree.gc_build_artifacts"
                 | "actions.release_policy.rollback"
                 | "actions.diagnostic.policy.rollback"
+                | "update.auto_apply.cancel"
+                | "update.download.cancel"
+                | "usage.refresh"
         )
 }
 
@@ -74,7 +119,7 @@ pub struct OperationScope {
 
 impl OperationIntent {
     pub fn scope(&self) -> io::Result<OperationScope> {
-        if !OPERATIONS.contains(&self.operation.as_str()) || !self.params.is_object() {
+        if !is_supported(&self.operation) || !self.params.is_object() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unsupported authorization scope; use a named PM operation and object params",
@@ -146,6 +191,9 @@ struct Store {
     consumed_instructions: Vec<String>,
     #[serde(default)]
     project_choice_attempts: Vec<Attempt>,
+    /// Decide cards whose approval already ran once.
+    #[serde(default)]
+    consumed_confirmations: Vec<String>,
 }
 
 fn store_path(repo: &Path) -> PathBuf {
@@ -289,6 +337,15 @@ fn select_authority(
     authorization: &Authorization,
     replay: Option<&Attempt>,
 ) -> io::Result<Selection> {
+    if needs_confirmation(&scope.operation) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "`{}` runs only after the user approves that exact run on its Decide card",
+                scope.operation
+            ),
+        ));
+    }
     if authorization.instruction_id.is_some() && authorization.approval_id.is_some() {
         return Err(permission_denied("choose one authority id"));
     }
@@ -507,6 +564,71 @@ pub fn authorize(
     })
 }
 
+/// What happens to one call of an operation the user must confirm.
+#[derive(Debug, Clone)]
+pub enum ConfirmedAuthorization {
+    /// The approval is spent and the audit written; run the effect once.
+    Granted(Box<Attempt>),
+    /// Nothing ran. The user has this Decide card to answer.
+    Waiting(String),
+    /// Nothing ran. The user answered this card without approving it.
+    Declined(String),
+}
+
+/// Spend the user's approval of this exact operation, or ask for it.
+///
+/// `describe` supplies the card text only when a new card is needed. The
+/// approval is checked and spent under one lock, so two calls racing on it run
+/// the effect once.
+pub fn authorize_confirmed(
+    repo: &Path,
+    intent: &OperationIntent,
+    caller: &str,
+    before: Value,
+    describe: impl FnOnce() -> (String, String),
+) -> io::Result<ConfirmedAuthorization> {
+    use crate::decision_queue::{self as queue, OperationConfirmation};
+    let scope = intent.scope()?;
+    if !needs_confirmation(&scope.operation) || caller.trim().is_empty() {
+        return Err(permission_denied(
+            "a confirmed operation and a PM Session identity are required",
+        ));
+    }
+    locked(repo, |store| {
+        match queue::operation_confirmation(repo, &scope).map_err(io::Error::other)? {
+            OperationConfirmation::Approved(id) if !store.consumed_confirmations.contains(&id) => {
+                store.consumed_confirmations.push(id.clone());
+                let attempt = Attempt {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    scope: scope.clone(),
+                    authority_id: id,
+                    permission_stage: CONFIRMED.into(),
+                    caller_session: Some(caller.to_owned()),
+                    before,
+                    params: crate::user_instruction::redact_json(intent.params.clone()),
+                };
+                audit(
+                    repo,
+                    serde_json::json!({"event":"authorized", "at":UtcTimestamp::now(), "attempt":attempt}),
+                )?;
+                return Ok(ConfirmedAuthorization::Granted(Box::new(attempt)));
+            }
+            OperationConfirmation::Waiting(id) => return Ok(ConfirmedAuthorization::Waiting(id)),
+            OperationConfirmation::Declined(id) => return Ok(ConfirmedAuthorization::Declined(id)),
+            OperationConfirmation::Approved(_) | OperationConfirmation::None => {}
+        }
+        let (materials, reason) = describe();
+        let item = queue::register_operation_confirmation(repo, &scope, &materials, &reason)
+            .map_err(io::Error::other)?;
+        audit(
+            repo,
+            serde_json::json!({"event":"confirmation_requested", "at":UtcTimestamp::now(),
+                "decision_id":item.id, "scope":scope, "caller_session":caller}),
+        )?;
+        Ok(ConfirmedAuthorization::Waiting(item.id))
+    })
+}
+
 /// A validated PM choice holds revoke/supersede locks until policy publication.
 pub struct ProjectChoiceAttemptGuard {
     attempt: Attempt,
@@ -648,6 +770,7 @@ impl Attempt {
         let authority = match self.permission_stage.as_str() {
             "instruction" => format!("instruction `{}`", self.authority_id),
             "approval" => format!("legacy approval `{}`", self.authority_id),
+            CONFIRMED => format!("approved by the user on decision `{}`", self.authority_id),
             _ => "autonomous PM execution (no instruction id)".to_string(),
         };
         format!(

@@ -1,5 +1,5 @@
 //! Machine-wide General and Measurement settings (SPEC settings-and-profiles
-//! FR-024, FR-025 and FR-027).
+//! FR-027, FR-028 and FR-030).
 //!
 //! One read and one partial update over `~/.gwt/config.toml`:
 //!

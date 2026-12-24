@@ -4,7 +4,7 @@ import { prepareAvatarUpload } from "./agent-avatar.js";
 import { agentRow, editorView, plainAgent } from "./agent-editor-model.js";
 import { createIslandContainer, mountIsland } from "./react/islands.js";
 
-// settings-and-profiles FR-032: the agents of one project. They are this
+// settings-and-profiles FR-035: the agents of one project. They are this
 // computer's agents; a project may leave one out, give it another speed or
 // personality, or add one of its own. The React surface `ProjectAgents` draws
 // it; this host owns the rules and every string.

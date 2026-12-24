@@ -2578,6 +2578,16 @@ pub(super) fn ensure_workspace_for_agent(
         input.issue,
     )
     .map_err(core_error)?;
+    apply_validated_workspace_ensure(recovery, input, owner)
+}
+
+/// Publish one validated `workspace.ensure`. The Session may have changed since
+/// `recovery` was read, so each arm revalidates it inside the held lease.
+fn apply_validated_workspace_ensure(
+    recovery: Option<crate::agent_project_state::ValidatedWorkspaceEnsureSession>,
+    input: WorkspaceEnsureInput,
+    owner: Option<String>,
+) -> Result<WorkspaceEnsureResult, SpecOpsError> {
     let (result, publish_root) = match recovery {
         Some(crate::agent_project_state::ValidatedWorkspaceEnsureSession::Host(recovery)) => {
             let exact_session =
@@ -2598,6 +2608,7 @@ pub(super) fn ensure_workspace_for_agent(
                     &gwt_core::paths::gwt_sessions_dir(),
                     &exact_session,
                     || {
+                        revalidate_workspace_ensure_runtime(&recovery.session)?;
                         // Fence repairs with the same exact owner and Session
                         // identity as the final Work publication.
                         // Issue #3684 AC-2: detach any claim-provenance attach on
@@ -2716,6 +2727,7 @@ pub(super) fn ensure_workspace_for_agent(
                     &gwt_core::paths::gwt_sessions_dir(),
                     &exact_session,
                     || {
+                        revalidate_workspace_ensure_runtime(&recovery.session)?;
                         transact_workspace_state_for_work_event_root_with_preflight(
                             &recovery.project_state_root,
                             &recovery.work_event_root,
@@ -2760,6 +2772,27 @@ pub(super) fn ensure_workspace_for_agent(
     };
     publish_workspace_change(&publish_root);
     Ok(result)
+}
+
+/// Refuse a Session whose runtime was replaced after `validated` was read.
+///
+/// The execution identity fenced by the lease does not carry the runtime target
+/// or the Docker binding, so call this while the Session lease is held (Issue
+/// #3393 T-614).
+fn revalidate_workspace_ensure_runtime(
+    validated: &gwt_agent::Session,
+) -> gwt_core::error::Result<()> {
+    let path = gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", validated.id));
+    let current = gwt_agent::Session::load(&path)?;
+    if current.runtime_target != validated.runtime_target
+        || current.docker_runtime_binding != validated.docker_runtime_binding
+    {
+        return Err(GwtError::Other(format!(
+            "Session {} runtime target or Docker binding changed before workspace.ensure publication; retry workspace.ensure",
+            validated.id
+        )));
+    }
+    Ok(())
 }
 
 /// Side-effect-free prerequisite evaluator shared by `execution.status` and
@@ -3029,6 +3062,17 @@ fn validate_workspace_ensure_recovery_state(
     projection: &WorkspaceProjection,
     existing: &WorkItemsProjection,
 ) -> gwt_core::error::Result<WorkspaceEnsureAuthorityState> {
+    // Issue #3393 T-614: only a Host Session without a Docker binding may
+    // bootstrap or repair. A leftover binding means the runtime is ambiguous.
+    if policy == WorkspaceEnsurePolicy::HostMayBootstrap
+        && (recovery.session.runtime_target != gwt_agent::LaunchRuntimeTarget::Host
+            || recovery.session.docker_runtime_binding.is_some())
+    {
+        return Err(GwtError::Other(format!(
+            "Host Session {} still carries a Docker binding, so workspace.ensure cannot trust its runtime; relaunch the Work to start a Session with one runtime",
+            input.agent_session
+        )));
+    }
     let canonical_id = gwt_core::workspace_projection::current_work_id(
         existing,
         &recovery.project_state_root,
@@ -3205,6 +3249,14 @@ fn validate_workspace_ensure_recovery_state(
         )));
     }
     let session_ref = session_refs.first().copied();
+    // Issue #3393 T-613: Docker only confirms an exact existing assignment.
+    // Attaching a missing ref would be a bootstrap, which is Host-only.
+    if session_ref.is_none() && policy == WorkspaceEnsurePolicy::DockerExistingOnly {
+        return Err(GwtError::Other(format!(
+            "Docker workspace.ensure cannot attach the missing Session ref of {} to canonical Work {canonical_id}; the originating launch must remain failed, so relaunch the Work from gwt",
+            input.agent_session
+        )));
+    }
     if let Some(session_ref) = session_ref {
         if !workspace_ensure_agent_identity_matches(
             session_ref.agent_id.as_deref(),
@@ -11678,6 +11730,173 @@ pub(crate) mod tests {
         .expect_err("Docker recovery requires a current execution binding");
 
         assert!(error.to_string().contains("not current"), "{error}");
+        assert_eq!(workspace_recovery_state_bytes(&paths), before);
+    }
+
+    fn docker_binding_fixture() -> gwt_agent::DockerRuntimeBinding {
+        gwt_agent::DockerRuntimeBinding {
+            runtime_worktree_path: PathBuf::from("/workspace/repo"),
+            project_state_scope_hash: "0123456789abcdef".to_string(),
+        }
+    }
+
+    fn rewrite_session(session_id: &str, change: impl FnOnce(&mut gwt_agent::Session)) {
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let mut session =
+            gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml")))
+                .expect("load Session");
+        change(&mut session);
+        session.save(&sessions_dir).expect("save Session");
+    }
+
+    fn ensure_input(session_id: &str) -> WorkspaceEnsureInput {
+        WorkspaceEnsureInput {
+            agent_session: session_id.to_string(),
+            title_summary: "Runtime authority".to_string(),
+            current_focus: None,
+            spec: None,
+            issue: None,
+            topic: None,
+            boundary: None,
+        }
+    }
+
+    /// Seed the canonical Work through another Session of the same owner, so
+    /// `session_id` has an exact container but no Work ref of its own.
+    fn seed_work_without_session_ref(project_root: &Path, worktree: &Path) -> String {
+        seed_exact_workspace_work(
+            project_root,
+            worktree,
+            "session-predecessor",
+            Some("Issue #3412"),
+            "codex",
+        )
+    }
+
+    // Issue #3393 T-613: a Host Session that still carries a Docker binding has
+    // no trustworthy runtime, so ensure must not bootstrap or repair for it.
+    #[test]
+    fn workspace_ensure_refuses_host_session_with_stale_docker_binding_without_mutation() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let temp = tempfile::tempdir().expect("tempdir");
+        for seeded in [false, true] {
+            let project_root = temp.path().join(format!("workspace-home-{seeded}"));
+            let worktree = project_root.join("work").join("issue-3412");
+            let session_id = format!("session-host-stale-docker-{seeded}");
+            write_bound_projectionless_session(&session_id, &worktree, &project_root, 3412);
+            rewrite_session(&session_id, |session| {
+                session.docker_runtime_binding = Some(docker_binding_fixture());
+            });
+            if seeded {
+                seed_work_without_session_ref(&project_root, &worktree);
+            }
+            let paths = workspace_recovery_state_paths(&project_root, &worktree);
+            let before = workspace_recovery_state_bytes(&paths);
+
+            assert!(
+                !probe_workspace_ensure(&worktree, &ensure_input(&session_id)).executable(),
+                "status must not advertise an ensure that is refused"
+            );
+            let error = ensure_workspace_for_agent(&worktree, ensure_input(&session_id))
+                .expect_err("a Host Session with a Docker binding is not Host authority");
+
+            assert!(error.to_string().contains("Docker binding"), "{error}");
+            assert_eq!(workspace_recovery_state_bytes(&paths), before);
+        }
+    }
+
+    // Issue #3393 T-613 / T-614: the runtime is not part of the execution
+    // identity, so the held lease has to compare it separately.
+    #[test]
+    fn workspace_ensure_refuses_runtime_change_after_validation_without_mutation() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let temp = tempfile::tempdir().expect("tempdir");
+        type Change = fn(&mut gwt_agent::Session);
+        let cases: [(&str, bool, Change); 4] = [
+            ("host-target", false, |session| {
+                session.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+                session.docker_runtime_binding = Some(docker_binding_fixture());
+            }),
+            ("host-binding", false, |session| {
+                session.docker_runtime_binding = Some(docker_binding_fixture());
+            }),
+            ("docker-target", true, |session| {
+                session.runtime_target = gwt_agent::LaunchRuntimeTarget::Host;
+            }),
+            ("docker-binding", true, |session| {
+                session.docker_runtime_binding = Some(docker_binding_fixture());
+            }),
+        ];
+        for (label, docker, change) in cases {
+            let root = temp.path().join(label);
+            let session_id = format!("session-runtime-change-{label}");
+            if docker {
+                write_docker_session(&session_id, &root);
+                let work_id = seed_exact_workspace_work(
+                    &root,
+                    &root,
+                    &session_id,
+                    Some("Issue #3412"),
+                    "Codex",
+                );
+                let mut projection = WorkspaceProjection::default_for_project(&root);
+                let mut agent = assigned_agent_with_window(&session_id, "window-docker", &root);
+                agent.workspace_id = Some(work_id);
+                projection.agents.push(agent);
+                save_workspace_projection(&root, &projection).expect("save Docker assignment");
+            } else {
+                write_bound_projectionless_session(&session_id, &root, &root, 3412);
+                seed_work_without_session_ref(&root, &root);
+            }
+            let recovery = crate::agent_project_state::validated_workspace_recovery_session(
+                &root,
+                &session_id,
+            )
+            .expect("valid recovery Session");
+            let paths = workspace_recovery_state_paths(&root, &root);
+            let before = workspace_recovery_state_bytes(&paths);
+
+            rewrite_session(&session_id, change);
+            let error = apply_validated_workspace_ensure(
+                recovery,
+                ensure_input(&session_id),
+                Some("Issue #3412".to_string()),
+            )
+            .expect_err(label);
+
+            assert!(error.to_string().contains("runtime"), "{label}: {error}");
+            assert_eq!(workspace_recovery_state_bytes(&paths), before, "{label}");
+        }
+    }
+
+    // Issue #3393 T-613: Docker recovery only confirms an exact existing
+    // assignment; it never writes the missing Session ref of a Work.
+    #[test]
+    fn workspace_ensure_refuses_docker_work_without_session_ref_without_mutation() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        let session_id = "session-docker-zero-ref";
+        write_docker_session(session_id, &repo);
+        let work_id = seed_work_without_session_ref(&repo, &repo);
+        let mut projection = WorkspaceProjection::default_for_project(&repo);
+        let mut agent = assigned_agent_with_window(session_id, "window-docker", &repo);
+        agent.workspace_id = Some(work_id);
+        projection.agents.push(agent);
+        save_workspace_projection(&repo, &projection).expect("save Docker assignment");
+        let paths = workspace_recovery_state_paths(&repo, &repo);
+        let before = workspace_recovery_state_bytes(&paths);
+
+        let error = ensure_workspace_for_agent(&repo, ensure_input(session_id))
+            .expect_err("Docker ensure must not attach a missing Session ref");
+
+        assert!(error.to_string().contains("Session ref"), "{error}");
         assert_eq!(workspace_recovery_state_bytes(&paths), before);
     }
 

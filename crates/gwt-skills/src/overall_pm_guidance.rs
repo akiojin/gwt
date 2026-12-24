@@ -112,11 +112,7 @@ pub fn generate_overall_pm_guidance(
     worktree: &Path,
     provider: ManagedAssetTarget,
 ) -> io::Result<()> {
-    let root = match provider {
-        ManagedAssetTarget::Codex => ".codex",
-        _ => ".claude",
-    };
-    GUIDANCE.write(&worktree.join(root).join("skills"), provider)
+    GUIDANCE.write(&worktree.join(provider.skills_root()), provider)
 }
 
 #[cfg(test)]

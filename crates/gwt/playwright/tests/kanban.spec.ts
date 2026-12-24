@@ -602,7 +602,7 @@ test.describe("Issue Bridge load recovery", () => {
             await nativePage.goto(liveBase ? new URL("/p/0123456789abcdef", liveBase).href : APP_URL);
             await expect.poll(() => nativePage.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
             await expect.poll(() => nativePage.evaluate(() =>
-              document.querySelectorAll(".surface-knowledge .knowledge-row").length)).toBe(5);
+              document.querySelectorAll(".surface-knowledge .knowledge-row").length)).toBe(4);
             const beforeNativeAssociation = await nativePage.evaluate(() => window.__knowledgeLoadMessages
               .filter(message => message.kind === "load_knowledge_bridge").length);
             await nativePage.evaluate(work => window.__issueBridgeFixtureSocket.emit({

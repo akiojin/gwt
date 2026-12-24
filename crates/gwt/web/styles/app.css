@@ -3014,7 +3014,7 @@ body {
 }
 
 /* ---- Settings: horizontal tabs, one card per subject, one setting per row
-   (SPEC settings-and-profiles FR-021, FR-022). The older rules of the same
+   (SPEC settings-and-profiles FR-024, FR-025). The older rules of the same
    classes live in components.css, so these carry its specificity. ---- */
 :root[data-theme] .settings-layout {
   display: flex;
@@ -5457,6 +5457,7 @@ summary.profile-group-title:focus-visible {
   color: var(--agent-claude);
 }
 
+.branch-cleanup-badge.ready,
 .branch-cleanup-badge.blocked {
   background: color-mix(in oklab, var(--color-text-muted) 18%, transparent);
   color: var(--color-text-muted);
@@ -7425,7 +7426,6 @@ body.route-body {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
-  min-height: 44px;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -7435,6 +7435,11 @@ body.route-body {
 .close-project__choice:has(input:checked) {
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
+}
+
+/* The whole line is the target of its small round control. */
+@media (max-width: 600px) {
+  .close-project__choice { min-height: 44px; }
 }
 
 .close-project__choice small {
@@ -7648,6 +7653,9 @@ a.gwt-hub__project:hover,
   .issue-bulk-bar button { min-height: 44px; }
   .issue-bridge-root .issue-queue-select { min-width: 44px; }
   .issue-queue-column .knowledge-row { grid-template-columns: 44px minmax(0, 1fr) auto; padding-inline: 0 var(--space-2); }
+  /* The buttons of a row leave no room for its title beside them. */
+  .issue-queue-column .knowledge-row > .knowledge-row-select { grid-column: 2 / -1; }
+  .issue-queue-column .knowledge-row > .knowledge-row-actions { grid-column: 2 / -1; grid-row: 2; justify-self: end; flex-wrap: wrap; }
   .issue-queue-column .knowledge-row-main { flex-wrap: wrap; }
   .issue-queue-column .knowledge-row-main > div { flex-basis: 100%; }
   .issue-queue-column .knowledge-row-title { white-space: normal; }

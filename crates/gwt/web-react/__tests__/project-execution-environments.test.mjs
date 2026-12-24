@@ -10,7 +10,7 @@ import { createUiStateStore } from "../../web/ui-state-store.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-// settings-and-profiles FR-031: a project chooses which of this machine's
+// settings-and-profiles FR-034: a project chooses which of this machine's
 // execution environments it uses; the order is the machine's.
 const environment = (id, tool, toolName, name) => ({ id, name, via_tool: tool, via_tool_name: toolName });
 const ENVIRONMENTS = [

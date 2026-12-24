@@ -419,7 +419,11 @@ enum ShellPathRegistration {
 /// Shell startup files (relative to the home directory) that a new terminal
 /// of the given shell reads, paired with the line that puts `directory` on
 /// its PATH. Returns `None` for shells gwt does not register into.
-fn shell_startup_entries(shell_name: &str, directory: &str) -> Option<Vec<(String, String)>> {
+fn shell_startup_entries(
+    shell_name: &str,
+    home: &Path,
+    directory: &str,
+) -> Option<Vec<(String, String)>> {
     let quoted = format!("'{}'", directory.replace('\'', "'\\''"));
     match shell_name {
         "zsh" => Some(vec![(
@@ -428,8 +432,14 @@ fn shell_startup_entries(shell_name: &str, directory: &str) -> Option<Vec<(Strin
         )]),
         "bash" => Some(vec![
             (".bashrc".into(), format!("export PATH={quoted}:\"$PATH\"")),
+            // A login bash reads only the first of these files that exists.
+            // Creating an earlier one would hide the person's own file.
             (
-                ".bash_profile".into(),
+                [".bash_profile", ".bash_login", ".profile"]
+                    .into_iter()
+                    .find(|name| home.join(name).symlink_metadata().is_ok())
+                    .unwrap_or(".bash_profile")
+                    .into(),
                 format!("export PATH={quoted}:\"$PATH\""),
             ),
         ]),
@@ -475,7 +485,7 @@ fn register_install_directory_on_shell_path(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let Some(entries) = shell_startup_entries(&shell_name, &directory) else {
+    let Some(entries) = shell_startup_entries(&shell_name, home_path, &directory) else {
         return ShellPathRegistration::Skipped;
     };
     let marker = format!(
@@ -486,8 +496,14 @@ fn register_install_directory_on_shell_path(
     let mut present = Vec::new();
     for (relative, line) in entries {
         let file = home_path.join(&relative);
-        let existing = std::fs::read_to_string(&file).unwrap_or_default();
-        if existing.contains(&directory) {
+        // Only a missing file is empty. One that cannot be read holds settings
+        // that must survive, and it may hold bytes that are not UTF-8.
+        let existing = match std::fs::read(&file) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return ShellPathRegistration::Skipped,
+        };
+        if String::from_utf8_lossy(&existing).contains(&directory) {
             present.push(format!("~/{relative}"));
             continue;
         }
@@ -496,15 +512,22 @@ fn register_install_directory_on_shell_path(
                 return ShellPathRegistration::Skipped;
             }
         }
-        let mut updated = existing;
-        if !updated.is_empty() && !updated.ends_with('\n') {
-            updated.push('\n');
-        }
-        updated.push_str(&marker);
-        updated.push('\n');
-        updated.push_str(&line);
-        updated.push('\n');
-        if std::fs::write(&file, updated).is_err() {
+        let separator = if existing.is_empty() || existing.ends_with(b"\n") {
+            ""
+        } else {
+            "\n"
+        };
+        let appended = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+            .and_then(|mut file| {
+                std::io::Write::write_all(
+                    &mut file,
+                    format!("{separator}{marker}\n{line}\n").as_bytes(),
+                )
+            });
+        if appended.is_err() {
             return ShellPathRegistration::Skipped;
         }
         written.push(format!("~/{relative}"));
@@ -1072,6 +1095,69 @@ INSTALLER"#,
             std::fs::read_to_string(home.path().join(".bashrc")).unwrap(),
             bashrc
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_path_registration_never_drops_the_startup_file_it_extends() {
+        let home = tempfile::tempdir().unwrap();
+        let executable = home.path().join(".local/bin").join("claude");
+        let descriptor = gwt_agent::builtin_agent_descriptor_for_command("claude").unwrap();
+        let environment = HashMap::from([
+            ("HOME".into(), home.path().display().to_string()),
+            ("SHELL".into(), "/bin/zsh".into()),
+        ]);
+        let zshrc = home.path().join(".zshrc");
+        let personal = b"# caf\xe9\nexport EDITOR=vim";
+        std::fs::write(&zshrc, personal).unwrap();
+        assert_eq!(
+            register_install_directory_on_shell_path(descriptor, &executable, &environment),
+            ShellPathRegistration::Registered {
+                files: vec!["~/.zshrc".into()]
+            }
+        );
+        let updated = std::fs::read(&zshrc).unwrap();
+        assert!(updated.starts_with(personal), "personal settings survive");
+        assert_eq!(updated[personal.len()], b'\n');
+        assert!(String::from_utf8_lossy(&updated).contains("export PATH="));
+
+        // A path that exists but cannot be read as a file stays as it is.
+        std::fs::remove_file(&zshrc).unwrap();
+        std::fs::create_dir(&zshrc).unwrap();
+        assert_eq!(
+            register_install_directory_on_shell_path(descriptor, &executable, &environment),
+            ShellPathRegistration::Skipped
+        );
+        assert!(zshrc.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_path_registration_extends_the_login_file_bash_already_reads() {
+        for login in [".bash_profile", ".bash_login", ".profile"] {
+            let home = tempfile::tempdir().unwrap();
+            let descriptor = gwt_agent::builtin_agent_descriptor_for_command("claude").unwrap();
+            let environment = HashMap::from([
+                ("HOME".into(), home.path().display().to_string()),
+                ("SHELL".into(), "/bin/bash".into()),
+            ]);
+            std::fs::write(home.path().join(login), "export EDITOR=vim\n").unwrap();
+            assert_eq!(
+                register_install_directory_on_shell_path(
+                    descriptor,
+                    &home.path().join(".local/bin").join("claude"),
+                    &environment
+                ),
+                ShellPathRegistration::Registered {
+                    files: vec!["~/.bashrc".into(), format!("~/{login}")]
+                }
+            );
+            let created: Vec<_> = [".bash_profile", ".bash_login", ".profile"]
+                .into_iter()
+                .filter(|name| home.path().join(name).exists())
+                .collect();
+            assert_eq!(created, [login]);
+        }
     }
 
     #[cfg(unix)]

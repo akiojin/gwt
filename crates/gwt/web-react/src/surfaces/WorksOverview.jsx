@@ -68,7 +68,7 @@ function TerminalControls({ readOnly, onBack, onStep, nameProps, issue, purpose,
   const buttonProps = readOnly ? { disabled: true, tabIndex: -1 } : {};
   return (
     <>
-      <button {...buttonProps} type="button" data-action="back" onClick={onBack}>← Back to Monitor</button>
+      <button {...buttonProps} type="button" data-action="back" onClick={onBack}>← <span className="works-full-wide">Back to Monitor</span></button>
       <span className="works-full-name"><WorkName {...nameProps} buttonProps={buttonProps} /></span>
       <span className="works-full-meta">
         {nameProps && `${issue} · ${purpose} · ${state} · ${elapsed} · ${provider} / ${model} · ${available ? "Interactive" : "Input unavailable"}`}
@@ -95,7 +95,7 @@ function SessionControl({ kind, name, disabledReason, onRun, buttonProps }) {
   }
   if (!confirming) {
     return <button {...buttonProps} type="button" data-action="stop" disabled={buttonProps.disabled || Boolean(disabledReason)}
-      title={disabledReason || "The output stays, and the work can be resumed later"} onClick={() => setConfirming(true)}>Stop agent…</button>;
+      title={disabledReason || "The output stays, and the work can be resumed later"} onClick={() => setConfirming(true)}>Stop<span className="works-full-wide"> agent…</span></button>;
   }
   return (
     <span className="works-full-confirm" role="group" aria-label={`Stop ${name}?`}>

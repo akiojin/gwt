@@ -384,6 +384,7 @@ pub(crate) fn run_remove_merged(
                 .map_or(probe.root.as_path(), PathBuf::as_path),
             branch: probe.branch.as_deref().expect("work/ branch checked"),
             base,
+            force_filesystem_delete: false,
         };
         match removal::judge_content(&target) {
             Ok(records) => entry.local_records = records.into_iter().collect(),
@@ -875,13 +876,23 @@ pub(crate) fn head_is_merged_into(
     base: &str,
 ) -> Result<bool, String> {
     let head = git_stdout(worktree, &["rev-parse", "--verify", "HEAD"])?;
+    commit_is_merged_into(repo_path, head.trim(), base)
+}
+
+/// Whether `commit` is an ancestor of `origin/<base>`.
+pub(crate) fn commit_is_merged_into(
+    repo_path: &Path,
+    commit: &str,
+    base: &str,
+) -> Result<bool, String> {
     let mut command = gwt_core::process::hidden_command("git");
     command
         .args([
             "merge-base",
             "--is-ancestor",
-            head.trim(),
-            &format!("origin/{base}"),
+            commit,
+            // In full: a local branch or a tag may be named `origin/<base>`.
+            &format!("refs/remotes/origin/{base}"),
         ])
         .current_dir(repo_path);
     gwt_core::process::scrub_git_env(&mut command);

@@ -12,11 +12,10 @@ use crate::cli::gwtd_resolver::default_installed_candidates;
 use crate::native_app::{GUI_FRONT_DOOR_BINARY_NAME, INTERNAL_DAEMON_BINARY_NAME};
 use gwt_agent::AgentId;
 use gwt_skills::overall_pm_guidance::generate_overall_pm_guidance;
-use gwt_skills::pm_guidance::{generate_pm_guidance_for_claude, generate_pm_guidance_for_codex};
+use gwt_skills::pm_guidance::generate_pm_guidance_for;
 use gwt_skills::{
-    generate_codex_hooks_for_mode, generate_coordination_guidance_for_claude,
-    generate_coordination_guidance_for_codex, generate_hermes_hooks, generate_openclaw_hooks,
-    generate_opencode_hooks, generate_settings_local, update_git_exclude,
+    generate_codex_hooks_for_mode, generate_coordination_guidance_for, generate_hermes_hooks,
+    generate_openclaw_hooks, generate_opencode_hooks, generate_settings_local, update_git_exclude,
     update_git_exclude_for_targets, CodexHookDiscoveryMode, ManagedAssetTarget,
 };
 
@@ -496,17 +495,12 @@ fn materialize_pm_project_policy(
     if policy.is_empty() {
         return Ok(());
     }
-    for (target, root) in [
-        (ManagedAssetTarget::ClaudeCode, ".claude/skills"),
-        (ManagedAssetTarget::Codex, ".codex/skills"),
-    ] {
-        if targets.contains(&target) {
-            gwt_skills::pm_guidance::generate_pm_guidance_with_policy(
-                &runtime.join(root),
-                target,
-                &policy,
-            )?;
-        }
+    for &target in targets {
+        gwt_skills::pm_guidance::generate_pm_guidance_with_policy(
+            &runtime.join(target.skills_root()),
+            target,
+            &policy,
+        )?;
     }
     Ok(())
 }
@@ -984,8 +978,8 @@ fn pm_generated_asset_paths(worktree: &Path) -> Vec<PathBuf> {
         worktree.join(gwt_skills::settings_local::CLAUDE_SETTINGS_PATH),
         worktree.join(gwt_skills::settings_local::CODEX_HOOKS_PATH),
     ]);
-    for root in [".claude/skills", ".codex/skills"] {
-        let root = worktree.join(root);
+    for target in ManagedAssetTarget::ALL {
+        let root = worktree.join(target.skills_root());
         paths.extend(gwt_skills::coordination_guidance::managed_paths(&root));
         paths.extend(gwt_skills::pm_guidance::managed_paths(&root));
     }
@@ -1042,14 +1036,15 @@ fn preflight_pm_managed_asset_refresh(worktree: &Path) -> io::Result<()> {
     }
     // The Hermes credential bridge replaces links without following them.
     // Its parent is checked above; .env/auth.json remain valid link leaves.
-    for relative in [
-        ".claude/skills",
-        ".codex/skills",
-        ".gwt/hermes/skills",
-        ".claude/commands",
-        ".claude/hooks/scripts",
-        ".codex/hooks/scripts",
-    ] {
+    for relative in ManagedAssetTarget::ALL
+        .map(ManagedAssetTarget::skills_root)
+        .into_iter()
+        .chain([
+            ".claude/commands",
+            ".claude/hooks/scripts",
+            ".codex/hooks/scripts",
+        ])
+    {
         let root = worktree.join(relative);
         preflight_pm_managed_asset_path(worktree, &root, "write/prune")?;
         if !root.exists() {
@@ -1064,7 +1059,7 @@ fn preflight_pm_managed_asset_refresh(worktree: &Path) -> io::Result<()> {
     }
     // Use the writer's canonical names too: on case-insensitive filesystems
     // an existing GWT-execute directory is also the gwt-execute write target.
-    for relative in [".claude/skills", ".codex/skills", ".gwt/hermes/skills"] {
+    for relative in ManagedAssetTarget::ALL.map(ManagedAssetTarget::skills_root) {
         for entry in gwt_skills::assets::CLAUDE_SKILLS.dirs() {
             let name = entry.path().file_name().unwrap_or_default();
             if name.to_string_lossy().starts_with("gwt-") {
@@ -1072,7 +1067,7 @@ fn preflight_pm_managed_asset_refresh(worktree: &Path) -> io::Result<()> {
             }
         }
     }
-    for relative in [".claude/skills", ".codex/skills"] {
+    for relative in ManagedAssetTarget::ALL.map(ManagedAssetTarget::skills_root) {
         for name in ["gwt-pm", "gwt-coordination"] {
             preflight_pm_managed_asset_tree(&worktree.join(relative).join(name))?;
         }
@@ -1748,37 +1743,20 @@ fn materialize_managed_gwt_assets_for_targets(
     let is_overall_pm = is_pm && crate::overall_pm::is_home_worktree(worktree);
     let hook_bin =
         regenerate_managed_hook_configs_for_targets(worktree, targets, codex_hook_discovery_mode)?;
-    if targets.contains(&ManagedAssetTarget::ClaudeCode) {
-        generate_coordination_guidance_for_claude(worktree).map_err(|error| {
+    for &target in targets {
+        generate_coordination_guidance_for(worktree, target).map_err(|error| {
             io::Error::other(format!(
-                "failed to generate Claude coordination skill: {error}"
+                "failed to generate {target:?} coordination skill: {error}"
             ))
         })?;
         if is_pm {
             if is_overall_pm {
-                generate_overall_pm_guidance(worktree, ManagedAssetTarget::ClaudeCode)
+                generate_overall_pm_guidance(worktree, target)
             } else {
-                generate_pm_guidance_for_claude(worktree)
+                generate_pm_guidance_for(worktree, target)
             }
             .map_err(|error| {
-                io::Error::other(format!("failed to generate Claude PM skill: {error}"))
-            })?;
-        }
-    }
-    if targets.contains(&ManagedAssetTarget::Codex) {
-        generate_coordination_guidance_for_codex(worktree).map_err(|error| {
-            io::Error::other(format!(
-                "failed to generate Codex coordination skill: {error}"
-            ))
-        })?;
-        if is_pm {
-            if is_overall_pm {
-                generate_overall_pm_guidance(worktree, ManagedAssetTarget::Codex)
-            } else {
-                generate_pm_guidance_for_codex(worktree)
-            }
-            .map_err(|error| {
-                io::Error::other(format!("failed to generate Codex PM skill: {error}"))
+                io::Error::other(format!("failed to generate {target:?} PM skill: {error}"))
             })?;
         }
     }
@@ -2194,6 +2172,23 @@ mod tests {
                 "AC-5a: project data stays readable"
             );
         }
+        // Every tool that can be the PM finds the skill where it looks.
+        for target in gwt_skills::ManagedAssetTarget::ALL {
+            let skills = runtime.join(target.skills_root());
+            for name in ["gwt-pm", "gwt-coordination", "gwt-discussion"] {
+                assert!(skills.join(name).join("SKILL.md").is_file(), "{skills:?}");
+            }
+        }
+        let openclaw: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(runtime.join(".gwt/openclaw/openclaw.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            Path::new(openclaw["skills"]["load"]["extraDirs"][0].as_str().unwrap())
+                .join("gwt-pm/SKILL.md")
+                .is_file(),
+            "{openclaw}"
+        );
         let skill = runtime.join(".claude/skills/gwt-pm/SKILL.md");
         assert!(!std::fs::read_to_string(&skill)
             .unwrap()

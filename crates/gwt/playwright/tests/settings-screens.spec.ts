@@ -1,4 +1,4 @@
-/* SPEC settings-and-profiles FR-021..FR-029, profile-window FR-024..FR-029 and
+/* SPEC settings-and-profiles FR-024..FR-032, profile-window FR-024..FR-029 and
  * always-on-performance-measurement FR-023: the machine settings at every
  * width, with the embedded frontend and a stub backend. */
 import { expect, test } from "@playwright/test";

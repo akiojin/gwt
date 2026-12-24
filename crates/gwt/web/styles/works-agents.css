@@ -439,6 +439,10 @@
   .works-full-header > [data-action="previous"],
   .works-full-header > [data-action="next"] { order: 1; }
   .works-full-name { flex: 1 1 0; }
+  /* The rest of a label stays for assistive technology. */
+  .works-full-wide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .works-full-header :is(.works-full-confirm, .works-full-reason) { flex: 1 1 100%; order: 4; }
+  .works-full-confirm > button { min-width: 44px; min-height: 44px; }
   .works-full-name .work-name,
   .works-full-meta,
   .works-full-usage { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

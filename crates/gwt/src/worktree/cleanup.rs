@@ -368,6 +368,7 @@ fn clean_issue(
             listed_path: &info.path,
             branch,
             base: &base,
+            force_filesystem_delete: false,
         };
         let protected = (index == 0)
             .then(|| "main worktree".to_string())

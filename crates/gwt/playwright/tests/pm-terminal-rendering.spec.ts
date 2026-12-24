@@ -415,7 +415,7 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
 
   // PM is a single-pane surface. Split a peer surface, then return through the
   // real rail entry and assert that the same terminal retains its state.
-  await page.getByRole("button", { name: "Board", exact: true }).click();
+  await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
   await page.locator("#split-view-button").click();
   await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "true");
   await openPmTerminal(page);

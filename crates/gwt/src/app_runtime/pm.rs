@@ -47,8 +47,6 @@ use super::{
     AppRuntime, BackendEvent, FrontendEvent, OutboundEvent, WindowPreset, WorkspaceResumeContext,
 };
 
-pub(super) use gwt::pm_registry::PM_BOOTSTRAP_PROMPT;
-
 /// SPEC-3431 T-093 (FR-012): a wake the monitor-event path decided on — which
 /// pane receives the prompt and what it says. The window id is only ever the
 /// registered PM session's live pane, resolved inside the decision; no caller
@@ -3507,13 +3505,14 @@ impl AppRuntime {
                     .map(|handle| (source, handle))
             })
             .transpose();
+        let bootstrap = pm_registry::pm_bootstrap_prompt(&agent_id);
         let mut builder = gwt_agent::AgentLaunchBuilder::new(agent_id)
             .working_dir(worktree.to_path_buf())
             .skip_permissions(true)
             .codex_speed(profile.codex_speed.unwrap_or_default())
             .fast_mode(profile.fast_mode.unwrap_or(false));
         if pm_registry::pm_autonomous_bootstrap_allowed(worktree) {
-            builder = builder.extra_arg(PM_BOOTSTRAP_PROMPT);
+            builder = builder.initial_prompt(bootstrap);
         }
         if let Some(model) = profile.model.as_deref() {
             builder = builder.model(model);

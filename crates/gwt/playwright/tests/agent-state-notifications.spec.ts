@@ -463,7 +463,8 @@ test.describe("Shared modal touch targets", () => {
       }
       await expect(page.locator(".modal-backdrop.open .modal-shell")).toBeVisible();
     };
-    const controls = ".modal-backdrop.open .modal-shell :is(button, select, textarea, summary, input):visible";
+    // A round control is chosen anywhere on its label, so the label is the target.
+    const controls = ".modal-backdrop.open .modal-shell :is(button, select, textarea, summary, input:not([type=radio]), label:has(> input[type=radio])):visible";
     const measure = () => page.locator(controls).evaluateAll(nodes => nodes.map(node => {
       const box = node.getBoundingClientRect();
       const style = getComputedStyle(node);

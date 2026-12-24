@@ -1,7 +1,7 @@
 import { shortIdentifier } from "./time-format.js";
 // SPEC-3064 Phase 3 (E4) — Settings windows surface extracted from app.js.
 // Owns the Settings window body (the tabs of SPEC settings-and-profiles
-// FR-021), the customAgentsModel /
+// FR-024), the customAgentsModel /
 // agentBackendsModel / systemSettingsModel stores, the Teams channel link
 // converters, the add-from-preset flow, the autostart appliers, and the
 // systemSettingsInteractionGuard that defers destructive System panel
@@ -114,7 +114,7 @@ function renderUpdateSettingsStatus(panel, status, send) {
   }
 }
 
-// SPEC settings-and-profiles FR-021: the tabs of Settings, in this order. The
+// SPEC settings-and-profiles FR-024: the tabs of Settings, in this order. The
 // first group is the redesigned machine settings; the others stay reachable
 // here until their own screens replace them.
 const MACHINE_SETTINGS_TABS = [
@@ -220,7 +220,7 @@ function shellName(path) {
   return path.split(/[\\/]/).pop() || path;
 }
 
-// FR-022: one setting per row, with its name and a short explanation on the
+// FR-025: one setting per row, with its name and a short explanation on the
 // left and its control on the right.
 function settingsRow(document, { title, help = "", labelFor = "", controls = [], details = [] }) {
   const row = document.createElement("div");
@@ -1049,7 +1049,7 @@ export function createSettingsSurface({
         autostartStatusKind: "",
       }, { scheduleFrame });
       const settingsWindowBodies = new Set();
-      // SPEC settings-and-profiles FR-024, FR-025 and FR-027.
+      // SPEC settings-and-profiles FR-027, FR-028 and FR-030.
       const machineSettingsModel = createUiStateStore({
         loaded: false,
         settingsDirectory: "",
@@ -1127,7 +1127,7 @@ export function createSettingsSurface({
         purgeDetachedSettingsBodies();
         for (const body of settingsWindowBodies) renderMachineSettings(body, state);
       });
-      // FR-029: the state of what gwt uses. Checking runs commands and asks
+      // FR-032: the state of what gwt uses. Checking runs commands and asks
       // GitHub, so it happens when General is first shown and on request.
       const setupChecksModel = createUiStateStore({ checks: null, pending: false, error: "" });
       function requestSetupChecks(identity = null) {

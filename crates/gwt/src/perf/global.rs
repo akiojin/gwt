@@ -97,15 +97,18 @@ impl PerfRuntime {
         );
     }
 
-    /// Record one phase of a route (Issue #4283 AC-5): an unbudgeted sample
-    /// that attributes the route total to its dominant step.
+    /// Record one phase of a route (Issue #4283 AC-5): a sample that
+    /// attributes the route total to its dominant step. It has a budget only
+    /// when the phase is a whole path of its own (Issue #8104).
     pub fn record_route_phase(&mut self, route: PerfRoute, phase: &str, elapsed: Duration) {
+        let target = route.phase_target(phase);
+        let budget = super::path_budget::budget_for_target(&target);
         self.record(
             PerfStream::Ui,
-            route.phase_target(phase),
+            target,
             None,
             elapsed.as_secs_f64() * 1_000.0,
-            None,
+            budget,
         );
     }
 
@@ -150,15 +153,17 @@ impl PerfRuntime {
         );
     }
 
-    /// Record one phase of a gwtd operation (Issue #8111 AC-1): an unbudgeted
-    /// sample next to `gwtd:<operation>`, like a route phase.
+    /// Record one phase of a gwtd operation (Issue #8111 AC-1): a sample next
+    /// to `gwtd:<operation>`, budgeted like a route phase.
     pub fn record_operation_phase(&mut self, operation: &str, phase: &str, elapsed: Duration) {
+        let target = operation_phase_target(operation, phase);
+        let budget = super::path_budget::budget_for_target(&target);
         self.record(
             PerfStream::Op,
-            operation_phase_target(operation, phase),
+            target,
             None,
             elapsed.as_secs_f64() * 1_000.0,
-            None,
+            budget,
         );
     }
 
@@ -224,7 +229,7 @@ impl PerfRuntime {
 }
 
 /// The perf-log `target` for one named phase of a gwtd operation.
-fn operation_phase_target(operation: &str, phase: &str) -> String {
+pub(crate) fn operation_phase_target(operation: &str, phase: &str) -> String {
     format!("phase:{OPERATION_TARGET_PREFIX}{operation}.{phase}")
 }
 
