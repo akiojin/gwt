@@ -1,7 +1,7 @@
 //! Removing the worktree of a completed task (Issue #5767).
 //!
 //! A task is complete once its Issue is closed. The Issues scan already keeps
-//! every close as a durable fact, so [`maybe_spawn`] only compares those facts
+//! every close as a durable fact, so `maybe_spawn` only compares those facts
 //! with the Issues already handled: no worktree is listed and no `git` runs
 //! until a task completed. The work happens on a thread of its own, one
 //! completed task at a time, never over all worktrees of the host.
@@ -9,7 +9,7 @@
 //! Off by default (`[worktree_cleanup]`). Tasks that were already complete
 //! when the cleanup is switched on are left alone; `worktree.remove_merged`
 //! is the operation for those. What keeps a worktree is
-//! [`removal`](super::removal)'s to say.
+//! `super::removal`'s to say.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write as _;
