@@ -13038,32 +13038,41 @@ pub fn materialize_at_launch(
     entrypoint: &str,
     resume: bool,
 ) -> io::Result<()> {
-    materialize_at_launch_with_permission_decision(
+    materialize_at_launch_with_facts(
         worktree,
         owner_kind,
         owner_number,
         session_id,
         entrypoint,
         resume,
-        None,
+        LaunchRecordFacts::default(),
     )
 }
 
+/// What only the launch itself knows about the record it stands up.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LaunchRecordFacts<'a> {
+    pub permission_decision: Option<&'a gwt_agent::PermissionModeDecision>,
+    /// The Issues bundled with the owner (Issues specification FR-091).
+    pub bundle: &'a [u64],
+}
+
 /// Issue #4543 AC-5: the same materialization, recording the Permission Mode
-/// Decision the launch was accepted under.
+/// Decision the launch was accepted under and the Issues bundled with its
+/// owner.
 ///
 /// Split from [`materialize_at_launch`] rather than added to it because every
 /// other caller — recovery, repair, and the tests that stand a record up
 /// directly — has no launch decision to record, and passing `None` at each of
 /// them would say the same thing more loudly.
-pub fn materialize_at_launch_with_permission_decision(
+pub fn materialize_at_launch_with_facts(
     worktree: &Path,
     owner_kind: ExecutionOwnerKind,
     owner_number: u64,
     session_id: &str,
     entrypoint: &str,
     resume: bool,
-    permission_decision: Option<&gwt_agent::PermissionModeDecision>,
+    facts: LaunchRecordFacts<'_>,
 ) -> io::Result<()> {
     // T-149: the load-modify-save cycle runs under the owner write lease so
     // concurrent launches cannot interleave into a lost update.
@@ -13075,7 +13084,7 @@ pub fn materialize_at_launch_with_permission_decision(
             session_id,
             entrypoint,
             resume,
-            permission_decision,
+            facts,
         )
     })?;
     // Issue #4544 AC-3: a permission-readiness record describes the launch
@@ -13107,13 +13116,18 @@ fn materialize_at_launch_locked(
     session_id: &str,
     entrypoint: &str,
     resume: bool,
-    permission_decision: Option<&gwt_agent::PermissionModeDecision>,
+    facts: LaunchRecordFacts<'_>,
 ) -> io::Result<()> {
     // Carry the audited transfer chain forward (P9a, T-118/T-123): taking
     // over another session's ACTIVE record — fresh launch or resume — is an
     // implicit, recorded transfer instead of a silent overwrite.
     let mut transfers: Vec<OwnershipTransfer> = Vec::new();
+    let mut bundled_required_owners = facts.bundle.to_vec();
     if let Ok(Some(existing)) = load(worktree) {
+        // A resumed launch goes on with the bundle it started with.
+        if resume && existing.owner_number == owner_number && bundled_required_owners.is_empty() {
+            bundled_required_owners.clone_from(&existing.bundled_required_owners);
+        }
         if resume
             && existing.owner_number == owner_number
             && existing.status != ExecutionControlStatus::Active
@@ -13150,7 +13164,7 @@ fn materialize_at_launch_locked(
             owner_number,
             primary_session_id: session_id.to_string(),
             entrypoint: entrypoint.to_string(),
-            bundled_required_owners: Vec::new(),
+            bundled_required_owners,
             status: ExecutionControlStatus::Active,
             blocked_reason: None,
             missing_verification: None,
@@ -13160,7 +13174,7 @@ fn materialize_at_launch_locked(
             transfers,
             recoveries: Vec::new(),
             content_hash: String::new(),
-            permission_decision: permission_decision.cloned(),
+            permission_decision: facts.permission_decision.cloned(),
         },
     )
 }
@@ -30230,19 +30244,23 @@ mod tests {
             .build();
         assert!(config.skip_permissions);
 
-        materialize_at_launch_with_permission_decision(
+        materialize_at_launch_with_facts(
             dir.path(),
             ExecutionOwnerKind::Issue,
             4543,
             "sess-4543",
             "gwt-execute",
             false,
-            Some(&config.permission_decision),
+            LaunchRecordFacts {
+                permission_decision: Some(&config.permission_decision),
+                bundle: &[4544, 4545],
+            },
         )
         .unwrap();
 
         let record = load(dir.path()).unwrap().expect("record materialized");
         assert!(integrity_ok(&record));
+        assert_eq!(record.bundled_required_owners, vec![4544, 4545]);
         let decision = record
             .permission_decision
             .as_ref()

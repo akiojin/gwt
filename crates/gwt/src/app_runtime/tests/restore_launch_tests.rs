@@ -322,7 +322,7 @@ fn restore_closed_diagnostic_keeps_placeholder_without_spawning() {
     gwt::save_issue_monitor_prefs(
         &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
         &gwt::IssueMonitorPrefs {
-            merged_issues: vec![4143],
+            merged_issues: vec![4143].into(),
             ..Default::default()
         },
     )
@@ -380,7 +380,7 @@ fn automatic_restore_retires_finished_sources_and_keeps_real_errors() {
             gwt::save_issue_monitor_prefs(
                 &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
                 &gwt::IssueMonitorPrefs {
-                    merged_issues: vec![6725],
+                    merged_issues: vec![6725].into(),
                     ..Default::default()
                 },
             )
@@ -1027,7 +1027,7 @@ fn startup_restore_admits_only_resumable_sessions_with_live_work() {
             .expect("fixed project source");
     }
     let prefs = gwt::IssueMonitorPrefs {
-        merged_issues: vec![4003],
+        merged_issues: vec![4003].into(),
         ..gwt::IssueMonitorPrefs::default()
     };
     gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
@@ -1200,7 +1200,7 @@ fn startup_restore_limits_a_large_history_to_unterminated_windows() {
         );
     }
     let prefs = gwt::IssueMonitorPrefs {
-        merged_issues,
+        merged_issues: merged_issues.into(),
         ..gwt::IssueMonitorPrefs::default()
     };
     gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
@@ -2566,7 +2566,7 @@ fn restore_admits_only_resumable_open_work_windows_at_history_scale() {
         &gwt::issue_monitor_prefs_path_for_repo_path(&worktree),
         &gwt::IssueMonitorPrefs {
             enabled: true,
-            merged_issues: closed_issues.clone(),
+            merged_issues: closed_issues.clone().into(),
             ..gwt::IssueMonitorPrefs::default()
         },
     )
@@ -2979,4 +2979,62 @@ fn startup_auto_resume_waits_for_pm_then_rechecks_decided_work_at_deadline() {
         .unwrap()
         .startup_pm_wait_issues
         .contains(&42));
+}
+
+/// Issue #9051: an agent that outlived the previous gwt is shown by the owner.
+/// Restoring its Session at the same time would compete with it.
+#[test]
+fn restores_and_the_pm_wait_until_running_seats_are_known() {
+    for owner_answers in [true, false] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let tab = restore_fixture_tab("tab-1", &repo, &[("agent".into(), "saved".into())]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        save_restore_fixture_session(
+            &runtime.sessions_dir,
+            "saved",
+            &temp.path().join("restored-worktree"),
+            Some("native"),
+            None,
+        );
+        let context = runtime.project_context("tab-1").unwrap();
+        let seat = gwt_core::paths::gwt_seats_dir().join("seat");
+        fs::create_dir_all(&seat).unwrap();
+        let record = serde_json::json!({
+            "protocol": 1, "version": "test", "seat_id": "seat", "socket": seat.join("s"),
+            "token": "t", "host_pid": std::process::id(), "child_pid": 1, "started_at_ms": 0,
+            "labels": {"project_key": context.project_key.to_string()},
+        });
+        fs::write(seat.join("seat.json"), record.to_string()).unwrap();
+        runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+        runtime.seed_fixture_project_views();
+        runtime.pending_startup_pm_tabs.push("tab-1".into());
+        let (spawner, tasks) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+
+        runtime.startup_auto_resume_ready_events();
+        runtime.startup_auto_resume_ready_events();
+        assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
+        assert!(runtime.startup_admission_session_ids.is_empty());
+        assert!(runtime.pending_auto_resume_sources.is_empty());
+        assert!(
+            runtime.pending_startup_pm_tabs.is_empty(),
+            "a waiting PM must not keep the event loop busy"
+        );
+        assert_eq!(tasks.lock().unwrap().len(), 1, "only the owner is asked");
+
+        let now = std::time::Instant::now();
+        runtime.end_expired_seat_waits(now);
+        assert!(runtime.startup_admission_session_ids.is_empty());
+        if owner_answers {
+            runtime.running_seats_are_known(&context);
+        } else {
+            runtime.end_expired_seat_waits(now + std::time::Duration::from_secs(60));
+        }
+        assert_eq!(runtime.startup_admission_session_ids.len(), 1);
+        assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+        assert!(!runtime.waits_for_running_seats(&context));
+    }
 }

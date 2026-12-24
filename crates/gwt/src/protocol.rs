@@ -740,6 +740,24 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(default)]
         history: std::collections::BTreeMap<String, String>,
+        /// The page of the overall PM's chat before this message (#8152).
+        #[serde(default)]
+        all_before: Option<String>,
+    },
+    /// The owner sends a message of the overall PM's chat to other projects.
+    HomeMessageMove {
+        message_id: String,
+        project_keys: Vec<String>,
+        request_id: u64,
+    },
+    /// The owner takes back a message of the overall PM's chat.
+    HomeMessageCancel {
+        message_id: String,
+        request_id: u64,
+    },
+    /// The Issue sessions of every open project, for Home.
+    LoadHomeSessions {
+        request_id: u64,
     },
     /// Issue #7654: read how many decisions every open project's queue has
     /// waiting, so a project page counts what Home shows without a PM window.
@@ -748,8 +766,9 @@ pub enum FrontendEvent {
     },
     /// Issue #7639: send one message from Home to the PM of an open project.
     /// The host resolves the PM pane from the project; the client never names
-    /// a session or a window.
+    /// a session or a window. Without a project it is for the overall PM.
     HomePmSend {
+        #[serde(default)]
         project_key: String,
         text: String,
         request_id: u64,
@@ -1236,6 +1255,23 @@ pub enum FrontendEvent {
         pm_member_id: Option<String>,
         #[serde(default)]
         pm_name: Option<String>,
+    },
+    /// Check the agent tools, GitHub and Git on this machine
+    /// (first-run-setup FR-015). Response is [`BackendEvent::SetupChecks`].
+    /// Hub connections only, as are the two requests after it.
+    GetSetupChecks,
+    /// Save the name and email address Git records changes with, then check
+    /// again.
+    SaveGitIdentity {
+        name: String,
+        email: String,
+    },
+    /// Open the terminal that signs `gh` in to GitHub, or that adds the
+    /// permissions a sign-in lacks. It is driven and closed like an account's
+    /// sign-in terminal, under the account id `github`.
+    StartGithubSignIn {
+        #[serde(default)]
+        add_permission: bool,
     },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is
@@ -1948,12 +1984,24 @@ pub struct HomeProjectConversationView {
     pub title: String,
     /// Whether a PM session is registered for this project and can be sent to.
     pub pm_available: bool,
+    /// The window with this PM's terminal, while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_window_id: Option<String>,
     /// The registered PM session stopped or was interrupted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pm_interrupted: bool,
+    /// The PM waits for its provider's quota. Messages are kept until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_limit: Option<crate::pm_limit::PmLimit>,
+    /// What was said to this PM meanwhile, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<crate::overall_pm::delivery::Held>,
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
+    /// Cards the PM took back, with when and why. Not waiting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1966,6 +2014,37 @@ pub struct HomePmView {
     pub name: String,
     #[serde(skip_serializing_if = "crate::agent_names::AgentAvatar::is_unset")]
     pub avatar: crate::agent_names::AgentAvatar,
+}
+
+/// One Issue session on Home, whichever project it belongs to (#8152).
+#[derive(Debug, Clone, Serialize)]
+pub struct HomeSessionView {
+    pub project_key: String,
+    pub project_name: String,
+    pub issue_number: Option<u64>,
+    pub title: String,
+    pub theme: Option<String>,
+    pub agent: HomePmView,
+    pub state: crate::WindowProcessStatus,
+    pub window_id: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+/// An Issue without a session on Home's work list: what starts next, or what
+/// stopped and waits for the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HomeIssueView {
+    pub project_key: String,
+    pub project_name: String,
+    pub issue_number: u64,
+    pub title: String,
+    pub theme: Option<String>,
+    /// Its place in this project's queue, counted from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<usize>,
+    /// Why it stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl HomeProjectConversationView {
@@ -1983,9 +2062,13 @@ impl HomeProjectConversationView {
             project_key,
             title,
             pm_available,
+            pm_window_id: None,
             pm_interrupted: false,
+            pm_limit: None,
+            held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
+            withdrawn: queue.withdrawn,
             conversation: None,
             error,
         }
@@ -3049,6 +3132,27 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         pm: Option<Option<HomePmView>>,
         projects: Vec<HomeProjectConversationView>,
+        /// The chat with the overall PM. Omitted while it is off (#8152).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        all: Option<Box<crate::overall_pm::home::HomeOverallView>>,
+    },
+    /// What became of [`FrontendEvent::HomeMessageMove`] or
+    /// [`FrontendEvent::HomeMessageCancel`].
+    HomeMessageResult {
+        request_id: u64,
+        message_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    /// Reply to [`FrontendEvent::LoadHomeSessions`].
+    HomeSessions {
+        request_id: u64,
+        sessions: Vec<HomeSessionView>,
+        /// Issues whose work stopped without a session to open.
+        stopped: Vec<HomeIssueView>,
+        /// The first Issues in line, across the open projects.
+        next: Vec<HomeIssueView>,
+        unreadable: Vec<crate::overall_pm::home::Unreadable>,
     },
     /// Issue #7654: client-scoped reply to [`FrontendEvent::LoadDecisionCounts`].
     DecisionCounts {
@@ -3125,6 +3229,9 @@ pub enum BackendEvent {
         error: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u64>,
+        /// The recorded message, when it went to the overall PM.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
     },
     /// A refused window operation carries no child/PTY lifecycle evidence.
     WindowCommandError {
@@ -3287,6 +3394,12 @@ pub enum BackendEvent {
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
+    },
+    /// What the first setup found on this machine. `can_continue` is whether
+    /// GitHub, Git and at least one agent tool are ready.
+    SetupChecks {
+        checks: Vec<crate::setup_checks::SetupCheck>,
+        can_continue: bool,
     },
     /// A first-run setup request was refused. `message` says why and what to
     /// do instead.
@@ -4124,6 +4237,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "setup_checks",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "first_run_setup_error",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -4838,6 +4956,8 @@ impl BackendEvent {
             BackendEvent::PmConversation { .. } => "pm_conversation",
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",
+            BackendEvent::HomeMessageResult { .. } => "home_message_result",
+            BackendEvent::HomeSessions { .. } => "home_sessions",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",
@@ -4864,6 +4984,7 @@ impl BackendEvent {
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
+            BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",
             BackendEvent::PoolAccountLoginStarted { .. } => "pool_account_login_started",
@@ -5665,6 +5786,7 @@ mod tests {
             window_id: None,
             error: Some("no pane bound to session session-1".to_string()),
             request_id: None,
+            message_id: None,
         };
 
         let value = serde_json::to_value(&event).expect("serialize pane_send_result");
@@ -6283,6 +6405,52 @@ mod tests {
 
     /// Issue #7731: the first-run setup's requests and its reply on the wire.
     #[test]
+    fn setup_check_requests_and_reply_keep_their_wire_shape() {
+        use crate::setup_checks::{CheckReason, CheckState, SetupCheck};
+        let parse = |value| serde_json::from_value::<FrontendEvent>(value).unwrap();
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "get_setup_checks" })),
+            FrontendEvent::GetSetupChecks
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "save_git_identity", "name": "Me", "email": "me@example.com" })),
+            FrontendEvent::SaveGitIdentity { name, email } if name == "Me" && email == "me@example.com"
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "start_github_sign_in" })),
+            FrontendEvent::StartGithubSignIn {
+                add_permission: false
+            }
+        ));
+        let reply = BackendEvent::SetupChecks {
+            checks: vec![SetupCheck {
+                id: "github".into(),
+                state: CheckState::Missing,
+                reason: Some(CheckReason::PermissionNeeded),
+                account: Some("octo".into()),
+                email: None,
+                missing: vec!["workflow".into()],
+            }],
+            can_continue: false,
+        };
+        assert_eq!(reply.delivery_policy().kind, "setup_checks");
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({
+                "kind": "setup_checks",
+                "can_continue": false,
+                "checks": [{
+                    "id": "github",
+                    "state": "missing",
+                    "reason": "permission_needed",
+                    "account": "octo",
+                    "missing": ["workflow"],
+                }],
+            })
+        );
+    }
+
+    #[test]
     fn first_run_setup_requests_and_reply_keep_their_wire_shape() {
         let read: FrontendEvent =
             serde_json::from_value(serde_json::json!({ "kind": "get_first_run_setup" })).unwrap();
@@ -6340,7 +6508,8 @@ mod tests {
         .expect("Home reads every open project's decisions with one request");
         assert!(matches!(
             load,
-            FrontendEvent::LoadHomeConversation { request_id: 3, history } if history.is_empty()
+            FrontendEvent::LoadHomeConversation { request_id: 3, history, all_before: None }
+                if history.is_empty()
         ));
         let send: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind": "home_pm_send",
@@ -6374,6 +6543,7 @@ mod tests {
             Ok(gwt_core::decision_queue::QueueSnapshot {
                 waiting_count: 1,
                 items: vec![item],
+                withdrawn: Vec::new(),
             }),
         );
         let event = BackendEvent::HomeConversation {
@@ -6395,6 +6565,7 @@ mod tests {
                     Err("The decision queue is unreadable.".to_string()),
                 ),
             ],
+            all: None,
         };
         assert_eq!(event.delivery_policy().kind, "home_conversation");
         let value = serde_json::to_value(event).expect("serialize");
@@ -6442,6 +6613,7 @@ mod tests {
                     text: "# not a heading <b>raw</b>".to_owned(),
                     timestamp: None,
                     source_key: Some("b".repeat(64)),
+                    author: None,
                 },
                 PmConversationMessage {
                     id: "a1".to_owned(),
@@ -6449,6 +6621,7 @@ mod tests {
                     text: "# Plan\n\n- **one** `code`\n\n1. ordered\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\ncargo test\n```\n\n<script>alert(1)</script>".to_owned(),
                     timestamp: None,
                     source_key: None,
+                    author: None,
                 },
             ],
             detail: None,

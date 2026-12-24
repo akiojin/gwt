@@ -1247,7 +1247,7 @@ fn prepare_issue_monitor_launch(
         &base_branch,
         &session.wizard.branch_name,
     );
-    let requeue_reason = gwt::issue_monitor_launch_delivery_requeue_reason(
+    let notes = gwt::issue_monitor_launch_delivery_notes(
         &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
         request.issue_number,
         request.delivery_id.as_deref(),
@@ -1256,14 +1256,15 @@ fn prepare_issue_monitor_launch(
         .wizard
         .apply(gwt::LaunchWizardAction::SetInitialPrompt {
             value: append_issue_monitor_completed_slice_handoff(
-                gwt::append_issue_monitor_requeue_reason(
+                gwt::append_issue_monitor_delivery_notes(
                     gwt::issue_monitor_launch_prompt_for_base(
                         request.linked_issue_kind,
                         request.issue_number,
                         &base_branch,
                         delivery,
                     ),
-                    requeue_reason.as_deref(),
+                    request.issue_number,
+                    &notes,
                 ),
                 project_root,
                 &session.wizard.branch_name,
@@ -6352,7 +6353,7 @@ impl AppRuntime {
                 let initial_prompt = review_prompt.clone().unwrap_or_else(|| {
                     // Issue #4630: a launch that consumed an operator requeue carries
                     // the operator's reason, read from the exact durable delivery.
-                    let requeue_reason = gwt::issue_monitor_launch_delivery_requeue_reason(
+                    let notes = gwt::issue_monitor_launch_delivery_notes(
                         &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
                         issue_number,
                         delivery_id.as_deref(),
@@ -6365,14 +6366,15 @@ impl AppRuntime {
                         &target_branch,
                     );
                     append_issue_monitor_completed_slice_handoff(
-                        gwt::append_issue_monitor_requeue_reason(
+                        gwt::append_issue_monitor_delivery_notes(
                             gwt::issue_monitor_launch_prompt_for_base(
                                 linked_issue_kind,
                                 issue_number,
                                 &base_branch_name,
                                 delivery,
                             ),
-                            requeue_reason.as_deref(),
+                            issue_number,
+                            &notes,
                         ),
                         &project_root,
                         &target_branch,
@@ -10107,18 +10109,15 @@ fn prepare_issue_monitor_resume(
             &base_branch,
             delivery,
         );
-        let requeue_reason = saved_switch
-            .then(|| {
-                gwt::issue_monitor_launch_delivery_requeue_reason(
-                    &prefs_path,
-                    issue_number,
-                    delivery_id,
-                )
-            })
-            .flatten();
-        config.args.push(gwt::append_issue_monitor_requeue_reason(
+        let mut notes =
+            gwt::issue_monitor_launch_delivery_notes(&prefs_path, issue_number, delivery_id);
+        if !saved_switch {
+            notes.requeue_reason = None;
+        }
+        config.args.push(gwt::append_issue_monitor_delivery_notes(
             prompt,
-            requeue_reason.as_deref(),
+            issue_number,
+            &notes,
         ));
     }
     let workspace_resume_context = workspace_resume_context_for_work_item(

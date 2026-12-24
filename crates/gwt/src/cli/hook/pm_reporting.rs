@@ -321,7 +321,7 @@ fn with_receipt_lock<T>(
     action()
 }
 
-fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<String> {
+pub(super) fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<String> {
     if !super::is_resident_pm_worktree(worktree) {
         return None;
     }
@@ -424,7 +424,10 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
         });
     let requires_qa = prompt.as_deref().is_some_and(|text| {
         !text.trim().is_empty() && !crate::pm_conversation::internal_prompt(text)
-    });
+    })
+    // The overall PM has no Issues to keep these in; its conversation is
+    // recorded as a whole (#8152).
+        && !crate::overall_pm::is_home_worktree(worktree);
     with_receipt_lock(worktree, &session_id, || {
         let identity = QaTurn {
             session_id: session_id.clone(),
@@ -491,6 +494,15 @@ pub(crate) fn capture_qa_turn(repo: &Path) -> io::Result<Option<QaTurn>> {
             .filter(|receipt| receipt.identity.session_id == session_id && receipt.requires_qa)
             .map(|receipt| receipt.identity))
     })
+}
+
+/// Whether a person's own words started the turn the calling PM is in.
+pub(crate) fn owner_started_this_turn(repo: &Path) -> bool {
+    capture_qa_turn(repo).is_ok_and(|turn| turn.is_some())
+        || crate::cli::pm::ambient_session_id().is_some_and(|session| {
+            crate::overall_pm::conversation::overall_turn_is_from_owner(&session)
+                && crate::overall_pm::is_home_worktree(repo)
+        })
 }
 
 /// A PM-authored instruction is authority only when its original matches the
@@ -993,6 +1005,7 @@ mod tests {
                         met: true,
                         evidence: "screenshot".into(),
                         owner_approval: owner_approval.map(Into::into),
+                        handed_to: None,
                     }],
                     confirm_delivered: true,
                 },

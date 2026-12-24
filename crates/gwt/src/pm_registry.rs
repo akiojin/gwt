@@ -37,7 +37,7 @@ pub const PM_BOOTSTRAP_PROMPT: &str = "$gwt-pm";
 
 /// The same for tools that do not open a skill by `$name`.
 const PM_BOOTSTRAP_REQUEST: &str =
-    "[gwt] Load the `gwt-pm` skill, read what it tells you to read first, and start as this project's PM.";
+    "[gwt] Load the `gwt-pm` skill, read what it tells you to read first, and start as the PM it describes.";
 
 pub fn pm_bootstrap_prompt(agent_id: &gwt_agent::AgentId) -> &'static str {
     use gwt_agent::AgentId;

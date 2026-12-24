@@ -86,7 +86,7 @@ impl Fixture {
 
     fn save_closures(&self, records: Vec<IssueClosureRecord>) {
         let prefs = crate::issue_monitor::IssueMonitorPrefs {
-            closure_records: records,
+            closure_records: records.into(),
             ..Default::default()
         };
         crate::save_issue_monitor_prefs(
