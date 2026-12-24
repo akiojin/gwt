@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 11
+version: 12
 revision: 1
 status: current
 depends_on:
@@ -84,7 +84,7 @@ Normative PM Capability Index（Current Baseline、原典）:
 - 完了判定・マージ可否判断の LLM 化（#3200 の決定論的強マージゲートを維持。緩和・置換はしない）。
 - 1 つの Issue への複数実装エージェント並行投入（#3200「1 agent : 1 Work」維持）。
 - `Blocked-by:` / `Bundle-with:` ready-scan の Monitor 側実装（#3165 FR-085〜093 が owner。未実装の間、PM は priority_order の直接管理で順序を代替する）。
-- マルチプロジェクト横断の mutation（FR-062 は要求保持と別 SPEC routing まで。v1 はプロジェクト単位。ただし FR-3431-R8 の peer PM messages は明示的に認可された cross-project communication 例外）。
+- マルチプロジェクト横断の mutation（FR-062 は要求保持と別 SPEC routing まで。v1 はプロジェクト単位。ただし FR-3431-R8 の peer PM messages は明示的に認可された cross-project communication 例外）。（2026-12-24 補足：共通 PM が札の範囲の中で行う操作は、common-pm-per-terminal FR-018・FR-019 で対象に含める）
 - 既存 GUI サーフェスの撤去（GUI は観測・手動フォールバックとして残置する）。
 - 各 Addendum が定める個別の対象外（例: #3505 の GUI-only scheduled driver の scope boundary、#3492 の Out of Scope、Phase 31 の daemon transport / subscriber RAII / new worker 等）。
 - OpenCode / Hermes 等への PM 対応拡張（`PM_SUPPORTED_AGENTS` の claude/codex 制限解除と hook envelope 解釈の検証）は将来課題として tasks に seed のみ置く。（原典「Out of scope」のOut of scope）
@@ -119,7 +119,7 @@ Normative PM Capability Index（Current Baseline、原典）:
 
 ## 用語
 
-- **PM エージェント**: プロジェクトごとに 1 体常駐する LLM エージェント。ユーザーの唯一の対話窓口であり、Issue の分解・登録・計画・意味的順序決定・起動指示・進捗報告・NeedsHuman 対応を担う。
+- **PM エージェント**: プロジェクトごとに 1 体常駐する LLM エージェント。ユーザーの唯一の対話窓口であり、Issue の分解・登録・計画・意味的順序決定・起動指示・進捗報告・NeedsHuman 対応を担う。（2026-12-24 補足：common-pm-per-terminal FR-014 の設定が「共通」のときは、この行の「プロジェクトごと」に当たる部分を FR-PM-1210-7 と common-pm-per-terminal FR-014〜FR-025 が置き換える。設定が「プロジェクトごと」の間は、この行が今の動きである）
 - **Issue Monitor**: 既存の決定論的実行ランタイム（`crates/gwt/src/issue_monitor*.rs` + gwtd デーモンスキャン）。claim・スロット会計・実装エージェント起動・強マージゲートを所有する。
 - **意味的優先順位**: Issue 本文・ラベル・依存関係・ユーザー方針を LLM が解釈して決める実行順序。決定論的な手動 priority_order と対比される概念。
 - **launch_now**: PM の起動指示を Monitor 機構に伝える新設操作。対象 Issue を priority 先頭化し、即時スキャンをトリガーする。起動そのものは Monitor の claim/slot 経路で行われる。
@@ -211,8 +211,8 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 
 ## 機能要件
 
-- **FR-001**: PM はプロジェクトごとに 1 体の常駐エージェントペインとして動作し、gwtd がシングルトンを強制する。既存 PM 生存中の新規起動要求は拒否し、既存セッションへの resume に誘導する。
-- **FR-002**: プロジェクトを開くと PM ペインを自動起動する。自動起動の有無、巡回間隔、起動プロファイルは端末共通とし、一時停止、登録、会話と worktree はプロジェクト単位で保持する。既存設定の移行では最後に PM の活動を記録したプロジェクトの値を採用し、他の異なる値は移行記録に残して画面に一度だけ通知する（#8541 D-2・D-8、#8552）。
+- **FR-001**: PM はプロジェクトごとに 1 体の常駐エージェントペインとして動作し、gwtd がシングルトンを強制する。既存 PM 生存中の新規起動要求は拒否し、既存セッションへの resume に誘導する。（2026-12-24 補足：common-pm-per-terminal FR-014 の設定が「共通」のときは、この行の「プロジェクトごと」に当たる部分を FR-PM-1210-7 と common-pm-per-terminal FR-014〜FR-025 が置き換える。設定が「プロジェクトごと」の間は、この行が今の動きである）
+- **FR-002**: プロジェクトを開くと PM ペインを自動起動する。自動起動の有無、巡回間隔、起動プロファイルは端末共通とし、一時停止、登録、会話と worktree はプロジェクト単位で保持する。既存設定の移行では最後に PM の活動を記録したプロジェクトの値を採用し、他の異なる値は移行記録に残して画面に一度だけ通知する（#8541 D-2・D-8、#8552）。（2026-12-24 補足：common-pm-per-terminal FR-014 の設定が「共通」のときは、この行の「プロジェクトごと」に当たる部分を FR-PM-1210-7 と common-pm-per-terminal FR-014〜FR-025 が置き換える。設定が「プロジェクトごと」の間は、この行が今の動きである）
 - **FR-003**: PM の死亡・クラッシュは既存 resume 機構で自動復旧し、会話履歴と判断文脈を引き継ぐ。Claude Code の会話は作成時のアカウントと構成フォルダーを確認できる場合にだけ再開する。PM 席がアカウント確認ダイアログで入力を待ち、5 秒後の再確認でも同じ待ち状態が続く場合に限り、PM 席を維持して Board に理由付きの Blocked を投稿し、オペレーターに判断を求める（#8552）。
 - **FR-004**: PM はユーザー要望を会話で受領し、複数 Issue への分解・登録・依存/バンドルマーカー付与・plan/tasks 策定（readiness ゲート充足）までをユーザーの中間確認なしで完遂できる。
 - **FR-005**: PM は open Issue 群を読み、意味的優先順位を決定し、#3357 の priority 操作（priority.set / priority.move）で Monitor のキュー順に反映する。
@@ -250,7 +250,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-037（human decision and user verification brokerage）**: 人間だけが判断できる質問、不可逆操作、security/credential、visual verification は provider-neutral な exact Issue/session/question/options/reason/resumability を持つ NeedsHuman/Paused handoff へ変換し、active slot を解放する。回答は同じ execution を重複なしで resume し、user verification / PR / merge gate を迂回しない。可逆で owner scope 内の判断は PM/implementation agent が安全な既定で進める。
 - **FR-038（subscriber principal separation）**: daemon subscriber は observer と GUI/materializer principal を区別する。PM observer の接続は gui_connected として数えず、launch request/NeedsHuman notice/claim preparation を drain または所有しない。disconnect/reconnect と lossy ring は fresh snapshot reconcile で回復する。
 - **FR-039（targeted launch reservation and implementation profile bootstrap）**: implementation-agent launch profile は headless PM から決定・診断でき、GUI 設定を必須 bootstrap にしない。launch_now(issue) は launchability preflight と target-bound reservation を持ち、対象が materialize 不能なら無関係な Issue に slot を譲らず diagnostic NeedsHuman/error または明示 policy を返す。起動報告は active launch / claim / launched window の一致後だけ行う。
-- **FR-040（cross-instance project-global identity）**: PM singleton、active execution claim、delivery、launch identity は GUI instance や fresh HOME ではなく canonical repo/project identity に束縛する。registry/status は instance identity も返し、nested gwt や foreign instance の active PM/agent を検出して重複起動を fail closed にする。pane.list の instance-local absence は global absence の証拠にしない。
+- **FR-040（cross-instance project-global identity）**: PM singleton、active execution claim、delivery、launch identity は GUI instance や fresh HOME ではなく canonical repo/project identity に束縛する。registry/status は instance identity も返し、nested gwt や foreign instance の active PM/agent を検出して重複起動を fail closed にする。pane.list の instance-local absence は global absence の証拠にしない。（2026-12-24 補足：common-pm-per-terminal FR-014 の設定が「共通」のときは、この行の「プロジェクトごと」に当たる部分を FR-PM-1210-7 と common-pm-per-terminal FR-014〜FR-025 が置き換える。設定が「プロジェクトごと」の間は、この行が今の動きである）
 - **FR-041（durable reconciliation cursor and idempotency）**: PM loop は monotonic event cursor または同等の durable reconciliation state と effect idempotency key を持つ。Issue create、priority/config mutation、NeedsHuman reply、milestone delivery は crash/provider restart/at-least-once delivery 後も重複 effect にならない。session notes は説明用であり effect dedupe の SOT にしない。
 - **FR-042（resident PM Work/coordination projection）**: resident PM の Work は source-delivery Work と別の非 producing projection とし、detached PM から purpose/current_focus/summary を更新できる。generic coordination の final Work→commit/push→verify→PR terminal ordering は PM 自身には適用せず、shutdown/crash/resume の projection retention と Board history を定義する。
 - **FR-043（risk-sensitive merge policy）**: auto-merge は既定でも、security、credential、authority、IPC endpoint、破壊的 data migration、不可逆 external effect を含む Issue は manual human review を既定とする。risk classification と opt-out 理由を Issue に記録し、#3200 strong gate を緩和しない。
@@ -393,7 +393,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-3431-R5（更新待ちの解消、2026-10-13 ユーザー指摘）**: #3906 の設計では、更新待ち（update drain）の間は新しい起動と claim が止まり、稼働中の窓は強制終了しない（#3906 AC-9）。そのため、窓が動き続ける限り更新は適用されない。PM は `issue.monitor.status.update_drain` に `blocking` があれば、その窓ごとに指示を出す。指示の内容は、実行中の検証を完走させること、新しい検証を始めないこと、記録と push をしてターンを終えること。更新が適用されたら、PM は止めた窓を起動し直す。PM は更新待ちを「ユーザーが手動で適用すべき」と取り違えない（自動適用が有効かどうかは `auto_apply_updates_effective` で確かめる）。
 - **FR-3431-R6（自律実行の判断境界、2026-10-13 ユーザー指示）**: ユーザーの指示（逐語）:「gwt の自律実行ですが、PM が推奨の方法があればそれで実行すれば良いと思います。推奨がない、例えば仕様変更とか仕様の新規追加、破壊的な変更などが PM が判断できないものかと。」 PM に推奨案がある判断は、ユーザーに聞かずにその推奨で実行する。実行した結果は Reports と回答で報告する。 PM が決めずにユーザーへ回すのは、次の 3 類だけとする。 (a) 仕様の変更（既存 SPEC の FR・AC の意味を変える改訂、取り下げ） (b) 仕様の新規追加（ユーザーが求めていない新しい FR・AC・SPEC） (c) 破壊的な変更（データ・設定・履歴の削除や上書き、互換性を壊す変更）これ以外にユーザーへ回すのは、ユーザーにしかできない操作だけとする。ユーザーの要望を受けて PM が FR・AC に書き起こすことは、ユーザーが求めた範囲の中であれば (b) に当たらない。 (a)〜(c) を回すときは、質問、PM の推奨とその理由、そのまま貼れる回答例をつける。既存の Phase 30 / #5306 の「判断は PM が下す」と同じ向きで、この FR はその境界を明文化するもの。（原典はこの逐語指示を判断境界の正本とする。）
 - **FR-3431-R7（2026-10-13 PM 追補）**: Codex の `■` 行（model at capacity / Conversation interrupted / 同族の provider 停止表示）を provider error として検出し、Waiting の窓でも PM へ「[gwt] Agent stalled: <title> (#N) — <理由>」を 1 回通知する。FR-068 / FR-069 に従い、事実の通知に留め、slot の自動解放はしない。観測: 2026-10-13、Codex 窓が「■ Selected model is at capacity. Please try a different model.」や「■ Conversation interrupted - use /feedback if something went wrong」を表示したまま idle で止まっていた。gwt はどちらも通知せず、PM は自作スクリプトと手作業の pane.read でしか気づけず、30 分以上見逃した例が複数あった。 根拠: `crates/gwt-core/src/usage/api_error.rs:53` の `detect_provider_api_error` は行頭が `API Error` の行だけを拾い（:120）、記号の除去一覧（:114）に `■` が無い。さらに FR-3932-002 は Waiting を idle 通知の対象外にしている。
-- **FR-3431-R8（Direct peer PM messages、2026-10-15、PM Board proposal を supersede）**: 登録済み PM は `pm.peer.send {project,kind,text,reply_to?}` の 1 operation で他 project の live registered PM へ request/reply/notice を送れる。project は明示的な project path で、pane/session selector ではない。未読 message は recipient の次の PM prompt に届き、exact reply が成功するまで残る。各 message は同じ durable record から両 project の Reports に 1 行として自動表示される。Board、thread/list/search API、専用 GUI はない。送信できるのは caller project の登録済み PM だけであり、実装 agent と未認証 CLI は送信できない。Replies は addressed peer から受信した message への acknowledgement のみ。Missing、stopped、stale、ambiguous な recipient PM は structured unavailable diagnostics を返し、sender Reports に waiting for the peer project として現れる。未回答 request の expiry は sender Reports に waiting for a PM response として現れる。既定 request deadline は 15 分、optional timeout_seconds は 1..86400。FR-062 の single-project mutation boundary は agent/execution operations について継続し、peer messages は明示的に認可された cross-project communication 例外であり、foreign agent control では決してない。AC-X3 drain checkpoint orchestration と AC-X4 resource negotiation は後続 slice。
+- **FR-3431-R8（Direct peer PM messages、2026-10-15、PM Board proposal を supersede）**: 登録済み PM は `pm.peer.send {project,kind,text,reply_to?}` の 1 operation で他 project の live registered PM へ request/reply/notice を送れる。project は明示的な project path で、pane/session selector ではない。未読 message は recipient の次の PM prompt に届き、exact reply が成功するまで残る。各 message は同じ durable record から両 project の Reports に 1 行として自動表示される。Board、thread/list/search API、専用 GUI はない。送信できるのは caller project の登録済み PM だけであり、実装 agent と未認証 CLI は送信できない。Replies は addressed peer から受信した message への acknowledgement のみ。Missing、stopped、stale、ambiguous な recipient PM は structured unavailable diagnostics を返し、sender Reports に waiting for the peer project として現れる。未回答 request の expiry は sender Reports に waiting for a PM response として現れる。既定 request deadline は 15 分、optional timeout_seconds は 1..86400。FR-062 の single-project mutation boundary は agent/execution operations について継続し、peer messages は明示的に認可された cross-project communication 例外であり、foreign agent control では決してない。AC-X3 drain checkpoint orchestration と AC-X4 resource negotiation は後続 slice。（2026-12-24 補足：「共通」のときは相手になる PM が無いので、この操作は使わない。届いている未読の伝言は残し、共通 PM が読む）
 - **FR-3932-001**: composed Running → Idle transition は Monitor scan tick を待たずに登録済み quiet PM を wake しなければならない（MUST）。prompt は `[gwt] Agent idle: <window title> (#N)`（unlinked manual pane では Issue suffix を省略）とし、既存 protected submit path を使い、960 UTF-8 bytes に bounded な単一 physical line とする。
 - **FR-3932-002**: Dedupe は pane-scoped でなければならない（MUST）。連続する Idle observations は再通知せず、新しい Running → Idle edge がその pane を rearm する。Waiting（quota または human prompt）、PM 自身の pane、non-Agent panes は idle notification を作ってはならない（MUST NOT）。
 - **FR-3932-003**: Pending idle edges は busy PM、recent loop clocks、unsent composer input を生き延び、別 pane の notification を失わずに coalesce しなければならない（MUST）。Monitor tick から独立に再評価し、最初の quiet eligibility で 1 回配送する。既存 quiet timestamps と permission/submit boundaries は権威のままである。
@@ -1272,3 +1272,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v9 r1（2026-12-10、#8149）：2026-12-10 のオーナー裁定・明言を反映し、FR-PM-1210-1〜FR-PM-1210-8 と AC-PM-1210-1・AC-PM-1210-2 を追加した（割当は PM が決める、コスト判断の材料、失敗後の扱い、応答できないときは待つ、復元時は PM を先に起動、PM は専用に固定、完了の認定）。FR-026 に「置き換え」を明記した。 既存の文面は変えていない。
 - v10 r1（2026-12-14、#8576） FR-132・AS-PM-LOOP-INTERVAL-001 で、PM の実行間隔を端末共通の `pm-settings.json` に保存し、不正な値を拒否したときは同ファイルの内容を変えないことを明記した。
 - v11 r1（2026-12-24、#5767）：意味変更。FR-079 のうち、タスクの worktree の自動整理を specs/workspace/worktree-cleanup.md へ移した。根拠：オーナーの発言（2026-12-24）「タスクが完了したらworktreeを削除するとか」。
+- v12 r1（2026-12-24、#8152・#7053）：意味変更。オーナーの指示（2026-12-24「PMの1人化は先に対応してほしい」）を受け、「プロジェクトごとに 1 体」とする古い行（用語の PM エージェント、対象外の横断の mutation、FR-001、FR-002、FR-040、FR-3431-R8）に、端末に 1 人の共通 PM を選んだときの読み替えを補った。元の文面は変えていない。読み替えの中身の正本は specs/pm/common-pm-per-terminal.md の FR-014〜FR-025。
