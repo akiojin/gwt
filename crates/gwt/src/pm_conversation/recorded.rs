@@ -146,5 +146,6 @@ pub(super) fn message(
         text: turn.text,
         timestamp: value["at"].as_str().map(str::to_owned),
         source_key: None,
+        author: None,
     }))
 }

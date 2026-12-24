@@ -234,6 +234,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "decision.withdraw",
+        aliases: &[],
+    },
+    Operation {
         name: "diagnostics.cpu",
         aliases: &[],
     },
@@ -765,6 +769,38 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "pm.auto_start.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.conversation.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.forward",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.forward.offer",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.outcome.report",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.overall.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.overall.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.projects",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.summary.set",
         aliases: &[],
     },
     Operation {
