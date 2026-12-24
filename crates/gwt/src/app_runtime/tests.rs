@@ -7851,17 +7851,31 @@ fn bound_runtime_launch_completion(
     )
 }
 
-/// The exact Codex notice observed on 2026-08-16, soft-wrapped as the TUI
-/// prints it.
+/// The Codex notice observed on 2026-08-16, soft-wrapped as the TUI prints it.
+/// Only the year differs: a notice whose reset has passed holds nothing, so
+/// the reset has to stay ahead of the clock the tests run on.
 const CODEX_USAGE_LIMIT_SCREEN: &str = "\
 ■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage
-  to purchase more credits or try again at Aug 22nd, 2026 12:46 PM.";
+  to purchase more credits or try again at Aug 22nd, 2126 12:46 PM.";
 
 /// The exact Claude wording observed on 2026-08-17 (Issue #3616 comment). It
 /// names no provider, so the account can only be attributed from the pane.
 const CLAUDE_USAGE_LIMIT_SCREEN: &str = "\
 You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
 /usage-credits to finish what you're working on.";
+
+/// `Aug 20` in [`CLAUDE_USAGE_LIMIT_SCREEN`] prints no year. A test that reads
+/// the notice on the host's clock needs a reset that is still ahead of it.
+fn upcoming_claude_reset() -> (time::Date, String) {
+    let date = time::OffsetDateTime::now_utc().date() + time::Duration::days(3);
+    let month = date.month().to_string();
+    let printed = format!("{} {}", &month[..3], date.day());
+    (date, printed)
+}
+
+fn current_claude_usage_limit_screen() -> String {
+    CLAUDE_USAGE_LIMIT_SCREEN.replace("Aug 20", &upcoming_claude_reset().1)
+}
 
 /// The screen a Claude pane shows after a provider API error ended its turn:
 /// the error, the CLI's own "done" line, then the prompt it went back to.
