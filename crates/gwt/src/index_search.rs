@@ -1838,7 +1838,9 @@ fn work_result(item: &Value) -> Option<IndexSearchResult> {
         excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Work {
             work_id,
-            issue_number: crate::cli::owner_issue_number(value_str(item.get("owner")).as_deref()),
+            issue_number: crate::cli::workspace::owner_issue_number(
+                value_str(item.get("owner")).as_deref(),
+            ),
         },
     })
 }
