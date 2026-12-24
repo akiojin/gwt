@@ -128,5 +128,108 @@ class SearchMatchModeTests(unittest.TestCase):
         self.assertEqual(search.call_args.args[5], "all_terms")
 
 
+class FakeCollection:
+    """A store whose records are listed from nearest to farthest."""
+
+    def __init__(self, records):
+        self.records = records
+        self.reads = 0
+
+    def count(self):
+        return len(self.records)
+
+    def _pick(self, ids=None, where=None):
+        return [record for record in self.records
+                if (ids is None or record["id"] in ids)
+                and all(record["metadata"].get(key) == value for key, value in (where or {}).items())]
+
+    def get(self, ids=None, where=None, limit=None, offset=0, include=()):
+        self.reads += 1
+        picked = self._pick(ids, where)[offset:]
+        picked = picked if limit is None else picked[:limit]
+        return {"ids": [record["id"] for record in picked],
+                "documents": [record["document"] for record in picked],
+                "metadatas": [record["metadata"] for record in picked]}
+
+    def query(self, n_results, ids=None, where=None, include=(), **_):
+        picked = self._pick(ids, where)[:n_results]
+        return {"ids": [[record["id"] for record in picked]],
+                "documents": [[record["document"] for record in picked]],
+                "metadatas": [[record["metadata"] for record in picked]],
+                "distances": [[self.records.index(record) / 1000 for record in picked]]}
+
+
+class StrictRecallTests(unittest.TestCase):
+    """G179: a record that holds every word is found wherever it ranks."""
+
+    def records(self, far_text="The Kobuta limit", scope="board"):
+        records = [{"id": f"near-{index}", "document": "about the same thing", "metadata": {"entry_id": f"near-{index}"}}
+                   for index in range(400)]
+        records[333] = {"id": "far", "document": far_text, "metadata": {"entry_id": "far"}}
+        return records
+
+    def search(self, records, query="kobuta LIMIT", scope="board", match_mode="all_terms", **patches):
+        collection = FakeCollection(records)
+        defaults = {
+            "_open_chroma_collection": mock.Mock(return_value=(mock.Mock(), collection)),
+            "_active_issue_members": mock.Mock(return_value=None),
+            "_active_store_layers": mock.Mock(return_value=[("store", set())]),
+            "acquire_lock": mock.MagicMock(),
+            **patches,
+        }
+        with mock.patch.multiple(runner, **defaults):
+            payload = runner._search_scope_collection("repo", None, scope, query, 10, match_mode, None, [0.0])
+        return payload, collection
+
+    def test_a_far_record_with_every_term_is_a_strict_result(self):
+        payload, _ = self.search(self.records())
+        found = payload[runner._scope_result_key("board")]
+        self.assertEqual([item["entry_id"] for item in found], ["far"])
+        self.assertEqual(found[0]["missing_terms"], [])
+        self.assertEqual(len(payload["suggestions"]), 10)
+
+    def test_a_full_page_of_nearest_matches_reads_nothing_more(self):
+        records = self.records()
+        for index in range(10):
+            records[index]["document"] = "kobuta limit"
+        payload, collection = self.search(records)
+        self.assertEqual([item["entry_id"] for item in payload[runner._scope_result_key("board")]],
+                         [f"near-{index}" for index in range(10)])
+        self.assertEqual(collection.reads, 0)
+
+    def test_meaning_only_stays_as_it_was(self):
+        payload, collection = self.search(self.records(), match_mode="semantic")
+        self.assertNotIn("far", [item["entry_id"] for item in payload[runner._scope_result_key("board")]])
+        self.assertEqual(collection.reads, 0)
+
+    def test_a_record_replaced_by_a_newer_layer_never_returns(self):
+        payload, _ = self.search(self.records(), _active_store_layers=mock.Mock(return_value=[("base", {"far"})]))
+        self.assertEqual(payload[runner._scope_result_key("board")], [])
+
+    def test_a_storage_address_is_not_text(self):
+        records = self.records(far_text="unrelated")
+        records[333]["metadata"] = {"entry_id": "other"}
+        payload, _ = self.search(records, query="far")
+        self.assertEqual(payload[runner._scope_result_key("board")], [])
+
+    def test_a_far_issue_is_found_among_verified_members_only(self):
+        records = [{"id": f"hash-{index}", "document": "about the same thing",
+                    "metadata": {"record_kind": "issue", "number": index + 1, "title": f"Issue {index + 1}"}}
+                   for index in range(400)]
+        records[333]["document"] = "The Kobuta limit"
+        records[334] = {"id": "hash-334", "document": "The Kobuta limit",
+                        "metadata": {"record_kind": "spec", "spec_id": "335", "title": "A spec"}}
+        members = {record["id"]: f"logical-{index}" for index, record in enumerate(records)}
+        by_logical = {logical: record_id for record_id, logical in members.items()}
+        payload, _ = self.search(
+            records, scope="issues",
+            _active_issue_members=mock.Mock(return_value=by_logical),
+            _issue_record_pool=mock.Mock(return_value="pool"),
+            _verified_issue_members=lambda collection, _: {
+                record["id"]: {**record, "id": members[record["id"]]} for record in collection.records},
+        )
+        self.assertEqual([item["number"] for item in payload[runner._scope_result_key("issues")]], [334])
+
+
 if __name__ == "__main__":
     unittest.main()
