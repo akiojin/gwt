@@ -4,7 +4,7 @@
 
 - Repo root: `git rev-parse --show-toplevel`
 - Current branch (head): `git rev-parse --abbrev-ref HEAD`
-- Base branch defaults to `develop` unless user specifies.
+- Base branch: `develop` when `origin` has it, otherwise the remote default branch (`origin/HEAD`), unless the user specifies.
 
 ## Step 2: Check local working tree state (preflight)
 
@@ -59,7 +59,7 @@
 ### Decision rules
 
 1. **Do not create or switch branches.** Always use the current branch as head.
-2. **`main` accepts `develop` or validated `release/vX.Y.Z` snapshots.** A same-repository snapshot must match its merge base's source tree on `develop`, as proven by required `check-source-branch`. Refuse other sources. Prepare Release owns snapshot creation; never create or advance release branches locally.
+2. **In a repository with `develop`, `main` accepts `develop` or validated `release/vX.Y.Z` snapshots.** A same-repository snapshot must match its merge base's source tree on `develop`, as proven by required `check-source-branch`. Refuse other sources. Prepare Release owns snapshot creation; never create or advance release branches locally.
 3. **No PR exists** --> create a new PR.
 4. **Open unmerged PR exists and merge state is clean** --> push only (do not create a new PR). Only update title/body/labels if explicitly requested.
 5. **Open unmerged PR exists and mergeable is `CONFLICTING` / `DIRTY` / `BEHIND`** --> switch to fix mode before push-only.
@@ -145,6 +145,8 @@
 ```bash
 head=$(git rev-parse --abbrev-ref HEAD)
 base=develop
+git show-ref --verify --quiet refs/remotes/origin/develop ||
+  base=$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||')
 PR_BODY_TEMPLATE="${GWT_MANAGE_PR_TEMPLATE:-}"
 
 if [ -z "$PR_BODY_TEMPLATE" ]; then
