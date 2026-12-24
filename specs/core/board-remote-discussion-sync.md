@@ -3,7 +3,7 @@ id: board-remote-discussion-sync
 title: Board の正本を GitHub Discussions に置く（ローカルは送信待ち行列と読み取りキャッシュ）
 area: core
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - coordination-domain
@@ -173,7 +173,7 @@ Board の確定した記録の正本は GitHub Discussions とする（オーナ
 - coordination-domain（specs/core/coordination-domain.md、v2）：対象外と依存の記述が、#2963 を「Board remote provider（Slack / Teams 固有 delivery implementation の owner）」としている。FR-018 で Slack・Teams は Board の元から外れたので、#2963 の位置づけ（Board の提供元か、通知か）が食い違う。共有掲示板の定義がローカル正本を前提にしている点も残る（未決事項の 7）。
 - board-window（specs/gui/board-window.md、v2 r1）：NF-005（リアルタイム更新は backend の file watcher と WebSocket broadcast を使う）。他端末の投稿が届く経路は取得の集約点になるので、FR-019〜FR-022 と前提が食い違う（同仕様の変更注記でも未整理とされている）。
 - github-api-budget（specs/core/github-api-budget.md、v3）：FR-003（差分取得）・FR-004（全経路を単一ゲートへ収束）は FR-019・FR-020 と同じ向きで食い違いは無い。ただし Discussions の取得は同仕様の経路の一覧に無く、間隔と予算の値（FR-021）を載せる場所が無い。
-- cache-freshness-contract（specs/core/cache-freshness-contract.md、起草中で origin/develop に無い）：読み取りキャッシュの鮮度の契約の置き場（Claude ウェブ席 D02 の反映先）。FR-022 の「増分で適用、読み手はキャッシュだけ」と重なるので、どちらが持つかの切り分けが要る。
+- cache-freshness-contract（specs/core/cache-freshness-contract.md）：読み取りキャッシュの鮮度の契約の置き場（Claude ウェブ席 D02 の反映先）。FR-022 の「増分で適用、読み手はキャッシュだけ」と重なるので、どちらが持つかの切り分けが要る。
 - 本仕様の中：FR-014（起動経路ではキャッシュのみ）は FR-022 に含まれる。食い違いではなく、範囲の広がりである。
 
 ## 設計
@@ -188,3 +188,4 @@ Board の確定した記録の正本は GitHub Discussions とする（オーナ
 - v3 r1（2026-12-10、#8149）：オーナー裁定（2026-12-10）の反映。Board の元を GitHub Discussions のみに一本化し、Slack・Teams を Board の元から外した（FR-017・FR-018、AC-017。通知は別）。Discussions 同期の改訂要件（取得の 1 か所への集約、カーソルによる差分取得と新着なしでは触らないこと、間隔と予算を仕様で定めること、キャッシュへの増分適用と読み手はキャッシュのみ）を FR-019〜FR-022・AC-018〜AC-021 として足した。対象外の #2963 の行に置き換えの注記を付け、依存仕様に github-api-budget を足し、「未決事項」「既存仕様との差分」の節を新設した。既存の要件の本文は変えていない。
 - v4 r1（2026-12-10、#8149）：原典（Issue #4833 の本文）と箇条単位で照合し、切り詰められていた受け入れ基準 2 件（AC-004・AC-013）の文面を原典の全文へ差し替えた（AC-004 は括弧書きの動機、AC-013 は予算分析への参照が落ちていた）。追加 0 件。
 - v5 r1（2026-12-23、#8144）：オーナー裁定84（2026-12-23、<https://github.com/akiojin/gwt/issues/8144#issuecomment-7972766620>）の反映。送る種別に閉じた疑問を加えた（FR-001・FR-006・AC-002 の変更、FR-023・AC-022 の追加、用語と振る舞い）。一部だけが届いた状態の見せ方は、段0 で試していないので、文面案を付けて未決事項 9 に置いた。既存の要件の元の文は残し、変更を行末に書いた。
+- v5 r2（2026-12-24、#8149）：cache-freshness-contract の仕様ができたことに合わせ、参照の「起草中」を外した。意味は変えていない。
