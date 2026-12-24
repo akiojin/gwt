@@ -2274,10 +2274,29 @@ mod tests {
         assert_eq!(staged(), " M README.md\n");
         assert!(!worktree.join("pushed.txt").exists());
 
+        // Neither the person's merge options nor a slow hook may get in the way.
+        run_git(
+            &repo,
+            &[
+                "config",
+                &format!("branch.{branch}.mergeOptions"),
+                "--squash",
+            ],
+        );
+        let hook_ran = temp.path().join("hook-ran");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let hook = repo.join(".git/hooks/post-merge");
+            fs::create_dir_all(hook.parent().unwrap()).expect("hooks");
+            fs::write(&hook, format!("#!/bin/sh\n: > '{}'\n", hook_ran.display())).expect("hook");
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("mode");
+        }
         fs::write(&tracked, original).expect("restore");
         resolve();
         assert_eq!(staged(), "");
         assert!(worktree.join("pushed.txt").is_file());
+        assert!(!hook_ran.exists(), "the launch does not wait for hooks");
     }
 
     #[test]

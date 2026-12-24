@@ -9263,7 +9263,7 @@ mod codex_config_candidate_tests {
 #[cfg(test)]
 mod execution_environment_choice_tests {
     use super::*;
-    use gwt::execution_environments::{self as environments, RuntimeOptions};
+    use gwt::execution_environments as environments;
     use gwt::issue_monitor::ProviderAuthState;
 
     struct Project {
@@ -9591,11 +9591,8 @@ mod execution_environment_choice_tests {
         assert!(!first.fast_mode);
 
         environments::mutate(|store| {
-            let runtime = RuntimeOptions {
-                model: Some("sonnet".into()),
-                ..RuntimeOptions::default()
-            };
-            store.update_environment("claude", None, Some(runtime))?;
+            let claude = store.environments.iter_mut().find(|e| e.id == "claude");
+            claude.unwrap().runtime.model = Some("sonnet".into());
             Ok(())
         })
         .unwrap();

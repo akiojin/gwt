@@ -201,16 +201,6 @@ pub(crate) fn execution_environments_view(
             .collect(),
     };
     ExecutionEnvironmentsView {
-        model_choices: ["claude", "codex"]
-            .into_iter()
-            .filter(|tool| store.environments.iter().any(|env| env.via_tool == *tool))
-            .map(|tool| {
-                (
-                    tool.to_owned(),
-                    gwt::launch_wizard::model_choices_for_tool(tool),
-                )
-            })
-            .collect(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
@@ -1704,23 +1694,6 @@ mod tests {
             },
             &|account| (account.tool != "grok").then_some(account.tool == "claude"),
         )
-    }
-
-    #[test]
-    fn runtime_model_choices_follow_the_launch_catalog_per_tool() {
-        let choices = view(&[], None).model_choices;
-        assert_eq!(
-            choices["claude"]
-                .iter()
-                .map(|row| row.value.as_str())
-                .collect::<Vec<_>>(),
-            ["", "opus", "fable", "sonnet", "haiku"]
-        );
-        assert_eq!(
-            choices["codex"],
-            gwt::launch_wizard::model_choices_for_tool("codex")
-        );
-        assert!(!choices.contains_key("hermes"));
     }
 
     // Issue #7841 AC-1: each account says whether it is signed in, and says

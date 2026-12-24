@@ -19348,7 +19348,9 @@ impl IssueMonitorState {
     }
 
     pub fn effect_attempt_is_ready(&self, effect: &PendingIssueMonitorEffect, now: &str) -> bool {
-        if self.claim_effect_is_blocked_by_admission(&effect.payload) {
+        // A hold that began after the claim was planned ends by itself, so it
+        // is judged at this attempt and not at the time in the claim.
+        if self.claim_effect_is_blocked_by_admission(&effect.payload, Some(now)) {
             return false;
         }
         // #8121: a committed journal can be recovered before a scan has
@@ -19615,11 +19617,17 @@ impl IssueMonitorState {
         }
     }
 
-    fn claim_effect_is_blocked_by_admission(&self, payload: &IssueMonitorEffectPayload) -> bool {
+    /// `at` is the time of the attempt; a claim only now being planned carries
+    /// its own.
+    fn claim_effect_is_blocked_by_admission(
+        &self,
+        payload: &IssueMonitorEffectPayload,
+        at: Option<&str>,
+    ) -> bool {
         matches!(
             payload,
             IssueMonitorEffectPayload::AcquireClaim { issue_number, heartbeat_at, .. }
-                if self.launch_admission_is_held_at(heartbeat_at)
+                if self.launch_admission_is_held_at(at.unwrap_or(heartbeat_at))
                     || self.cancelled_claim_awaits_runtime(*issue_number)
                     || self.nominated_launch_holds_issue(*issue_number)
                     || self.delivered_verification_launch_held(*issue_number)
@@ -19636,7 +19644,7 @@ impl IssueMonitorState {
         if effect.effect_id.is_empty()
             || effect.state != IssueMonitorEffectState::Prepared
             || effect.authority_epoch != self.effect_authority_epoch
-            || self.claim_effect_is_blocked_by_admission(&effect.payload)
+            || self.claim_effect_is_blocked_by_admission(&effect.payload, None)
             || self.settlement_overridden_by_operator(&effect.payload)
             || (matches!(
                 &effect.payload,
@@ -19680,7 +19688,7 @@ impl IssueMonitorState {
     ) -> Option<IssueMonitorEffectAttemptKey> {
         let effect_id = effect_id.into();
         if effect_id.is_empty()
-            || self.claim_effect_is_blocked_by_admission(&payload)
+            || self.claim_effect_is_blocked_by_admission(&payload, None)
             || self.settlement_overridden_by_operator(&payload)
             || (matches!(&payload, IssueMonitorEffectPayload::RenewClaim { .. })
                 && !self.claim_renewal_is_current(&payload))
@@ -19701,11 +19709,20 @@ impl IssueMonitorState {
     }
 
     pub fn mark_pending_effect_attempting(&mut self, key: &IssueMonitorEffectAttemptKey) -> bool {
+        self.mark_pending_effect_attempting_at(key, None)
+    }
+
+    /// `now` is the time the attempt was found ready at.
+    pub fn mark_pending_effect_attempting_at(
+        &mut self,
+        key: &IssueMonitorEffectAttemptKey,
+        now: Option<&str>,
+    ) -> bool {
         if self
             .pending_effects
             .iter()
             .find(|effect| effect_matches_key(effect, key))
-            .is_some_and(|effect| self.claim_effect_is_blocked_by_admission(&effect.payload))
+            .is_some_and(|effect| self.claim_effect_is_blocked_by_admission(&effect.payload, now))
         {
             return false;
         }
@@ -36559,6 +36576,51 @@ mod tests {
             .insert("claude".to_string(), "2026-09-30T00:00:00Z".to_string());
         monitor.rebase_daemon_driver_prefs(&prefs);
         assert!(!monitor.retry_ready_for_saved_profile(42, "2026-09-29T00:00:00Z"));
+    }
+
+    #[test]
+    fn a_claim_attempt_goes_on_once_the_usage_limit_has_reset() {
+        let now = "2026-10-23T00:00:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            IssueMonitorConfig::default(),
+            IssueMonitorPrefs {
+                enabled: true,
+                launch_auto: true,
+                max_active_agents: 2,
+                max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
+                launch_tiers: vec![vec![test_launch_profile("claude")]],
+                ..Default::default()
+            },
+        );
+        monitor.set_gui_connected(true);
+        monitor.terminal_queue_push(&[42], "test", now);
+        monitor.record_candidate(issue(42));
+        monitor.record_candidate(issue(44));
+        monitor.complete_active_launch(44, "tab-1::agent-44");
+        assert_eq!(
+            monitor.prepare_claim_effects_with_probe("owner", now, 2, |_| false),
+            1
+        );
+        let prepared = monitor.pending_effects()[0].clone();
+        assert!(monitor.mark_pending_effect_attempting(&prepared.attempt_key()));
+        assert_eq!(
+            monitor.try_hold_provider_usage_limit(
+                44,
+                "tab-1::agent-44",
+                "claude",
+                "Claude quota exhausted",
+                Some("2026-10-24T00:00:00Z"),
+                None,
+                now,
+            ),
+            IssueMonitorProviderUsageLimitOutcome::Held
+        );
+        // Nobody knows whether the claim went through, so it stays to be read
+        // back. It takes a slot until then.
+        let attempting = monitor.pending_effects()[0].clone();
+        assert_eq!(attempting.state, IssueMonitorEffectState::Attempting);
+        assert!(!monitor.effect_attempt_is_ready(&attempting, now));
+        assert!(monitor.effect_attempt_is_ready(&attempting, "2026-10-24T00:01:00Z"));
     }
 
     #[test]

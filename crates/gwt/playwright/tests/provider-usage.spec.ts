@@ -334,26 +334,6 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("#8925 suggests Claude families and keeps Codex versions separate", async ({ page }) => {
-    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
-    await open(page);
-    await chooseInNavigation(page, '[data-destination="environments"]');
-    const editor = surface(page);
-    for (const [name, expected] of [
-      ["Claude Code 1", ["opus", "fable", "sonnet", "haiku"]],
-      ["Codex 1", ["gpt-6.3-astra", "gpt-6.2-astra"]],
-    ] as const) {
-      await editor.getByRole("button", { name: `Details for ${name}` }).click();
-      await editor.getByText("Advanced", { exact: true }).click();
-      const input = editor.getByLabel("Model", { exact: true });
-      await expect(input).toBeVisible();
-      expect(await input.evaluate((node: HTMLInputElement) =>
-        Array.from(node.list?.options ?? [], option => option.value))).toEqual(expected);
-      await editor.getByRole("button", { name: "← Execution environments" }).click();
-    }
-    expect(await sent(page, "update_execution_environment")).toEqual([]);
-  });
-
   test("runtime options of an account's own environment are saved as they change (AC-3)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
@@ -362,23 +342,18 @@ test.describe("Execution environment definitions", () => {
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Claude Code 1" })).toBeFocused();
     await surface(page).getByText("Advanced", { exact: true }).click();
+    // Issue #4777: no model is chosen here, and nothing was saved here earlier.
+    await expect(surface(page).getByLabel("Model")).toHaveCount(0);
     await expect(surface(page).getByRole("button", { name: "Clear saved options" })).toHaveCount(0);
-    const model = surface(page).getByLabel("Model", { exact: true });
-    await model.fill("sonnet");
-    await model.press("Enter");
-    await expect(surface(page).getByRole("status")).toHaveText("Saved");
-    expect(await sent(page, "update_execution_environment")).toEqual([
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: false } },
-    ]);
     await expect(surface(page).getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
     // Issue #4777: where it runs is saved with the environment.
     await expect(surface(page).getByLabel("Windows shell")).toBeDisabled();
     await surface(page).getByLabel("Runs on").selectOption("Docker");
     await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
     await expect(surface(page).getByRole("status")).toHaveText("Saved");
-    expect((await sent(page, "update_execution_environment")).at(-1)).toEqual(
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "sonnet", skip_permissions: false, fast_mode: false, runtime_target: "Docker" } },
-    );
+    expect(await sent(page, "update_execution_environment")).toEqual([
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: null, skip_permissions: false, fast_mode: false, runtime_target: "Docker" } },
+    ]);
     await surface(page).getByLabel("Windows shell").scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("environment-edit.png"), fullPage: true });
 
@@ -386,7 +361,6 @@ test.describe("Execution environment definitions", () => {
     await surface(page).getByRole("button", { name: "← Execution environments" }).click();
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page).getByLabel("Model", { exact: true })).toHaveValue("sonnet");
     await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
     expect(errors, "zero console/page errors").toEqual([]);
   });
@@ -399,15 +373,14 @@ test.describe("Execution environment definitions", () => {
     await chooseInNavigation(page, '[data-destination="environments"]');
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page)).toContainText("Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
-    await expect(surface(page)).toContainText("Saved here earlier: Skip permissions, Fast mode. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode.");
+    await expect(surface(page)).toContainText("Saved options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
+    await expect(surface(page)).toContainText("Saved here earlier: Model opus, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode.");
     await page.screenshot({ path: info.outputPath("environment-saved-earlier.png"), fullPage: true });
     await surface(page).getByRole("button", { name: "Clear saved options" }).click();
     await expect(surface(page).getByRole("status")).toHaveText("Saved");
     await expect(surface(page)).not.toContainText("Saved here earlier");
-    await expect(surface(page).getByLabel("Model", { exact: true })).toHaveValue("opus");
     expect(await sent(page, "update_execution_environment")).toEqual([
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: "opus", skip_permissions: false, fast_mode: false } },
+      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: null, skip_permissions: false, fast_mode: false } },
     ]);
     expect(errors, "zero console/page errors").toEqual([]);
   });
@@ -735,10 +708,6 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       return {
         kind: "execution_environments",
         view: {
-          model_choices: {
-            claude: ["", "opus", "fable", "sonnet", "haiku"].map(value => ({ value, label: value || "Default" })),
-            codex: ["gpt-6.3-astra", "gpt-6.2-astra"].map(value => ({ value, label: value })),
-          },
           accounts: environmentState.accounts.map(account => ({ ...account, service_name: SERVICE_NAMES[account.tool],
             delete_blocked_reason: account.id === account.tool ? "This is the tool's own sign-in. Sign out in the tool itself to remove it." : undefined })),
           active_sessions: [],

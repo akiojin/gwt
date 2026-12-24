@@ -8013,16 +8013,8 @@ mod bounded_cache_merge_tests {
         };
         gwt::execution_environments::mutate(|store| {
             store.register_account("codex");
-            store
-                .update_environment(
-                    "codex",
-                    Some("Codex pool"),
-                    Some(gwt::execution_environments::RuntimeOptions {
-                        model: Some("environment-model".into()),
-                        ..Default::default()
-                    }),
-                )
-                .map_err(std::io::Error::from)?;
+            store.environments[0].name = "Codex pool".into();
+            store.environments[0].runtime.model = Some("environment-model".into());
             Ok(())
         })
         .unwrap();

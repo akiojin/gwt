@@ -173,50 +173,27 @@ export function WhereItRuns({ runtime, shellSupported, onSave }) {
   );
 }
 
-// The Project Manager chooses the level for each piece of work and gwt the
-// model. A model saved here narrows this environment to that one.
+// Issue #4777: a model, Skip permissions and Fast mode are not set here. One
+// saved here earlier is named and can only be cleared.
 export function EnvironmentRuntime({ environment, model, onSave }) {
   const runtime = environment.runtime || {};
-  const listId = useId();
-  const [modelName, setModelName] = useState(runtime.model || "");
-  // Another window may have saved; follow the saved values when they change.
-  useEffect(() => { setModelName(runtime.model || ""); }, [environment.id, runtime.model]);
-  // The wizard's empty Default row is represented by clearing this editable field.
-  const choices = (model.definitions?.model_choices?.[environment.viaTool] || []).filter(row => row.value);
-  const saveModel = () => {
-    const next = modelName.trim();
-    if (next !== (runtime.model || "")) onSave({ model: next || null });
-  };
-  // Issue #4777: these moved to the agent. One saved here earlier can be cleared.
-  const savedEarlier = [runtime.skip_permissions && "Skip permissions", runtime.fast_mode && "Fast mode"].filter(Boolean);
+  const savedEarlier = [runtime.model && `Model ${runtime.model}`, runtime.skip_permissions && "Skip permissions", runtime.fast_mode && "Fast mode"].filter(Boolean);
+  if (!savedEarlier.length) return null;
   return (
     <section aria-label="Runtime options">
-      <h3>Only one model</h3>
-      <label className="exec-env__field">
-        <span>Model</span>
-        <input type="text" list={choices.length ? listId : undefined} value={modelName} placeholder="Chosen by gwt"
-          onChange={event => setModelName(event.target.value)} onBlur={saveModel}
-          onKeyDown={event => { if (event.key === "Enter") saveModel(); }} />
-      </label>
-      {choices.length > 0 ? (
-        <datalist id={listId}>{choices.map(row => <option key={row.value} value={row.value} label={row.label} />)}</datalist>
-      ) : null}
+      <h3>Saved options</h3>
       <p className="exec-env__hint">
-        Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.
+        Saved options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.
       </p>
-      <p className="exec-env__hint">Leave this empty in most cases, so that gwt can choose the model.</p>
-      {savedEarlier.length > 0 ? (
-        <>
-          <p className="exec-env__hint">
-            {[
-              `Saved here earlier: ${savedEarlier.join(", ")}.`,
-              runtime.skip_permissions && "Skip permissions counts only when Issues starts an agent here.",
-              runtime.fast_mode && "An agent's own Speed overrides Fast mode.",
-            ].filter(Boolean).join(" ")}
-          </p>
-          <button type="button" disabled={model.saving} onClick={() => onSave({ skip_permissions: false, fast_mode: false })}>Clear saved options</button>
-        </>
-      ) : null}
+      <p className="exec-env__hint">
+        {[
+          `Saved here earlier: ${savedEarlier.join(", ")}.`,
+          runtime.model && "The saved model is used instead of an agent's own Model.",
+          runtime.skip_permissions && "Skip permissions counts only when Issues starts an agent here.",
+          runtime.fast_mode && "An agent's own Speed overrides Fast mode.",
+        ].filter(Boolean).join(" ")}
+      </p>
+      <button type="button" disabled={model.saving} onClick={() => onSave({ model: null, skip_permissions: false, fast_mode: false })}>Clear saved options</button>
     </section>
   );
 }

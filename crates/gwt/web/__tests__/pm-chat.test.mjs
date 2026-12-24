@@ -1047,6 +1047,19 @@ test('an attachment that fails after a newer one took its place is reported', as
   });
 });
 
+test('a lost connection names the attachment behind the newer one too', async () => {
+  await attachmentLifecycleFixture(async f => {
+    await f.drop(); await f.paste();
+    await f.finish(); await f.flush();
+    assert.deepEqual(f.uploads, ['input.txt', 'clipboard-image.png']);
+    f.bridge.handleAttachmentTransportChange(false);
+    assert.equal(f.notices.length, 1);
+    assert.match(f.notices[0].message, /Outcome unknown.*input\.txt/);
+    assert.match(f.root.textContent, /not sent/i);
+    await f.finish();
+  });
+});
+
 test('an attachment that waited is not sent to a session that replaced its target', async () => {
   await attachmentLifecycleFixture(async f => {
     await f.drop(); await f.drop();
