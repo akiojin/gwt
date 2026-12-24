@@ -22664,14 +22664,10 @@ impl IssueMonitorState {
             launches.insert(identity.to_owned(), now.to_owned());
             return true;
         }
-        let reason = "launch storm: five launches within 300 seconds; Monitor stopped. Inspect the repeated launches, then requeue the Issue and enable Monitor after the window expires.";
-        // Use the same epoch revocation and claim compensation as explicit OFF.
-        // Overflow must still close local admission; never emit another launch.
-        if self.set_enabled_with_effect_revocation(false).is_none() {
-            self.config.enabled = false;
-            self.pending_launches.clear();
-            self.pending_launch_deliveries.clear();
-        }
+        let reason = "launch storm: five launches within 300 seconds; this Issue is parked and the others continue. Inspect the repeated launches, then requeue the Issue after the window expires.";
+        // Parking removes this Issue from the queue, so it cannot launch again.
+        // Stopping the whole Monitor would also drop the window bindings,
+        // reviews and deliveries of Issues that did nothing wrong.
         self.escalate_to_needs_human(issue_number, NeedsHumanKind::UserChoiceRequired, reason);
         false
     }
@@ -42609,19 +42605,18 @@ mod tests {
                 .collect(),
         );
         assert!(monitor.next_launch_request(now).is_none());
-        assert!(!monitor.config.enabled);
+        assert!(monitor.config.enabled);
         assert!(monitor.recent_launches[&42].values().all(|at| at == now));
         let later = "2026-11-11T00:05:01Z";
         assert!(matches!(
             monitor.requeue_failed_issue(42, "repaired clock", later),
             IssueMonitorRequeueOutcome::Requeued { .. }
         ));
-        monitor.set_enabled_with_effect_revocation(true).unwrap();
         assert_eq!(monitor.next_launch_request(later).unwrap().issue_number, 42);
     }
 
     #[test]
-    fn issue_4804_launch_storm_survives_restart_and_stops_monitor() {
+    fn issue_4804_launch_storm_survives_restart_and_parks_the_issue() {
         for durable in [false, true] {
             let now = "2026-11-11T00:00:00Z";
             let mut monitor = test_monitor(IssueMonitorConfig {
@@ -42667,11 +42662,8 @@ mod tests {
                 &effect.payload, IssueMonitorEffectPayload::ReleaseClaim { claim_id, .. }
                     if claim_id == "claim-overflow")));
             }
-            assert!(!monitor.config.enabled);
-            assert_eq!(
-                monitor.prepare_claim_effects_with_probe("owner", now, 2, |_| false),
-                0
-            );
+            assert!(monitor.config.enabled);
+            assert!(!monitor.queue.contains(&42));
             assert!(monitor.take_pending_launch_requests().is_empty());
             assert_eq!(
                 monitor.inbox_item(42).unwrap().state,
@@ -42686,7 +42678,7 @@ mod tests {
                 .contains("launch storm"));
             let mut restored = test_monitor_with_prefs(monitor.config.clone(), monitor.prefs());
             scan_queued_candidates(&mut restored, &[issue(42), issue(43)], now);
-            assert!(!restored.config.enabled);
+            assert!(restored.config.enabled);
             assert_eq!(
                 restored.inbox_item(42).unwrap().state,
                 MonitorInboxState::NeedsHuman
@@ -42696,13 +42688,49 @@ mod tests {
                 restored.requeue_failed_issue(42, "storm resolved", later),
                 IssueMonitorRequeueOutcome::Requeued { .. }
             ));
-            assert!(restored.set_enabled_with_effect_revocation(true).is_some());
             restored.set_gui_connected(true);
             assert_eq!(
                 restored.next_launch_request(later).unwrap().issue_number,
                 42
             );
         }
+    }
+
+    /// One Issue that keeps relaunching must not stop the Issues beside it.
+    #[test]
+    fn launch_storm_leaves_other_issues_running() {
+        let now = "2026-11-11T00:00:00Z";
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            max_active: 3,
+            ..IssueMonitorConfig::default()
+        });
+        monitor.set_gui_connected(true);
+        scan_queued_candidates(&mut monitor, &[issue(43), issue(42), issue(44)], now);
+        monitor.complete_active_launch(43, "tab-1::agent-43");
+        monitor.set_autonomous_phase(43, AutonomousPhase::Reviewing);
+        let epoch = monitor.effect_authority_epoch();
+        for attempt in 0..5 {
+            assert!(monitor.reserve_launch_attempt(42, &format!("attempt-{attempt}"), now));
+        }
+
+        assert!(!monitor.reserve_launch_attempt(42, "attempt-overflow", now));
+
+        assert!(monitor.config.enabled);
+        assert_eq!(monitor.effect_authority_epoch(), epoch);
+        assert_eq!(
+            monitor.inbox_item(42).unwrap().state,
+            MonitorInboxState::NeedsHuman
+        );
+        assert_eq!(
+            monitor.launched_windows.get(&43).map(String::as_str),
+            Some("tab-1::agent-43")
+        );
+        assert_eq!(
+            monitor.autonomous_record(43).unwrap().phase,
+            AutonomousPhase::Reviewing
+        );
+        assert_eq!(monitor.next_launch_request(now).unwrap().issue_number, 44);
     }
 
     /// Issue #4150 AC-1 / AC-2 / AC-3 / AC-4 / AC-5: the generation guard
