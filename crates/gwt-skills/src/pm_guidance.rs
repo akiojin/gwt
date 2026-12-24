@@ -249,14 +249,16 @@ A reported cycle or a cycle in the combined edges yields `null` for the path.
 itself and omitting owners with no known dependents. Both fields are `null` without a
 Monitor and otherwise return `[]` for no matches. These observations do not predict elapsed time.
 Each milestone's `delay_impacts` filters global delay impacts to existing member Issues,
-retaining external blockers and intermediate Issues. Absent Monitor yields `null`;
+retaining external blocked roots and traversing intermediate Issues. An intermediate
+Issue appears as a dependent only if it is a member. Absent Monitor yields `null`;
 no matching dependents yields `[]`.
 `policy.dependency_reachability` follows only the union of supplied blocked_by edges.
 Each row lists distinct direct and indirect dependent Issues in numeric order, excluding its root.
 Traversal terminates on cycles and self-loops; cycle/bundle declarations do not create edges.
 Traverse globally before filtering endpoints to each diagnostic's existing member Issues.
-Goal, milestone and roadmap diagnostics retain external blockers and intermediate Issues,
-then omit rows with no member dependents. Existing membership rules remain unchanged.
+Goal, milestone and roadmap diagnostics retain external roots and traverse intermediate
+Issues, but list only member dependents and omit rows with none. Existing membership
+rules remain unchanged.
 Absent Monitor yields null, including empty membership; no reachable dependents yields [].
 Keep the raw observations, direct impacts, degraded/aborted facts and enclosing provenance.
 Reachability describes merged partial observations, not a complete graph or dependencies

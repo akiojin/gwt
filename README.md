@@ -1934,8 +1934,9 @@ A reported cycle or a cycle in the combined edges yields `null` for the path.
 itself and omitting owners with no known dependents. Both fields are `null` without a
 Monitor and otherwise return `[]` for no matches. These observations do not predict elapsed time.
 Each milestone's `delay_impacts` filters the global delay impacts to its existing
-member Issues, retaining external blockers and intermediate Issues. An absent Monitor
-yields `null`, and no matching dependents yields `[]`.
+member Issues. It retains external blocked roots and traverses intermediate Issues,
+but lists an intermediate Issue as a dependent only when it is a member. An absent
+Monitor yields `null`, and no matching dependents yields `[]`.
 `policy.dependency_reachability` follows the union of those supplied edges to list distinct
 direct and indirect dependents in numeric order, excluding the root even in cycles or
 self-loops. Cycle and bundle declarations alone do not create edges. Goal, milestone and
