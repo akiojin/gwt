@@ -53,7 +53,7 @@ use crate::{
 };
 
 use super::persistence::{
-    append_workspace_work_events_if_missing, container_detachments_path,
+    append_workspace_work_event_copies_if_missing, container_detachments_path,
     load_container_detachments, merge_container_detachments,
     resolve_workspace_work_event_container, workspace_work_items_overlay_path,
     WORKSPACE_STATE_TRANSACTION_COORDINATOR_DIR,
@@ -839,7 +839,9 @@ fn rebuild_canonical_projection(
 ///
 /// `works.json` alone is not enough: a rebuild starts from the event logs, and
 /// none of them reads a quarantined store. The canonical store's machine-local
-/// log is read each time and accepts every event kind (FR-485).
+/// log is read each time and accepts every event kind (FR-485). A close event
+/// in a shared log is therefore left behind, as the shared intake does with it:
+/// carried here, it would close a Work that this consolidation left open.
 fn carry_event_history(canonical_closed: &Path, moved: &[MovedStore]) -> ConsolidationResult<()> {
     let corrupt = |path: &Path, error: &dyn fmt::Display| {
         NeedsHuman::new(
@@ -859,7 +861,9 @@ fn carry_event_history(canonical_closed: &Path, moved: &[MovedStore]) -> Consoli
             {
                 // `.` named a checkout of the absorbed store, not of this one.
                 resolve_workspace_work_event_container(&mut event, None, None);
-                events.push(*event);
+                if !crate::work_events_intake::is_close_kind(&event) {
+                    events.push(*event);
+                }
             }
         }
         let closed = store_state.join("work-events-closed.jsonl");
@@ -868,7 +872,7 @@ fn carry_event_history(canonical_closed: &Path, moved: &[MovedStore]) -> Consoli
                 .map_err(|error| corrupt(&closed, &error))?,
         );
     }
-    append_workspace_work_events_if_missing(canonical_closed, &events)
+    append_workspace_work_event_copies_if_missing(canonical_closed, &events)
         .map_err(|error| corrupt(canonical_closed, &error))
 }
 

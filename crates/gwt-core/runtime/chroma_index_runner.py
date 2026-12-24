@@ -8599,13 +8599,13 @@ def _layered_document_count(
     return total
 
 
-def _search_complete_issue_members(
+def _search_complete_records(
     collection,
     records: Dict[str, Dict[str, Any]],
     query: str,
     query_embedding: Optional[List[float]],
 ) -> List[Dict[str, Any]]:
-    """Return every eligible member without relying on ANN graph recall."""
+    """Return every given record without relying on ANN graph recall."""
     if not records:
         return []
     query_vector = E5EmbeddingFunction._native_finite_query_vectors([
@@ -8614,21 +8614,21 @@ def _search_complete_issue_members(
     ])[0]
     query_norm = math.hypot(*query_vector)
     if not query_norm or not math.isfinite(query_norm):
-        raise ValueError("Issue query vector has invalid norm")
+        raise ValueError("query vector has invalid norm")
     items: List[Dict[str, Any]] = []
     ids = list(records)
     for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
         batch = ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
         stored = collection.get(ids=batch, include=["embeddings"])
         if set(stored["ids"]) != set(batch) or stored.get("embeddings") is None:
-            raise ValueError("missing Issue member vector")
+            raise ValueError("missing record vector")
         vectors = E5EmbeddingFunction._native_finite_query_vectors(stored["embeddings"])
         if len(vectors) != len(batch):
-            raise ValueError("missing Issue member vector")
+            raise ValueError("missing record vector")
         for record_id, vector in zip(stored["ids"], vectors):
             norm = math.hypot(*vector)
             if len(vector) != len(query_vector) or not norm or not math.isfinite(norm):
-                raise ValueError("Issue member vector has invalid dimension or norm")
+                raise ValueError("record vector has invalid dimension or norm")
             distance = 1.0 - math.fsum(
                 (left / query_norm) * (right / norm)
                 for left, right in zip(query_vector, vector)
@@ -8662,7 +8662,7 @@ def _query_active_layers(
             eligible = {record_id: record for record_id, record in verified.items()
                         if record["metadata"].get("record_kind") == kind}
             if len(eligible) <= fetch_n:
-                items = _search_complete_issue_members(collection, eligible, query, query_embedding)
+                items = _search_complete_records(collection, eligible, query, query_embedding)
             else:
                 # Issue #8112: the verified metadata already selected the
                 # kind. Chroma answers `ids` alone in milliseconds; adding
@@ -9447,6 +9447,17 @@ def _search_collection_v2(
                     "distance": float(distance) if distance is not None else None,
                 }
             )
+    if where is None and ids is None and len(items) < actual_n == count:
+        # Every record was asked for, so a missing one is not a worse match:
+        # the approximate graph lost its way to it, which an update of a small
+        # collection can do. Rank the few records exactly instead.
+        stored = collection.get(include=["metadatas", "documents"])
+        records = {
+            record_id: {"metadata": metadata or {}, "document": document or ""}
+            for record_id, metadata, document in zip(
+                stored["ids"], stored["metadatas"], stored["documents"])
+        }
+        return _search_complete_records(collection, records, query, query_embedding)
     return items
 
 
