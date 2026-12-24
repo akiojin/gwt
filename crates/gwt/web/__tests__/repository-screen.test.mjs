@@ -125,6 +125,50 @@ test("a row leads to its issue, its conversation, a start and its files", async 
   page.screen.dispose();
 });
 
+test("a file asked for by another screen opens in its worktree, with its folders", async () => {
+  const page = fixture();
+  page.screen.element.hidden = true;
+  page.screen.showFile({ worktree: "/real/work/12", branch: "work/issue-12-export", path: "src/export/csv.ts" });
+  assert.equal(page.sent.length, 0, "a closed screen reads once it opens");
+  page.screen.element.hidden = false;
+  await page.open();
+  assert.deepEqual(page.sent.slice(1).map(({ action, worktree: at, directory, path }) => [action, at, directory ?? path]), [
+    ["list_files", "/p/work/12", ""], ["list_files", "/p/work/12", "src"],
+    ["list_files", "/p/work/12", "src/export"], ["read_file", "/p/work/12", "src/export/csv.ts"],
+  ], "a path written differently is found by its branch, and no other worktree is read");
+  const [, root, src, inner, file] = page.sent;
+  await page.reply({ reply: "files", entries: [{ name: "csv.ts", path: "src/export/csv.ts", directory: false }], truncated: false }, inner);
+  await page.reply({ reply: "files", entries: [{ name: "export", path: "src/export", directory: true }], truncated: false }, src);
+  await page.reply({ reply: "files", entries: [{ name: "src", path: "src", directory: true }], truncated: false }, root);
+  await page.reply({ reply: "file", content: { state: "text", text: "a\nb\n" } }, file);
+  assert.equal(page.find('[data-repo-file="src/export/csv.ts"]').getAttribute("aria-current"), "true");
+  assert.match(page.text(".repo-screen__file-head"), /src\/export\/csv\.ts2 lines/);
+
+  // Another file of the same worktree: the open folders stay on screen.
+  const count = page.sent.length;
+  page.screen.showFile({ worktree: "/p/work/12", branch: "", path: "README.md" });
+  assert.equal(page.sent.length, count + 1, "an open screen reads the repository again");
+  await page.reply({ reply: "view", view: VIEW });
+  assert.deepEqual(page.sent.slice(count + 1).map(({ action }) => action), ["list_files", "read_file"]);
+  assert.ok(page.find('[data-repo-file="src/export/csv.ts"]'));
+  page.screen.dispose();
+});
+
+test("a file whose worktree is gone says so, and a failed read can be tried again", async () => {
+  const page = fixture();
+  page.screen.showFile({ worktree: "/p/work/12", branch: "", path: "a.ts" });
+  await page.reply({ reply: "refused", message: "Git failed." });
+  await page.click("[data-repo-refresh]");
+  await page.reply({ reply: "view", view: VIEW });
+  assert.deepEqual([page.sent.at(-1).action, page.sent.at(-1).path], ["read_file", "a.ts"]);
+
+  page.screen.showFile({ worktree: "/p/work/8", branch: "work/issue-8", path: "b.ts" });
+  await page.reply({ reply: "view", view: VIEW });
+  assert.match(page.text(".repo-screen__viewer"), /b\.ts.*The worktree this file is in can't be read anymore/);
+  assert.equal(page.sent.at(-1).action, "load", "nothing is read from another worktree instead");
+  page.screen.dispose();
+});
+
 test("a cleanup is checked first, and what would stay is told apart", async () => {
   const page = fixture();
   await page.open();

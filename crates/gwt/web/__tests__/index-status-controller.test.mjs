@@ -55,6 +55,7 @@ async function indexHealthFixture(t, onSettings = () => {}, scheduleFrame, saved
   const controller = createProjectIndexSearchSurface({
     focusOrSpawnPreset: preset => { opened.push(preset); return 'issue-1'; },
     focusBoardEntry: id => opened.push(`board:${id}`),
+    showFile: ({ worktree, branch, path }) => opened.push(`${worktree}|${branch}|${path}`),
     knowledgeKindForPreset: preset => preset === 'spec' ? 'issue' : preset,
     requestKnowledgeDetail: (_, kind, number) => opened.push(`${kind}:${number}`),
     send: message => sent.push(message), sendWindowFocus: () => {}, focusWindowLocally: () => {},
@@ -336,7 +337,7 @@ test("exact results come before similar ones, with the matched text and what is 
 });
 
 test("Up and Down choose, Enter opens, and each kind of result opens its own screen", async t => {
-  const { body, submit, answer, flush, press, click, opened, text } = await indexHealthFixture(t);
+  const { body, submit, answer, flush, press, click, opened } = await indexHealthFixture(t);
   const selected = () => body.querySelector('.index-result-row[aria-selected="true"]')?.dataset.resultIndex;
   answer(submit('screens'), [
     { scope: 'issues', title: 'Issue', target: { kind: 'issue', number: 1 } },
@@ -356,16 +357,46 @@ test("Up and Down choose, Enter opens, and each kind of result opens its own scr
     press('ArrowDown');
     assert.equal(selected(), String(index));
     press('Enter');
-    if (index === 3) assert.match(text('.index-detail-note'), /Specifications without an issue can't be opened from search yet/);
+    if (index === 6) assert.equal(body.querySelector('[data-action="open-index-result"]'), null);
   }
-  assert.match(text('.index-detail-note'), /Files can't be opened from search yet/);
   press('ArrowDown');
   assert.equal(selected(), '7');
-  assert.deepEqual(opened, ['issue', 'issue:1', 'spec', 'issue:2', 'issue', 'issue:4', 'issue', 'issue:3', 'board:post']);
+  assert.deepEqual(opened, ['issue', 'issue:1', 'spec', 'issue:2',
+    // Without an index status only the project's own folder is known.
+    '/repo||specs/gui/logs.md', '/repo||specs/gui/new.md', 'issue', 'issue:3', 'board:post', '/repo||src/main.rs']);
   click('[data-result-index="0"]');
-  assert.equal(opened.length, 9, 'the first press chooses');
+  assert.equal(opened.length, 10, 'the first press chooses');
   click('[data-result-index="0"]');
   assert.equal(opened.at(-1), 'issue:1', 'a press on the chosen one opens it');
+});
+
+test("a file opens in the worktree it was searched in, a specification in the project's own", async t => {
+  const { controller, body, submit, answer, flush, click, fire, opened, sent } = await indexHealthFixture(t);
+  const files = { wt: HEALTHY, other: HEALTHY };
+  controller.setIndexStatus('/repo', {
+    ...status({ files, 'files-docs': files }),
+    worktrees: { wt: { branch: 'develop', path: '/repo' }, other: { branch: 'work/issue-7', path: '/work/7' } },
+  });
+  flush();
+  click('[data-scope="files"] input');
+  flush();
+  const select = body.querySelector('.index-worktree-select');
+  for (const option of select.querySelectorAll('option')) option.selected = option.getAttribute('value') === 'other';
+  Object.defineProperty(select, 'value', { configurable: true, value: 'other' });
+  fire(select, 'change');
+  const request = submit('port');
+  assert.equal(request.worktree_hash, 'other');
+  answer(request, [
+    { scope: 'files', title: 'src/main.rs', target: { kind: 'file', path: 'src/main.rs' } },
+    { scope: 'specs', title: 'Ports', target: { kind: 'spec_file', id: 'ports', path: 'specs/ports.md' } },
+  ]);
+  flush();
+  const before = sent.length;
+  click('[data-action="open-index-result"]');
+  click('[data-result-index="1"]');
+  click('[data-action="open-index-result"]');
+  assert.deepEqual(opened, ['/work/7|work/issue-7|src/main.rs', '/repo|develop|specs/ports.md']);
+  assert.equal(sent.length, before, 'the search window itself reads no file');
 });
 
 test("in one column one press opens a result, or unfolds one that has no screen", async t => {

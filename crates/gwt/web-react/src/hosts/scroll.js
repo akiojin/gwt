@@ -18,6 +18,15 @@ export function restoreScrollAnchor(container, element, top) {
   container.scrollTop += element.getBoundingClientRect().top - top;
 }
 
+// Brings `element` into the middle of `container` when it is out of sight.
+export function scrollIntoContainer(container, element) {
+  if (!container || !element) return;
+  const box = container.getBoundingClientRect();
+  const row = element.getBoundingClientRect();
+  if (row.top >= box.top && row.bottom <= box.bottom) return;
+  restoreScrollAnchor(container, element, box.top + (box.height - row.height) / 2);
+}
+
 // Moves only `container`. `scrollIntoView` would also move the page around it.
 export function scrollToTopOf(container, element) {
   if (container && element) restoreScrollAnchor(container, element, container.getBoundingClientRect().top);

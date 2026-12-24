@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { scrollToTopOf } from "../hosts/scroll.js";
+import { scrollIntoContainer, scrollToTopOf } from "../hosts/scroll.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 // The Branches screen of a project: its local branches, its worktrees with
@@ -98,6 +98,7 @@ function ShowAll({ rows, open, onOpen }) {
   if (open || rows.length <= FIRST_ROWS) return null;
   return <button type="button" className="repo-screen__more" onClick={onOpen}>{COPY.showAll(rows.length)}</button>;
 }
+const isBelowFolders = viewer => viewer?.offsetTop > viewer?.previousElementSibling?.offsetTop;
 const firstRows = (rows, open) => (open ? rows : rows.slice(0, FIRST_ROWS));
 
 function Pick({ branch, view, actions }) {
@@ -300,7 +301,7 @@ function AutoCleanup({ view, actions }) {
   );
 }
 
-function Folder({ path, depth, files, actions }) {
+function Folder({ path, depth, files, actions, currentRef }) {
   const folder = files.folders[path];
   if (!folder?.open) return null;
   const indent = { paddingInlineStart: `calc(var(--space-2) + ${depth} * var(--space-4))` };
@@ -315,6 +316,7 @@ function Folder({ path, depth, files, actions }) {
           <li key={entry.path}>
             <button
               type="button"
+              ref={files.path === entry.path ? currentRef : undefined}
               className="repo-screen__file"
               data-repo-file={entry.path}
               data-folder={entry.directory || undefined}
@@ -327,7 +329,7 @@ function Folder({ path, depth, files, actions }) {
               <span aria-hidden="true" className="repo-screen__twist">{entry.directory ? (open ? "▾" : "▸") : ""}</span>
               <span>{entry.name}</span>
             </button>
-            {entry.directory ? <Folder path={entry.path} depth={depth + 1} files={files} actions={actions} /> : null}
+            {entry.directory ? <Folder path={entry.path} depth={depth + 1} files={files} actions={actions} currentRef={currentRef} /> : null}
           </li>
         );
       })}
@@ -369,10 +371,16 @@ function Content({ files, actions }) {
   );
 }
 
-function Files({ view, actions, sectionRef }) {
+function Files({ view, actions, sectionRef, viewerRef }) {
   const { files } = view;
   const copy = COPY.files;
   const worktree = view.view.worktrees.find(row => row.path === files.worktree);
+  const treeRef = useRef(null);
+  const currentRef = useRef(null);
+  // A file opened from another screen shows up as its folders are read.
+  useEffect(() => {
+    if (files.jump) scrollIntoContainer(treeRef.current, currentRef.current);
+  }, [files.jump, files.folders]);
   return (
     <section className="repo-screen__section" aria-label={copy.title} ref={sectionRef}>
       <h2>{copy.title}</h2>
@@ -384,8 +392,8 @@ function Files({ view, actions, sectionRef }) {
             {`. ${copy.lead}`}
           </p>
           <div className="repo-screen__files">
-            <nav className="repo-screen__tree" aria-label={copy.tree}><Folder path="" depth={0} files={files} actions={actions} /></nav>
-            <div className="repo-screen__viewer"><Content files={files} actions={actions} /></div>
+            <nav className="repo-screen__tree" aria-label={copy.tree} ref={treeRef}><Folder path="" depth={0} files={files} actions={actions} currentRef={currentRef} /></nav>
+            <div className="repo-screen__viewer" ref={viewerRef}><Content files={files} actions={actions} /></div>
           </div>
         </>
       ) : <p className="repo-screen__empty">{copy.none}</p>}
@@ -397,6 +405,7 @@ export function RepositoryScreen({ store, actions }) {
   const view = useStoreSelector(store, selectView);
   const rootRef = useRef(null);
   const filesRef = useRef(null);
+  const viewerRef = useRef(null);
   const showFiles = () => scrollToTopOf(rootRef.current, filesRef.current);
   // Choosing a row shows its files further down: bring them into sight.
   const asked = useRef(false);
@@ -405,6 +414,12 @@ export function RepositoryScreen({ store, actions }) {
     asked.current = false;
     showFiles();
   }, [view.files.worktree]);
+  // A file another screen asked for. The page is only long enough to reach it
+  // once its text is there. In one column the folders would push it down.
+  useEffect(() => {
+    if (!view.files.jump) return;
+    scrollToTopOf(rootRef.current, isBelowFolders(viewerRef.current) ? viewerRef.current : filesRef.current);
+  }, [view.files.jump, view.files.loading, view.files.folders]);
   const onView = path => {
     asked.current = true;
     if (path === view.files.worktree) {
@@ -428,7 +443,7 @@ export function RepositoryScreen({ store, actions }) {
         <>
           <Branches view={view} actions={actions} onView={onView} />
           <Worktrees view={view} actions={actions} onView={onView} />
-          <Files view={view} actions={actions} sectionRef={filesRef} />
+          <Files view={view} actions={actions} sectionRef={filesRef} viewerRef={viewerRef} />
         </>
       ) : null}
     </section>

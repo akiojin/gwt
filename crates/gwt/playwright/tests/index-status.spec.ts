@@ -9,6 +9,7 @@
  */
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { REPOSITORY } from "./_helpers/repository-backend";
 import { acquireLiveGwtBackendLock, gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 
 test("live backend replays fresh index health after reconnect and completes offline index search", async ({ page }, testInfo) => {
@@ -991,6 +992,62 @@ test.describe("Project Index status surface", () => {
       }
       expect(errors, "zero console/page errors").toEqual([]);
     });
+
+    // FR-011, and repository-browser-window.md FR-092 / AC-047.
+    for (const [width, height] of [[1440, 1000], [390, 844]]) {
+      test(`a file opens in the worktree it was found in at ${width}px`, async ({ page }, info) => {
+        const errors: string[] = [];
+        page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+        page.on("pageerror", error => errors.push(String(error)));
+        await page.setViewportSize({ width, height });
+        await installEmbeddedRoutes(page);
+        const ready = { healthy: true, repair_required: false, document_count: 12 };
+        await installIndexStatusBackend(page, {
+          state: "ready", scopes: { files: { wt: ready }, "files-docs": { wt: ready } },
+          worktrees: { wt: { branch: "work/issue-138-csv-import-of-long-customer-names", path: "/real/issue-138" } },
+        });
+        await page.goto(APP_URL);
+        const { root } = await openIndexSearchPanel(page);
+        await page.evaluate(({ view, files, contents }) => {
+          const socket = window.__gwtFixtureWebSocket;
+          const send = socket.send.bind(socket);
+          socket.send = raw => {
+            send(raw);
+            const message = JSON.parse(raw);
+            if (message.kind !== "repository") return;
+            const reply = message.action === "load" ? { reply: "view", view }
+              : message.action === "list_files" ? { reply: "files", entries: files[message.directory] ?? [], truncated: false }
+                : { reply: "file", content: contents[message.path] };
+            socket.emit({ kind: "repository", request_id: message.request_id, ...reply });
+          };
+        }, REPOSITORY);
+        await root.locator(".index-scope-button[data-scope='files'] input").check();
+        await root.locator(".index-search-input").fill("port");
+        const request = await page.waitForFunction(() => window.__gwtFixtureWebSocket.recordedSends.map(raw => JSON.parse(raw))
+          .findLast(message => message.kind === "search_project_index" && message.query === "port")).then(handle => handle.jsonValue());
+        await page.evaluate(payload => window.__gwtFixtureWebSocket.emit(payload), {
+          kind: "project_index_search_results", id: request.id, request_id: request.request_id, query: "port",
+          results: [{ scope: "files", title: "src/main.ts", subtitle: "TypeScript", preview: "Starts the application", distance: 0.1,
+            matched_terms: ["port"], target: { kind: "file", path: "src/main.ts" } }],
+        });
+        const row = root.locator(".index-result-row");
+        if (width < 720) await row.click();
+        else await root.locator("[data-action='open-index-result']").click();
+
+        const screen = page.locator(".repo-screen");
+        await expect(screen.locator(".repo-screen__file-head")).toContainText("src/main.ts");
+        await expect(screen.locator(".repo-screen__file-head")).toBeInViewport();
+        await expect(screen.locator(".repo-screen__text")).toContainText("createServer({ port: 3000 })");
+        await expect(screen.locator('[data-repo-file="src/main.ts"]')).toHaveAttribute("aria-current", "true");
+        const asked = await page.evaluate(() => window.__gwtFixtureWebSocket.recordedSends.map(raw => JSON.parse(raw))
+          .filter(message => message.kind === "repository").map(message => [message.action, message.worktree]));
+        expect(asked).toEqual([["load", undefined], ...["list_files", "list_files", "read_file"].map(action => [action, "/fixture/work/issue-138"])]);
+        const path = info.outputPath(`search-open-file-${width}.png`);
+        await page.screenshot({ path });
+        await info.attach(`search-open-file-${width}`, { path, contentType: "image/png" });
+        expect(errors, "zero console/page errors").toEqual([]);
+      });
+    }
   });
 
 });

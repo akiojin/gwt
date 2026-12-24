@@ -12,6 +12,7 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 export const REPOSITORY_SCREEN_ID = "repository-screen";
 
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
+const WORKTREE_GONE = "The worktree this file is in can't be read anymore. It may have been moved or cleaned up.";
 const CONNECTION_LOST = "The connection was lost before the answer came. Try again.";
 
 const INITIAL = Object.freeze({
@@ -19,7 +20,7 @@ const INITIAL = Object.freeze({
   selected: Object.freeze([]), showAll: Object.freeze({ branches: false, worktrees: false }),
   checking: null, checkError: null,
   auto: Object.freeze({ saving: false, confirm: false, error: null }),
-  files: Object.freeze({ worktree: null, folders: {}, path: null, content: null, loading: false, error: null, copied: null }),
+  files: Object.freeze({ worktree: null, folders: {}, path: null, content: null, loading: false, error: null, copied: null, jump: 0 }),
 });
 
 // Branches a person may pick for a cleanup: what the listing found no reason
@@ -39,6 +40,9 @@ export function createRepositoryScreen({
   // The newest request of each slot; an answer to any older one is dropped.
   const waiting = new Map();
   let interrupted = false;
+  // The file another screen asked to show, until the repository is read.
+  let wanted = null;
+  let jumps = 0;
 
   const patch = changes => model.update(state => ({ ...state, ...changes }));
   const patchFiles = changes => model.update(state => ({ ...state, files: { ...state.files, ...changes } }));
@@ -84,8 +88,9 @@ export function createRepositoryScreen({
         ...state, loaded: true, loading: false, error: null, view,
         selected: state.selected.filter(branch => allowed.has(branch)),
       }));
-      if (!shown) openWorktree(readable[0]?.path ?? null);
-      else if (files.folders[""]?.error) openFolder("");
+      if (!shown && !findWanted(readable)) openWorktree(readable[0]?.path ?? null);
+      else if (shown && files.folders[""]?.error) openFolder("");
+      if (wanted) showWanted(readable);
     }, error => patch({ loading: false, error }));
   }
 
@@ -93,8 +98,29 @@ export function createRepositoryScreen({
     for (const slot of [...waiting.keys()]) {
       if (slot === "file" || slot.startsWith("folder:")) waiting.delete(slot);
     }
-    patchFiles({ worktree: path, folders: {}, path: null, content: null, loading: false, error: null, copied: null });
+    patchFiles({ worktree: path, folders: {}, path: null, content: null, loading: false, error: null, copied: null, jump: 0 });
     if (path !== null) openFolder("");
+  }
+
+  // Another screen knows a worktree by its real path, which can be written
+  // differently here; a branch is checked out in one worktree at most.
+  const findWanted = readable => wanted && (readable.find(row => row.path === wanted.worktree)
+    || readable.find(row => wanted.branch && row.branch === wanted.branch));
+
+  function showWanted(readable) {
+    const { path } = wanted;
+    const row = findWanted(readable);
+    wanted = null;
+    if (!row) {
+      waiting.delete("file");
+      patchFiles({ path, content: null, loading: false, error: WORKTREE_GONE, copied: null, jump: ++jumps });
+      return;
+    }
+    if (row.path !== model.read().files.worktree) openWorktree(row.path);
+    else openFolder("");
+    const names = path.split("/");
+    for (let depth = 1; depth < names.length; depth += 1) openFolder(names.slice(0, depth).join("/"));
+    readFile(path, ++jumps);
   }
 
   function openFolder(directory) {
@@ -103,6 +129,15 @@ export function createRepositoryScreen({
     request(`folder:${directory}`, { action: "list_files", worktree, directory },
       ({ entries, truncated }) => patchFolder(directory, { loading: false, entries, truncated }),
       error => patchFolder(directory, { loading: false, error }));
+  }
+
+  // `jump` brings the file into sight; a file chosen here already is.
+  function readFile(path, jump = 0) {
+    const { worktree } = model.read().files;
+    patchFiles({ path, content: null, loading: true, error: null, copied: null, jump });
+    request("file", { action: "read_file", worktree, path },
+      ({ content }) => patchFiles({ loading: false, content }),
+      error => patchFiles({ loading: false, error }));
   }
 
   function check() {
@@ -151,20 +186,15 @@ export function createRepositoryScreen({
     openIssue: number => onOpenIssue(number),
     openConversation: windowId => onOpenWindow(windowId),
     start: branch => onStart(branch),
-    openWorktree,
+    openWorktree: path => { wanted = null; openWorktree(path); },
     toggleFolder: directory => {
+      patchFiles({ jump: 0 });
       const folder = model.read().files.folders[directory];
       if (folder?.open) patchFolder(directory, { open: false });
       else if (folder?.entries) patchFolder(directory, { open: true });
       else openFolder(directory);
     },
-    openFile: path => {
-      const { worktree } = model.read().files;
-      patchFiles({ path, content: null, loading: true, error: null, copied: null });
-      request("file", { action: "read_file", worktree, path },
-        ({ content }) => patchFiles({ loading: false, content }),
-        error => patchFiles({ loading: false, error }));
-    },
+    openFile: path => { wanted = null; readFile(path); },
     copyPath: async path => {
       let copied = "Path copied.";
       try { await copyText(path); } catch { copied = "The path could not be copied."; }
@@ -197,6 +227,12 @@ export function createRepositoryScreen({
   }
   return {
     element: container, reload, updateConnection,
+    // Show one file of a worktree. Opening the screen reads the repository, so
+    // only a screen that is open already has to read it here.
+    showFile(target) {
+      wanted = target;
+      if (!container.hidden) reload();
+    },
     dispose() { release(); island.unmount(); },
   };
 }

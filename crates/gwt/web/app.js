@@ -874,6 +874,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // These live in surfaces whose factories run after this one, so close
         // over the bindings instead of passing consts that are not set yet.
         focusBoardEntry: (entryId) => focusBoardEntry(entryId),
+        showFile: (target) => {
+          repositoryScreen.showFile(target);
+          openSurface("branches");
+        },
         requestKnowledgeDetail: (...args) => requestKnowledgeDetail(...args),
         notify: (notice) => alertsToasts.push(notice),
         storage: () => window.localStorage,
