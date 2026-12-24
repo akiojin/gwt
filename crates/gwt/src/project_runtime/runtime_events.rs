@@ -453,10 +453,15 @@ impl RuntimePolicyState {
 #[derive(Clone, Copy, Default)]
 pub struct ApprovalPromptState {
     pub account_dialog_since: Option<std::time::Instant>,
+    /// Waits for a person's choice about usage credits (Issue #9052).
+    pub usage_credits: bool,
     pub active_fingerprint: Option<u64>,
     pub resolving_fingerprint: Option<u64>,
     pub resolution_started: bool,
 }
+
+pub(crate) const USAGE_CREDITS_CHOICE_DETAIL: &str =
+    "Claude Code asks whether to use usage credits, which can cost money. Answer it in the terminal; gwt does not answer it.";
 
 pub struct ExitPolicyInput<'a> {
     pub window_id: &'a str,
@@ -695,6 +700,29 @@ pub fn observe_screen_policy(
         state.approval_settle_at = None;
         state.approval = None;
         outcome.clear_detail = true;
+    }
+    // The limit menu names credits too, and its own quota rules handle it.
+    let credits_choice = provider == crate::window_state::ApprovalPromptProvider::ClaudeCode
+        && input.screen.is_some_and(|screen| {
+            gwt_terminal::usage_credits_choice(screen)
+                && gwt_core::usage::detect_provider_limit_notice(screen, input.now).is_none()
+        });
+    if credits_choice != state.approval.is_some_and(|prompt| prompt.usage_credits)
+        && input.screen.is_some()
+    {
+        state.approval_settle_at = None;
+        state.approval = credits_choice.then(|| ApprovalPromptState {
+            usage_credits: true,
+            ..Default::default()
+        });
+        if credits_choice {
+            outcome.detail = Some(USAGE_CREDITS_CHOICE_DETAIL.into());
+        } else {
+            outcome.clear_detail = true;
+        }
+    }
+    if credits_choice {
+        return outcome;
     }
     let prompt = input
         .screen
@@ -941,6 +969,48 @@ mod tests {
         assert_eq!(status(&state), WindowProcessStatus::Running);
         state.retry_account_escalation(episode, due);
         assert!(state.approval_settle_at.is_none());
+    }
+
+    /// Issue #9052 (model-capability-mapping AC-012): a choice about usage
+    /// credits waits for a person and is no tool approval. The limit menu,
+    /// which names credits too, keeps its quota rules.
+    #[test]
+    fn a_usage_credits_choice_waits_for_a_person() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        let mut state = RuntimePolicyState::default();
+        let mut observe = |agent, screen: &str| {
+            let outcome = observe_screen_policy(
+                &mut state,
+                ScreenPolicyInput {
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some(agent),
+                    screen: Some(screen),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: std::time::Instant::now(),
+                },
+            );
+            assert!(outcome.permission_prompt.is_none() && outcome.failure.is_none());
+            (
+                state.approval.is_some(),
+                outcome.detail,
+                outcome.clear_detail,
+            )
+        };
+        let choice = "Fable uses usage credits on your plan\n❯ 1. Continue\n  2. Switch model";
+        let limit = "What do you want to do?\n\n❯ 1. Wait for limit to reset\n  2. Add usage credits\n\nEnter to confirm · Esc to cancel";
+        assert_eq!(observe("codex", choice), (false, None, false));
+        assert_eq!(observe("claude", limit), (false, None, false));
+        assert_eq!(
+            observe("claude", choice),
+            (true, Some(super::USAGE_CREDITS_CHOICE_DETAIL.into()), false)
+        );
+        assert_eq!(observe("claude", choice), (true, None, false));
+        assert_eq!(
+            observe("claude", &format!("{choice}\n❯ ")),
+            (false, None, true)
+        );
     }
 
     // Issue #7841 T-301: a limit a session hit belongs to the pool account

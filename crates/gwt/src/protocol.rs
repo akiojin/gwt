@@ -2661,7 +2661,8 @@ pub struct AgentAssignmentHistoryView {
     /// Recorded role evidence; absent legacy evidence remains unknown.
     #[serde(default)]
     pub role: Option<String>,
-    /// Recorded launch configuration, not observed provider-internal changes.
+    /// Recorded launch configuration. When another model stood in for it, both
+    /// are named: `opus (instead of fable)` (Issue #9052).
     #[serde(default)]
     pub model: Option<String>,
     /// Reasoning the launch asked for, as recorded with the Session.

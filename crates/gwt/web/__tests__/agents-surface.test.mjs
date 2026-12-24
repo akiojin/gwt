@@ -1040,6 +1040,26 @@ test("#8553: the dedicated PM is fixed first and only workers have a preset kind
   f.surface.dispose();
 });
 
+test("#9052: Traits name the model each tool starts for the chosen proficiency", async () => {
+  const f = await fixture();
+  f.rosterModel.update(state => ({ ...state, tuning_choices: [
+    { id: "claude", name: "Claude Code", models: [{ value: "opus", label: "Opus" }, { value: "fable", label: "Fable" }], level_models: { level_1: "sonnet", level_2: "opus", level_3: "fable" } },
+    { id: "codex", name: "Codex", models: [], level_models: { level_1: "gpt-7-terra", level_2: "gpt-8-sol", level_3: null } },
+    { id: "grok", name: "Grok Build", models: [] },
+  ] }));
+  f.flush();
+  const root = f.surface.element, note = root.querySelector("[data-level-models]"), field = root.querySelector('[data-trait="proficiency"]');
+  const choose = value => { [...field.options].find(o => o.value === value).selected = true; field.dispatchEvent(new f.window.Event("change")); };
+  assert.equal(note.hidden, true);
+  choose("level_2");
+  assert.equal(note.textContent, "Model for Level 2. Claude Code: Opus. Codex: gpt-8-sol. Other tools use the model set in the tool. A higher level uses up the plan's limits faster; choose a lower level for this agent to save them.");
+  choose("level_3");
+  assert.match(note.textContent, /Claude Code: Fable\. Codex: no model listed now\./);
+  choose("");
+  assert.equal(note.hidden, true);
+  f.surface.dispose();
+});
+
 test("project app shares one tuning controller and routes role receipts without reconnect replay", () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   assert.equal((app.match(/= createMemberTuningModel\(routeProjectKey/g) || []).length, 1);
@@ -1224,7 +1244,7 @@ test("#8506 PM traits explain profile precedence and reset when the same member 
   changeRole(true);
   const traits = f.surface.element.querySelector(".roster-detail [data-member-traits]");
   const speedDefault = () => traits.querySelector('[data-trait="speed"] option').textContent;
-  assert.match(traits.textContent, /saved profile sets the tool and model/);
+  assert.match(traits.textContent, /saved profile sets the tool, and the model if one is chosen there; otherwise Proficiency sets it/);
   assert.match(traits.textContent, /Traits control reasoning and override profile speed/);
   assert.equal(speedDefault(), "Use profile speed");
   assert.ok(traits.querySelector("[data-effective-reasoning]"), "launch reasoning stays with its setting, outside the avatar row");

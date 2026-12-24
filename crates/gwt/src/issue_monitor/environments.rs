@@ -1,5 +1,6 @@
 use super::*;
 use crate::execution_environments::{self, Store};
+use crate::launch_wizard::model_ranks::{model_for, RankedModel};
 
 /// Issue #7741 (SPEC #7007 item 82): one entry of a project's "available
 /// execution environments" list. The order of the list is the priority.
@@ -214,6 +215,12 @@ impl IssueMonitorPrefs {
         member_id: &str,
         mut usable: impl FnMut(&str) -> bool,
     ) -> Option<String> {
+        // Issue #9052: an environment that cannot start this agent at its
+        // proficiency is passed over like any other it cannot use.
+        let mut usable = |tool: &str| {
+            execution_environments::member_model_unavailable(store, self, member_id, tool).is_none()
+                && usable(tool)
+        };
         let Some(tools) = self.member_environment_order(store, member_id) else {
             return self.first_environment_tool(self.environment_tools_in(Some(store))?, usable);
         };
@@ -221,6 +228,38 @@ impl IssueMonitorPrefs {
         tools.into_iter().find(|tool| {
             hold_reset_after(&self.provider_quota_holds, tool, now).is_none() && usable(tool)
         })
+    }
+
+    /// Why a tool cannot start some implementation agent at its proficiency
+    /// (Issue #9052); empty when every one can.
+    pub fn unavailable_models_reason(&self) -> String {
+        let Ok(store) = execution_environments::load() else {
+            return String::new();
+        };
+        let mut reasons = BTreeSet::new();
+        for member in self.agent_roster.iter().flat_map(|roster| &roster.members) {
+            if member.implementation_eligible() {
+                reasons.extend(self.member_unavailable_models(&store, member));
+            }
+        }
+        reasons.into_iter().collect::<Vec<_>>().join("; ")
+    }
+
+    /// The same for one agent, over the environments it could start on.
+    pub(super) fn member_unavailable_models(
+        &self,
+        store: &Store,
+        member: &crate::agent_names::AgentMember,
+    ) -> Vec<String> {
+        let id = &member.agent_member_id;
+        self.member_environment_order(store, id)
+            .or_else(|| self.environment_tools_in(Some(store)))
+            .unwrap_or_else(|| member.agent_id.iter().cloned().collect())
+            .iter()
+            .filter_map(|tool| {
+                execution_environments::member_model_unavailable(store, self, id, tool)
+            })
+            .collect()
     }
 
     pub(crate) fn member_environment_allows_tool(&self, member_id: &str, tool: &str) -> bool {
@@ -266,7 +305,14 @@ impl IssueMonitorPrefs {
                 }
                 (self.environment_tools_in(Some(&store)).is_none()
                     && store.agent_priority_ids(id).is_none()
-                    && !store.environment_was_deleted(&candidate.agent_id))
+                    && !store.environment_was_deleted(&candidate.agent_id)
+                    && execution_environments::member_model_unavailable(
+                        &store,
+                        self,
+                        id,
+                        &candidate.agent_id,
+                    )
+                    .is_none())
                 .then_some(candidate)
             })
             .collect()
@@ -343,6 +389,24 @@ impl IssueMonitorPrefs {
             .as_deref()
             .and_then(normalize_issue_monitor_provider);
         if normalize_issue_monitor_provider(&profile.agent_id) != tool {
+            return None;
+        }
+        // Issue #9052: this agent has no other environment to pass on to. The
+        // definitions are read only for a level its tool does not list.
+        if member.traits.proficiency.is_some_and(|level| {
+            matches!(
+                model_for(&profile.agent_id, level, false),
+                RankedModel::Unavailable { .. }
+            )
+        }) && execution_environments::load().map_or(true, |store| {
+            execution_environments::member_model_unavailable(
+                &store,
+                self,
+                &member.agent_member_id,
+                &profile.agent_id,
+            )
+            .is_some()
+        }) {
             return None;
         }
         let mut candidate = if profile
@@ -570,6 +634,78 @@ mod tests {
             .provider_quota_holds
             .insert("grok".into(), LATER.into());
         assert_eq!(pick(&prefs, 42), None, "every environment is held");
+    }
+
+    /// Issue #9052 (model-capability-mapping AC-005, AC-006): an environment
+    /// that does not list the model of an agent's proficiency is passed over,
+    /// and a lower one starts only where the agent's list allows it.
+    #[test]
+    fn an_environment_without_the_model_of_the_proficiency_is_passed_over() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let catalog = home.path().join("models_cache.json");
+        std::fs::write(
+            &catalog,
+            r#"{"models":[{"slug":"gpt-8-sol","visibility":"list"}]}"#,
+        )
+        .unwrap();
+        let _catalog = crate::launch_wizard::codex_models::test_override::set(catalog);
+        execution_environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let mut prefs = roster_prefs();
+        for member in &mut prefs.agent_roster.as_mut().unwrap().members {
+            member.traits.proficiency = Some(crate::agent_names::Proficiency::Level3);
+        }
+        let started = |prefs: &IssueMonitorPrefs, member: &str| {
+            let candidate = prefs.member_launch_candidate(member)?;
+            let started = execution_environments::candidate_as_started(prefs, candidate, false);
+            Some((started.agent_id, started.model.unwrap()))
+        };
+        let of = |tool: &str, model: &str| Some((tool.to_string(), model.to_string()));
+
+        // Never saved a list: the agent has only the tool it is registered with.
+        assert_eq!(started(&prefs, "m-claude"), of("claude", "fable"));
+        assert_eq!(started(&prefs, "m-codex"), None);
+        assert!(prefs
+            .unavailable_models_reason()
+            .contains("Codex lists no astra model"));
+
+        prefs.execution_environments = listed(&[("codex", "codex"), ("claude", "claude")]);
+        assert_eq!(started(&prefs, "m-codex"), of("claude", "fable"));
+        prefs.execution_environments = listed(&[("codex", "codex")]);
+        assert!(prefs.registered_launch_profiles_for_issue(42).is_empty());
+
+        let ids = ["codex".to_string()];
+        execution_environments::mutate(|store| {
+            store
+                .set_agent_list_with_downgrades("m-codex", &ids, &ids)
+                .map_err(|refusal| std::io::Error::other(refusal.to_string()))
+        })
+        .unwrap();
+        assert_eq!(started(&prefs, "m-codex"), of("codex", "gpt-8-sol"));
+        assert_eq!(
+            started(&prefs, "m-claude"),
+            None,
+            "only where it is allowed"
+        );
+        // A model the user saved on the environment is used at any level.
+        execution_environments::mutate(|store| {
+            store
+                .environments
+                .iter_mut()
+                .find(|environment| environment.id == "codex")
+                .unwrap()
+                .runtime
+                .model = Some("gpt-8-sol".into());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(started(&prefs, "m-claude"), of("codex", "gpt-8-sol"));
+        assert_eq!(prefs.unavailable_models_reason(), "");
     }
 
     /// Issue #7647 AC-3: the tool comes from the project's list, not from

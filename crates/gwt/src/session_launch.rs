@@ -662,6 +662,17 @@ pub fn apply_resume_identity_to_session(
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
     }
+    if session.model_rank.is_none() {
+        session.model_rank = config.env_vars.get("GWT_AGENT_MODEL_RANK").cloned();
+        session.model_substitution =
+            config
+                .env_vars
+                .get("GWT_AGENT_MODEL_SUBSTITUTED_FOR")
+                .map(|requested| gwt_agent::ModelSubstitution {
+                    requested: requested.clone(),
+                    used: config.model.clone(),
+                });
+    }
     if config.session_mode == gwt_agent::SessionMode::Resume {
         session.agent_session_id = config.resume_session_id.clone();
     }

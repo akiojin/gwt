@@ -3,7 +3,7 @@ id: agent-presets
 title: "エージェントのプリセット（種類・熟練度・推論の既定、カスタム、初回セットアップ、PM の設定）"
 area: monitor
 version: 2
-revision: 2
+revision: 3
 status: current
 depends_on:
   - agent-registry
@@ -22,7 +22,7 @@ supersedes_issues: []
 ## 対象外
 
 - 起動時に、どの実行環境・どのモデルで起動するかを解決する規則、割当の決め方、格下げのフラグ：specs/monitor/launch-resolver.md の所掌。
-- 熟練度（要求ランク）と推論の段階を、実際のモデルとツール側の段階へ対応付ける表：対応表の仕様の所掌（置き場は未決。「未決事項」を参照）。
+- 熟練度（要求ランク）と推論の段階を、実際のモデルとツール側の段階へ対応付ける表：specs/core/model-capability-mapping.md の所掌。
 - エージェントの属性一般（名前・アバター・並び順・性格の指示文）とエージェント設定画面の構成：specs/core/agent-registry.md の所掌。
 - PM の振る舞い、PM の指名の状態、PM の会話の窓口：specs/pm/pm-agent.md と specs/pm/common-pm-per-terminal.md の所掌。本仕様は PM の設定の持ち方だけを定める。
 - 失敗後のやり直しの上限（試行予算）と失敗の分類：スケジューラーの仕様の所掌。本仕様は「失敗しても自動で上がらない」ことだけを定める。
@@ -148,7 +148,7 @@ supersedes_issues: []
 - 推奨（ChatGPT 席 18 番）：プリセット定義の正本を specs/core/agent-registry.md の 1 か所にし、議論モード・起動ウィザード・ツール設定・Board・端末は、登録済みエージェントの同じ定義を参照する。「同じ版を参照する」の部分は、版つき参照物にしない裁定（FR-002）と合わないので、読み替えが要る。置き場（agent-registry か本仕様か）も裁定が無い。
 - 推奨（ChatGPT 席 25 番）：共通ランクの個数と名称は、対応表の草案と既決の原文の語を採る。個数は 3 段で裁定済み（FR-010）だが、名称は裁定が無い。得意分野を複数指定のタグにする部分は裁定で退けられた（FR-007）。
 - 推奨（Claude 席 F01、ChatGPT 席 23 番）：#4774（agent-tier-auto-selection）を版上げし、列と梯子の定義を本仕様へ移す。梯子を無くす裁定（FR-013）により、移す対象は既定値だけになる。#4774 側の改訂の形は裁定が無い。
-- 推奨（Claude 席 F07、ChatGPT 席 21 番）：対応表の置き場。Claude 席は specs/monitor/model-mapping-table.md、ChatGPT 席は specs/core/model-capability-mapping.md を挙げており、一致していない。
+- 推奨（Claude 席 F07、ChatGPT 席 21 番）：対応表の置き場。Claude 席は specs/monitor/model-mapping-table.md、ChatGPT 席は specs/core/model-capability-mapping.md を挙げており、一致していない。（2026-12-24 解消：specs/core/model-capability-mapping.md に置いた。#9052）
 
 ## 既存仕様との差分
 
@@ -175,3 +175,4 @@ supersedes_issues: []
 - v1 r1（2026-12-10、#8149）：初版。オーナー裁定（2026-12-10）からの起草。
 - v2 r1（2026-12-14、#8553） 裁定53に従い、専用 PM の移行と既存会話の継続条件を明記した。
 - v2 r2（2026-12-14、§3-行24）：FR-012 から推論の丸めと表示の正本を参照した。
+- v2 r3（2026-12-24、#9052）：熟練度の対応表の参照先を specs/core/model-capability-mapping.md にした。要件の意味は変えていない。
