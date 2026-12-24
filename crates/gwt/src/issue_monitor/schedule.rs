@@ -569,7 +569,8 @@ pub fn mutate_project_agent_schedule(
 }
 
 // Run probes outside the preferences transaction: a slow runner must not hold
-// the shared queue/roster lock. No health failure expires into a successful probe.
+// the shared queue/roster lock. No health failure expires into a successful probe,
+// and a scan over unchanged configuration starts no process (Issue #8121).
 fn check_member_runner(root: &Path, profile: &IssueMonitorLaunchProfile) -> Result<(), String> {
     let Some(descriptor) = gwt_agent::builtin_agent_descriptor_for_command(&profile.agent_id)
     else {
@@ -586,7 +587,7 @@ fn check_member_runner(root: &Path, profile: &IssueMonitorLaunchProfile) -> Resu
     )?
     .with_project_root(root)
     .apply_to_config(&mut config);
-    gwt_agent::resolve_host_runner_health_checked(&mut config).map(|_| ())
+    gwt_agent::check_idle_host_runner_health(&mut config)
 }
 
 fn member_runner_health(
