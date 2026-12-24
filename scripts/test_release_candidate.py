@@ -10,8 +10,9 @@ import release_candidate as rc
 CARGO = '[workspace.package]\nversion = "9.186.0"\nedition = "2021"\n'
 
 
-def runner(tags, subjects, changed, formal="v9.186.0", count="3"):
-    """A git stand-in: the tag list, the commit subjects, and one diff listing per reference."""
+def runner(tags, subjects, changed, formal="v9.186.0", count="3", unpublished=()):
+    """A git and gh stand-in: the tag list, the commit subjects, one diff listing per
+    reference, and the tags whose Release run stopped before it published."""
 
     def run(cmd):
         if cmd[:3] == ["git", "tag", "--list"]:
@@ -23,6 +24,8 @@ def runner(tags, subjects, changed, formal="v9.186.0", count="3"):
             return "\n".join(subjects) + "\n"
         if cmd[:3] == ["git", "diff", "--name-only"]:
             return "\n".join(changed.get(cmd[3], [])) + "\n"
+        if cmd[:2] == ["gh", "api"]:
+            return "\n".join(t for t in tags + [formal] if t not in unpublished) + "\n"
         raise AssertionError(f"unexpected command: {cmd}")
 
     return run
@@ -47,6 +50,31 @@ class PlanNextTests(unittest.TestCase):
     def test_a_push_that_changes_only_specs_publishes_nothing(self):
         plan = rc.plan_next(CARGO, runner(["v9.186.1-rc.1"], ["docs(specs): x"], {"v9.186.1-rc.1": ["specs/a/b.md"]}))
         self.assertIn("nothing to distribute", plan["skip"])
+
+    def test_a_tag_without_a_release_does_not_hide_its_changes(self):
+        # The run that tagged rc.2 was cancelled; the push after it changes a spec.
+        changed = {"v9.186.1-rc.1": ["crates/gwt/src/main.rs", "specs/a.md"], "v9.186.1-rc.2": ["specs/a.md"]}
+        tags = ["v9.186.1-rc.1", "v9.186.1-rc.2"]
+        run = runner(tags, ["docs(specs): x"], changed, unpublished=["v9.186.1-rc.2"])
+        self.assertEqual(
+            rc.plan_next(CARGO, run),
+            {"version": "9.186.1-rc.3", "tag": "v9.186.1-rc.3", "previous": "v9.186.1-rc.1"},
+        )
+
+    def test_without_a_published_candidate_the_formal_release_is_the_reference(self):
+        run = runner(["v9.186.1-rc.1"], ["fix: x"], {"v9.186.0": ["a.rs"]}, unpublished=["v9.186.1-rc.1"])
+        self.assertEqual(rc.plan_next(CARGO, run)["previous"], "v9.186.0")
+
+    def test_unreadable_releases_stop_the_plan_instead_of_guessing(self):
+        run = runner(["v9.186.1-rc.1"], ["fix: x"], {})
+
+        def without_gh(cmd):
+            if cmd[0] == "gh":
+                raise FileNotFoundError("gh")
+            return run(cmd)
+
+        with self.assertRaisesRegex(rc.ReleaseCandidateError, "could not be read"):
+            rc.plan_next(CARGO, without_gh)
 
     def test_a_push_with_no_change_since_the_last_candidate_publishes_nothing(self):
         plan = rc.plan_next(CARGO, runner(["v9.186.1-rc.1"], ["fix: bug"], {}))
@@ -78,6 +106,12 @@ class PromotableTests(unittest.TestCase):
     def test_source_merged_after_the_candidate_blocks_promotion(self):
         run = runner(["v9.187.0-rc.2"], [], {"v9.187.0-rc.2": ["crates/gwt/src/main.rs"]})
         with self.assertRaisesRegex(rc.ReleaseCandidateError, "does not cover HEAD"):
+            rc.promotable("9.187.0", "HEAD", run)
+
+    def test_a_tag_without_a_release_is_never_promoted(self):
+        tags = ["v9.187.0-rc.1", "v9.187.0-rc.2"]
+        run = runner(tags, [], {"v9.187.0-rc.1": ["a.rs"]}, unpublished=["v9.187.0-rc.2"])
+        with self.assertRaisesRegex(rc.ReleaseCandidateError, "rc.1 does not cover HEAD"):
             rc.promotable("9.187.0", "HEAD", run)
 
     def test_a_formal_release_needs_a_candidate(self):

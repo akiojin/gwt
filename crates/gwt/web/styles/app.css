@@ -3212,6 +3212,10 @@ body {
   border-color: var(--color-focus-ring);
 }
 
+.profile-env-grid input[aria-invalid="true"] {
+  border-color: var(--color-state-blocked);
+}
+
 .profile-env-grid input,
 .profile-env-grid select {
   padding: 6px 8px;

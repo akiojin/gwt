@@ -19,7 +19,9 @@ develop への後続マージで release head / CI は動かない。`bump` 入�
 minor 止まりで、marker はログと Release PR 本文に列挙されるだけ。Issue #4373）/ `patch` /
 `minor` / `major`。**メジャーはユーザーが `major` を明示した場合のみ。**
 
-承認は **生成された Release PR をレビューして merge** で行う（実 diff・CHANGELOG を確認）。
+承認は **オーナーが Release PR（Draft）を確認して Ready にすること** で行う（実 diff・CHANGELOG を確認）。
+Ready にすると、必須 CI の成功後に自動でマージされる。エージェントが Ready にするのは、
+そのリリースについてオーナーの承認があるときだけ。
 merge 後は `release.yml` がタグ・GitHub Release・5プラットフォームビルドを自動実行する。
 
 バージョン算出ロジックの正本は `scripts/compute_release_version.py`（ユニットテスト
@@ -493,8 +495,8 @@ done
 
 #### 13.1 PR が main に merge されるまで監視
 
-`pr.view` をポーリングし、Release PR が `[MERGED]` になるまで待つ（auto-merge 有効なら
-必須 CI 通過後に自動マージされる。CodeRabbit など非必須 check は pending でもブロックしない）。
+`pr.view` をポーリングし、Release PR が `[MERGED]` になるまで待つ（Draft の間はオーナーの
+承認待ち。Ready になれば、必須 CI 通過後に自動マージされる。CodeRabbit など非必須 check は pending でもブロックしない）。
 
 - PR 側 CI が **非 transient** で fail し merge できない場合は、原因を特定して報告し停止する。
 - BEHIND（base が先行）でも auto-merge は通常マージするため、それ自体は失敗ではない。
