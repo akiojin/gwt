@@ -3747,7 +3747,7 @@ fn a_pm_that_keeps_ending_waits_before_the_next_automatic_start() {
     let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let context = runtime.project_context("tab-1").expect("project context");
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
-    let mut refuse = |runtime: &mut AppRuntime, session: &str| {
+    let refuse = |runtime: &mut AppRuntime, session: &str| {
         gwt::pm_registry::try_register_pm(
             &prefs_path,
             pm_registration_fixture(session, &repo),
