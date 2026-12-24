@@ -1026,3 +1026,14 @@ fn the_switch_is_off_until_the_setting_says_otherwise() {
     let shown = sharing(repo.path()).unwrap();
     assert_eq!(shown.problem.unwrap().reason, Reason::OtherProvider);
 }
+
+#[test]
+fn a_finished_round_frees_its_turn_whoever_still_has_the_file_open() {
+    let a = Machine::new();
+    let turn = Turn::take(a.root()).unwrap().expect("free");
+    let copy = turn.0.try_clone().unwrap();
+    assert!(Turn::take(a.root()).unwrap().is_none());
+    drop(turn);
+    assert!(Turn::take(a.root()).unwrap().is_some());
+    drop(copy);
+}

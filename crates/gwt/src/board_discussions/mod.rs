@@ -353,6 +353,30 @@ pub fn sync_now(root: &Path, retry: bool) -> Option<SyncReport> {
     Some(sync_with(root, category, retry, connect))
 }
 
+/// The right to run a round, held by one process at a time.
+struct Turn(std::fs::File);
+
+impl Turn {
+    /// `None` while another process holds it.
+    fn take(root: &Path) -> std::io::Result<Option<Self>> {
+        std::fs::create_dir_all(base_dir(root))?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(base_dir(root).join("sync.lock"))?;
+        Ok(file.try_lock_exclusive().is_ok().then(|| Self(file)))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // Closing alone is not enough: a child that is just being started
+        // holds a copy of the descriptor, and the lock with it.
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 fn sync_with<R: Remote>(
     root: &Path,
     target: &Target,
@@ -369,24 +393,15 @@ fn sync_with<R: Remote>(
         changed,
     };
     // The only place that reads or writes Discussions holds this lock (FR-019).
-    let lock = std::fs::create_dir_all(base_dir(root)).and_then(|()| {
-        OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(base_dir(root).join("sync.lock"))
-    });
-    let lock = match lock {
-        Ok(lock) => lock,
+    let _turn = match Turn::take(root) {
+        Ok(Some(turn)) => turn,
+        Ok(None) => return report("busy", Round::default(), false),
         Err(error) => {
             let mut report = report("blocked", Round::default(), false);
             report.sharing.problem = Some(error.into());
             return report;
         }
     };
-    if lock.try_lock_exclusive().is_err() {
-        return report("busy", Round::default(), false);
-    }
     let mut state = store.state();
     let before = (state.failure.clone(), state.visibility.clone());
     let now = UtcTimestamp::now();
@@ -452,7 +467,6 @@ fn sync_with<R: Remote>(
         || before.0.map(|failure| failure.reason)
             != state.failure.as_ref().map(|failure| failure.reason)
         || before.1 != state.visibility;
-    drop(lock);
     report(status, round, changed)
 }
 
