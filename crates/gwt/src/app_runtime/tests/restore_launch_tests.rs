@@ -1686,7 +1686,10 @@ fn owner_restarts_restore_both_cohabiting_seats_under_their_reservations() {
         }
         assert_eq!(restore_fixture_seats(&project, &sessions), holders);
         let past = restore("past", "past", "past").unwrap();
-        assert_eq!(past["restore_refusal"]["code"], "no_monitor_row", "{past}");
+        // The first refusal also ends the claim to come back, so the next
+        // owner reads a closed window.
+        let refused = ["no_monitor_row", "window_closed"][generation];
+        assert_eq!(past["restore_refusal"]["code"], refused, "{past}");
         let inventory = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
         assert_eq!(inventory["panes"].as_array().unwrap().len(), 2);
         owner_fixture_block_on(owner.shutdown());
