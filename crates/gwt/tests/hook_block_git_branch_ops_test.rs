@@ -146,3 +146,63 @@ fn the_subcommand_is_found_past_global_options() {
     case("git", Expected::Allow);
     case("git --version", Expected::Allow);
 }
+
+/// The rules follow the executed command, not one spelling of it.
+#[test]
+fn equivalent_spellings_reach_the_same_decision() {
+    for command in [
+        "git -C /tmp/repo branch -D old",
+        "git -C /tmp/repo worktree remove ../foo",
+        "git --git-dir=/tmp/r/.git branch -D old",
+        "git -c color.ui=false branch -D old",
+        "git -C . rebase -i origin/main",
+        "\"git\" 'branch' -D old",
+        "/usr/bin/git branch -D old",
+        "LANG=C git branch -D old",
+        "git 2>/dev/null branch -D old",
+        "git branch 2>/dev/null -D old",
+        "(git branch -D old)",
+        "echo \"$(git branch -D old)\"",
+        "echo `git branch -D old`",
+        "timeout 5 git branch -D old",
+        "eval 'git branch -D old'",
+        "bash -euo pipefail -c 'git branch -D old'",
+        "bash <<'EOF'\ngit branch -D old\nEOF",
+        "echo hi # don't stop\ngit branch -D old",
+        "echo old | xargs git branch -D",
+    ] {
+        case(command, Expected::Block);
+    }
+}
+
+#[test]
+fn a_reading_flag_does_not_cover_a_modification() {
+    for command in [
+        "git branch -r -d origin/old",
+        "git branch -v -D old",
+        "git branch --list --delete old",
+        "git branch -v new-branch",
+        "git checkout -b new -- file",
+        "git checkout HEAD -- src .",
+    ] {
+        case(command, Expected::Block);
+    }
+}
+
+#[test]
+fn reading_forms_and_quoted_text_stay_allowed() {
+    for command in [
+        "git -C /tmp/repo branch --show-current",
+        "git -C /tmp/repo branch -a --sort -committerdate --format '%(refname:short)'",
+        "git branch -r --list 'origin/feature-*'",
+        "git branch --contains HEAD",
+        "git branch --merged main -vv",
+        "git log --grep 'git branch -D old'",
+        "git commit -m \"$(cat <<'EOF'\nfix: don't run git branch -D (old)\n\ngit worktree remove x\nEOF\n)\"",
+        "echo 'git branch -D old'",
+        "rg \"git worktree|git branch -D\" docs",
+        "gwtd <<'JSON'\n{\"body\":\"git branch -D old\"}\nJSON",
+    ] {
+        case(command, Expected::Allow);
+    }
+}
