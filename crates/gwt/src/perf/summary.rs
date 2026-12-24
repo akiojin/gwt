@@ -285,6 +285,9 @@ fn budget_source(target: &str, role: Option<&str>) -> Option<&'static str> {
     if let Some(route) = PerfRoute::from_target(target) {
         return Some(route_budget_source(route));
     }
+    if super::path_budget::budget_for_target(target).is_some() {
+        return Some("path_specific");
+    }
     match role {
         Some(OPERATION_ROLE_READ | OPERATION_ROLE_MUTATION) => Some("operation_class_default"),
         _ => None,
@@ -302,6 +305,21 @@ fn monitoring_rules(budgets: &PerfBudgets) -> Vec<PerfMonitoringRule> {
             budget_source: route_budget_source(route),
         })
         .collect();
+    for path in super::path_budget::PATH_BUDGETS {
+        if let super::path_budget::MeasuredBy::PerfLog(target) = path.measured_by {
+            rules.push(PerfMonitoringRule {
+                stream: if target.starts_with("phase:gwtd:") {
+                    "op"
+                } else {
+                    "ui"
+                },
+                target: target.to_string(),
+                role: None,
+                budget: path.budget_ms,
+                budget_source: "path_specific",
+            });
+        }
+    }
     for (role, budget) in [
         (OPERATION_ROLE_READ, budgets.gwtd_read_p95_ms),
         (OPERATION_ROLE_MUTATION, budgets.gwtd_mutation_p95_ms),
@@ -321,6 +339,9 @@ fn monitoring_rules(budgets: &PerfBudgets) -> Vec<PerfMonitoringRule> {
 pub fn budget_for_target(target: &str, role: Option<&str>, budgets: &PerfBudgets) -> Option<f64> {
     if let Some(route) = PerfRoute::from_target(target) {
         return Some(route.budget_ms(budgets));
+    }
+    if let Some(budget) = super::path_budget::budget_for_target(target) {
+        return Some(budget);
     }
     match role {
         Some(OPERATION_ROLE_READ) => Some(budgets.gwtd_read_p95_ms),

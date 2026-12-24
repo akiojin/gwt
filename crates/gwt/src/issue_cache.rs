@@ -535,6 +535,9 @@ fn sync_issue_cache_from_remote_with_page_cache(
 ) -> Result<(), String> {
     gwt_core::operation_deadline::ensure_remaining("Issue cache refresh")
         .map_err(|error| error.to_string())?;
+    let _sync_time = crate::perf::path_budget::OperationTimer::start(
+        crate::perf::path_budget::GITHUB_SYNC_OPERATION,
+    );
     let (snapshots, fetched_at) = fetch_issue_list_snapshots(
         repo_path,
         reuse_pages
