@@ -1824,6 +1824,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         "muse-code": "Muse Code",
         "muse code": "Muse Code",
         muse_code: "Muse Code",
+        qwen: "Qwen Code",
+        qwencode: "Qwen Code",
+        "qwen-code": "Qwen Code",
+        "qwen code": "Qwen Code",
+        qwen_code: "Qwen Code",
+        zcode: "ZCode",
+        "z-code": "ZCode",
+        "z code": "ZCode",
       });
 
       const GENERIC_AGENT_ROLE_LABELS = new Set(["agent", "window"]);

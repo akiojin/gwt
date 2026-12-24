@@ -82,12 +82,14 @@ pub mod monitor_issue_state;
 pub mod native_app;
 pub mod native_notification_permission;
 pub mod native_notifications;
+pub mod overall_pm;
 #[doc(hidden)]
 pub mod perf;
 pub mod persistence;
 pub mod pm_activity;
 pub mod pm_conversation;
 pub mod pm_current;
+pub mod pm_limit;
 pub mod pm_planning;
 pub mod pm_policy;
 pub mod pm_registry;
@@ -317,10 +319,10 @@ pub use protocol::{
     AgentPastContributorView, AgentRosterMemberView, AgentRosterView, AgentWorkFactsView,
     AppStateView, AttachmentProgressPhase, BackendEvent, BranchEntriesPhase, ContentLimits,
     ContinueWorkOutcomeKind, CustomAgentErrorCode, DecisionCountView, FileAttachment,
-    FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView,
-    HomeProjectConversationView, HubProjectView, HubStateView, IndexSearchMatchMode,
-    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LocalAgentActivityAgentView,
-    LocalAgentActivityView, LogScopeSelection, ManagedHookHealthView,
+    FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView, HomeIssueView,
+    HomeProjectConversationView, HomeSessionView, HubProjectView, HubStateView,
+    IndexSearchMatchMode, IndexSearchResult, IndexSearchScope, IndexSearchTarget,
+    LocalAgentActivityAgentView, LocalAgentActivityView, LogScopeSelection, ManagedHookHealthView,
     ManagedHookPendingDiscussionView, ManagedHookPendingGoalView, ManagedHookSlowHandlerView,
     PmAgentOption, ProfileEntryView, ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView,
     ProjectTabView, RecentProjectView, RunningAgentSummary, UiTraceEntry, UiTracePayload,
