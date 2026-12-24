@@ -15,6 +15,8 @@ pub enum AgentId {
     Hermes,
     Copilot,
     MuseCode,
+    QwenCode,
+    ZCode,
     Custom(String),
 }
 
@@ -73,7 +75,10 @@ impl AgentId {
     ///
     /// SPEC-2014 2026-05-18 amendment FR-C.
     pub fn supports_resume_picker(&self) -> bool {
-        matches!(self, Self::ClaudeCode | Self::Codex | Self::MuseCode)
+        matches!(
+            self,
+            Self::ClaudeCode | Self::Codex | Self::MuseCode | Self::QwenCode
+        )
     }
 
     /// Whether this agent can continue the latest session without an explicit
@@ -87,6 +92,8 @@ impl AgentId {
                 | Self::Antigravity
                 | Self::OpenCode
                 | Self::Hermes
+                | Self::QwenCode
+                | Self::ZCode
         )
     }
 
@@ -102,6 +109,8 @@ impl AgentId {
                 | Self::OpenClaw
                 | Self::Hermes
                 | Self::MuseCode
+                | Self::QwenCode
+                | Self::ZCode
         )
     }
 
@@ -124,6 +133,14 @@ impl AgentId {
         )
     }
 
+    /// Whether the agent's terminal UI can start with a task already in it.
+    ///
+    /// Issue #9072: ZCode's only prompt argument, `--prompt`, runs headless and
+    /// defaults to `--mode yolo`, so gwt must never use it for a session.
+    pub fn accepts_initial_prompt(&self) -> bool {
+        !matches!(self, Self::ZCode)
+    }
+
     /// Whether this agent supports selecting an upstream provider at launch
     /// (Hermes `--provider`). SPEC-3152.
     pub fn supports_provider_selection(&self) -> bool {
@@ -139,12 +156,12 @@ impl AgentId {
     /// Whether this agent takes a free-text model string rather than a fixed
     /// gwt model list, because the available models are owned by the selected
     /// CLI or provider (Grok Build `--model`, Hermes `--model`, OpenCode
-    /// `--model provider/model`, Muse Code `--model`). SPEC-1921 T483 /
-    /// SPEC-3152 / SPEC-3151 FR-008 / Issue #9054.
+    /// `--model provider/model`, Muse Code and Qwen Code `--model`).
+    /// SPEC-1921 T483 / SPEC-3152 / SPEC-3151 FR-008 / Issues #9054, #9072.
     pub fn supports_freetext_model(&self) -> bool {
         matches!(
             self,
-            Self::GrokBuild | Self::Hermes | Self::OpenCode | Self::MuseCode
+            Self::GrokBuild | Self::Hermes | Self::OpenCode | Self::MuseCode | Self::QwenCode
         )
     }
 
@@ -153,13 +170,27 @@ impl AgentId {
     /// Issue #9054: Muse Code publishes its hook events but not the hook
     /// configuration, payload or blocking contract, and it clears the
     /// environment gwt's managed hooks identify a session by. Until that is
-    /// measured on the real CLI, gwt writes no hooks for it and says so.
+    /// measured on the real CLI, gwt writes no hooks for it and says so. Qwen
+    /// Code and ZCode document a usable contract, but gwt has not installed or
+    /// measured hooks there either.
     pub fn safety_hooks_notice(&self) -> Option<&'static str> {
         match self {
             Self::MuseCode => Some(
                 "gwt's safety hooks do not run in Muse Code, so gwt cannot stop dangerous \
                  commands or follow this session's progress. gwt leaves Muse Code's own \
                  approval and sandbox settings unchanged, and does not start Issue work with it.",
+            ),
+            Self::QwenCode => Some(
+                "gwt's safety hooks do not run in Qwen Code, so gwt cannot stop dangerous \
+                 commands or follow this session's progress. gwt leaves Qwen Code's own \
+                 approval and sandbox settings unchanged, and does not start Issue work with it. \
+                 Alibaba Cloud's Coding Plan also forbids automated use.",
+            ),
+            Self::ZCode => Some(
+                "gwt's safety hooks do not run in ZCode, so gwt cannot stop dangerous commands \
+                 or follow this session's progress. gwt leaves ZCode's own permission mode \
+                 unchanged, and does not start Issue work with it. ZCode has no sandbox of its \
+                 own.",
             ),
             _ => None,
         }
@@ -381,6 +412,34 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         color: AgentColor::Blue,
         aliases: &["muse", "musecode", "muse code", "muse-code"],
         cache_key: "muse-code",
+        version_flag: "--version",
+        version_prefix_args: &[],
+    },
+    BuiltinAgentDescriptor {
+        id: AgentId::QwenCode,
+        command: "qwen",
+        display_name: "Qwen Code",
+        distribution: DistributionRoute::Npm {
+            package: "@qwen-code/qwen-code",
+        },
+        setup_args: &[],
+        color: AgentColor::Magenta,
+        aliases: &["qwen", "qwencode", "qwen code", "qwen-code"],
+        cache_key: "qwen-code",
+        version_flag: "--version",
+        version_prefix_args: &[],
+    },
+    BuiltinAgentDescriptor {
+        id: AgentId::ZCode,
+        command: "zcode",
+        display_name: "ZCode",
+        // Issue #9072: Z.ai publishes the CLI as source only. The npm packages
+        // named after it are unofficial, so gwt offers no install command.
+        distribution: DistributionRoute::None,
+        setup_args: &[],
+        color: AgentColor::Cyan,
+        aliases: &["zcode", "z-code", "z code"],
+        cache_key: "zcode",
         version_flag: "--version",
         version_prefix_args: &[],
     },
@@ -642,7 +701,7 @@ mod tests {
     #[test]
     fn builtin_agent_descriptors_drive_agent_info_contract() {
         let descriptors = builtin_agent_descriptors();
-        assert_eq!(descriptors.len(), 9);
+        assert_eq!(descriptors.len(), 11);
 
         for descriptor in descriptors {
             let info = AgentInfo::from_id(descriptor.id.clone());
@@ -814,6 +873,13 @@ mod tests {
                     shell_command: "curl -fsSL https://dev.meta.ai/install.sh | bash",
                 },
             ),
+            (
+                AgentId::QwenCode,
+                DistributionRoute::Npm {
+                    package: "@qwen-code/qwen-code",
+                },
+            ),
+            (AgentId::ZCode, DistributionRoute::None),
         ];
         assert_eq!(cases.len(), builtin_agent_descriptors().len());
         for (id, expected) in cases {
@@ -903,12 +969,15 @@ mod tests {
 
     #[test]
     fn supports_resume_picker_only_for_picker_capable_builtins() {
-        // SPEC-2014 2026-05-18 amendment FR-C: Claude Code・Codex・Muse Code のみ
-        // interactive picker (`claude --resume` / `codex resume` / `muse resume`) を持つ。
+        // SPEC-2014 2026-05-18 amendment FR-C: Claude Code・Codex・Muse Code・Qwen Code のみ
+        // interactive picker (`claude --resume` / `codex resume` / `muse resume` /
+        // `qwen --resume`) を持つ。
         assert!(AgentId::ClaudeCode.supports_resume_picker());
         assert!(AgentId::Codex.supports_resume_picker());
         assert!(AgentId::MuseCode.supports_resume_picker());
+        assert!(AgentId::QwenCode.supports_resume_picker());
         for non_picker in [
+            AgentId::ZCode,
             AgentId::Antigravity,
             AgentId::GrokBuild,
             AgentId::OpenCode,
@@ -933,6 +1002,8 @@ mod tests {
             resolve_agent_id("agy").expect("Antigravity must resolve"),
             AgentId::OpenCode,
             AgentId::Hermes,
+            AgentId::QwenCode,
+            AgentId::ZCode,
         ] {
             assert!(
                 supported.supports_continue_latest(),
@@ -963,6 +1034,8 @@ mod tests {
             AgentId::OpenClaw,
             AgentId::Hermes,
             AgentId::MuseCode,
+            AgentId::QwenCode,
+            AgentId::ZCode,
         ] {
             assert!(
                 supported.supports_resume_session_id(),
@@ -989,6 +1062,8 @@ mod tests {
             AgentId::Hermes,
             AgentId::Copilot,
             AgentId::MuseCode,
+            AgentId::QwenCode,
+            AgentId::ZCode,
             AgentId::Custom("aider".into()),
         ] {
             assert!(
@@ -1018,6 +1093,28 @@ mod tests {
         for hooked in [AgentId::ClaudeCode, AgentId::Codex, AgentId::GrokBuild] {
             assert_eq!(hooked.safety_hooks_notice(), None, "{hooked:?}");
         }
+    }
+
+    /// Issue #9072: Qwen Code and ZCode stay out of Issue work until the real
+    /// CLIs are measured, and each says that gwt's hooks do not run there.
+    #[test]
+    fn qwen_code_and_zcode_claim_only_documented_capabilities() {
+        assert!(AgentId::QwenCode.supports_freetext_model());
+        // ZCode has no `--model`; its own settings file decides.
+        assert!(!AgentId::ZCode.supports_freetext_model());
+        assert!(AgentId::QwenCode.accepts_initial_prompt());
+        assert!(!AgentId::ZCode.accepts_initial_prompt());
+        for agent in [AgentId::QwenCode, AgentId::ZCode] {
+            assert!(!agent.supports_monitor_initial_prompt(), "{agent:?}");
+            assert!(!agent.supports_provider_selection(), "{agent:?}");
+            let notice = agent.safety_hooks_notice().expect("notice");
+            assert!(
+                notice.contains(&format!("hooks do not run in {agent}")),
+                "{notice}"
+            );
+        }
+        let qwen = AgentId::QwenCode.safety_hooks_notice().expect("notice");
+        assert!(qwen.contains("Coding Plan also forbids"), "{qwen}");
     }
 
     #[test]
@@ -1084,6 +1181,12 @@ mod tests {
         for raw in ["muse", "Muse Code", "muse-code", "MuseCode"] {
             assert_eq!(resolve_agent_id(raw), Some(AgentId::MuseCode), "{raw}");
         }
+        for raw in ["qwen", "Qwen Code", "qwen-code", "QwenCode"] {
+            assert_eq!(resolve_agent_id(raw), Some(AgentId::QwenCode), "{raw}");
+        }
+        for raw in ["zcode", "ZCode", "z-code"] {
+            assert_eq!(resolve_agent_id(raw), Some(AgentId::ZCode), "{raw}");
+        }
     }
 
     #[test]
@@ -1148,6 +1251,8 @@ mod tests {
             ("hermes", AgentColor::Magenta),
             ("gh", AgentColor::Blue),
             ("muse", AgentColor::Blue),
+            ("qwen", AgentColor::Magenta),
+            ("zcode", AgentColor::Cyan),
             ("my-custom", AgentColor::Gray),
         ];
         for (raw, expected) in cases {
@@ -1170,6 +1275,8 @@ mod tests {
             AgentId::Hermes,
             AgentId::Copilot,
             AgentId::MuseCode,
+            AgentId::QwenCode,
+            AgentId::ZCode,
             AgentId::Custom("test".into()),
         ];
         for id in ids {

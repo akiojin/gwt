@@ -201,6 +201,17 @@ test("Muse Code shows its fields and the missing safety hooks", async ({ page },
     contentType: "image/png",
   });
 
+  // Qwen Code takes a model but no effort at launch.
+  await injectWizard(page, {
+    ...wizard,
+    agent_options: [{ value: "qwen", label: "Qwen Code", description: "Detected" }],
+    selected_agent_id: "qwen",
+    show_reasoning: false,
+    safety_hooks_notice: "gwt's safety hooks do not run in Qwen Code.",
+  });
+  await expect(note).toContainText("do not run in Qwen Code");
+  await expect(modal.getByPlaceholder(/^Qwen Code model id/)).toBeVisible();
+
   await injectWizard(page, { ...wizard, selected_agent_id: "codex", safety_hooks_notice: undefined });
   await expect(note).toHaveCount(0);
   expect(browserErrors).toEqual([]);

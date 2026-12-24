@@ -1862,8 +1862,14 @@ fn managed_targets_for_agent(agent_id: &AgentId) -> Option<ManagedAssetTarget> {
         AgentId::OpenClaw => Some(ManagedAssetTarget::OpenClaw),
         AgentId::Hermes => Some(ManagedAssetTarget::Hermes),
         AgentId::GrokBuild => Some(ManagedAssetTarget::ClaudeCode),
-        // Issue #9054: Muse Code's hook contract is not verified yet.
-        AgentId::Antigravity | AgentId::Copilot | AgentId::MuseCode | AgentId::Custom(_) => None,
+        // Issues #9054, #9072: Muse Code, Qwen Code and ZCode hooks are
+        // not verified yet.
+        AgentId::Antigravity
+        | AgentId::Copilot
+        | AgentId::MuseCode
+        | AgentId::QwenCode
+        | AgentId::ZCode
+        | AgentId::Custom(_) => None,
     }
 }
 
