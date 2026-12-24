@@ -18,6 +18,7 @@ pub mod profile;
 pub mod settings;
 pub mod usage_config;
 pub mod voice_config;
+pub mod work_history_config;
 pub mod worktree_cleanup_config;
 
 pub use agent_config::{
@@ -40,4 +41,5 @@ pub use profile::{Profile, ProfilesConfig};
 pub use settings::{PerfBudgetOverrides, PerfConfig, ServerConfig, Settings};
 pub use usage_config::UsageConfig;
 pub use voice_config::VoiceConfig;
+pub use work_history_config::{WorkHistoryConfig, WorkHistoryEngine};
 pub use worktree_cleanup_config::{WorktreeCleanupConfig, WorktreeCleanupMode};

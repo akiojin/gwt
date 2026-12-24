@@ -6,7 +6,8 @@
 //! current agent session, block Stop so the skill keeps running; honour
 //! `stop_hook_active: true` to cap forced continuation at one per cycle
 //! (FR-014o); warn and fail open on any I/O or JSON error (FR-014u); and stay silent
-//! when the recorded `session_id` differs from the current session (FR-014t).
+//! when the recorded `session_id` differs from the current session (FR-014t),
+//! unless both belong to the same CLI conversation.
 //!
 //! Before P2 this body lived inside `skill_plan_spec_stop_check` and the other
 //! two handlers reached into it, so they stayed in lock-step by accident rather
@@ -44,8 +45,9 @@ pub(crate) fn decide(
     if !state.active {
         return HookOutput::Silent;
     }
-    if let Some(current) = current_session_id {
-        if current != state.session_id {
+    if current_session_id != Some(state.session_id.as_str()) {
+        let same = same_conversation(input, &state.session_id);
+        if same == Some(false) || (same.is_none() && current_session_id.is_some()) {
             return HookOutput::Silent;
         }
     }
@@ -66,6 +68,22 @@ pub(crate) fn decide(
          Continue the {skill_display} workflow, or run JSON operation `{action_prefix}.complete` with `params.spec:<n>` when the artifacts are ready, \
          or JSON operation `{action_prefix}.abort` with `params.spec:<n>` and `params.reason` to abandon.",
     ))
+}
+
+/// Whether the CLI conversation that stops is the one that started the skill.
+/// The conversation ID alone decides, also where no process proof exists.
+/// `None` when either side doesn't name its conversation.
+fn same_conversation(input: &str, skill_session_id: &str) -> Option<bool> {
+    let sent = super::identity::RawHookEvent::read_from_str(input)
+        .ok()??
+        .session_id()
+        .filter(|id| !id.is_codex_placeholder())?;
+    gwt_agent::validate_session_id_path_component(skill_session_id).ok()?;
+    let session = gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{skill_session_id}.toml")),
+    )
+    .ok()?;
+    Some(session.exact_resume_session_id()? == sent.as_str())
 }
 
 /// Map a skill name to its `gwtd` JSON operation prefix (`<prefix>.complete` /
@@ -154,5 +172,42 @@ mod tests {
             ),
             HookOutput::Silent
         );
+    }
+
+    // Ruling 37: the conversation ID alone decides, with or without a gwt
+    // session around the CLI that stops.
+    #[test]
+    fn decide_follows_the_conversation_that_started_the_skill() {
+        let home = tempfile::tempdir().unwrap();
+        let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        std::fs::create_dir_all(&sessions).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut session =
+            gwt_agent::Session::new(dir.path(), "work", gwt_agent::AgentId::ClaudeCode);
+        session.agent_session_id = Some("talk-1".to_string());
+        session.save(&sessions).unwrap();
+        save(dir.path(), "plan-spec", &active_state(&session.id, "p")).unwrap();
+        let stop = |conversation: &str, current: Option<&str>| {
+            decide(
+                dir.path(),
+                &serde_json::json!({ "session_id": conversation }).to_string(),
+                current,
+                "plan-spec",
+                "gwt-plan-spec",
+            )
+        };
+        for current in [None, Some("other"), Some(session.id.as_str())] {
+            assert!(
+                matches!(stop("talk-1", current), HookOutput::StopBlock { .. }),
+                "{current:?}"
+            );
+        }
+        assert_eq!(stop("talk-2", None), HookOutput::Silent);
+        assert_eq!(stop("talk-2", Some("other")), HookOutput::Silent);
+        assert!(matches!(
+            stop("talk-2", Some(session.id.as_str())),
+            HookOutput::StopBlock { .. }
+        ));
     }
 }

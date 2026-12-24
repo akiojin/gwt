@@ -84,6 +84,7 @@ pub fn build_mobile_snapshot(
         workspace: WorkspaceView {
             windows,
             work_items: Vec::new(),
+            launches: Vec::new(),
         },
         running_agent_count: running_agents.len() as u32,
         running_agents,
@@ -1373,6 +1374,7 @@ mod tests {
             workspace: WorkspaceView {
                 windows: default_workspace_state().windows,
                 work_items: Vec::new(),
+                launches: Vec::new(),
             },
             running_agent_count: 0,
             running_agents: Vec::new(),

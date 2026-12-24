@@ -88,6 +88,7 @@ pub fn workspace_view_for_tab(tab: &ProjectTabRuntime) -> gwt::WorkspaceView {
             })
             .collect(),
         work_items: Vec::new(),
+        launches: Vec::new(),
     }
 }
 

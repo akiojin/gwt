@@ -7366,6 +7366,48 @@ fn main() -> ExitCode {
     use crate::cli::{CliCommand, PrCreateCall};
     use std::io;
 
+    /// `gh` prefers a remote named `upstream`. In a fork a PR number would then
+    /// address the parent project's PR, and a comment would be posted there.
+    #[test]
+    fn gh_calls_name_the_projects_own_repository() {
+        with_fake_gh_capture("no-current-pr", |repo_path, argv_file| {
+            init_fake_current_branch_repo(repo_path);
+            assert!(gwt_core::process::hidden_command("git")
+                .args([
+                    "remote",
+                    "add",
+                    "upstream",
+                    "https://github.com/parent/gwt.git",
+                ])
+                .current_dir(repo_path)
+                .status()
+                .expect("git remote add")
+                .success());
+            let mut env = crate::cli::DefaultCliEnv::new("akiojin", "gwt", repo_path.into());
+
+            env.comment_on_pr(12, "done").expect("comment");
+            env.fetch_actions_run_log(90).expect("run log");
+            assert!(env.fetch_current_pr().expect("current pr").is_none());
+
+            let calls = std::fs::read_to_string(argv_file).expect("gh calls");
+            for command in [
+                r#"["pr", "comment""#,
+                r#"["run", "view""#,
+                r#"["pr", "list""#,
+                r#"["pr", "view""#,
+            ] {
+                let call = calls
+                    .lines()
+                    .find(|line| line.starts_with(command))
+                    .unwrap_or_else(|| panic!("{command} was not called: {calls}"));
+                assert!(
+                    call.contains(r#""--repo", "akiojin/gwt""#),
+                    "gh was left to pick the repository: {call}"
+                );
+            }
+        });
+    }
+
     #[test]
     fn issue_3789_review_reply_targets_only_requested_thread() {
         with_fake_gh_capture("success", |repo_path, argv_file| {
@@ -7604,7 +7646,7 @@ fn main() -> ExitCode {
                 convert_pr_to_draft_via_gh("akiojin/gwt", repo_path, 12).expect("convert pr draft");
             assert_eq!(drafted.number, 12);
 
-            comment_on_pr_via_gh(repo_path, 12, "done").expect("comment");
+            comment_on_pr_via_gh("akiojin/gwt", repo_path, 12, "done").expect("comment");
 
             let reviews = fetch_pr_reviews_via_gh("akiojin", "gwt", 12).expect("reviews");
             assert_eq!(reviews.len(), 1);
@@ -7626,7 +7668,8 @@ fn main() -> ExitCode {
             assert_eq!(checks.checks[0].conclusion, "SUCCESS");
 
             let run_log =
-                crate::cli::actions::fetch_actions_run_log_via_gh(repo_path, 90).expect("run log");
+                crate::cli::actions::fetch_actions_run_log_via_gh("akiojin", "gwt", repo_path, 90)
+                    .expect("run log");
             assert_eq!(run_log.trim(), "run log 90");
 
             let job_log =

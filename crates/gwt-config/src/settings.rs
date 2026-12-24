@@ -10,7 +10,7 @@ use std::{
 
 use fs2::FileExt;
 use serde::{Deserialize, Deserializer, Serialize};
-use toml_edit::{value, DocumentMut, Item, Table};
+use toml_edit::{value, DocumentMut, Item, Table, TableLike};
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -27,10 +27,43 @@ use crate::{
 
 static UPDATE_LOCK: Mutex<()> = Mutex::new(());
 
-struct SettingsWriteGuard {
+/// Exclusive right to rewrite one config file, across threads and processes.
+///
+/// `~/.gwt/config.toml` has more than one writer: these settings, custom
+/// agents, and backends. Each of them reads the whole file and writes it back,
+/// so every one must hold this guard from the read to the write.
+pub struct SettingsWriteGuard {
     target: PathBuf,
     _process: MutexGuard<'static, ()>,
     _file: File,
+}
+
+impl SettingsWriteGuard {
+    /// Take the shared config lock. Do not call it again while holding one.
+    pub fn acquire(path: &Path) -> Result<Self> {
+        settings_write_guard(path)
+    }
+
+    /// The file to read and replace, with a user-managed symlink resolved.
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// Store what changed between two readings of the whole file.
+    ///
+    /// `before` must be what this guard's target held. The text of everything
+    /// that did not change stays, comments included.
+    pub fn write_changes(&self, before: &toml::Table, after: &toml::Table) -> Result<()> {
+        if before == after {
+            return Ok(());
+        }
+        let existing = match std::fs::read_to_string(&self.target) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        write_atomic(&self.target, &merged_text(&existing, before, after)?)
+    }
 }
 
 fn settings_write_guard(path: &Path) -> Result<SettingsWriteGuard> {
@@ -235,6 +268,97 @@ fn resolve_existing_settings_target(path: &Path) -> Result<PathBuf> {
     }
 }
 
+/// `existing` with the values that changed from `before` to `after`.
+fn merged_text(existing: &str, before: &toml::Table, after: &toml::Table) -> Result<String> {
+    let parse = |text: &str| {
+        text.parse::<DocumentMut>()
+            .map_err(|error| ConfigError::ParseError {
+                reason: error.to_string(),
+            })
+    };
+    let mut document = parse(existing)?;
+    let rendered = toml::to_string_pretty(after).map_err(|e| ConfigError::WriteError {
+        reason: format!("failed to serialize settings: {e}"),
+    })?;
+    merge_owned_settings(
+        document.as_table_mut(),
+        before,
+        after,
+        parse(&rendered)?.as_table(),
+    );
+    Ok(document.to_string())
+}
+
+/// Write the settings that changed from `before` to `after` into `document`.
+///
+/// Both sides are complete serializations of the typed settings, so a document
+/// key found in neither belongs to another writer or a newer gwt: it stays.
+/// `rendered` is `after` as document items. The comparison uses the values,
+/// because the text of a hash map has no stable order.
+fn merge_owned_settings(
+    document: &mut dyn TableLike,
+    before: &toml::Table,
+    after: &toml::Table,
+    rendered: &dyn TableLike,
+) {
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        document.remove(key);
+    }
+    let empty = toml::Table::new();
+    for (key, new) in after {
+        let old = before.get(key);
+        let Some(item) = rendered.get(key) else {
+            continue;
+        };
+        match (document.get_mut(key), new.as_table(), item.as_table_like()) {
+            (Some(current), Some(new_table), Some(item)) if current.is_table_like() => {
+                let old_table = old.and_then(toml::Value::as_table).unwrap_or(&empty);
+                let current = current.as_table_like_mut().expect("checked table-like");
+                merge_owned_settings(current, old_table, new_table, item);
+            }
+            // An untouched value keeps the text and comments the user wrote,
+            // and an untouched default stays out of the file.
+            _ if old == Some(new) => {}
+            (Some(current), _, _) => {
+                let decor = current.as_value().map(|value| value.decor().clone());
+                *current = without_positions(item);
+                // An inline table silently omits sections, so a value that was
+                // written inline is replaced by an inline value.
+                if decor.is_some() {
+                    current.make_value();
+                }
+                if let (Some(decor), Some(value)) = (decor, current.as_value_mut()) {
+                    *value.decor_mut() = decor;
+                }
+            }
+            (None, _, _) => {
+                document.insert(key, without_positions(item));
+            }
+        }
+    }
+}
+
+/// A copy whose tables print next to their parent. Positions taken from
+/// another document would mix its headers with the ones already in this file.
+fn without_positions(item: &Item) -> Item {
+    fn clear_table(table: &mut Table) {
+        table.set_position(None);
+        for (_, item) in table.iter_mut() {
+            clear(item);
+        }
+    }
+    fn clear(item: &mut Item) {
+        match item {
+            Item::Table(table) => clear_table(table),
+            Item::ArrayOfTables(tables) => tables.iter_mut().for_each(clear_table),
+            Item::None | Item::Value(_) => {}
+        }
+    }
+    let mut item = item.clone();
+    clear(&mut item);
+    item
+}
+
 /// Refresh intervals for the shared PR inventory snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -306,6 +430,8 @@ pub struct Settings {
     pub worktree_cleanup: crate::WorktreeCleanupConfig,
     /// Desktop notifications and quiet hours (Issue #3206).
     pub notifications: crate::NotificationsConfig,
+    /// How the Work history is taken in (Issue #8150).
+    pub work_history: crate::WorkHistoryConfig,
     /// Canonical verification capacity and disk reservation override.
     pub verification: VerificationConfig,
     /// Automatic exact cleanup recovery (`[project_owner]`).
@@ -341,6 +467,7 @@ impl Default for Settings {
             build_artifact_gc: crate::BuildArtifactGcConfig::default(),
             worktree_cleanup: crate::WorktreeCleanupConfig::default(),
             notifications: crate::NotificationsConfig::default(),
+            work_history: crate::WorkHistoryConfig::default(),
             verification: VerificationConfig::default(),
             project_owner: ProjectOwnerConfig::default(),
         }
@@ -391,7 +518,7 @@ impl Settings {
         })?;
         // Legacy agent fields have no runtime consumer. Report the retired
         // built-in without discarding unrelated settings or touching custom
-        // agent definitions, which live in their own configuration file.
+        // agent definitions, which other writers keep in this same file.
         if settings.agent.default_agent.as_deref() == Some("gemini") {
             warn!(path = %path.display(), "agent.default_agent: unknown built-in agent 'gemini'; setting ignored");
         }
@@ -402,20 +529,48 @@ impl Settings {
     }
 
     /// Save settings to the given path using atomic write.
+    ///
+    /// Keys this type does not own stay in the file, and a file that cannot be
+    /// read as settings is reported instead of being replaced.
     pub fn save(&self, path: &Path) -> Result<()> {
         let guard = settings_write_guard(path)?;
         self.save_unlocked(&guard.target)
     }
 
     fn save_unlocked(&self, path: &Path) -> Result<()> {
-        let content = toml::to_string_pretty(self).map_err(|e| ConfigError::WriteError {
-            reason: format!("failed to serialize settings: {e}"),
-        })?;
+        let content = match std::fs::read_to_string(path) {
+            Ok(existing) => self.merged_into(&existing)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.to_toml()?,
+            Err(error) => {
+                return Err(ConfigError::ParseError {
+                    reason: error.to_string(),
+                })
+            }
+        };
 
         write_atomic(path, &content)?;
 
         info!(path = %path.display(), "Settings saved");
         Ok(())
+    }
+
+    fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).map_err(|e| ConfigError::WriteError {
+            reason: format!("failed to serialize settings: {e}"),
+        })
+    }
+
+    /// `existing` with these settings applied and everything else left alone.
+    fn merged_into(&self, existing: &str) -> Result<String> {
+        let as_table = |settings: &Self| {
+            toml::Table::try_from(settings).map_err(|e| ConfigError::WriteError {
+                reason: format!("failed to serialize settings: {e}"),
+            })
+        };
+        let previous: Self = toml::from_str(existing).map_err(|error| ConfigError::ParseError {
+            reason: error.to_string(),
+        })?;
+        merged_text(existing, &as_table(&previous)?, &as_table(self)?)
     }
 
     /// Atomically merge the selected embedded-server port into a config file.
