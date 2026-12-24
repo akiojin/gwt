@@ -656,7 +656,7 @@ fn agent_activity_abandons_a_pending_quota_candidate() {
     pane.pane
         .lock()
         .unwrap()
-        .process_bytes(format!("\x1b[2J\x1b[H{CLAUDE_USAGE_LIMIT_SCREEN}").as_bytes());
+        .process_bytes(format!("\x1b[2J\x1b[H{}", current_claude_usage_limit_screen()).as_bytes());
     // The existing observation seam supplies policy time; the host's deadline
     // loop cannot race the synthetic settle interval ahead of the tool hook.
     let first_seen = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::hours(1);
@@ -825,7 +825,7 @@ fn the_usage_snapshot_tick_promotes_a_settled_candidate() {
     pane.pane
         .lock()
         .unwrap()
-        .process_bytes(format!("\x1b[2J\x1b[H{CLAUDE_USAGE_LIMIT_SCREEN}").as_bytes());
+        .process_bytes(format!("\x1b[2J\x1b[H{}", current_claude_usage_limit_screen()).as_bytes());
     let first_seen = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::hours(1);
     owner_fixture_block_on(owner.observe_runtime_policy(
         &pane.id,
@@ -936,12 +936,15 @@ fn a_real_pty_rendering_the_notice_puts_its_pane_into_waiting() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let script = "printf '\\n> read the file\\n\\n'; \
-         printf \"You've hit your weekly limit \\302\\267 resets Aug 20 at 6am (Asia/Tokyo)\\n\"; \
+    let (reset_date, printed_reset) = upcoming_claude_reset();
+    let script = format!(
+        "printf '\\n> read the file\\n\\n'; \
+         printf \"You've hit your weekly limit \\302\\267 resets {printed_reset} at 6am (Asia/Tokyo)\\n\"; \
          read -r release; \
          printf '/usage-credits to finish what you are working on.\\n'; \
-         sleep 30";
-    let (owner, pane) = policy_owner_fixture(temp.path(), gwt_agent::AgentId::ClaudeCode, script);
+         sleep 30"
+    );
+    let (owner, pane) = policy_owner_fixture(temp.path(), gwt_agent::AgentId::ClaudeCode, &script);
     policy_owner_hook(&owner, &pane, "PreToolUse", "running");
     let mut output = owner.subscribe();
     let wait_screen = |output: &mut tokio::sync::broadcast::Receiver<
@@ -1026,17 +1029,10 @@ fn a_real_pty_rendering_the_notice_puts_its_pane_into_waiting() {
     };
     assert_eq!(provider, "claude");
     let local = settled.local_datetime();
-    let expected_reset = [local.year(), local.year() + 1]
-        .into_iter()
-        .map(|year| {
-            time::Date::from_calendar_date(year, time::Month::August, 20)
-                .unwrap()
-                .with_hms(6, 0, 0)
-                .unwrap()
-                .assume_offset(local.offset())
-        })
-        .find(|reset| reset > &local)
-        .unwrap();
+    let expected_reset = reset_date
+        .with_hms(6, 0, 0)
+        .unwrap()
+        .assume_offset(local.offset());
     let expected_reset =
         gwt_core::timestamp::UtcTimestamp::from_unix_seconds(expected_reset.unix_timestamp())
             .unwrap()

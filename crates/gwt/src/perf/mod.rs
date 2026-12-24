@@ -1,6 +1,7 @@
 pub mod budget;
 pub mod dispatch;
 pub mod global;
+pub mod path_budget;
 mod record;
 pub mod route;
 pub mod self_budget;

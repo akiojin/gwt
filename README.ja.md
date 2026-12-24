@@ -194,7 +194,7 @@ Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択�
   - `GOOGLE_API_KEY` または `GEMINI_API_KEY`
   - `XAI_API_KEY`
 - shared project index runtime の bootstrap / repair が必要な場合は
-  Python 3.10+ が使えること
+  Python 3.10〜3.14 が使えること
 
 Linux デスクトップ版のビルドには WebKitGTK 系の依存が必要です。CI と同じ依存は
 [docs/docker-usage.md](docs/docker-usage.md) を参照してください。
@@ -1400,6 +1400,17 @@ mode = "auto" # "off"（既定）、"propose"（知らせるだけ）、"auto"
 `issue.monitor.status` の `worktree_cleanup` に出ます。条件の詳細は
 [worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) にあります。
 
+作業の履歴は、前回から増えた分だけを取り込みます。取り込んだ出来事は、元のブランチが
+消えても残ります。履歴の全体を毎回畳み直す前の方式に戻すには、`~/.gwt/config.toml` で
+設定します。次の取り込みから効き、どちらの方式も、もう一方が保存したものを消しません。
+
+```toml
+[work_history]
+engine = "full" # "incremental"（既定）または "full"
+```
+
+詳細は[作業履歴の取り込みの仕様](specs/workspace/work-history-intake.md)にあります。
+
 低容量時の自動 GC は、マージ済みの idle キャッシュを先に回収します。それでも
 `[build_artifact_gc]` の設定閾値を下回る場合は、空き容量を1件ごとに確認しながら
 未マージの idle キャッシュを回収します。両段階とも生存プロセスと launch を保護します。
@@ -1419,7 +1430,10 @@ Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考�
 堆積した worktree を整理するには、`Issues` の `Other` を展開し、Workspace の
 `Clean Up` または候補をまとめる `Clean Up Ready` を使います。既存の Issue worktree は
 Work を閉じた後も一覧に残り、Work 履歴は閉じたまま、稼働中の owner を持ちません。
-削除前に確認画面を表示します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
+削除前に確認画面を表示します。実行すると、
+[worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) の条件で 1 件ずつ調べ直し、
+コミットが統合先に無いもの（squash マージを含む）や、消すと失うものがある worktree は、
+理由を結果に示して残します。`[worktree_cleanup]` を有効にしない限り、worktree 全体の
 自動 prune は行いません。稼働中の agent / process や製品ファイルの変更がある
 Workspace は整理可能なグループから除外します。
 

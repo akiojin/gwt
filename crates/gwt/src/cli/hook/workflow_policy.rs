@@ -132,9 +132,12 @@ pub fn evaluate(event: &HookEvent, worktree_root: &Path) -> Result<HookOutput, H
     let context = WorkflowContext::default()
         .with_title_summary_missing(current_agent_workspace_identity_missing(worktree_root)?)
         .with_pending_discussion_goal(
-            crate::discussion_resume::load_pending_goal(worktree_root)
-                .ok()
-                .flatten(),
+            crate::discussion_resume::load_pending_goal(
+                worktree_root,
+                gwt_core::env::var(GWT_SESSION_ID_ENV).ok().as_deref(),
+            )
+            .ok()
+            .flatten(),
         )
         .with_review_dispatch_session(crate::issue_monitor_review::review_dispatch_session_active())
         .with_pm_session(pm_identity_exempt_session_for_worktree(worktree_root));
@@ -502,6 +505,7 @@ fn apply_patch_target_paths(patch: &str) -> Vec<String> {
         "*** Delete File: ",
         "*** Update File: ",
         "*** Move to: ",
+        "*** Move File: ",
     ];
 
     patch
@@ -512,8 +516,10 @@ fn apply_patch_target_paths(patch: &str) -> Vec<String> {
                 .find_map(|prefix| line.strip_prefix(prefix))
                 .map(str::trim)
                 .filter(|path| !path.is_empty())
-                .map(ToOwned::to_owned)
         })
+        // Hermes Agent writes a move as `*** Move File: from -> to`.
+        .flat_map(|path| path.split(" -> "))
+        .map(|path| path.trim().to_owned())
         .collect()
 }
 

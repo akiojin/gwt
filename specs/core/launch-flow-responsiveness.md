@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on: []
@@ -184,6 +184,13 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 
 - FR-105:（原典 2026-10-02 節の段落、元は ID なし・転記時に付番。Execution owner #4846）Reuse the shared request/response, request ID, pending and native-worker liveness contract from #4816 on every OS. On macOS the tray-only process has no parent NSWindow; native selection must use parentless NSOpenPanel completion, never a blocking runModal or an AsyncFileDialog fallback requiring a window. Keep folder selection/cancel UX, stale-result rejection and timeout/duplicate behavior. Linux keeps its dedicated portal worker. Native AppKit activation policy must remain valid while concurrent clients have panels open and restore after the last panel closes. PM ruling Board 625f5481-274f-4df8-9ec2-ef16ac24808e permits OS-specific code only in the native adapter. Mac-host native execution remains a PM/Mac-side verification follow-up; PR must disclose lack of native Mac confirmation and report actual macOS CI results.
 
+### 2026-12-25 追加: 始めてから動き出すまでの段階
+
+- FR-106: 起動は、受け付けてから担当が動き出すまでの段階を、順に 1 つずつ知らせる。段階は、受け付け（queued）、作業の場所の用意（worktree）、Docker の確認（docker_check）、イメージの取り込みと組み立て（docker_image）、サービスの起動（docker_service）、設定（configuration）、担当の開始（agent_start）である。Docker の 3 つは、Docker で動かす時だけ出る。段階は前へだけ進む。
+- FR-107: イメージとサービスの段階は、`docker compose up` の出力の行から見分ける。見分けられない行は、段階を変えない。
+- FR-108: 段階は、いまの `launch_progress` に項目を足して知らせる。後から開いた画面にも同じことが分かるように、まだ担当が動いていない窓の一覧（段階、始めた時刻、いまの段階に入った時刻）を、プロジェクトの画面の状態にも入れる。担当が動き出したら、一覧から外す。
+- FR-109: 始められなかった窓は、止まった段階と理由を付けて一覧に残す。もう一度始めるか、窓を閉じるまで残る。課題につながらない単発の作業も同じである。
+
 ## 受け入れ基準
 
 - AC-001:（原典 AS-1）Given 大容量リポジトリを開いた状態、When ユーザーが Launch Agent / Start Work ウィザードを開く、Then メインイベントループのブロックが体感的に無く（subprocess 同期 spawn を排除）ウィザードが即座に表示される。
@@ -305,6 +312,9 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-108:（原典 2026-08-03 Correction の Additional success criteria）Rust contract tests cover canonical target mapping, local exact fallback on every semantic outcome, repair queuing with non-blocking search, typed retry metadata, structured-diagnostic precedence, 30-second deadline, and process-tree cleanup.
 - AC-109:（原典 2026-08-03 Correction の Additional success criteria）Browser verification measures click-to-selection-preview p95 below 50 ms for both Issue and SPEC while detail delivery is deliberately delayed; no frame may show row B paired with detail identity/body A.
 - AC-110:（原典 2026-08-03 Correction の Additional success criteria）Existing PR Knowledge Bridge behavior is unchanged and is out of scope for this correction.
+- AC-111:（2026-12-25）始めた直後に画面を開き直しても、その窓の段階と始めた時刻が分かり、担当が動き出すと一覧から消える。
+- AC-112:（2026-12-25）始められなかった単発の作業は、止まった段階と理由が一覧に出る。
+- AC-113:（2026-12-25）Docker を使わない起動には、Docker の段階が出ない。
 
 ## 非機能要件
 
@@ -358,3 +368,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 - v5 r1（2026-12-08、#8149）：原典（Issue #3170 のコメント 5946767761＋5946767980）にあって本ファイルに無かった ID なしの規範箇条を、原典の文面のまま足した。受け入れ基準 AC-063〜AC-110 の 48 件（2026-07-15 更新の「受け入れシナリオ 9」1 件、Addendum／Correction 15 節の成功基準 47 件）、機能要件 FR-104・FR-105 の 2 件（2026-10-01 の Issue #4816 節、2026-10-02 の Issue #4846 節）。設計節に 2026-07-19 Addendum の追加 Edge Cases 11 件、2026-07-26 Correction の Additional edge cases 4 件、本文 Edge Cases の Browser debug verification の 1 文を足した。既存の ID の行は変えていない。（追加 50 件、差し替え 0 件）
 - v6 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-037。文面は変えていない。
 - v7 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-041。文面は変えていない。
+- v8 r1（2026-12-25、#3170）：始めてから動き出すまでの段階の知らせ方（FR-106〜FR-109、AC-111〜AC-113）を足した。FR-006〜FR-008、AC-068、`docker-devcontainer-ui` の FR-001・FR-014、`launch-wizard` の FR-091〜FR-093 を、いまの作り（窓の一覧と `launch_progress`）で満たすための具体化である。任された範囲での決定であり、後から変えられる。

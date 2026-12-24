@@ -2913,6 +2913,14 @@ impl AppRuntime {
             return reply_error(
                 "The requested Session id is not resumable; use the Work Resume picker or start a new Work.".to_string(),
             );
+        } else if self.launch_first_message.borrow().is_some() {
+            // A picker or the latest conversation would hand the text to a
+            // conversation nobody chose.
+            return reply_error(
+                gwt::session_history::SessionContinuationRefusal::NoConversation
+                    .message()
+                    .to_string(),
+            );
         } else if session.agent_id.supports_resume_picker() {
             builder = builder.session_mode(gwt_agent::SessionMode::Resume);
         } else if session.agent_id.supports_continue_latest() {
@@ -2927,6 +2935,9 @@ impl AppRuntime {
         // Preserve the display name when resuming.
         if !session.display_name.is_empty() {
             config.display_name = session.display_name.clone();
+        }
+        if let Some(text) = self.launch_first_message.borrow_mut().take() {
+            gwt::project_runtime::launch::append_first_message(&mut config, text, false);
         }
 
         // Build a Workspace Resume context so the spawned window's title
@@ -3674,20 +3685,21 @@ impl AppRuntime {
         else {
             return Vec::new();
         };
+        let previous = self
+            .launch_wizard_for(&context)
+            .map(|session| session.wizard_id.clone());
         let events = self.open_issue_monitor_launch_wizard_events_for_project(
             client_id,
             project_root,
             issue_number,
             linked_issue_kind,
         );
-        if !matches!(
-            self.launch_wizard_for_mut(&context),
-            Some(LaunchWizardSession {
-                wizard: _,
-                issue_monitor_profile_save: None,
-                ..
-            })
-        ) {
+        // When the settings wizard could not be opened, another wizard may
+        // still be there. It belongs to the person and must stay what it is.
+        if !self.launch_wizard_for(&context).is_some_and(|session| {
+            Some(&session.wizard_id) != previous.as_ref()
+                && session.issue_monitor_profile_save.is_none()
+        }) {
             return events;
         }
         let roster = match self.initialize_issue_monitor_settings_roster(project_root) {

@@ -1243,37 +1243,57 @@ mod tests {
     }
 
     #[test]
-    fn hermes_initial_prompt_uses_query_for_inline_and_file_backed_tasks() {
+    fn the_initial_prompt_goes_where_each_tool_takes_it() {
         let worktree = tempdir().unwrap();
         let mut options = sample_agent_options();
-        options.push(AgentOption {
-            id: "hermes".to_string(),
-            name: "Hermes Agent".to_string(),
-            available: true,
-            installed_version: None,
-            custom_agent: None,
-        });
+        for id in ["hermes", "opencode", "openclaw"] {
+            options.push(AgentOption {
+                id: id.to_string(),
+                name: id.to_string(),
+                available: true,
+                installed_version: None,
+                custom_agent: None,
+            });
+        }
         let mut state = LaunchWizardState::open_with(
             context(branch("work/issue-6868"), "work/issue-6868"),
             options,
             Vec::new(),
         );
-        state.set_agent_id("hermes");
-        for prompt in ["$gwt-execute #6868".to_string(), "task\n".repeat(1_000)] {
-            state.initial_prompt = prompt.clone();
-            let mut config = state.build_launch_config().unwrap();
-            let file = crate::launch_runtime::prepare_initial_prompt(&mut config, worktree.path())
-                .unwrap();
-            assert_eq!(config.args[config.args.len() - 2], "--query");
-            assert_eq!(
-                config.args.iter().filter(|arg| *arg == "--query").count(),
-                1
-            );
-            if let Some(file) = file {
-                assert_eq!(std::fs::read_to_string(&*file).unwrap(), prompt);
-                assert!(config.args.last().unwrap().contains(file.to_str().unwrap()));
-            } else {
-                assert_eq!(config.args.last(), Some(&prompt));
+        for (id, flag) in [
+            ("hermes", None),
+            ("opencode", Some("--prompt")),
+            ("openclaw", Some("--message")),
+        ] {
+            state.set_agent_id(id);
+            for prompt in ["$gwt-execute #6868".to_string(), "task\n".repeat(1_000)] {
+                state.initial_prompt = prompt.clone();
+                let mut config = state.build_launch_config().unwrap();
+                let file =
+                    crate::launch_runtime::prepare_initial_prompt(&mut config, worktree.path())
+                        .unwrap();
+                let given = match flag {
+                    Some(flag) => {
+                        let [.., before, given] = config.args.as_slice() else {
+                            panic!("{:?}", config.args);
+                        };
+                        assert_eq!(before, flag);
+                        assert_eq!(config.args.iter().filter(|arg| *arg == flag).count(), 1);
+                        given
+                    }
+                    // `--query` would answer once and exit.
+                    None => {
+                        assert!(!config.args.iter().any(|arg| arg == "--query"));
+                        &config.env_vars[gwt_agent::HERMES_INITIAL_PROMPT_ENV]
+                    }
+                };
+                match file {
+                    Some(file) => {
+                        assert_eq!(std::fs::read_to_string(&*file).unwrap(), prompt);
+                        assert!(given.contains(file.to_str().unwrap()));
+                    }
+                    None => assert_eq!(*given, prompt),
+                }
             }
         }
     }

@@ -148,6 +148,11 @@ pub(super) fn canonical_work_branch_identity(branch: &str) -> String {
     branch.strip_prefix("origin/").unwrap_or(branch).to_string()
 }
 
+/// Whether two spellings, local or remote-tracking, name one branch.
+pub(crate) fn same_work_branch(left: &str, right: &str) -> bool {
+    canonical_work_branch_identity(left) == canonical_work_branch_identity(right)
+}
+
 pub(super) fn canonical_worktree_identity(path: &Path) -> String {
     fs::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
