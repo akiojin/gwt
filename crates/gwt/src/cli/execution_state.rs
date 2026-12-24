@@ -17668,6 +17668,106 @@ fn repair_corrupt_execution(
     repair_corrupt_execution_impl(worktree, session_id, None, reason, None)
 }
 
+/// The owner ledger a repair keeps: it is whole and names `session_id` as the
+/// live holder here, and only its publication to this worktree is out of date.
+/// A crash between the ledger commit and the pointer write leaves exactly this.
+/// Any other mismatch is not evidence for the ledger and gets fresh authority.
+fn unpublished_ledger_of_session(
+    context: &GenerationTransactionContext,
+    pointer: Option<&[u8]>,
+    session_id: &str,
+) -> io::Result<Option<(ExecutionGenerationLedger, String)>> {
+    let Some(ledger) = load_owner_generation_ledger_from_context(context)? else {
+        return Ok(None);
+    };
+    let earlier_publication = pointer
+        .and_then(|bytes| serde_json::from_slice::<ExecutionGenerationPointer>(bytes).ok())
+        .is_some_and(|pointer| {
+            pointer.owner == ledger.owner
+                && ledger.generations.iter().any(|generation| {
+                    generation.identity.generation_id == pointer.current_generation_id
+                })
+        });
+    let Some(current) = ledger.current_generation().filter(|current| {
+        earlier_publication
+            && current.identity.worktree_binding_hash == context.worktree_binding_hash
+            && ledger.effective_status_for(current) == ExecutionControlStatus::Active
+    }) else {
+        return Ok(None);
+    };
+    let projection = ledger.effective_projection_for(current).to_string();
+    let held_by_session = serde_json::from_str::<ExecutionControlRecord>(&projection)
+        .map(hydrate_recovery_envelopes)
+        .is_ok_and(|record| integrity_ok(&record) && record.primary_session_id == session_id);
+    Ok(held_by_session.then_some((ledger, projection)))
+}
+
+/// A new ledger whose only generation belongs to the repairing Session.
+fn fresh_repair_ledger(
+    context: &GenerationTransactionContext,
+    session_id: &str,
+) -> io::Result<(ExecutionGenerationLedger, String)> {
+    let owner = context.owner;
+    let now = UtcTimestamp::now();
+    let mut record = ExecutionControlRecord {
+        owner_kind: owner.kind,
+        owner_number: owner.number,
+        primary_session_id: session_id.to_string(),
+        entrypoint: "execution.repair".to_string(),
+        bundled_required_owners: Vec::new(),
+        status: ExecutionControlStatus::Active,
+        blocked_reason: None,
+        missing_verification: None,
+        launched_at: now,
+        settled_at: None,
+        completion_evidence: None,
+        transfers: Vec::new(),
+        recoveries: Vec::new(),
+        content_hash: String::new(),
+        // Issue #4543: `execution.repair` materializes a fresh record
+        // from a quarantined one, it does not run a launch.
+        permission_decision: None,
+    };
+    let projection = String::from_utf8(serialize_execution_control(&record)?).map_err(|error| {
+        invalid_generation_data(format!("repair projection is not UTF-8: {error}"))
+    })?;
+    record = serde_json::from_str(&projection).map_err(|error| {
+        invalid_generation_data(format!("repair projection is malformed: {error}"))
+    })?;
+    let generation_id = format!("gen-repair-{}", uuid::Uuid::new_v4().simple());
+    let mut generation = ExecutionGeneration {
+        identity: ExecutionGenerationIdentity {
+            owner,
+            generation_id: generation_id.clone(),
+            predecessor_generation_id: None,
+            predecessor_content_hash: None,
+            session_binding_id: format!("repair-{}", uuid::Uuid::new_v4().simple()),
+            initial_session_id: session_id.to_string(),
+            worktree_binding_hash: context.worktree_binding_hash.clone(),
+            entrypoint: record.entrypoint.clone(),
+            activated_at: now,
+        },
+        status: ExecutionControlStatus::Active,
+        execution_control_json: projection.clone(),
+        content_hash: String::new(),
+    };
+    generation.content_hash = compute_generation_hash(&generation);
+    let mut fresh = ExecutionGenerationLedger {
+        schema_version: GENERATION_LEDGER_SCHEMA_VERSION,
+        owner,
+        generations: vec![generation],
+        continuation_attempts: Vec::new(),
+        takeover_attempts: Vec::new(),
+        takeovers: Vec::new(),
+        lifecycle_events: Vec::new(),
+        continuation_validations: Vec::new(),
+        current_generation_id: generation_id.clone(),
+        content_hash: String::new(),
+    };
+    stamp_generation_ledger(&mut fresh);
+    Ok((fresh, projection))
+}
+
 fn repair_corrupt_execution_impl(
     worktree: &Path,
     session_id: &str,
@@ -17819,6 +17919,11 @@ fn repair_corrupt_execution_impl(
                     "execution_repair_not_corrupt: current authority does not require repair",
                 ));
             }
+            let kept_ledger = if ecr_corrupt || pointer_corrupt || ledger_corrupt {
+                None
+            } else {
+                unpublished_ledger_of_session(context, pointer.as_deref(), session_id)?
+            };
 
             let authority_snapshots = [
                 (&ecr_path, ecr.as_deref()),
@@ -17905,64 +18010,16 @@ fn repair_corrupt_execution_impl(
                 ));
             }
 
-            let now = UtcTimestamp::now();
-            let mut record = ExecutionControlRecord {
-                owner_kind: owner.kind,
-                owner_number: owner.number,
-                primary_session_id: session_id.to_string(),
-                entrypoint: "execution.repair".to_string(),
-                bundled_required_owners: Vec::new(),
-                status: ExecutionControlStatus::Active,
-                blocked_reason: None,
-                missing_verification: None,
-                launched_at: now,
-                settled_at: None,
-                completion_evidence: None,
-                transfers: Vec::new(),
-                recoveries: Vec::new(),
-                content_hash: String::new(),
-                // Issue #4543: `execution.repair` materializes a fresh record
-                // from a quarantined one, it does not run a launch.
-                permission_decision: None,
+            let (fresh, projection) = match kept_ledger {
+                Some(kept) => kept,
+                None => fresh_repair_ledger(context, session_id)?,
             };
-            let projection =
-                String::from_utf8(serialize_execution_control(&record)?).map_err(|error| {
-                    invalid_generation_data(format!("repair projection is not UTF-8: {error}"))
+            let generation_id = fresh.current_generation_id.clone();
+            let record = serde_json::from_str(&projection)
+                .map(hydrate_recovery_envelopes)
+                .map_err(|error| {
+                    invalid_generation_data(format!("repair projection is malformed: {error}"))
                 })?;
-            record = serde_json::from_str(&projection).map_err(|error| {
-                invalid_generation_data(format!("repair projection is malformed: {error}"))
-            })?;
-            let generation_id = format!("gen-repair-{}", uuid::Uuid::new_v4().simple());
-            let mut generation = ExecutionGeneration {
-                identity: ExecutionGenerationIdentity {
-                    owner,
-                    generation_id: generation_id.clone(),
-                    predecessor_generation_id: None,
-                    predecessor_content_hash: None,
-                    session_binding_id: format!("repair-{}", uuid::Uuid::new_v4().simple()),
-                    initial_session_id: session_id.to_string(),
-                    worktree_binding_hash: context.worktree_binding_hash.clone(),
-                    entrypoint: record.entrypoint.clone(),
-                    activated_at: now,
-                },
-                status: ExecutionControlStatus::Active,
-                execution_control_json: projection.clone(),
-                content_hash: String::new(),
-            };
-            generation.content_hash = compute_generation_hash(&generation);
-            let mut fresh = ExecutionGenerationLedger {
-                schema_version: GENERATION_LEDGER_SCHEMA_VERSION,
-                owner,
-                generations: vec![generation],
-                continuation_attempts: Vec::new(),
-                takeover_attempts: Vec::new(),
-                takeovers: Vec::new(),
-                lifecycle_events: Vec::new(),
-                continuation_validations: Vec::new(),
-                current_generation_id: generation_id.clone(),
-                content_hash: String::new(),
-            };
-            stamp_generation_ledger(&mut fresh);
             let repair_id = format!("repair-{}", uuid::Uuid::new_v4().simple());
             let audit_sources = quarantined
                 .iter()
@@ -35355,6 +35412,67 @@ exit 1
             assert!(integrity_ok(&record));
             let ledger = load_generation_ledger(dir.path(), owner).unwrap().unwrap();
             assert_eq!(ledger.current_generation_id, outcome.generation_id);
+        }
+
+        /// A start that stopped between the ledger commit and the pointer write
+        /// leaves a whole ledger with an earlier publication. Repairing it must
+        /// finish that publication, not start the owner's history over.
+        #[test]
+        fn repair_publishes_a_whole_ledger_instead_of_replacing_it() {
+            let _env_lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let _session_env = unset_live_session_env();
+            for (repairing, keeps) in [
+                ("session-operation-stopped", true),
+                ("session-other", false),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+                let owner = ExecutionOwnerKey {
+                    number: 900_205 + u64::from(keeps),
+                    ..generation_owner()
+                };
+                let mut completed = active_record("session-original");
+                completed.owner_number = owner.number;
+                completed.status = ExecutionControlStatus::Completed;
+                completed.settled_at = Some(UtcTimestamp::now());
+                save(dir.path(), &completed).unwrap();
+                ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown)
+                    .unwrap();
+                let request = successor_request("operation-stopped", "principal-a", "quick-start");
+                prepare_successor(dir.path(), owner, &request).unwrap();
+                set_generation_write_failure(GenerationWriteFailurePoint::AfterLedger);
+                activate_successor(dir.path(), owner, &request).unwrap_err();
+                let committed = load_owner_generation_ledger(dir.path(), owner)
+                    .unwrap()
+                    .unwrap();
+                assert!(load_generation_ledger(dir.path(), owner).is_err());
+
+                let outcome =
+                    repair_corrupt_execution(dir.path(), repairing, "stopped start").unwrap();
+
+                let repaired = load_generation_ledger(dir.path(), owner).unwrap().unwrap();
+                assert_eq!(outcome.generation_id, repaired.current_generation_id);
+                let record = load(dir.path()).unwrap().unwrap();
+                assert_eq!(record.primary_session_id, repairing);
+                assert_eq!(record.status, ExecutionControlStatus::Active);
+                if keeps {
+                    assert_eq!(repaired, committed);
+                } else {
+                    assert_eq!(repaired.generations.len(), 1);
+                    assert_ne!(
+                        repaired.current_generation_id,
+                        committed.current_generation_id
+                    );
+                }
+                let context = GenerationTransactionContext::resolve(dir.path(), owner).unwrap();
+                let audits = load_repair_audits(&repair_audit_dir(&context).unwrap()).unwrap();
+                assert_eq!(audits.len(), 1);
+                assert_eq!(audits[0].new_generation_id, outcome.generation_id);
+            }
         }
 
         #[test]

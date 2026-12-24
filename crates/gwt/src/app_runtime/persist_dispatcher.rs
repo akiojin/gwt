@@ -459,6 +459,9 @@ fn worker_loop(inner: Arc<DispatcherInner>) {
 
 fn write_snapshot(snap: &PersistSnapshot, _inner: &DispatcherInner) -> std::io::Result<()> {
     save_session_state(&snap.session_path, &snap.session)?;
+    // One project whose owner is down must not cost the others their layout.
+    // The error is still the outcome: an unsaved snapshot is not a saved one.
+    let mut first_error = None;
     for workspace in &snap.workspaces {
         #[cfg(test)]
         if let Some(hook) = _inner
@@ -469,9 +472,16 @@ fn write_snapshot(snap: &PersistSnapshot, _inner: &DispatcherInner) -> std::io::
         {
             hook();
         }
-        write_project_layout(&workspace.project_root, &workspace.layout)?;
+        if let Err(error) = write_project_layout(&workspace.project_root, &workspace.layout) {
+            tracing::warn!(
+                project_root = %workspace.project_root.display(),
+                %error,
+                "project layout was not saved"
+            );
+            first_error.get_or_insert(error);
+        }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 fn write_project_layout(
@@ -902,6 +912,35 @@ mod tests {
 
         assert!(session_path.exists(), "session file should be written");
         assert!(workspace_path.exists(), "workspace file should be written");
+    }
+
+    /// A project whose owner is down fails alone: the ones after it keep their
+    /// window layout, and the snapshot still counts as unsaved.
+    #[test]
+    fn a_failed_project_does_not_keep_the_next_one_from_being_saved() {
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let down = temp.path().join("down");
+        let up = temp.path().join("up");
+        for root in [&down, &up] {
+            std::fs::create_dir_all(root).expect("project");
+        }
+        let _owner = layout_owner(&up);
+        let dispatcher = PersistDispatcher::new(&BlockingTaskSpawner::thread());
+        let layout = |root: &std::path::Path| ProjectLayoutSnapshot {
+            project_root: root.into(),
+            layout: empty_workspace_state(),
+        };
+
+        dispatcher.enqueue(PersistSnapshot {
+            session_path: temp.path().join("session-state.json"),
+            session: sample_empty_session(),
+            workspaces: vec![layout(&down), layout(&up)],
+        });
+        assert!(dispatcher.wait_idle());
+
+        assert!(gwt::persistence::workspace_state_path(&up).exists());
+        assert!(dispatcher.last_error().is_some());
     }
 
     #[test]

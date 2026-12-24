@@ -599,16 +599,25 @@ fn sync_issue_cache_from_remote_with_page_cache(
                     .map_err(|error| error.to_string())?;
             }
             fetch_issue_snapshot(repo_path, listed_snapshot.number)?
-        } else if reuse_pages
-            && generation.is_some()
-            && cached.is_some_and(|entry| entry.snapshot == *listed_snapshot)
-        {
-            // The monitor may revisit the same page. An identical plain Issue
-            // needs no new generation or durable writes. The queue census and
-            // the original page freshness still apply below.
-            continue;
         } else {
-            listed_snapshot.clone()
+            // The listing carries no comments. That says nothing about them,
+            // so the ones a targeted read left here stay: a starting agent
+            // reads the history of its Issue from this cache.
+            let mut snapshot = listed_snapshot.clone();
+            snapshot.comments = cached
+                .as_ref()
+                .map(|entry| entry.snapshot.comments.clone())
+                .unwrap_or_default();
+            if reuse_pages
+                && generation.is_some()
+                && cached.is_some_and(|entry| entry.snapshot == snapshot)
+            {
+                // The monitor may revisit the same page. An identical plain
+                // Issue needs no new generation or durable writes. The queue
+                // census and the original page freshness still apply below.
+                continue;
+            }
+            snapshot
         };
         cache
             .write_snapshot_if_generation(&snapshot, generation.as_ref())
@@ -726,8 +735,6 @@ fn listed_snapshot_needs_no_write(
     }
     reuse_pages
         && meta.generation.is_some()
-        && meta.comment_ids.is_empty()
-        && listed.comments.is_empty()
         && meta.number == listed.number.0
         && meta.author_login == listed.author_login
         && meta.title == listed.title
@@ -4401,6 +4408,61 @@ esac
         let cached = cache.load_entry(IssueNumber(777)).unwrap();
         assert_eq!(cached.snapshot.labels, ["bug"]);
         assert_eq!(cached.snapshot.body, "Keep body");
+    }
+
+    /// The list says nothing about comments. A refresh that finds the Issue in
+    /// it must not take the history away from the next agent.
+    #[test]
+    fn full_refresh_keeps_the_comments_a_targeted_read_cached() {
+        let _guards = gh_env_locks();
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        git_init(&repo);
+        let cache_root = temp.path().join("cache");
+        let cache = Cache::new(cache_root.clone());
+        let comments = vec![gwt_github::CommentSnapshot {
+            id: gwt_github::CommentId(9),
+            body: "Use the second approach".into(),
+            updated_at: UpdatedAt::new(UPDATED_V1),
+            origin: None,
+        }];
+        cache
+            .write_snapshot(&IssueSnapshot {
+                author_login: None,
+                number: IssueNumber(778),
+                title: "Old title".into(),
+                body: "Body".into(),
+                state: IssueState::Open,
+                labels: vec!["bug".into()],
+                updated_at: UpdatedAt::new(UPDATED_V1),
+                comments: comments.clone(),
+            })
+            .unwrap();
+        let fake_gh = temp.path().join("one-issue-gh");
+        gwt_core::test_support::write_executable_script(
+            &fake_gh,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *gwt-queued*) printf 'HTTP/2.0 200 OK\\n\\r\\n[]' ;;\n  *) printf 'HTTP/2.0 200 OK\\n\\r\\n%s' '[{{\"number\":778,\"title\":\"New title\",\"body\":\"Body\",\"labels\":[{{\"name\":\"bug\"}}],\"state\":\"open\",\"html_url\":\"https://example.test/issues/778\",\"updated_at\":\"{UPDATED_V1}\"}}]' ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+
+        for _ in 0..2 {
+            sync_issue_cache_from_remote(&repo, &cache_root).unwrap();
+            let cached = cache.load_entry(IssueNumber(778)).unwrap().snapshot;
+            assert_eq!(cached.title, "New title");
+            assert_eq!(cached.comments, comments);
+        }
+
+        // The monitor's own pass over the same page writes nothing at all.
+        let generation = cache.current_generation(IssueNumber(778)).unwrap();
+        sync_issue_cache_from_remote_for_monitor(&repo, &cache_root).unwrap();
+        assert_eq!(
+            cache.current_generation(IssueNumber(778)).unwrap(),
+            generation
+        );
     }
 
     #[test]

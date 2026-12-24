@@ -2,7 +2,7 @@
 id: project-data-directory
 title: プロジェクトデータディレクトリ統合 — projects/<repo-hash> 集約・PoC パス廃止・マイグレーション
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -96,7 +96,7 @@ gwt では、プロジェクトスコープのデータが `~/.gwt/` 配下の�
 - **FR-013**: removed Memo / notes は active project data contract から除外する。
 - **FR-014**: `workspace.store_consolidate` は `project_root` を明示 param として受理し、未知 param を拒否する。apply authority は ambient `GWT_SESSION_ID` に束縛し、永続化された Session record の worktree から解決した project identity が対象と一致する場合のみ許可する。Session id を param から受け取らない（元 Issue #3524 の AC-1、着地形はコメント ID 5321957698）。
 - **FR-015**: refusal は現行 manifest hash を返さない。dry run が審査記録 `project-state/store-consolidation-plan.json` を発行し、apply は hash・canonical identity・Session の一致を要求する。hash が disk と一致していても審査記録が無ければ `plan_not_issued` で落ちる（元 Issue #3524 の AC-2、同コメント）。
-- **FR-016**: 移行は canonical と全 orphan の `project-state/works.lock` を sorted order で try-lock し、quarantine 移動から rebuild までを 1 トランザクションで保持する。busy は待たずに `WriterBusy` の refusal とする（元 Issue #3524 の AC-3、同コメント）。
+- **FR-016**: 移行は canonical と全 orphan の `project-state/works.lock` を sorted order で try-lock し、quarantine 移動から rebuild までを 1 トランザクションで保持する。busy は待たずに `WriterBusy` の refusal とする（元 Issue #3524 の AC-3、同コメント）。統合した store の作業イベントは、canonical の `work-events-closed.jsonl` にも足す。後の作り直しは隔離した store を読まないため（2026-12-25）。
 - **FR-017**: 拒否は、安定した `reason_code` / `target.project_root` / `target.project_hash` / `retryable` / `detail` を持つ JSON を envelope の output に出し、exit 3 で返す（元 Issue #3524 の AC-4、同コメント）。
 - **FR-018**: orphan の `works.json` の eventless 行も legacy metadata として引き継ぎ、readback で「入力に存在した Work id が 1 件も欠けていない」ことを検証する。欠けた場合は `readback_failed` で fail closed とする（元 Issue #3524 の AC-5、同コメント）。
 - **FR-019**: `workspace_execution_container_same` は worktree_path 優先の identity 判定とし、same-origin + same-branch + 2 worktree で片方を失わない（元 Issue #3524 の AC-6、同コメント）。
@@ -186,3 +186,4 @@ project-scoped active data の owner 対応：`projects/<repo-hash>/workspace.js
 - v1 r2（2026-12-08、#8149）：Issue #3524（project store の移行）を束ね、分裂 store の統合 operation `workspace.store_consolidate` の移行契約を FR-014〜FR-019・AC-006〜AC-009 として追記した（MIGRATION の再判定「統合、追記対象あり」）。要件の文面は元 Issue の着地形（コメント 5321957698）、受け入れ基準は本文の成功基準 1〜4。成功基準 5（実データの dry-run 検証）は一回限りの実測なので収録していない。NF-001（起動時に同期、ユーザー操作なし）は旧 PoC ファイルの移行を指し、FR-014〜FR-019 の明示 operation による移行には当たらない。
 - v2 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：（ID なし）。文面は変えていない。
 - v3 r1（2026-12-24、#8149・#8541・#8554）：`~/.gwt/` の保持と削除の規則を FR-020〜FR-028・AC-010〜AC-016 として足した。根拠は裁定14（推奨案の採用、2026-12-13、#8554）、#8554 の裁定（2026-12-12）、#8541 の裁定3・4（2026-12-11）、設計者議論の結論を採用した裁定31。現行の実装との差と、未決事項 2 件を記した。既存の要件の文面は変えていない。
+- v4 r1（2026-12-25、#8541）：FR-016 に、統合した store の作業イベントを canonical の記録へ足すことを書いた。
