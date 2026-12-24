@@ -1,4 +1,4 @@
-// The first setup in two steps (specs/gui/first-run-setup.md FR-014 to FR-022).
+// The first setup in two steps (first-run-setup FR-014 to FR-022).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

@@ -1,4 +1,4 @@
-// Opening a project for the first time (specs/gui/first-run-setup.md FR-024 to FR-031).
+// Opening a project for the first time (first-run-setup FR-024 to FR-031).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

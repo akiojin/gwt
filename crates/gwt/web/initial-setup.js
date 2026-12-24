@@ -3,7 +3,7 @@ import { prepareAvatarUpload } from "./agent-avatar.js";
 import { agentRow, editorView, plainAgent } from "./agent-editor-model.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 
-// The first setup in two steps (specs/gui/first-run-setup.md FR-014 to FR-022),
+// The first setup in two steps (first-run-setup FR-014 to FR-022),
 // for a machine that uses the overall Project Manager. Rendered by the React
 // surface `InitialSetup`; this host owns the state and every string.
 //

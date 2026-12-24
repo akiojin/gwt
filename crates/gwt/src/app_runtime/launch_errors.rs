@@ -325,7 +325,7 @@ mod install_hint_tests {
         assert!(user.contains("antigravity.google/cli/install.sh"), "{user}");
     }
 
-    // specs/core/clean-environment-bootstrap.md AC-005.
+    // clean-environment-bootstrap AC-005.
     #[test]
     fn a_missing_claude_code_or_codex_names_its_install_command() {
         for tool in ["claude", "codex"] {

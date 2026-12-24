@@ -1,5 +1,5 @@
 //! What a project is like before it is opened
-//! (specs/gui/first-run-setup.md FR-026 to FR-031).
+//! (first-run-setup FR-026 to FR-031).
 //!
 //! The inspection only reads: no branch, folder or setting changes. Whatever
 //! it could not read stays `None`, so the screen never presents a guess as a

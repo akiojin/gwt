@@ -1,4 +1,4 @@
-/* specs/gui/first-run-setup.md FR-014 to FR-031 — the first setup in two steps
+/* first-run-setup FR-014 to FR-031 — the first setup in two steps
  * and opening a project, in a real browser with a deterministic backend.
  * Each screen is pictured at the four widths the mock was agreed at. */
 import { expect, test, type Page, type TestInfo } from "@playwright/test";

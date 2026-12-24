@@ -1431,7 +1431,7 @@ mod tests {
 
     // Issue #7841 AC-1: each account says whether it is signed in, and says
     // so when gwt cannot tell.
-    // specs/gui/agents-and-environments-screens.md AC-008.
+    // agents-and-environments-screens AC-008.
     #[test]
     fn tools_gwt_cannot_check_are_named() {
         let named = view(&[], None).tools_without_hooks;

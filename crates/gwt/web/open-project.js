@@ -1,7 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 
-// Opening a project for the first time (specs/gui/first-run-setup.md FR-024 to
+// Opening a project for the first time (first-run-setup FR-024 to
 // FR-031): choose it, see what gwt found without changing anything, start.
 // Rendered by the React surface `OpenProject`; this host owns the state and
 // every string.
