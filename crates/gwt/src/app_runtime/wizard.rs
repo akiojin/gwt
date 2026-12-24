@@ -9570,6 +9570,20 @@ mod execution_environment_choice_tests {
         let next = profile(&project);
         assert_eq!(next.agent_id, "claude");
         assert_eq!(next.model.as_deref(), Some("sonnet"));
+
+        // Issue #4777 AC-PERM6: options an earlier version saved here still
+        // reach the launches Issues starts.
+        assert!(!next.skip_permissions && !next.fast_mode);
+        environments::mutate(|store| {
+            for environment in &mut store.environments {
+                environment.runtime.skip_permissions = true;
+                environment.runtime.fast_mode = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let next = profile(&project);
+        assert!(next.skip_permissions && next.fast_mode);
     }
 }
 

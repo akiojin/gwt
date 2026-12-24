@@ -455,7 +455,12 @@ test("an environment offers no agent setting and only clears one saved earlier",
 
   const { document, click, calls } = await edit({ model: "opus", skip_permissions: true, fast_mode: true });
   assert.equal(document.querySelectorAll("input[type=checkbox]").length, 0);
-  assert.match(document.body.textContent, /Saved here earlier: Skip permissions, Fast mode\./);
+  const hints = [...document.querySelectorAll(".exec-env__hint")].map(item => item.textContent);
+  // AC-PERM5: the whole sentences, so the form cannot promise other launches.
+  assert.ok(hints.includes("Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent."), hints.join("\n"));
+  assert.ok(hints.includes("Saved here earlier: Skip permissions, Fast mode. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode."), hints.join("\n"));
+  const fastOnly = await edit({ model: "opus", skip_permissions: false, fast_mode: true });
+  assert.match(fastOnly.document.body.textContent, /Saved here earlier: Fast mode\. An agent's own Speed overrides Fast mode\./);
   await click(clearButton(document));
   assert.deepEqual(calls.updated, [
     ["claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } }],
@@ -468,7 +473,7 @@ test("an account's own environment edits its model and cannot be deleted here", 
     definitions: definitionsOf(saved), view: { name: "edit", key: "claude" },
   });
   assert.equal(document.querySelector("h1").textContent, "Edit Claude Code 1");
-  assert.match(document.body.textContent, /take effect from the next session/);
+  assert.equal(document.querySelector(".exec-env__lead").textContent, "Changes are saved as you make them. Running sessions are not affected.");
   const model = document.querySelector('input[placeholder="Tool default"]');
   assert.equal(model.value, "opus");
   const remove = [...document.querySelectorAll("button")].find(item => item.textContent === "Delete");
