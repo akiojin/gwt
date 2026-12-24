@@ -54,11 +54,16 @@ test.describe("Issues candidate pool", () => {
       const members = async () => (await readRoster()).members.map((member: any) => member.agent_member_id);
       const register = async (name: string) => {
         const { revision } = await readRoster();
-        const reply = await request({ kind: "agent_roster", expected_revision: revision,
-          action: { kind: "add", agent_id: "codex", name } }, ["agent_roster", "agent_roster_error"]);
+        const cursor = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence);
+        await sendLiveGwtEvent(page, { kind: "agent_roster", expected_revision: revision,
+          action: { kind: "add", agent_id: "codex", name } });
+        // The screen reads the roster too, so wait for the reply that has the new member.
+        const reply = await page.waitForFunction(({ cursor, name }) => ((window as any).__gwtPlaywrightMessages ?? [])
+          .find(({ sequence, payload }: any) => sequence > cursor && (payload.kind === "agent_roster_error"
+            || (payload.kind === "agent_roster" && payload.roster.members.some((member: any) => member.name === name))))?.payload,
+        { cursor, name }).then(handle => handle.jsonValue()) as any;
         expect(reply.kind, reply.message).toBe("agent_roster");
         const added = reply.roster.members.find((member: any) => member.name === name);
-        expect(added?.agent_member_id).toBeTruthy();
         return added.agent_member_id as string;
       };
 
