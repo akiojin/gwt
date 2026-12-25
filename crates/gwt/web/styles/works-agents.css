@@ -589,6 +589,7 @@
 .works-split-pane:focus-within { border-color: var(--color-accent); }
 .works-split-pane > header { display: flex; flex-shrink: 0; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--color-border); background: var(--color-surface-elevated); font-size: var(--type-caption); }
 .works-split-pane > header b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.works-split-pane > header button { flex: 0 0 auto; white-space: nowrap; }
 .works-split-host { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .works-view .roster-description { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
 .monitor-history { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; gap: var(--space-3); }
@@ -636,6 +637,10 @@
   .works-now .work-side > :is(.work-spark, small) { margin-inline-start: auto; }
   .works-now .work-side > small { flex: 1 1 100%; text-align: end; }
   .works-now .work-spark { width: 100%; }
+}
+/* One row of controls: the arrow says the rest, and its name stays for assistive technology. */
+@container (max-width: 1000px) {
+  .works-full-back-label { display: none; }
 }
 @container (max-width: 900px) {
   /* Over the terminal, so opening it never resizes the agent's screen. */

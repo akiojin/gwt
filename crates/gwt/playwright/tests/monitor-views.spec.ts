@@ -76,6 +76,12 @@ test.describe("Monitor views", () => {
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${name}: page`).toBe(true);
         expect(await monitor(page).evaluate(node => [...node.querySelectorAll(".works-overview, .works-full")]
           .every(part => part.scrollWidth <= part.clientWidth + 1)), `${name}: Monitor`).toBe(true);
+        expect(await monitor(page).evaluate(node => [...node.querySelectorAll(".works-split-pane > header button, .works-full-header > button")]
+          .filter(button => {
+            if (!button.getClientRects().length) return false;
+            const text = document.createRange(); text.selectNodeContents(button);
+            return new Set([...text.getClientRects()].filter(line => line.width > 1).map(line => Math.round(line.top))).size > 1;
+          }).map(button => button.textContent)), `${name}: button text on one line`).toEqual([]);
         if (width <= 600) {
           expect(await monitor(page).evaluate(node => [...node.querySelectorAll("button")].filter(button => button.getClientRects().length)
             .filter(button => { const box = button.getBoundingClientRect(); return box.width < 43.5 || box.height < 43.5; })
