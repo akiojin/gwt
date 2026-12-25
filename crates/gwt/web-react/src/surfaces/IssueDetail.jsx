@@ -1,7 +1,10 @@
-import { Component, memo, useLayoutEffect, useRef } from "react";
+import { memo, useRef } from "react";
+import { IssueAction, IssueMenu } from "../components/IssueActions.jsx";
+import { IssueNotice, RenderGuard } from "../components/IssueNotice.jsx";
+import { explainedProps } from "../components/explained.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
-import { closeDisclosure } from "../hosts/disclosure.js";
 import { goToSection } from "../hosts/focus.js";
+import { BorrowedTerminal } from "../hosts/TerminalHost.jsx";
 import { useDraft } from "../hosts/useDraft.js";
 
 // The pane beside the issue list: one issue, and what can be done with it. The
@@ -22,42 +25,16 @@ const Content = memo(function Content({ content, className }) {
     : <div className={`${className}${content.type === "text" ? "" : " knowledge-markdown-body"} is-plaintext`}>{content.body || ""}</div>;
 });
 
-// The shared popover explains a control; it reads the text from the element.
-function useExplanation(actions, explained) {
-  const ref = useRef(null);
-  const { text, key } = explained || {};
-  useLayoutEffect(() => { if (text) actions.explain(ref.current, text, key); }, [actions, text, key]);
-  return ref;
-}
-
-function Badge({ actions, badge, className = "knowledge-row-badge", ...rest }) {
-  const ref = useExplanation(actions, badge.explained);
-  return <span ref={ref} className={className} data-tone={badge.tone} data-state-key={badge.key} {...rest}>{badge.label}</span>;
-}
-
-function RowAction({ action, onRun, menuItem = false }) {
-  return <button type="button" className={menuItem ? "knowledge-row-menu-item" : "wizard-button is-compact knowledge-row-action"}
-    role={menuItem ? "menuitem" : undefined} data-action={action.id} aria-label={action.aria} disabled={action.disabled}
-    title={action.title} data-blocked-reason={action.blockedReason}
-    onClick={event => {
-      event.stopPropagation();
-      if (menuItem) closeDisclosure(event.currentTarget);
-      onRun(action.run);
-    }}>{action.label}</button>;
+function Badge({ badge, className = "knowledge-row-badge", ...rest }) {
+  return <span className={className} data-tone={badge.tone} data-state-key={badge.key} {...explainedProps(badge.explained, { focusable: true })} {...rest}>{badge.label}</span>;
 }
 
 function ActionBand({ view, onRun }) {
-  const more = `More actions for Issue #${view.number}`;
   return <div className="knowledge-detail-actions issue-detail-actions" role="group" aria-label={`Issue #${view.number} actions`} data-phase={view.band.phase}>
     {view.band.actions.map(action => action.href
       ? <ExternalLink key={action.id} className="wizard-button is-compact primary" data-action={action.id} href={action.href}>{action.label}</ExternalLink>
-      : <RowAction key={action.id} action={action} onRun={onRun} />)}
-    {view.band.overflow.length > 0 && <details className="knowledge-row-menu">
-      <summary className="icon-button knowledge-row-menu-trigger" aria-label={more} title={more}>⋯</summary>
-      <div className="knowledge-row-menu-list" role="menu">
-        {view.band.overflow.map(action => <RowAction key={action.id} action={action} onRun={onRun} menuItem />)}
-      </div>
-    </details>}
+      : <IssueAction key={action.id} action={action} onRun={onRun} />)}
+    <IssueMenu number={view.number} actions={view.band.overflow} onRun={onRun} />
   </div>;
 }
 
@@ -65,41 +42,30 @@ function Facts({ facts }) {
   return <dl>{facts.map(([term, text]) => [<dt key={`${term}:term`}>{term}</dt>, <dd key={`${term}:text`}>{text}</dd>])}</dl>;
 }
 
-function Notice({ notice, actions }) {
-  return <button type="button" className="knowledge-row-badge knowledge-notification-badge" data-tone="blocked" aria-haspopup="dialog"
-    onClick={() => actions.openNotice(notice)}>{`${notice.label} · Details`}</button>;
-}
-
 function Tiers({ tiers, actions }) {
-  const raise = useExplanation(actions, { text: tiers.reason, key: `raise-issue-tier-${tiers.number}` });
   return <section className="issue-detail-tier knowledge-section" aria-label={`Tier for Issue #${tiers.number}`}>
     {tiers.running && <div className="knowledge-detail-subtitle">{tiers.running}</div>}
     <div className="knowledge-detail-subtitle">{tiers.next}</div>
     {tiers.hint && <p className="knowledge-detail-subtitle">{tiers.hint}</p>}
     {tiers.chips.map(chip => <Badge key={chip.key} actions={actions} badge={chip} className="knowledge-monitor-chip" />)}
-    <button ref={raise} type="button" className="wizard-button is-compact" data-action="raise-issue-tier"
+    <button type="button" className="wizard-button is-compact" data-action="raise-issue-tier" {...explainedProps({ text: tiers.reason, key: `raise-issue-tier-${tiers.number}` })}
       aria-label={`Raise one tier for Issue #${tiers.number}`} disabled={tiers.disabled} onClick={actions.raiseTier}>Raise one tier</button>
     <p className="knowledge-detail-subtitle">{tiers.reason}</p>
   </section>;
 }
 
+const CLOSE_PREVIEW = { text: "Close the selected issue preview and return to the list.", key: "close-preview" };
+
 function Tabs({ tab, actions }) {
-  const close = useExplanation(actions, { text: "Close the selected issue preview and return to the list.", key: "close-preview" });
   return <div className="knowledge-state-filter modal-header issue-detail-tabs" role="group" aria-label="Issue preview content">
     {[["issue", "Issue"], ["output", "Output"]].map(([id, label]) => <button key={id} type="button" className={tab === id ? "is-active" : ""}
       data-issue-detail-view={id} aria-pressed={tab === id} onClick={() => actions.showTab(id)}>{label}</button>)}
-    <button ref={close} type="button" className="wizard-button is-compact issue-preview-close" data-action="close-issue-preview"
+    <button type="button" className="wizard-button is-compact issue-preview-close" data-action="close-issue-preview" {...explainedProps(CLOSE_PREVIEW)}
       aria-label="Close preview" onClick={actions.closePreview}>×</button>
   </div>;
 }
 
-// The terminal belongs to its runtime, which moves it into the empty root, and
-// moves it here again once the Monitor, which borrows it, is closed.
 function AgentPreview({ preview, actions }) {
-  const root = useRef(null);
-  useLayoutEffect(() => {
-    if (!preview.elsewhere) actions.mountTerminal(preview.windowId, root.current);
-  }, [actions, preview.windowId, preview.elsewhere]);
   return <section className="issue-preview" data-window-id={preview.windowId} data-issue-number={preview.number}>
     <div className="issue-preview-header">
       <span className="issue-preview-mode">Read-only preview</span>
@@ -107,12 +73,11 @@ function AgentPreview({ preview, actions }) {
         <div className="issue-preview-title">{preview.title}</div>
         <div className="issue-preview-meta">{preview.meta}</div>
       </div>
-      <Badge actions={actions} badge={preview.badge} className="knowledge-monitor-chip" data-status={preview.status} />
+      <Badge badge={preview.badge} className="knowledge-monitor-chip" data-status={preview.status} />
       <button type="button" className="wizard-button" data-action={preview.action.id} aria-label={preview.action.aria}
         onClick={event => { event.stopPropagation(); actions.run(preview.action.id); }}>{preview.action.label}</button>
     </div>
-    {/* A stray press must not start a window drag on the host Issue window. */}
-    <div className="issue-preview-terminal"><div ref={root} className="terminal-root" onMouseDown={event => event.stopPropagation()} /></div>
+    <div className="issue-preview-terminal"><BorrowedTerminal key={preview.terminal.key} id={preview.windowId} here={preview.terminal.here} open={actions.openTerminal} /></div>
   </section>;
 }
 
@@ -120,7 +85,7 @@ function Output({ output, actions }) {
   if (output.preview) return <AgentPreview key={output.preview.windowId} preview={output.preview} actions={actions} />;
   return <>
     <div className="knowledge-detail-empty issue-preview-empty">{output.reason}</div>
-    {output.focus && <RowAction action={output.focus} onRun={actions.run} />}
+    {output.focus && <IssueAction action={output.focus} onRun={actions.run} />}
   </>;
 }
 
@@ -153,9 +118,8 @@ function Title({ title, number, actions }) {
   </div>;
 }
 
-function Provenance({ queuedBy, actions }) {
-  const ref = useExplanation(actions, queuedBy.explained);
-  return <div ref={ref} className="issue-detail-provenance">{queuedBy.label}</div>;
+function Provenance({ queuedBy }) {
+  return <div className="issue-detail-provenance" {...explainedProps(queuedBy.explained, { focusable: true })}>{queuedBy.label}</div>;
 }
 
 function Header({ view, actions }) {
@@ -168,13 +132,13 @@ function Header({ view, actions }) {
     <Title title={view.title} number={view.number} actions={actions} />
     <div className="issue-detail-status">
       {status.group && <span className="issue-detail-state" data-group={status.group.key}>{status.group.label}</span>}
-      <Badge actions={actions} badge={status.badge} />
+      <Badge badge={status.badge} />
       {status.reason && <span className="knowledge-row-secondary-item" data-key="reason">{status.reason}</span>}
       {status.pr && <span className="knowledge-row-secondary-item" data-key="pr">{status.pr}</span>}
       {status.labels.map(label => <span key={label} className="knowledge-chip">{label}</span>)}
     </div>
     {view.tiers && <Tiers tiers={view.tiers} actions={actions} />}
-    {view.queuedBy && <Provenance queuedBy={view.queuedBy} actions={actions} />}
+    {view.queuedBy && <Provenance queuedBy={view.queuedBy} />}
     {view.priority && <>
       <div className="issue-detail-priority">{view.priority.label}</div>
       <div className="issue-detail-priority-assignment">{view.priority.assignment}</div>
@@ -278,10 +242,10 @@ function Operations({ view, actions, onPastSessions }) {
   return <section className="knowledge-section issue-detail-operations" aria-label={`Issue #${view.number} operations`}>
     <div className="knowledge-section-title">Operations</div>
     <Operation id="priority" title="Priority" status={priority.status}>
-      {priority.actions.map(action => <RowAction key={action.id} action={action} onRun={actions.run} />)}
+      {priority.actions.map(action => <IssueAction key={action.id} action={action} onRun={actions.run} />)}
     </Operation>
     <Operation id="sessions" title="Sessions" status={sessions.status}>
-      {sessions.open && <RowAction action={sessions.open} onRun={actions.run} />}
+      {sessions.open && <IssueAction action={sessions.open} onRun={actions.run} />}
       {sessions.past && <CompactButton action="show-past-sessions" aria-label={`Show past sessions for Issue #${view.number}`}
         onClick={onPastSessions}>Past sessions</CompactButton>}
     </Operation>
@@ -443,36 +407,14 @@ function Issue({ view, actions }) {
   </>;
 }
 
-// A body that cannot be drawn says so in its place, until the next view.
-class RenderGuard extends Component {
-  state = { view: this.props.view, notice: null };
-
-  static getDerivedStateFromProps({ view }, state) {
-    return view === state.view ? null : { view, notice: null };
-  }
-
-  static getDerivedStateFromError(error) {
-    return { failure: String(error?.message || error) };
-  }
-
-  componentDidCatch(error) {
-    this.setState({ failure: null, notice: this.props.actions.renderFailed(String(error?.message || error)) });
-  }
-
-  render() {
-    if (this.state.failure) return null;
-    return this.state.notice ? <Notice notice={this.state.notice} actions={this.props.actions} /> : this.props.children;
-  }
-}
-
 export function IssueDetail({ view, actions }) {
-  return <RenderGuard view={view} actions={actions}><Pane view={view} actions={actions} /></RenderGuard>;
+  return <RenderGuard view={view} onFailed={actions.renderFailed} onOpen={actions.openNotice}><Pane view={view} actions={actions} /></RenderGuard>;
 }
 
 function Pane({ view, actions }) {
   if (view.hidden) return null;
   return <>
-    {view.notice && <Notice notice={view.notice} actions={actions} />}
+    {view.notice && <IssueNotice notice={view.notice} onOpen={actions.openNotice} />}
     {view.tab && <Tabs tab={view.tab} actions={actions} />}
     {view.output && <>
       {view.output.tiers && <Tiers tiers={view.output.tiers} actions={actions} />}

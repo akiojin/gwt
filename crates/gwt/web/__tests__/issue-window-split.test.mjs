@@ -44,13 +44,6 @@ function knowledgeEntry(number, overrides = {}) {
   };
 }
 
-function createNode(document, tagName, className, text) {
-  const node = document.createElement(tagName);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
-
 function previewWindow(id, issueNumber, overrides = {}) {
   return {
     id,
@@ -77,6 +70,7 @@ async function makeFixture(t, { workspaceWindows = [], projection = null } = {})
   const issueWindow = { id: "win-1", preset: "issue" };
   const sent = [];
   const terminalMounts = [];
+  const screens = new Map();
   const windowized = [];
   const focused = [];
   const stateSince = new Map();
@@ -94,8 +88,6 @@ async function makeFixture(t, { workspaceWindows = [], projection = null } = {})
       sent.push(message);
       return true;
     },
-    createNode: (...args) => createNode(document, ...args),
-    createKnowledgeMarkdownBody: () => document.createElement("div"),
     windowMap: new Map([[issueWindow.id, body]]),
     workspaceWindowById: (id) => windows.find((entry) => entry.id === id) || null,
     getWorkspaceWindows: () => windows,
@@ -108,6 +100,8 @@ async function makeFixture(t, { workspaceWindows = [], projection = null } = {})
     launchPending: {},
     createTerminalRuntime: (id, root, options) => {
       terminalMounts.push({ id, root, options });
+      if (!screens.has(id)) screens.set(id, document.createElement("div"));
+      root.appendChild(screens.get(id));
       return { id };
     },
     windowDisplayTitle: (windowData) => windowData?.title || windowData?.id,
@@ -131,6 +125,7 @@ async function makeFixture(t, { workspaceWindows = [], projection = null } = {})
     sent,
     surface,
     terminalMounts,
+    screens,
     windowized,
     focused,
     stateSince,
@@ -380,6 +375,34 @@ test("T-005: a split pair expands and shrinks in place without remounting its te
 
   click(pairs(fx.body)[0].querySelector('[data-action="toggle-pair-size"]'));
   assert.equal(pairs(fx.body)[0].dataset.size, "normal");
+});
+
+test("a refresh keeps each pair, its open menu and its terminal, and an empty pair takes its terminal back", async (t) => {
+  const fx = await makeFixture(t, { workspaceWindows: [previewWindow("agent-1", 3671), previewWindow("agent-2", 3672)] });
+  const entries = [knowledgeEntry(3671), knowledgeEntry(3672)];
+  applyEntries(fx.surface, fx.load, entries, 3671);
+  await openSplit(fx.body);
+  const [pair] = pairs(fx.body);
+  const menu = pair.querySelector(".knowledge-row-menu");
+  menu.setAttribute("open", "");
+  fx.terminalMounts.length = 0;
+  fx.surface.renderKnowledgeBridge("win-1");
+  assert.ok(pairs(fx.body)[0] === pair);
+  assert.ok(pair.querySelector(".knowledge-row-menu") === menu && menu.hasAttribute("open"));
+  assert.deepEqual(fx.terminalMounts, [], "a terminal that is in its place is left alone");
+
+  // The task's own screen showed the terminal and put it somewhere else.
+  fx.screens.get("agent-1").remove();
+  fx.body.setAttribute("hidden", "");
+  fx.surface.renderKnowledgeBridge("win-1");
+  assert.deepEqual(fx.terminalMounts, [], "a page nobody sees takes nothing");
+  fx.body.removeAttribute("hidden");
+  fx.surface.renderKnowledgeBridge("win-1");
+  assert.deepEqual(fx.terminalMounts.map(mount => mount.id), ["agent-1"]);
+  assert.ok(pair.querySelector(".issue-split-terminal .terminal-root").firstChild === fx.screens.get("agent-1"));
+
+  click(pairs(fx.body)[1].querySelector(".issue-split-title"));
+  assert.deepEqual(pairs(fx.body).map(item => item.classList.contains("selected")), [false, true], "the pressed pair is the selected one");
 });
 
 test("FR-015: stopping an agent is offered only in the ⋯ menu", async (t) => {

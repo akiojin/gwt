@@ -124,7 +124,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // own badge/action vocabulary so both faces read identically.
         issueWaitingReason,
         issueWindowHeaderModel,
-        renderIssueWindowHeader,
       } from "/knowledge-kanban-surface.js";
       // SPEC-3064 Phase 3 (E6e): the Profile window surface moved to
       // /profile-window-surface.js.
@@ -391,6 +390,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const renderedIssuePreviewBodyKeys = new Map();
       const settingsNavigationModel = createUiStateStore({});
       const renderedIssueWindowHeaderKeys = new Map();
+      // The Issue header above an agent's terminal, by window id.
+      const issueWindowHeaders = new Map();
       // SPEC-3064 Phase 3 (E6d): knowledgeBridgeStateMap and the knowledge
       // request-id state moved to /knowledge-kanban-surface.js.
       let startupAutoResumeReadySent = false;
@@ -3906,7 +3907,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         loadIssueThemes: () => loadIssueThemes(),
         currentProjectRoot: () => activeProjectTab()?.project_root,
         sendKnowledgeSemanticSearchNow,
-        createNode,
         windowMap,
         workspaceWindowById,
         isKnowledgeWindowVisible: (id) => !document.hidden &&
@@ -4574,22 +4574,27 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // windows that carry the header, so they follow placement changes
         // (Windowize / return to list) and not just runtime status events.
         windowHeaders.get(windowData.id)?.set({ openIssue: Boolean(model) });
-        const existing = body.querySelector(".issue-window-header");
         // The terminal fills the body absolutely; the class tells the stylesheet to
         // leave the header's band free rather than letting the two overlap.
         element.classList.toggle("has-issue-header", Boolean(model));
-        if (!model) {
-          existing?.remove();
+        const shown = issueWindowHeaders.get(windowData.id);
+        const props = { view: model, onAction: action => runIssueWindowHeaderAction(action, windowData) };
+        if (model && shown?.container.parentElement === body) {
+          shown.island.update(props);
           return;
         }
-        const header = renderIssueWindowHeader(document, model, (action) =>
-          runIssueWindowHeaderAction(action, windowData),
-        );
-        if (existing) {
-          existing.replaceWith(header);
-        } else {
-          body.insertBefore(header, body.firstChild);
-        }
+        removeIssueWindowHeader(windowData.id);
+        if (!model) return;
+        const container = createIslandContainer(body, body.firstChild);
+        issueWindowHeaders.set(windowData.id, { container, island: mountIsland("issue-window-header", container, props) });
+      }
+
+      function removeIssueWindowHeader(windowId) {
+        const shown = issueWindowHeaders.get(windowId);
+        if (!shown) return;
+        issueWindowHeaders.delete(windowId);
+        shown.island.unmount();
+        removeIslandContainer(shown.container);
       }
 
       function issueWindowHeaderRenderKey(windowData) {
@@ -5087,6 +5092,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                       return next;
                     });
                     renderedIssueWindowHeaderKeys.delete(windowId);
+                    removeIssueWindowHeader(windowId);
                     disposeProfileWindow(windowId);
                     boardStateMap.get(windowId)?.toolbarIsland?.unmount();
                     boardStateMap.get(windowId)?.worksIsland?.unmount();
@@ -6562,6 +6568,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           syncSurfaceRail();
           resumeKnowledgeEventRefresh();
           refreshVisibleKnowledgeWindows();
+          // A terminal that another screen showed goes back to its place in the list.
+          renderAllKnowledgeBridgeWindows();
         },
         onLayout: (ids) => {
           for (const id of ids) {

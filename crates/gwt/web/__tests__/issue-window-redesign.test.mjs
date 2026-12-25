@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { openTasksMenu } from "./knowledge-surface-module.mjs";
+import { typeInto } from "./type-into.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -197,7 +198,7 @@ test("AC-24: + New opens a modal-primitive popover that registers and launches",
   dialog.querySelector('[data-action="issue-new-register"]').click();
   assert.equal(sent.length, before);
 
-  title.value = "  Investigate flaky release gate  ";
+  typeInto(title, "  Investigate flaky release gate  ");
   dialog.querySelector('[data-action="issue-new-register-launch"]').click();
   assert.deepEqual(sent.at(-1), {
     kind: "quick_register_issue",
@@ -208,7 +209,7 @@ test("AC-24: + New opens a modal-primitive popover that registers and launches",
 
   body.querySelector('[data-action="issue-new"]').click();
   assert.equal(title.value, "", "the popover reopens empty");
-  title.value = "Plain register";
+  typeInto(title, "Plain register");
   dialog.querySelector('[data-action="issue-new-register"]').click();
   assert.deepEqual(sent.at(-1), {
     kind: "quick_register_issue",
@@ -224,7 +225,7 @@ test("AC-24: + New opens a modal-primitive popover that registers and launches",
   body.querySelector('[data-action="issue-new"]').click();
   assert.equal(title.value, "", "a registered title is not offered again");
 
-  title.value = "Slow refusal";
+  typeInto(title, "Slow refusal");
   dialog.querySelector('[data-action="issue-new-register"]').click();
   body.querySelector('[data-action="issue-new"]').click();
   assert.equal(title.value, "");

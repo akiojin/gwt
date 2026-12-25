@@ -54,7 +54,9 @@ import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
-import { IssueDetail } from "../surfaces/IssueDetail.jsx";
+import { IssueWindow } from "../surfaces/IssueWindow.jsx";
+import { IssueWindowHeader } from "../surfaces/IssueWindowHeader.jsx";
+import { NewIssue } from "../surfaces/NewIssue.jsx";
 import { HotkeyReference } from "../surfaces/HotkeyReference.jsx";
 import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
@@ -76,7 +78,6 @@ import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
-import { TasksScreen } from "../surfaces/TasksScreen.jsx";
 export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
 import { TaskConversation } from "../surfaces/TaskConversation.jsx";
@@ -101,7 +102,9 @@ const islands = Object.freeze({
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
-  "issue-detail": IssueDetail,
+  "issue-window": IssueWindow,
+  "issue-window-header": IssueWindowHeader,
+  "new-issue": NewIssue,
   "hotkey-reference": HotkeyReference,
   "window-header": WindowHeader,
   "status-strip": StatusStrip,
@@ -158,7 +161,6 @@ const islands = Object.freeze({
   "projects-folder": ProjectsFolder,
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
-  "tasks-screen": TasksScreen,
   "phone-connection": PhoneConnection,
   "github-app-dialogs": GithubAppDialogs,
   "github-app-setup": GithubAppSetup,

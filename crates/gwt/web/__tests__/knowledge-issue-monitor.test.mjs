@@ -10,6 +10,7 @@ import { parseHTML } from "linkedom";
 import { mountStrip, operatorPage, renderIssueMonitorStatus } from "./operator-page.mjs";
 import { monitorDiagnostic } from "../agent-completion-notifications.js";
 import { createAgentActivityModel } from "../agent-activity-model.js";
+import { typeInto } from "./type-into.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -33,13 +34,6 @@ function knowledgeEntry(number, monitorState, queuePosition = null, options = {}
     queue_position: queuePosition,
     exclusion_reason: options.exclusionReason || null,
   };
-}
-
-function createNode(document, tagName, className, text) {
-  const node = document.createElement(tagName);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
 }
 
 async function makeFixture(options = {}) {
@@ -74,8 +68,6 @@ async function makeFixture(options = {}) {
       sent.push(message);
       return true;
     },
-    createNode: (...args) => createNode(document, ...args),
-    createKnowledgeMarkdownBody: () => document.createElement("div"),
     windowMap,
     workspaceWindowById: (id) => (id === windowData.id ? windowData : null),
     getWorkspaceWindows: () => [windowData],
@@ -1004,7 +996,7 @@ test("Tasks show the monitor's state for each issue and open it with one press",
 
   // SPEC #3885 T-033: quick register is in the "+ Task" popover.
   body.querySelector('[data-action="issue-new"]').click();
-  document.querySelector('[data-role="issue-new-title"]').value = "Investigate flaky release gate";
+  typeInto(document.querySelector('[data-role="issue-new-title"]'), "Investigate flaky release gate");
   document.querySelector('[data-action="issue-new-register-launch"]').click();
   assert.deepEqual(sent.at(-1), { kind: "quick_register_issue", title: "Investigate flaky release gate", launch: true });
 
@@ -1509,7 +1501,7 @@ test("Issue refresh preserves the Other disclosure node during user interaction"
   assert.ok(body.querySelector(".issue-other-group") === other,
     "Other disclosure identity survives refresh");
   assert.equal(other.hasAttribute("open"), true);
-  assert.ok(body.querySelector(".knowledge-list").lastElementChild === other);
+  assert.ok(body.querySelector(".knowledge-list").lastElementChild.contains(other));
 });
 
 
