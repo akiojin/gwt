@@ -5536,33 +5536,8 @@ summary.profile-group-title:focus-visible {
   color: var(--color-text-strong);
 }
 
-/* Issue 7771 — the traits of a registered agent in the stages of a launch on
-   an Issue, and the row that names the assignee. */
-.assignee-traits {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-}
-
-.assignee-trait {
-  min-width: 0;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  color: var(--color-text-muted);
-  overflow-wrap: anywhere;
-}
-
-.assignee-trait b {
-  font-weight: 600;
-  color: var(--color-text-strong);
-}
-
-.issue-plan-assignee {
+/* Issue 7771 — the row that names the tool of a launch on an Issue. */
+.issue-plan-tool {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -5571,7 +5546,7 @@ summary.profile-group-title:focus-visible {
   border-radius: var(--radius-md);
 }
 
-.issue-plan-change-assignee {
+.issue-plan-change-tool {
   justify-self: start;
 }
 /* end issue-plan */
@@ -6815,6 +6790,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-tools { margin: 0; background: var(--color-surface); }
 .gwt-tools :is(p, ul) { margin: 0; }
 .gwt-tools .gwt-initial__more { padding-left: var(--space-4); }
+.gwt-tools .gwt-initial__more > p { overflow-wrap: anywhere; white-space: pre-line; }
 .gwt-tools button:disabled { cursor: not-allowed; opacity: 0.55; }
 /* The buttons make room before a tool's name breaks inside a word. */
 .gwt-initial__check .gwt-initial__text { min-width: min-content; }
@@ -6831,6 +6807,15 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial__more { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-3); padding: 0 var(--space-4) var(--space-4) calc(var(--space-4) + 18px + var(--space-3)); }
 .gwt-initial__command { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-canvas); }
 .gwt-initial__command code { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--type-xs); overflow-wrap: anywhere; }
+.gwt-scripts { margin-top: var(--space-6); }
+.gwt-scripts .settings-card > :is(p, form) { margin: 0; padding: var(--space-3) var(--space-4); }
+.gwt-scripts ul { margin: 0; padding: 0; list-style: none; }
+.gwt-scripts li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); }
+.gwt-scripts li > span { display: grid; gap: var(--space-1); min-width: 0; font-size: var(--type-sm); }
+.gwt-scripts code { overflow-wrap: anywhere; color: var(--color-text-muted); font-size: var(--type-xs); }
+.gwt-scripts__add { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); border-top: 1px solid var(--color-border); }
+.gwt-scripts__add > label:nth-of-type(2) { flex: 1 1 220px; }
+.gwt-scripts__add > p { flex-basis: 100%; margin: 0; }
 .gwt-folder__row { display: flex; align-items: center; gap: var(--space-3); min-height: 48px; padding: var(--space-3) var(--space-4); }
 .gwt-folder__text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .gwt-folder__text > span { color: var(--color-text-muted); font-size: var(--type-xs); }

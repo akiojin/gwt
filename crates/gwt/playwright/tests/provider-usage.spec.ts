@@ -33,14 +33,14 @@ test.describe("Accounts", () => {
   }
   const surface = (page: any) => page.locator(".exec-env");
 
-  test("Issue #8713 shares the tool sections across the ledger, settings and environment screens", async ({ page }, info) => {
+  test("Issue #8713 shares the tool sections across the account and tool screens", async ({ page }, info) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
     await chooseInNavigation(page, '[data-destination="environments"]');
     const nav = page.getByRole("navigation", { name: "Tool sections" });
     const current = async (label: string) => {
       await expect(nav).toHaveCount(1);
-      await expect(nav.locator("button")).toHaveText(["Accounts", "Tools", "Hooks"]);
+      await expect(nav.locator("button")).toHaveText(["Accounts", "Tools"]);
       await expect(nav.locator('[aria-current="page"]')).toHaveText(label);
     };
     await current("Accounts");
@@ -48,10 +48,7 @@ test.describe("Accounts", () => {
     await current("Tools");
     await expect(surface(page).getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
-    await nav.getByText("Hooks").click();
-    await current("Hooks");
-    await expect(page.locator('[data-settings-tab="hooks"]')).toHaveAttribute("aria-selected", "true");
-    await expect(nav.getByText("Hooks")).toBeInViewport({ ratio: 1 });
+    await expect(nav.getByText("Tools", { exact: true })).toBeInViewport({ ratio: 1 });
     await page.screenshot({ path: info.outputPath("tool-sections-390.png") });
     await nav.getByText("Accounts").click();
     await current("Accounts");

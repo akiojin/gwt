@@ -1,0 +1,87 @@
+import { createUiStateStore } from "./ui-state-store.js";
+import { createIslandContainer, mountIsland } from "./react/islands.js";
+
+// What gwt puts into a project so that it can follow a tool there, and the
+// scripts the person has gwt start (tools-and-accounts FR-030). gwt repairs its
+// own part when it looks; only what it could not repair is shown, on the row
+// of the tool in Tools.
+
+const FOLLOWED = ["claude", "codex"];
+const EMPTY = Object.freeze({ pending: 0, changing: false, problems: {}, scripts: null, error: "", changeError: "", timing: "session_start", script: "" });
+
+function problemsOf(report) {
+  const problems = {};
+  const add = (tool, reason) => {
+    for (const id of tool ? [tool] : FOLLOWED) {
+      problems[id] ??= `gwt cannot follow this tool in this project. ${reason} Correct that, then open Tools again.`;
+    }
+  };
+  for (const { provider, path, state, error } of report.configuration_audit?.configs || []) {
+    if (state === "invalid_json") add(provider, `${path} is not valid JSON: ${error}.`);
+    else if (state === "unreadable") add(provider, `${path} cannot be read: ${error}.`);
+  }
+  if (report.repair_error) add(report.repair_error.tool, `${report.repair_error.message}.`);
+  return problems;
+}
+
+export function createProjectHooks({ send, projectRoot, confirm }) {
+  const store = createUiStateStore(EMPTY);
+  const set = patch => store.update(state => ({ ...state, ...patch }));
+  let request = 0;
+  let asked = null;
+  // The project was looked at on this page, so a new connection looks again.
+  let looked = false;
+
+  function ask(message, lost) {
+    asked = projectRoot();
+    set({ pending: ++request, changing: message.change?.action || false, error: "", changeError: "" });
+    if (send({ ...message, request_id: request }) === "unavailable") set({ pending: 0, changing: false, ...lost });
+  }
+  function check() {
+    if (!projectRoot()) return;
+    looked = true;
+    if (!store.read().pending) ask({ kind: "get_hook_doctor", repair: true }, {});
+  }
+  const NOT_SENT = "The connection was lost, so this change may not have been made. Look at the list again before you repeat it.";
+  const actions = {
+    type: patch => set(patch),
+    register: () => {
+      const { timing, script, pending } = store.read();
+      if (script.trim() && !pending) ask({ kind: "update_user_hooks", change: { action: "register", timing, script: script.trim() } }, { changeError: NOT_SENT });
+    },
+    unregister: (timing, script) => {
+      if (confirm(`Stop starting "${script}"? New sessions do not start it any more. The file stays.`)) {
+        ask({ kind: "update_user_hooks", change: { action: "remove", timing, script } }, { changeError: NOT_SENT });
+      }
+    },
+  };
+
+  function receive({ project_root: root, request_id: id, report, error }) {
+    const state = store.read();
+    if (root !== asked || !state.pending || id !== state.pending) return;
+    if (!report) {
+      set({ pending: 0, changing: false, [state.changing ? "changeError" : "error"]: error || "gwt gave no answer." });
+      return;
+    }
+    const scripts = report.user_hooks || {};
+    const changeError = scripts.change_error || "";
+    set({
+      pending: 0, changing: false, changeError, scripts: scripts.hooks || [], error: scripts.error || "",
+      ...(state.changing === "register" && !changeError ? { script: "" } : {}),
+      // A change looks at the files but repairs nothing.
+      problems: state.changing ? { ...state.problems, ...problemsOf(report) } : problemsOf(report),
+    });
+  }
+
+  return {
+    store, check, receive,
+    mount: container => mountIsland("project-scripts", createIslandContainer(container), { store, actions }),
+    // An answer that was on its way is lost; a change is never sent twice.
+    connected() {
+      const { changing } = store.read();
+      set({ pending: 0, changing: false });
+      if (looked) check();
+      if (changing) set({ changeError: NOT_SENT });
+    },
+  };
+}

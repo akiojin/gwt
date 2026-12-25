@@ -49,8 +49,6 @@ const isFileScope = scope => FILE_SCOPES.includes(scope);
 // - focusBoardEntry(id): open the Board at one post.
 // - openSpec(id): open the Specs screen at one specification.
 // - showFile({ worktree, branch, path }): show a file of one worktree.
-// - renderIndexPanelInAllSettingsWindows: status fan-out hook of Settings.
-// - requestFullIndexStatusRefresh(): read the status of every worktree.
 // - notify({ id, level, title, message }): one short notice.
 // - storage(): where recent searches stay between visits.
 export function createProjectIndexSearchSurface({
@@ -64,8 +62,6 @@ export function createProjectIndexSearchSurface({
   showFile,
   knowledgeKindForPreset,
   requestKnowledgeDetail,
-  renderIndexPanelInAllSettingsWindows,
-  requestFullIndexStatusRefresh,
   notify = () => {},
   storage = () => null,
   scheduleFrame,
@@ -98,9 +94,6 @@ export function createProjectIndexSearchSurface({
   // even if one renderer fails. Initial null avoids late-bound Settings calls.
   const selectActiveIndexStatus = snapshot => snapshot.renderProjectRoot === activeProjectTab()?.project_root
     ? snapshot.byProjectRoot[snapshot.renderProjectRoot] : null;
-  indexStatusModel.subscribeFrame(selectActiveIndexStatus, status => {
-    if (status) renderIndexPanelInAllSettingsWindows();
-  });
   indexStatusModel.subscribeFrame(selectActiveIndexStatus, status => {
     if (status) renderProjectIndexWindows();
   });
@@ -268,6 +261,12 @@ export function createProjectIndexSearchSurface({
       requestFullIndexStatusRefresh();
     }
     return true;
+  }
+
+  // Read the status of every worktree.
+  function requestFullIndexStatusRefresh() {
+    const projectRoot = activeProjectTab()?.project_root || "";
+    if (projectRoot) send({ kind: "refresh_index_status", project_root: projectRoot });
   }
 
   function indexWorktreeEntries(status) {
@@ -702,7 +701,7 @@ export function createProjectIndexSearchSurface({
         state.activeTab = "search";
         render();
       },
-      refresh: () => requestFullIndexStatusRefresh(),
+      refresh: requestFullIndexStatusRefresh,
       rebuildAll() {
         const projectRoot = activeProjectTab()?.project_root || "";
         if (!projectRoot) return;

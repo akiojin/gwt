@@ -82,11 +82,6 @@ export function shellChoices({ terminalShell: saved, terminalShells }) {
   };
 }
 
-// Keep vendor banners and build hashes in diagnostics, not comparison columns.
-export function supportedAgentVersion(value) {
-  return value?.match(/(?:^|[\s(])v?(\d+\.\d+\.\d+(?:-[\da-z.-]+)?)(?:\+[\da-z.-]+)?(?=$|[\s)])/i)?.[1] || null;
-}
-
 // What keeps an update from being applied now.
 export function updateBlocker(blocker) {
   switch (blocker.kind) {

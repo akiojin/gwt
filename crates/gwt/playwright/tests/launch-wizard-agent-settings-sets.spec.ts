@@ -52,13 +52,6 @@ const SETTINGS_WIZARD = {
     { value: "claude", label: "Claude Code", description: "Detected · 2.1.0" },
     { value: "grok", label: "Grok Build", description: "Detected · 1.0.3" },
   ],
-  agent_member_options: [
-    { value: "m-codex", label: "Aster (Codex)", description: "Fixed tool: codex" },
-    { value: "m-codex-two", label: "Birch (Codex)", description: "Fixed tool: codex" },
-    { value: "m-claude", label: "Cedar (Claude Code)", description: "Fixed tool: claude" },
-    { value: "m-grok", label: "Dahlia (Grok Build)", description: "Fixed tool: grok" },
-  ],
-  selected_agent_member_id: "m-codex",
   selected_agent_id: "codex",
   model_options: [{ value: "gpt-6-astra", label: "gpt-6-astra", description: "" }],
   selected_model: "gpt-6-astra",
@@ -102,9 +95,11 @@ test.describe("Launch Wizard — Issues Agent Settings sets", () => {
     await expect(sets.nth(0).locator(".launch-section").first()).toContainText("Launch");
     await expect(sets.nth(0).getByLabel("Model")).toHaveValue("gpt-6-astra");
     await expect(sets.nth(0)).toHaveAttribute("data-agent-member-id", "m-codex");
-    await expect(modal.getByLabel("Agent", { exact: true })).toHaveValue("m-codex");
-    await expect(modal.getByLabel("Agent", { exact: true }).locator("option")).toHaveText(["Aster (Codex)", "Birch (Codex)", "Cedar (Claude Code)", "Dahlia (Grok Build)"]);
-    await modal.getByLabel("Agent", { exact: true }).selectOption("m-codex-two");
+    // Nobody is registered, so the form offers the tools (work-slots FR-001).
+    const agent = modal.getByRole("radiogroup", { name: "Agent", exact: true }).getByRole("radio");
+    await expect(agent).toHaveCount(3);
+    await expect(agent.nth(0)).toHaveAttribute("aria-checked", "true");
+    await agent.filter({ hasText: "Grok Build" }).click();
 
     // A set that is not open shows what it launches with instead.
     await expect(sets.nth(1)).not.toHaveClass(/is-open/);
@@ -117,7 +112,7 @@ test.describe("Launch Wizard — Issues Agent Settings sets", () => {
     await modal.getByRole("button", { name: "Remove Agent Settings 2", exact: true }).click();
     await modal.getByRole("button", { name: "Edit Agent Settings 2", exact: true }).click();
     expect(await sentWizardActions(page)).toEqual([
-      { kind: "set_agent_member", agent_member_id: "m-codex-two" },
+      { kind: "set_agent", agent_id: "grok" },
       { kind: "add_agent_settings_set" },
       { kind: "move_agent_settings_set", index: 1, to: 0 },
       { kind: "remove_agent_settings_set", index: 1 },
@@ -135,7 +130,6 @@ test.describe("Launch Wizard — Issues Agent Settings sets", () => {
     await injectWizard(page, {
       ...SETTINGS_WIZARD,
       selected_agent_id: "grok",
-      selected_agent_member_id: "m-grok",
       model_options: [],
       selected_model: "",
       issue_monitor_pool: {
@@ -241,8 +235,6 @@ test.describe("Launch Wizard — Issues Agent Settings sets", () => {
       show_back_button: true,
       issue_monitor_pool: null,
       selected_agent_id: "claude",
-      agent_member_options: [],
-      selected_agent_member_id: "",
       show_fast_mode: true,
       fast_mode: false,
       show_reasoning: true,

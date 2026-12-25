@@ -97,7 +97,6 @@ const ROOT_MODULES = new Set([
   "time-format.js",
   // Issue #2704 — terminal-focus guard for modal-friendly workspace renders.
   "clone-modal-focus-guard.js",
-  "custom-agent-env-editor.js",
   // SPEC-3064 Phase 3 (E6a) — File Tree window surface.
   // Issue #4777 T-1 — rail surface selection (Issues / Agents / Board / Settings).
   "surface-rail.js",
@@ -120,7 +119,6 @@ const ROOT_MODULES = new Set([
   "launch-wizard-surface.js",
   "connection-overlay.js",
   // Issue #2698 PR 1 (B7) — defer destructive wizard re-renders.
-  "interaction-guard.js",
   // SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Kanban) window surface.
   "knowledge-kanban-surface.js",
   "control-explanations.js",
@@ -151,7 +149,7 @@ const ROOT_MODULES = new Set([
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",
-  "hook-center-panel.js",
+  "project-hooks.js",
   "socket-receive-dispatcher.js",
   "ui-state-store.js",
   // Issue #3365 — render-key exception safety + degradation banner.

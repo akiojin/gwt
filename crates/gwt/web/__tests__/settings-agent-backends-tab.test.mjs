@@ -1,147 +1,133 @@
-// SPEC-1921 2026-05-18 amendment / FR-099 — Settings > Agent Backends tab.
-//
-// Source-pattern tests (matching the settings-system-tab.test.mjs pattern)
-// validate that the new tab is wired into `renderSettingsWindow` alongside
-// `Custom Agents`, that the panel hosts per-built-in sections for Claude
-// Code / Codex, and that the socket dispatcher routes the new
-// `agent_backend_*` events. Full DOM tests for add/edit/delete forms will
-// land alongside the inline form work in T308 follow-up.
-//
-// SPEC-3064 Phase 3 (E4): the Settings window renderer moved from app.js to
-// settings-surface.js. Renderer patterns are pinned against the extracted
-// module; receive() dispatch case arms stay pinned to app.js.
-
+// The agents and their tools in Settings: the External CLI agents with their
+// environment, and the saved backends of Claude Code and Codex.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { createSettings, openTab, panel, settle } from "./settings-harness.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
-const settingsSource = readFileSync(resolve(here, "../settings-surface.js"), "utf8");
+const AGENT = { id: "fixture-cli", display_name: "Fixture CLI", command: "fixture", default_args: ["--model", "a"],
+  env: { TOKEN: "***REDACTED***", ANTHROPIC_BASE_URL: "http://proxy.local" } };
+const PROFILE = { id: "fixture", display_name: "Fixture backend", base_url: "https://example.invalid", model: "fixture-model" };
 
-test("renderSettingsWindow declares an Agent Backends tab next to Custom Agents", () => {
-  // The tab is a stable contract surface — frontend dispatch hits
-  // `data-settings-tab='agent-backends'` and the body must mount the
-  // matching panel.
-  assert.match(
-    settingsSource,
-    /\["custom-agents", "Custom Agents"\],\s*\["agent-backends", "Agent Backends"\]/,
-    "Agent Backends tab declaration missing from renderSettingsWindow",
-  );
-});
+function openAgents() {
+  const page = createSettings();
+  page.show(page.body);
+  const list = panel(page.body, "custom-agents");
+  const named = name => list.querySelector(`[aria-label="${name}"]`);
+  return { ...page, list, named, press: async name => { named(name).click(); await settle(); },
+    receive: event => { page.surface.applyCustomAgentsReceiveEvent(event); page.flush(); },
+    saves: () => page.sent.filter(message => message.kind === "update_custom_agent") };
+}
 
-test("renderSettingsWindow mounts a panel with data-settings-panel='agent-backends'", () => {
-  assert.match(
-    settingsSource,
-    /panelBackends\.dataset\.settingsPanel\s*=\s*"agent-backends"/,
-    "Agent Backends panel must expose data-settings-panel='agent-backends'",
-  );
-});
-
-test("renderSettingsWindow hydrates the Agent Backends panel on open", () => {
-  assert.match(
-    settingsSource,
-    /renderAgentBackendsPanel\(panelBackends\)/,
-    "Agent Backends panel must call renderAgentBackendsPanel on open",
-  );
-});
-
-test("renderSettingsWindow sends list_agent_backends for both built-ins on open", () => {
-  assert.match(
-    settingsSource,
-    /for\s*\(const agent of \["claudeCode",\s*"codex"\]\)/,
-    "Agent Backends panel must enumerate both built-ins (FR-100 default targets)",
-  );
-  assert.match(
-    settingsSource,
-    /send\(\{\s*kind:\s*"list_agent_backends",\s*agent\s*\}\)/,
-    "Agent Backends panel must dispatch list_agent_backends per built-in",
-  );
-});
-
-test("renderAgentBackendsPanel builds per-built-in sections", () => {
-  assert.match(
-    settingsSource,
-    /function renderAgentBackendsPanel\(panel, state = agentBackendsModel\.read\(\)\)\s*\{/,
-    "expected renderAgentBackendsPanel function definition",
-  );
-  assert.match(
-    settingsSource,
-    /section\.dataset\.agent\s*=\s*agent/,
-    "expected per-built-in section to carry data-agent attribute",
-  );
-});
-
-test("renderAgentBackendsList renders empty-state helper text for each built-in", () => {
-  assert.match(
-    settingsSource,
-    /No Claude Code backend profiles saved\./,
-    "expected Claude Code empty-state copy",
-  );
-  assert.match(
-    settingsSource,
-    /No Codex backend profiles saved\./,
-    "expected Codex empty-state copy",
-  );
-});
-
-test("renderAgentBackendsList prints redacted profile rows when backends are loaded", () => {
-  // The row should surface id (or display_name), base_url, and model — the
-  // api_key is masked server-side by `redacted_for_wire` before reaching
-  // this layer.
-  assert.match(
-    settingsSource,
-    /row\.dataset\.backendId\s*=\s*profile\.id/,
-    "agent backend row must declare data-backend-id",
-  );
-  assert.match(
-    settingsSource,
-    /profile\.base_url\s*\|\|\s*profile\.baseUrl\s*\|\|\s*""/,
-    "agent backend row must read base_url",
-  );
-});
-
-test("socket dispatcher routes agent_backend_list / saved / deleted / error events", () => {
-  // 4 new BackendEvent cases must fall through the central dispatcher in
-  // app.js so the panel re-renders, ephemeral status messages display, and
-  // errors surface through setSettingsStatus.
-  for (const kind of [
-    "agent_backend_list",
-    "agent_backend_saved",
-    "agent_backend_deleted",
-    "agent_backend_error",
-  ]) {
-    const pattern = new RegExp(`case\\s+"${kind}":`);
-    assert.match(
-      appSource,
-      pattern,
-      `socket dispatcher must handle BackendEvent::${kind}`,
-    );
+test("the list of agents is drawn once for each frame, in every window", () => {
+  const { surface, body, another, flush, frames, sent } = openAgents();
+  const second = another("second"), lists = [body, second].map(host => panel(host, "custom-agents"));
+  assert.match(lists[0].textContent, /Loading custom agents…/);
+  assert.equal(sent.filter(message => message.kind === "list_custom_agents").length, 1);
+  flush();
+  for (let index = 0; index < 50; index++) {
+    surface.applyCustomAgentsReceiveEvent({ kind: "custom_agent_list", agents: [{ ...AGENT, display_name: `Burst ${index}` }] });
   }
+  for (const list of lists) assert.doesNotMatch(list.textContent, /Burst/);
+  assert.ok(frames.size > 0);
+  flush();
+  for (const list of lists) assert.match(list.textContent, /Burst 49fixture-cli · fixture · 2 env entries · http:\/\/proxy\.local/);
+  surface.applyCustomAgentsReceiveEvent({ kind: "custom_agent_error", code: "invalid", message: "Fixture rejected" });
+  flush();
+  for (const list of lists) assert.match(list.textContent, /StatusError \[invalid\]: Fixture rejected/);
+  assert.equal(body.querySelector('[data-role="custom-agent-status"] .mock-label').style.color, "var(--color-state-blocked)");
+  assert.match(panel(another("late"), "custom-agents").textContent, /Fixture rejected.*Burst 49/);
 });
 
-test("knowledgeSettingsSurface exports renderAgentBackendsPanel", () => {
-  // Same dispatcher hook the legacy custom-agents panel uses; exporting
-  // through knowledgeSettingsSurface keeps the new surface reachable from
-  // the dispatcher closure without leaking a new global symbol.
-  assert.match(
-    appSource,
-    /renderAgentBackendsPanel,/,
-    "renderAgentBackendsPanel must be re-exported from knowledgeSettingsSurface",
-  );
-  assert.match(
-    appSource,
-    /renderAgentBackendsPanelInAllSettingsWindows,/,
-    "renderAgentBackendsPanelInAllSettingsWindows must be re-exported",
-  );
+test("the environment of an agent can be changed, and the list never takes a draft away", async () => {
+  const { list, named, press, receive, saves, surface } = openAgents();
+  receive({ kind: "custom_agent_list", agents: [AGENT] });
+  await press("Edit agent environment");
+  const rows = () => [...list.querySelectorAll('[data-role="custom-agent-env-row"]')];
+  const field = (row, part) => row.querySelector(`[data-role="custom-agent-env-${part}"]`);
+  assert.equal(rows().length, 2);
+  const [first, kept] = rows();
+  field(first, "remove").click();
+  await settle();
+  assert.ok(rows().length === 1 && rows()[0] === kept, "the other row stays");
+  field(kept, "value").value = "https://api.example.test";
+  await press("Add environment row");
+  field(rows()[1], "key").value = "   ";
+  await press("Add environment row");
+  field(rows()[2], "key").value = "TOKEN";
+  field(rows()[2], "value").value = "saved-value";
+  surface.resyncSettings();
+  receive({ kind: "custom_agent_list", agents: [{ ...AGENT, display_name: "Refreshed CLI", command: "new-fixture", default_args: ["--fresh"] }] });
+  receive({ kind: "custom_agent_error", code: "unavailable", message: "Refresh unavailable" });
+  assert.match(list.textContent, /Refresh unavailable/, "an open editor hides no message");
+  assert.ok(rows()[0] === kept);
+  assert.equal(field(kept, "value").value, "https://api.example.test");
+  await press("Save environment changes");
+  assert.ok(named("Save environment changes") === null, "a second press cannot send it again");
+  assert.deepEqual(saves().map(message => message.agent), [{ ...AGENT, display_name: "Refreshed CLI", command: "new-fixture", default_args: ["--fresh"],
+    env: { ANTHROPIC_BASE_URL: "https://api.example.test", TOKEN: "saved-value" } }], "everything but the environment is as saved now");
+  await press("Edit agent environment");
+  named("Environment value").value = "unsaved";
+  await press("Cancel environment editing");
+  await press("Edit agent environment");
+  assert.notEqual(named("Environment value").value, "unsaved");
+  assert.equal(saves().length, 1);
 });
 
-test("agentBackendsModel seeds empty lists for both built-ins", () => {
-  assert.match(
-    settingsSource,
-    /const agentBackendsModel\s*=\s*createUiStateStore\(\{[\s\S]*?backends:\s*\{\s*claudeCode:\s*\[\],\s*codex:\s*\[\]\s*\}/,
-    "agentBackendsModel must seed backends.claudeCode and backends.codex",
-  );
+test("a save that races the removal of its agent brings nothing back", async () => {
+  const { surface, list, named, press, receive, saves, flush } = openAgents();
+  receive({ kind: "custom_agent_list", agents: [AGENT] });
+  await press("Edit agent environment");
+  surface.applyCustomAgentsReceiveEvent({ kind: "custom_agent_list", agents: [] });
+  await press("Save environment changes");
+  flush();
+  assert.deepEqual(saves(), []);
+  assert.match(list.textContent, /no longer available/);
+  receive({ kind: "custom_agent_saved", agent: AGENT });
+  await press("Edit agent environment");
+  receive({ kind: "custom_agent_deleted", agent_id: AGENT.id });
+  assert.ok(named("Save environment changes") === null);
+  assert.match(list.textContent, /Deleted custom agent "fixture-cli"\..*No custom agents configured yet\./);
+});
+
+test("deleting an agent asks first", async () => {
+  const { window, press, receive, sent } = openAgents();
+  receive({ kind: "custom_agent_list", agents: [AGENT] });
+  const asked = [];
+  window.confirm = question => { asked.push(question); return asked.length > 1; };
+  await press("Delete agent");
+  assert.ok(!sent.some(message => message.kind === "delete_custom_agent"));
+  await press("Delete agent");
+  assert.deepEqual(sent.at(-1), { kind: "delete_custom_agent", agent_id: "fixture-cli" });
+  assert.match(asked[0], /fixture-cli/);
+});
+
+test("the backends of Claude Code and Codex have a section each", () => {
+  const { surface, body, another, sent, flush, list } = openAgents();
+  const second = another("second"), views = [body, second].map(host => panel(host, "agent-backends"));
+  for (const agent of ["claudeCode", "codex"]) assert.ok(sent.some(message => message.kind === "list_agent_backends" && message.agent === agent), agent);
+  assert.match(views[0].textContent, /No Claude Code backend profiles saved\..*No Codex backend profiles saved\./);
+  surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_list", agent: "claudeCode", backends: [PROFILE] });
+  surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_list", agent: "codex", backends: [{ id: "codex-fixture" }] });
+  surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_saved", agent: "claudeCode", profile: { ...PROFILE, display_name: "Updated backend" } });
+  assert.doesNotMatch(views[0].textContent, /Fixture backend|Updated backend/);
+  flush();
+  for (const view of views) {
+    assert.equal(view.querySelector('[data-agent="claudeCode"] [data-backend-id="fixture"]').textContent, "Updated backend · https://example.invalid · fixture-model");
+    assert.ok(view.querySelector('[data-agent="codex"] [data-backend-id="codex-fixture"]'));
+  }
+  assert.match(list.textContent, /Saved backend "fixture" for claudeCode\./, "what came of it stands under Custom Agents");
+  surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_deleted", agent: "claudeCode", id: "fixture" });
+  surface.applyAgentBackendsReceiveEvent({ kind: "agent_backend_error", message: "Backend unavailable" });
+  flush();
+  assert.match(views[0].textContent, /No Claude Code backend profiles.*codex-fixture/);
+  assert.match(list.textContent, /Backend unavailable/);
+  openTab(body, "custom-agents");
+  [...list.querySelectorAll("button")].find(button => /Add Claude Code backend/.test(button.textContent)).click();
+  assert.equal(views[0].classList.contains("hidden"), false);
+});
+
+test("the page hands every backend event over", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  for (const kind of ["agent_backend_list", "agent_backend_saved", "agent_backend_deleted", "agent_backend_error"]) assert.match(app, new RegExp(`case\\s+"${kind}":`));
 });

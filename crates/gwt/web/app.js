@@ -43,7 +43,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         updateTerminalGridMessage,
       } from "/agent-kanban-surface.js";
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
-      import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
+      import { createExecutionEnvironments } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createFinishedWork } from "/finished-work.js";
       import { createProjectThemes } from "/project-themes.js";
@@ -87,9 +87,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       import { createTerminalWheelScrollController } from "/terminal-wheel-scroll.js";
       // SPEC-3038 US-3: Close Guard confirm modal renderer.
-      // SPEC-3064 Phase 3 (E4): the Settings windows surface (and its
-      // index-settings-panel / custom-agent-env-editor imports) moved to
-      // /settings-surface.js.
       import { createSettingsSurface } from "/settings-surface.js";
       // SPEC-3064 Phase 3 (E5): the launch wizard lives in
       // /launch-wizard-surface.js; React draws it.
@@ -107,6 +104,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
       import { createProjectsFolder } from "/projects-folder.js";
+      import { createProjectHooks } from "/project-hooks.js";
       // Branch cleanup state, shared by the Branches and Issue surfaces; React
       // draws its dialog.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
@@ -890,12 +888,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         requestKnowledgeDetail: (...args) => requestKnowledgeDetail(...args),
         notify: (notice) => alertsToasts.push(notice),
         storage: () => window.localStorage,
-        // SPEC-3064 Phase 3 (E4): these two live in the settings surface,
-        // whose factory runs after this one — close over the bindings
-        // instead of passing the (not yet initialized) consts directly.
-        renderIndexPanelInAllSettingsWindows: () =>
-          renderIndexPanelInAllSettingsWindows(),
-        requestFullIndexStatusRefresh: () => requestFullIndexStatusRefresh(),
       });
 
       function formatVersionLabel() {
@@ -1229,6 +1221,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
         if (connected) executionEnvironments.refreshVisibleAccounts();
         if (connected) projectsFolder.connected();
+        if (connected) projectHooks.connected();
         if (connected) requestDecisionCounts();
         if (connected) taskScreen?.connected();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
@@ -4725,10 +4718,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
 
         if (windowData.preset === "settings") {
-          frontendUnits.knowledgeSettingsSurface.renderSettingsWindow(
-            body,
-            windowData,
-          );
+          renderSettingsWindow(body, windowData);
           return;
         }
 
@@ -4761,14 +4751,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
       }
 
-      // SPEC-3064 Phase 3 (E4): the Settings windows surface (tabbed
-      // Settings body, customAgentsModel / agentBackendsModel /
-      // systemSettingsModel, Teams channel converters, add-from-preset
-      // flow, autostart appliers, and the system-settings interaction
-      // guard) moved to /settings-surface.js. app.js keeps the receive()
-      // case arms, the frontendUnits registry entries, and the delegated
-      // document-level <select> guard listeners, wired through this
-      // factory.
       const projectEnvironmentSetsModel = createUiStateStore({});
       // The project tools reuse the same Settings and environment
       // routes as the header and the existing management links.
@@ -4777,9 +4759,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const toolActions = {
         tools: () => openExecutionEnvironments("tools"),
         envs: () => openExecutionEnvironments(),
-        hooks: () => openToolSettings("hooks"),
       };
-      const mountToolNavigation = parent => createToolNavigation(parent, toolActions);
+      const projectHooks = createProjectHooks({ send, projectRoot: () => activeProjectTab()?.project_root,
+        confirm: message => window.confirm(message) });
       const developerModeReplyModel = createUiStateStore(null);
       const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
       const teamReplyModel = createUiStateStore(null);
@@ -4788,7 +4770,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
       const {
-        applyHookDoctorEvent,
         applyGlobalUpdateSettings,
         applyUpdateApplyFailure,
         applyUpdateCheckLabel,
@@ -4798,7 +4779,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyExecutionEnvironments,
         applyExecutionEnvironmentError,
         applyAgentBackendsReceiveEvent,
-        systemSettingsInteractionGuard,
         applySystemSettingsEvent,
         applyAutostartStatus,
         applyAutostartError,
@@ -4806,29 +4786,21 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applySupportedAgentList,
         applySupportedAgentMaintenance,
         requestSupportedAgentRefresh,
-        resyncHookDoctor,
         resyncSettings,
         renderSettingsWindow,
         disposeSettingsBody,
-        renderSettingsAgentList,
-        renderAgentBackendsPanel,
-        renderAgentBackendsPanelInAllSettingsWindows,
-        renderIndexPanelInAllSettingsWindows,
-        requestFullIndexStatusRefresh,
-        setSettingsStatus,
         supportedAgentsModel,
         supportedAgents,
         customAgentsModel,
       } = createSettingsSurface({
-        mountToolNavigation,
+        onOpenTools: toolActions.tools,
         send,
-        createNode,
         focusWindowLocally,
         activeProjectTab,
         focusOrSpawnPreset,
         renderUsagePanel,
-        getIndexStatus,
         mountPmSettings: host => { pmSettingsPanel.mount(host); return () => pmSettingsPanel.unmount(host); },
+        projectHooks,
         mountProjectsFolder: host => projectsFolder.mount(host, "settings"),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         mountEnvironmentSets: mountProfileWindow,
@@ -5336,11 +5308,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         requestKnowledgeDetail,
         knowledgeDetailRequestMatches,
         renderKnowledgeBridge,
-        renderSettingsWindow,
-        renderSettingsAgentList,
-        renderAgentBackendsPanel,
-        renderAgentBackendsPanelInAllSettingsWindows,
-        setSettingsStatus,
       });
 
       const frontendUnits = Object.freeze({
@@ -5847,7 +5814,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             ownComputersReplyModel.update(() => event);
             break;
           case "hook_doctor":
-            applyHookDoctorEvent(event);
+            projectHooks.receive(event);
             break;
           case "system_settings":
           case "system_settings_updated":
@@ -5933,64 +5900,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Installed here so the menu Esc listener keeps registering before the
       // global Esc handler below.
       installProjectShellChrome();
-      // Issue #2698 PR 4 — apply the same interaction-guard pattern
-      // to the System Settings Output Language `<select>`. Settings
-      // windows can stack and reflow, so we delegate from the
-      // document root and filter by the unique `settings-select`
-      // class. Listeners use the bubble phase to stay consistent
-      // with the wizard wiring above.
-      document.addEventListener("pointerdown", (event) => {
-        const target = event.target;
-        if (
-          target
-          && target.tagName === "SELECT"
-          && target.classList.contains("settings-select")
-        ) {
-          systemSettingsInteractionGuard.activate();
-        }
-      });
-      // SPEC #1921 Phase 86 (#3813): numeric / text `.settings-input`
-      // fields get the same protection — a backend echo arriving while the
-      // user is typing a CPU limit would otherwise rebuild the panel and
-      // discard the half-typed value.
-      const isSettingsInput = (target) =>
-        Boolean(target)
-        && target.tagName === "INPUT"
-        && target.classList.contains("settings-input");
-      document.addEventListener("focusin", (event) => {
-        if (isSettingsInput(event.target)) {
-          systemSettingsInteractionGuard.activate();
-        }
-      });
-      document.addEventListener("change", (event) => {
-        const target = event.target;
-        if (
-          target
-          && target.tagName === "SELECT"
-          && target.classList.contains("settings-select")
-        ) {
-          systemSettingsInteractionGuard.release();
-        }
-      });
-      document.addEventListener("focusout", (event) => {
-        const target = event.target;
-        if (
-          (target
-            && target.tagName === "SELECT"
-            && target.classList.contains("settings-select"))
-          || isSettingsInput(target)
-        ) {
-          systemSettingsInteractionGuard.release();
-        }
-      });
-      document.addEventListener("keydown", (event) => {
-        if (
-          event.key === "Escape"
-          && systemSettingsInteractionGuard.isActive()
-        ) {
-          systemSettingsInteractionGuard.release();
-        }
-      });
       cloneProjectModal.addEventListener("click", (event) => {
         if (event.target === cloneProjectModal) {
           closeCloneProjectModal();
@@ -6301,7 +6210,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Issue #7648: Execution environments is the one screen that shows
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
-        toolActions,
+        toolActions, projectHooks,
         document, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
@@ -6500,7 +6409,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           for (const id of ids) {
             mountShownTerminalRuntime(id);
             activateTerminalOnReveal(id);
-            windowMap.get(id)?.querySelector(".window-body")?.settingsExplanations?.refresh();
           }
         },
       });

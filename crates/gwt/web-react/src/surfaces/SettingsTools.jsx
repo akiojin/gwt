@@ -2,54 +2,9 @@ import { useState } from "react";
 import { Help } from "../components/SettingsRow.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { CustomAgentEnvEditor } from "./CustomAgentEnvEditor.jsx";
-import { supportedAgentVersion } from "./settings-texts.js";
 
 const selectState = state => state;
 const FRAME = { frame: true };
-const COLUMNS = ["Agent", "Status", "Installed version", "Available version", "Actions"];
-
-function SupportedAgent({ agent, busy, onMaintain }) {
-  const raw = agent.installed_version?.trim(), { installed } = agent;
-  const available = agent.available_version ? `${agent.available_version}${agent.up_to_date ? " · Latest" : ""}` : "Unknown";
-  const action = !installed && agent.install_supported ? "install" : installed && agent.update_available ? "update" : null;
-  const verb = action === "install" ? "Install" : "Update";
-  const cell = (text, title = text) => <td title={title}>{text}</td>;
-  return <tr data-agent-id={agent.id}>
-    {cell(`${agent.name} (${agent.id})`)}
-    {cell(installed ? "Installed" : "Not installed")}
-    {installed ? cell(supportedAgentVersion(raw) || "Unknown", raw || "Installed version unavailable") : cell("Not installed")}
-    {cell(available, agent.update_check_error || agent.available_version || "Available version unavailable")}
-    <td>{action ? <button type="button" className="wizard-button" aria-label={`${verb} ${agent.name}`} disabled={busy} onClick={() => onMaintain(agent.id, action)}>{verb}</button> : null}</td>
-  </tr>;
-}
-
-function MaintenanceResult({ agent, result }) {
-  const versions = result.before_version || result.after_version
-    ? ` Before: ${result.before_version || "Unknown (version unavailable)"}. After: ${result.after_version || "Unknown (version unavailable)"}.` : "";
-  const text = `${agent.name}: ${result.message}${versions}`;
-  return <p className="settings-status settings-agent-maintenance-result" data-agent-maintenance-id={agent.id} role={result.success === false ? "alert" : "status"} title={text}>{text}</p>;
-}
-
-// SPEC #5017: maintain the built-in catalog without changing launch profiles.
-export function SupportedAgents({ stores, actions }) {
-  const { agents, autoUpdate, autoUpdateDraft, maintenanceByAgent } = useStoreSelector(stores.supportedAgents, selectState);
-  if (agents === null) return <Help role="status">Loading agent detection…</Help>;
-  const busy = Object.values(maintenanceByAgent).some(entry => entry.pending), whole = maintenanceByAgent[""];
-  return <>
-    <label className="settings-checkbox-label">
-      <input type="checkbox" className="settings-checkbox" aria-label="Automatically update agents" checked={(autoUpdateDraft ?? autoUpdate) === true} disabled={busy}
-        onChange={event => actions.setAgentAutoUpdate(event.target.checked)} />Automatically update agents</label>
-    <Help>At the next app startup, update installed agents with a verified update route and a known newer version. A tool is skipped while an agent window, including the Project Manager, is running it. Nothing is installed automatically. Manual installs and updates of a tool are refused while an agent window is running that tool; close those windows and retry. Update failures leave launches available.</Help>
-    {whole?.message ? <p className="settings-status" role={whole.success === false ? "alert" : "status"}>{whole.message}</p> : null}
-    {agents.filter(agent => maintenanceByAgent[agent.id]?.message)
-      .map(agent => <MaintenanceResult key={agent.id} agent={agent} result={maintenanceByAgent[agent.id]} />)}
-    <table className="settings-supported-agents" aria-label="Supported agents and installed versions">
-      <thead><tr>{COLUMNS.map(label => <th key={label} scope="col" title={label}>{label}</th>)}</tr></thead>
-      <tbody>{agents.map(agent => <SupportedAgent key={agent.id} agent={agent} busy={busy} onMaintain={actions.maintainAgent} />)}</tbody>
-    </table>
-  </>;
-}
-
 const STATUS_COLOR = { error: "var(--color-state-blocked)", success: "var(--color-state-success)" };
 const Section = ({ label, labelStyle, children, ...rest }) => <div className="mock-section" {...rest}>
   {label ? <div className="mock-label" style={labelStyle}>{label}</div> : null}{children}</div>;

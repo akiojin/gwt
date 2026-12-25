@@ -16,9 +16,14 @@ export function MountPoint({ mount, active = true, keep = false, ...rest }) {
   return <div ref={host} {...rest} />;
 }
 
-// Where another surface draws, again for every new `value`.
-export function DrawnBy({ draw, value, ...rest }) {
-  const host = useRef(null);
-  useLayoutEffect(() => { draw(host.current, value); }, [draw, value]);
+// Where another surface draws what `value` says. `start` gets the element and
+// answers `{ update(value), unmount }`.
+export function DrawnBy({ start, value, ...rest }) {
+  const host = useRef(null), drawn = useRef(null);
+  useLayoutEffect(() => {
+    drawn.current = start(host.current);
+    return () => drawn.current.unmount?.();
+  }, [start]);
+  useLayoutEffect(() => { drawn.current.update(value); }, [start, value]);
   return <div ref={host} {...rest} />;
 }

@@ -21,8 +21,8 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
     <Help className="settings-help settings-issues-description" title={project.root}>{project.root || "Open a project to configure Issues."}</Help>
     <h3 className="settings-card-title">How work runs</h3>
     <fieldset className="settings-card settings-project-work" aria-label="How work runs" disabled={!status}>
-      {mounts.drawAutonomy ? <SettingsRow title="Project" help="Stopping starts nothing new. Agents already working finish first." stacked data-settings-launch-action="project-autonomy">
-        <div {...explainedProps(PROJECT)}><DrawnBy draw={mounts.drawAutonomy} value={autonomy} /></div>
+      {mounts.autonomy ? <SettingsRow title="Project" help="Stopping starts nothing new. Agents already working finish first." stacked data-settings-launch-action="project-autonomy">
+        <DrawnBy className="react-island" start={mounts.autonomy} value={autonomy} {...explainedProps(PROJECT)} />
       </SettingsRow> : null}
       <SettingsRow title="Autonomous" help="Eligible issues start without waiting for your approval." data-settings-launch-action="monitor-autonomous">
         {/* It shows what the server confirmed, not what was pressed. */}
@@ -66,7 +66,10 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
     <HowWorkRuns project={project} state={state} pmPaused={paused} reportsNote={reportsNote} actions={actions} mounts={mounts} />
     {/* Which GitHub identity this project uses. */}
     <MountPoint mount={mounts.githubIdentity} active={active && Boolean(project.root)} keep />
-    <DrawnBy data-settings-environments="" draw={mounts.drawEnvironments} value={view} />
-    {project.root ? <EnvironmentVariables id={`settings-${windowId}-environment-set`} store={stores.environmentSets} project={project} onChoose={actions.chooseEnvironmentSet} /> : null}
+    <DrawnBy data-settings-environments="" start={mounts.environments} value={view} />
+    {project.root ? <>
+      <EnvironmentVariables id={`settings-${windowId}-environment-set`} store={stores.environmentSets} project={project} onChoose={actions.chooseEnvironmentSet} />
+      <MountPoint mount={mounts.scripts} />
+    </> : null}
   </>;
 }

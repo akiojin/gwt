@@ -38,7 +38,7 @@ Agent workspace を materialize するために worktree を使いますが、�
   リセット時刻・制限状態を 1 か所で確認できます。アカウントの詳細では、全ての枠、
   有効な Usage credits、Codex の `Using credits` 残高と観測した 1 時間あたりの
   クレジット消費量、Claude アカウント枠の有効化を扱います。未提供の枠は `—` と表示します。
-  ツール本体の導入と更新は Settings → Supported Agents で行います。
+  ツール本体の導入と更新は、同じ画面の Tools で行います。
   実行環境は、アカウントと、そのアカウントを使う経由ツールの組です。自分の
   アカウントでサインインするツール（Claude Code、Codex など）の実行環境は自動で
   作られます。Hermes Agent / OpenClaw / OpenCode 経由で使う組は追加で登録できます。
@@ -231,8 +231,8 @@ Agents に案内を表示し、**Retry model catalog** で保存値や入力途�
 確かめられない場合は、**Review windows** に対象 Issue と判明している実装担当者が表示されます。
 レビューのタスクを選ぶと **Works** でその端末を開けます。
 
-**Settings > Supported Agents** では、全対応エージェントの導入状態と
-インストール済みバージョンを確認し、未導入の CLI をインストールできます。
+**Tools and accounts** の **Tools** には、対応している全部のツールが並びます。
+未導入の CLI をインストールでき、ツールの名前を押すとバージョンを確認できます。
 導入完了時には、検出した CLI の配置先をシェルの PATH に追加する手順を表示します。
 gwt の Installed 表示は、端末側の PATH 設定を確認したことを意味しません。
 `claude` などが見つからない場合は、表示された bash/zsh・fish・Windows 向けの手順で
@@ -377,11 +377,10 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
   稼働中のエージェント端末は **Monitor** に並びます。
 - **Execution environments** — プロジェクトのセッションが起動する実行環境です。
   **Accounts** は登録済みのプロバイダーアカウントごとに、使用率・リセット時刻・
-  制限状態を表示します。**Tool management** はツール本体の導入と更新を扱います
-  （Settings → **Supported Agents**）。アカウントを追加してもツールは導入されません。
-- **Settings** — **Application settings**（System、Supported Agents、Custom Agents、
+  制限状態を表示します。**Tools** はツール本体の導入と更新を扱います。アカウントを追加してもツールは導入されません。
+- **Settings** — **Application settings**（System、Custom Agents、
   Agent Backends、Usage & Limits）と、開いているプロジェクトの **Project settings**
-  （This project、Hook Center）があります。
+  （This project、Team）があります。
 
 Autostart は **Settings > System > Launch GWT at login** で切り替えます。
 有効にすると `auto-launch` crate 経由で macOS LaunchAgent / Windows HKCU
@@ -1081,7 +1080,7 @@ Board は各ウィンドウで最大1,000件を保持します。先頭までス
 続きの作業では、前のセッションのツールとアカウントを優先します。
 Docker service・shell・routing はプロジェクト固有です。
 Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
-Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & assignee**（登録済みエージェントを選びます。推論・速度・性格を表示し、保存値は変わりません）、**Launch plan**（担当・実行環境・ブランチ・実行場所・権限）、**Confirm** の順です。セッションは選んだエージェントとして、プロジェクトの実行環境で始まります。再開、前回の設定での開始、既存ブランチを開く操作、**Open a shell** は最初の画面に残ります。Issue の無い起動と、登録済みエージェントがいないプロジェクトは、従来の設定フォームのままです。
+Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & tool**（枠に余裕があるツールを gwt が選びます。プロジェクトのツールから自分で選ぶこともできます）、**Launch plan**（ツール・アカウント・ブランチ・実行場所・権限）、**Confirm** の順です。モデルは gwt が作業に合わせて選びます。再開、前回の設定での開始、既存ブランチを開く操作、**Open a shell** は最初の画面に残ります。Issue の無い起動は、従来の設定フォームのままです。
 前の版でエージェントを登録していた端末では、登録がなくなったことを Home で 1 回だけ知らせます。登録していた名前は履歴に残り、
 動いている作業は続きます。エージェントごとに書いた働き方の文章は **Settings → Work** で読んで写せます。新しい作業には渡しません。
 
@@ -2173,25 +2172,21 @@ scratchpad や検証ログも含みます。一時ディレクトリそのもの
 エージェントは書き方によらず同じ許可パスの境界を守り、別の構文で拒否を回避しては
 いけません。
 
-**Settings → Project → Hook Center** では、選択したプロジェクトの hook 設定、
-バイナリの fallback、Codex の探索・信頼状態、任意の profile 出力先を監査できます。
-**Regenerate managed hooks** は既存の managed hook だけを修復し、user hook を保持します。
-信頼登録と新しい Agent session の開始は別の操作であり、実行中の session は更新しません。
-バイナリ観測が Unknown の場合も、信頼済み・hook 実行成功とは扱いません。
-不正または読み取り不能の設定を検出した場合は、表示されたファイルを修正し、
-監査を更新するまで再生成は無効になります。
-修復は接続中のプロジェクトへだけ送信し、再接続後に自動再送しません。
-修復の応答を失った場合は結果を Unknown として保持し、監査の更新だけでは完了扱いにしません。
-最新の監査と前回の修復結果は別々に表示します。
+gwt が各ツールに入れるフックは、gwt が自分で保ちます。**Tools and accounts** か
+プロジェクトの設定を開いた時に、開いているプロジェクトのフックを確かめ、gwt が書いた分を直します。
+自分で足したフックには触れません。書き込めないファイルなど、gwt が直せない時だけ、
+そのツールの行に理由とファイルの場所を表示します。Codex のフックの信頼登録と、新しい Agent session の
+開始は別の操作であり、修復は実行中の session を更新しません。
+修復の途中で接続が切れた時は、つながり直した後にもう一度確かめます。
 
-同じ Hook Center の **Your hooks** には、プロジェクトに登録したスクリプトの一覧が出ます。
+**Settings → This project → Your scripts** には、プロジェクトに登録したスクリプトの一覧が出ます。
 タイミング（**Session start** または **Stop**）とスクリプトの場所を指定して登録します。
 場所には絶対パス、`~/` で始まるパス、プロジェクトからの相対パスを指定できます。
 スクリプトは存在し、実行可能である必要があります。
 登録したスクリプトは、Agent session の開始時または Agent の停止時に、Agent の作業ディレクトリで起動します。
 環境変数 `GWT_HOOK_TIMING` には `session_start` または `stop` が入ります。gwt は終了を待ちません。
 gwt が止めずに続行させた Stop では起動しません。
-登録したフックも監査の対象です。スクリプトが無い、または実行可能でなくなった場合は監査に表示し、起動しません。
+スクリプトが無い、または実行可能でなくなった場合は、一覧に印が出て、起動しません。
 登録内容はリポジトリではなく、この端末の `~/.gwt/projects/` に保存します。
 
 agent の停止や pane close が Board の未読を報告した場合は、同じ agent session で

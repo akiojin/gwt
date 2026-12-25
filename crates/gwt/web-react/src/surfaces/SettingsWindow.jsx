@@ -1,17 +1,15 @@
 import { useLayoutEffect, useRef } from "react";
-import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { Help } from "../components/SettingsRow.jsx";
-import { DrawnBy, MountPoint } from "../hosts/MountPoint.jsx";
+import { MountPoint } from "../hosts/MountPoint.jsx";
 import { revealSection, revealTab } from "../hosts/settings-section.js";
 import { useControlExplanations } from "../hosts/useControlExplanations.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { SettingsGeneral } from "./SettingsGeneral.jsx";
 import { SettingsBoard, SettingsMeasurement, SettingsSystem, SettingsWork } from "./SettingsMachine.jsx";
 import { SettingsProject } from "./SettingsProject.jsx";
-import { AgentBackends, CustomAgents, SupportedAgents } from "./SettingsTools.jsx";
+import { AgentBackends, CustomAgents } from "./SettingsTools.jsx";
 
 const selectState = state => state;
-const TOOL_SECTIONS = { "supported-agents": "tools", hooks: "hooks" };
 
 // SPEC settings-and-profiles FR-024: the tabs of Settings, in this order. The
 // first group is this computer; the others stay reachable here until their own
@@ -28,7 +26,6 @@ const GROUPS = [
     ["system", "System", SettingsSystem],
   ] },
   { scope: "tools", label: "Agents and tools", sections: [
-    ["supported-agents", "Supported Agents", SupportedAgents],
     // Built-in backend profiles stay apart from External CLI agents (FR-099).
     ["custom-agents", "Custom Agents", CustomAgents],
     ["agent-backends", "Agent Backends", AgentBackends],
@@ -38,14 +35,8 @@ const GROUPS = [
     ["issues", "This project", SettingsProject],
     ["team", "Team", ({ active, project, mounts }) => (project.root
       ? <MountPoint className="react-island" mount={mounts.team} active={active} /> : <Help>Open a project first.</Help>)],
-    ["hooks", "Hook Center", HookCenterPanel],
   ] },
 ];
-
-function HookCenterPanel({ project, stores, mounts }) {
-  const state = useStoreSelector(stores.hooks, selectState, { frame: true })[project.root];
-  return <DrawnBy className="react-island" draw={mounts.drawHooks} value={state} />;
-}
 
 function SaveStatus({ store }) {
   const { statusMessage, statusKind } = useStoreSelector(store, selectState);
@@ -58,12 +49,11 @@ export function SettingsWindow({ windowId, title, project, surfaceOwner, section
   const { target, focus } = useStoreSelector(sections, selectState);
   const root = useRef(null), scroller = useRef(null), panel = useRef(null), tab = useRef(null);
   useControlExplanations(root, `settings-control-explanation-${windowId}`);
-  useLayoutEffect(() => revealTab(tab.current), [target]);
+  useLayoutEffect(() => revealTab(tab.current), [target, focus]);
   useLayoutEffect(() => { if (focus) revealSection(panel.current, surfaceOwner === "pm" ? scroller.current : null); }, [focus]);
   const tabId = id => `settings-${windowId}-tab-${id}`, panelId = id => `settings-${windowId}-panel-${id}`;
   return (
-    <div ref={root} className="settings-root" data-settings-section={target} data-settings-project-root={project.root} onMouseDown={actions.pressed}>
-      <ToolNavigation current={TOOL_SECTIONS[target]} actions={actions.tools} />
+    <div ref={root} className="settings-root" data-settings-section={target} onMouseDown={actions.pressed}>
       <header className="settings-toolbar"><h2 className="settings-heading">{title}</h2></header>
       <div className="settings-layout">
         <nav className="settings-tabs" role="tablist" aria-label="Settings sections">

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { SettingsButton, SettingsSegment, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { focusElement } from "../hosts/focus.js";
@@ -79,14 +79,14 @@ function GitIdentity({ git, found, pending, error, onSave }) {
   const [form, setForm] = useState(null);
   const first = useRef(null);
   const open = form !== null;
-  useEffect(() => { if (open) focusElement(first.current); }, [open]);
+  useLayoutEffect(() => { if (open) focusElement(first.current); }, [open]);
   // The form leaves once Git records what was sent.
   const saved = form?.sent && !pending && !error && git?.state === "ready" && git.account === form.sent.name && git.email === form.sent.email;
   if (saved) setForm(null);
   const { name, email } = form || { name: git?.account || "", email: git?.email || "" };
   const field = (part, label, type, key, value) => <label className="settings-inline-field">{label}
     <input ref={key === "name" ? first : undefined} type={type} className="settings-input" required data-setup-part={part} value={value}
-      onChange={event => setForm({ ...form, name, email, [key]: event.target.value })} /></label>;
+      onChange={event => { const typed = event.target.value; setForm(form => ({ ...form, sent: null, [key]: typed })); }} /></label>;
   return <SettingsRow title="Git" details={<>
     <Help data-setup-part="git" className={`settings-help${found.attention ? " settings-row-attention" : ""}`}>{found.text}</Help>
     <form className="settings-inline-form" data-setup-part="git-form" hidden={!open} onSubmit={event => {
