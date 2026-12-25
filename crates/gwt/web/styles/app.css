@@ -1758,6 +1758,27 @@ body {
   font-size: var(--type-sm);
 }
 
+.knowledge-subtask-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.knowledge-subtask-form label {
+  display: grid;
+  flex: 1 1 200px;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+.knowledge-subtask-form .issue-new-title {
+  width: 100%;
+  min-width: 0;
+}
+
 .issue-new-check {
   display: inline-flex;
   align-items: center;

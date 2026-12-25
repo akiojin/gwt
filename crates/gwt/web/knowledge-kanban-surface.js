@@ -5179,9 +5179,9 @@ export function createKnowledgeKanbanSurface({
         }, editable ? item => changeSubtask({ kind: "remove", start: item.remove_at, text: item.text }) : null);
         if (children) scroll.appendChild(children);
         if (editable) {
-          const form = createNode("form", "knowledge-section");
+          const form = createNode("form", "knowledge-section knowledge-subtask-form");
           const label = createNode("label", null, "Subtask title");
-          const input = createNode("input");
+          const input = createNode("input", "issue-new-title");
           input.type = "text";
           input.required = true;
           input.maxLength = 200;
@@ -5192,7 +5192,7 @@ export function createKnowledgeKanbanSurface({
             state.subtaskDrafts.set(number, input.value);
           });
           label.appendChild(input);
-          const button = createNode("button", null, "Add subtask");
+          const button = createNode("button", "wizard-button is-compact", "Add subtask");
           button.type = "submit";
           form.append(label, button);
           form.addEventListener("submit", event => {
