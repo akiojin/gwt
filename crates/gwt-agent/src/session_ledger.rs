@@ -207,7 +207,7 @@ impl SessionLedgerCache {
         let parsed = toml::from_str::<toml::Value>(&content);
         // Legacy display/launch preferences have no Session identity. Keep
         // them in place, but never deserialize or warn about them as Sessions.
-        if parsed.as_ref().is_ok_and(|value| value.get("id").is_none()) {
+        if parsed.as_ref().is_ok_and(lacks_session_identity) {
             return (Ok(None), None, 0);
         }
         let mut result = parsed
@@ -242,9 +242,32 @@ fn candidate_path_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
 
 fn is_candidate_path(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "toml")
-        && path
-            .file_name()
-            .is_some_and(|name| !name.to_string_lossy().starts_with('.'))
+        && path.file_name().is_some()
+        && !is_temporary_path(path)
+}
+
+/// A hidden file in the Session directory is a write in progress, not a Session.
+pub fn is_temporary_path(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
+fn lacks_session_identity(value: &toml::Value) -> bool {
+    value.get("id").is_none()
+}
+
+/// Whether this file provably holds settings rather than a Session record.
+/// An empty file, or one that still names a worktree, may be a damaged Session,
+/// so a caller that must account for every Session keeps refusing it.
+pub fn is_settings_file(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|content| toml::from_str::<toml::Value>(&content).ok())
+        .is_some_and(|value| {
+            lacks_session_identity(&value)
+                && value.get("worktree_path").is_none()
+                && value.as_table().is_some_and(|table| !table.is_empty())
+        })
 }
 
 fn candidate_metadata(entry: Option<&std::fs::DirEntry>, path: &Path) -> Option<(SystemTime, u64)> {
@@ -987,6 +1010,24 @@ mod tests {
                 "successful candidates must be read fresh even with a warm cache"
             );
         }
+    }
+
+    #[test]
+    fn only_a_provable_settings_file_is_told_from_a_session() {
+        let tmp = tempdir().expect("tempdir");
+        for (name, content, settings) in [
+            ("window-state.toml", "display_mode = 'grid'", true),
+            ("launch-preferences.toml", "last_branch = 'develop'", true),
+            ("incomplete.toml", "id = 'incomplete'", false),
+            ("broken.toml", "id = [", false),
+            ("empty.toml", "", false),
+            ("damaged.toml", "worktree_path = '/tmp/repo'", false),
+        ] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            assert_eq!(is_settings_file(&path), settings, "{name}");
+        }
+        assert!(!is_settings_file(&tmp.path().join("missing.toml")));
     }
 
     #[test]

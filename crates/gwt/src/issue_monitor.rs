@@ -6655,6 +6655,9 @@ pub enum NeedsHumanKind {
     /// [`IssueMonitorState::release_stranded_generation_failures`] un-parks it
     /// by itself once the generation goes terminal — an operator running
     /// `issue.monitor.stop` is enough, and no human has to remember the Issue.
+    ///
+    /// A detected reclaim loop parks here too. It comes back when a new
+    /// generation is refused again or somebody requeues it.
     StrandedExecutionGeneration,
 }
 
@@ -6687,6 +6690,9 @@ impl NeedsHumanKind {
         matches!(self, Self::StrandedExecutionGeneration)
     }
 }
+
+/// Identical configuration failures in a row before the PM is asked to act.
+const CONFIG_FAILURE_STEERING_STREAK: u32 = 3;
 
 const FIX_LIMIT: &str = "Deliver fix limit reached";
 const FIX_SEAT_MISSING: &str =
@@ -11338,9 +11344,34 @@ impl IssueMonitorState {
             self.queue.push_back(issue_number);
             self.apply_priority_order_to_queue();
         }
+        if streak >= CONFIG_FAILURE_STEERING_STREAK
+            && gwt_agent::is_codex_config_preflight_failure(&message)
+        {
+            self.request_config_repair_steering(issue_number, &message, now);
+        }
         // A resident daemon unions in-flight state during rebase. Persist the
         // release so it cannot resurrect this reservation from an older scan.
         self.fence_relaunch_preserving_attempts(issue_number, &message, now, false);
+    }
+
+    /// The retries never end by themselves while the configuration is broken, so
+    /// ask the PM once. Issues that share the same broken configuration share
+    /// the request.
+    fn request_config_repair_steering(&mut self, issue_number: u64, message: &str, now: &str) {
+        let reason = format!(
+            "launches keep failing on the same configuration error and will not start until it is repaired: {message}"
+        );
+        let already_asked = self.autonomous_records.values().any(|record| {
+            record.issue_number != issue_number
+                && self.queue.contains(&record.issue_number)
+                && record
+                    .steering
+                    .as_ref()
+                    .is_some_and(|steering| steering.reason == reason)
+        });
+        if !already_asked {
+            self.request_autonomous_steering(issue_number, reason, now);
+        }
     }
 
     /// SPEC #3200 T-043/FR-029: whether `issue_number` may relaunch now. `true`
@@ -27841,13 +27872,11 @@ impl IssueMonitorState {
                             "reclaim loop detected: Issues released generation {} of issue #{issue_number} (holder Session {} {holder_state}) and the next launch was refused on the same generation; holding the row instead of requeueing again. Run the execution.status JSON operation for the exact recovery route",
                             hold.generation_id, hold.holder_session_id
                         );
-                        if self.replace_failed_issue_message(issue_number, &reason) {
-                            self.push_autonomous_notice(
-                                "warn",
-                                issue_number,
-                                format!("Issue #{issue_number} held: {reason}"),
-                            );
-                        }
+                        self.escalate_to_needs_human(
+                            issue_number,
+                            NeedsHumanKind::StrandedExecutionGeneration,
+                            reason,
+                        );
                         summary.loop_detected.push(issue_number);
                         continue;
                     }
@@ -27867,13 +27896,11 @@ impl IssueMonitorState {
                             "reclaim loop detected: Issues has released issue #{issue_number} from a held execution generation {releases} times and every launch since was refused again (now generation {}, holder Session {} {holder_state}); holding the row instead of releasing it back into the same cycle. Run the execution.status JSON operation for the exact recovery route",
                             hold.generation_id, hold.holder_session_id
                         );
-                        if self.replace_failed_issue_message(issue_number, &reason) {
-                            self.push_autonomous_notice(
-                                "warn",
-                                issue_number,
-                                format!("Issue #{issue_number} held: {reason}"),
-                            );
-                        }
+                        self.escalate_to_needs_human(
+                            issue_number,
+                            NeedsHumanKind::StrandedExecutionGeneration,
+                            reason,
+                        );
                         summary.loop_detected.push(issue_number);
                         continue;
                     }
@@ -27969,37 +27996,6 @@ impl IssueMonitorState {
                         .needs_human_kind
                         .is_some_and(NeedsHumanKind::is_monitor_clearable)
             })
-    }
-
-    /// Issue #4042 AC-2: keep a failed row held but replace what it says.
-    ///
-    /// Unlike [`Self::record_failed_issue_at`] this never re-enters the failure
-    /// lifecycle (attempt accounting, autonomous retry, window bookkeeping):
-    /// the row already failed, only its explanation changes. Returns whether
-    /// the message actually changed, so a repeated scan stays silent.
-    fn replace_failed_issue_message(&mut self, issue_number: u64, message: &str) -> bool {
-        let Some(current) = self.failed_issues.get(&issue_number) else {
-            return false;
-        };
-        if current == message {
-            return false;
-        }
-        let previous_banner = format!("issue #{issue_number}: {current}");
-        self.failed_issues.insert(issue_number, message.to_string());
-        // A hold that supersedes the release must not be erased by it on the
-        // next cross-process rebase, exactly like a newer failure.
-        self.released_failures.remove(&issue_number);
-        if let Some(item) = self
-            .inbox
-            .iter_mut()
-            .find(|item| item.issue.number == issue_number)
-        {
-            item.error_message = Some(message.to_string());
-        }
-        if self.last_error.as_deref() == Some(previous_banner.as_str()) {
-            self.last_error = Some(format!("issue #{issue_number}: {message}"));
-        }
-        true
     }
 
     /// Issue #3959 AC-5: return every row still held by a pre-#3930
@@ -29870,10 +29866,50 @@ impl IssueMonitorState {
                 now,
                 false,
             );
-        } else {
+        } else if settlement != IssueMonitorExecutionSettlement::Blocked
+            || !self.return_blocked_launch_to_pm(number, now)
+        {
             self.terminal_queue_remove(&[number], now);
         }
         next_slice
+    }
+
+    /// A member that settled its execution as Blocked declared that it cannot go
+    /// on. That is a failure of the work, so the Issue stays queued and the PM
+    /// decides who continues (scheduler FR-014). The caller already released
+    /// the slot and requested the pane close.
+    ///
+    /// Returns false, changing nothing, when there is no such decision to make:
+    /// no member can be assigned, the work is delivered or in review, or the
+    /// Issue already ended or waits for a person.
+    fn return_blocked_launch_to_pm(&mut self, number: u64, now: &str) -> bool {
+        let handed_over = self.merged_issues.contains(&number)
+            || self.current_delivery_retires_failure(number)
+            || self.autonomous_record(number).is_some_and(|record| {
+                matches!(
+                    record.phase,
+                    AutonomousPhase::Reviewing
+                        | AutonomousPhase::Delivering
+                        | AutonomousPhase::Merged
+                        | AutonomousPhase::NeedsHuman
+                )
+            });
+        if !self.autonomous_mode
+            || self.agent_roster.is_none()
+            || handed_over
+            || self.issue_is_closed(number)
+            || self.failed_issues.contains_key(&number)
+            || self.open_autonomous_handoff(number).is_some()
+        {
+            return false;
+        }
+        self.record_classified_autonomous_failure(
+            number,
+            "the member settled its execution as blocked and cannot continue",
+            IssueMonitorFailureClass::Agent,
+            now,
+        );
+        true
     }
 
     /// Issue #4084 AC-2/AC-3/AC-4: classify the idle windows, then act.
@@ -29893,10 +29929,11 @@ impl IssueMonitorState {
     /// PM for a decision instead. Release frees the slot and unbinds the window
     /// without spending an attempt (AC-2/AC-3): the row stays `Launched` out of
     /// the queue, exactly as [`Self::settle_exact_terminal_delivery`] leaves
-    /// it, until the ordinary completion probe or the PM ends it — the one
-    /// exception being a window that died with its execution record still
+    /// it, until the ordinary completion probe or the PM ends it — the
+    /// exceptions being a window that died with its execution record still
     /// Active, whose Issue is requeued (Issue #4131 AC-2) because the work it
-    /// was launched for was interrupted rather than finished. Nothing here
+    /// was launched for was interrupted rather than finished, and a member that
+    /// settled as Blocked ([`Self::return_blocked_launch_to_pm`]). Nothing here
     /// changes `enabled`, `max_active_agents`, or any claim (AC-6).
     pub fn reconcile_idle_windows(
         &mut self,
@@ -30062,6 +30099,24 @@ impl IssueMonitorState {
                     IdleReleaseScope::FinishedImplementations,
                 );
             }
+        }
+        // A dead holder host is settled by the prune below, which reads the
+        // same observation.
+        let blocked = outcome
+            .idle_windows
+            .iter()
+            .filter(|idle| idle.bound && idle.idle_kind == IssueMonitorIdleKind::ExecutionSettled)
+            .filter_map(|idle| idle.issue_number)
+            .filter(|number| {
+                outcome.released.contains(number)
+                    && settlements.get(number).is_some_and(|observation| {
+                        observation.settlement == IssueMonitorExecutionSettlement::Blocked
+                            && (!observation.holder_host_dead || observation.process_held)
+                    })
+            })
+            .collect::<Vec<_>>();
+        for number in blocked {
+            self.return_blocked_launch_to_pm(number, now);
         }
         self.prune_dead_terminal_launches(&mut outcome, settlements, now);
         outcome
@@ -44010,8 +44065,9 @@ mod tests {
         assert!(!monitor.queued_issue_numbers().contains(&42));
         assert_eq!(
             monitor.inbox_item(42).map(|item| item.state),
-            Some(MonitorInboxState::AgentFailed)
+            Some(MonitorInboxState::NeedsHuman)
         );
+        assert!(monitor.agent_status().needs_human.contains(&42));
         let held_message = monitor
             .prefs()
             .failed_issues
@@ -44073,6 +44129,40 @@ mod tests {
         assert!(monitor.queued_issue_numbers().contains(&42));
     }
 
+    /// agents-never-stop FR-003: a held loop reaches a person once, however
+    /// often the same refusal is reported again.
+    #[test]
+    fn a_reclaim_loop_reaches_a_person_once() {
+        let mut monitor = test_monitor(IssueMonitorConfig::default());
+        monitor.set_autonomous_mode(true);
+        scan_queued_candidates(&mut monitor, &[issue(42)], "2026-09-06T16:44:00Z");
+        monitor.take_autonomous_notices();
+        for at in [
+            "2026-09-06T16:45:00Z",
+            "2026-09-06T16:46:00Z",
+            "2026-09-06T16:47:00Z",
+        ] {
+            monitor.record_agent_issue_failed(42, generation_conflict_message(42, "Running"));
+            monitor.release_stranded_generation_failures(at, |_| {
+                Some(crate::cli::execution_state::OwnerGenerationHold {
+                    status: crate::cli::execution_state::ExecutionControlStatus::Blocked,
+                    generation_id: "gen-3885".to_string(),
+                    holder_session_id: "holder-42".to_string(),
+                    holder_session_state: "Idle".to_string(),
+                })
+            });
+        }
+        let transitions = monitor
+            .take_autonomous_notices()
+            .into_iter()
+            .filter(|notice| {
+                notice.notification_transition == Some(MonitorNotificationTransition::NeedsHuman)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(transitions.len(), 1, "{transitions:?}");
+        assert!(transitions[0].message.contains("reclaim loop detected"));
+    }
+
     /// Issue #4207 AC-3: the same loop, one generation wider.
     ///
     /// #4042 stops a cycle that repeats one generation id. But the Blocked /
@@ -44123,6 +44213,11 @@ mod tests {
             !monitor.queued_issue_numbers().contains(&42),
             "the fourth release would only reproduce the cycle"
         );
+        assert_eq!(
+            monitor.inbox_item(42).map(|item| item.state),
+            Some(MonitorInboxState::NeedsHuman)
+        );
+        assert!(monitor.agent_status().needs_human.contains(&42));
         let message = monitor
             .prefs()
             .failed_issues
@@ -61838,6 +61933,62 @@ mod tests {
         assert!(monitor.retry_ready(4153, "2026-10-23T03:01:00Z"));
     }
 
+    /// Scheduler FR-057 / FR-045: the wait for a repaired configuration reaches
+    /// the PM once per configuration error, and still spends no attempt.
+    #[test]
+    fn a_repeated_configuration_failure_asks_the_pm_once() {
+        let message = format!(
+            "codex_config_preflight: invalid config.toml; {}",
+            gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT
+        );
+        let body = "## Acceptance Criteria\n- [ ] AC-1: x\n";
+        let mut monitor = autonomous_state();
+        scan_queued_candidates(
+            &mut monitor,
+            &[auto_issue(4153, body), auto_issue(4154, body)],
+            "2026-10-23T00:00:00Z",
+        );
+        let asks = |monitor: &mut IssueMonitorState| {
+            monitor
+                .take_autonomous_notices()
+                .iter()
+                .filter(|notice| notice.message.contains("steering requested"))
+                .count()
+        };
+        for at in ["2026-10-23T00:00:00Z", "2026-10-23T00:01:00Z"] {
+            monitor.record_launch_failed_at(4153, &message, at);
+        }
+        assert_eq!(asks(&mut monitor), 0, "two failures may still clear");
+        for at in ["2026-10-23T00:03:00Z", "2026-10-23T00:07:00Z"] {
+            monitor.record_launch_failed_at(4153, &message, at);
+        }
+        assert_eq!(asks(&mut monitor), 1);
+        let steering = monitor.autonomous_record(4153).unwrap().steering.clone();
+        assert!(steering.unwrap().reason.contains("codex_config_preflight"));
+        assert_eq!(monitor.attempt_count(4153), 0);
+        assert_eq!(
+            monitor.inbox_item(4153).map(|item| item.state),
+            Some(MonitorInboxState::Queued)
+        );
+
+        // A second Issue held by the same error adds no request.
+        for _ in 0..4 {
+            monitor.record_launch_failed_at(4154, &message, "2026-10-23T00:08:00Z");
+        }
+        assert_eq!(asks(&mut monitor), 0);
+
+        // A capacity refusal clears by itself.
+        for _ in 0..4 {
+            monitor.record_launch_failed_at(
+                4154,
+                "Issues max_active reached (8/8) before launching Issue #4154",
+                "2026-10-23T00:09:00Z",
+            );
+        }
+        assert_eq!(asks(&mut monitor), 0);
+        assert!(monitor.autonomous_record(4154).unwrap().steering.is_none());
+    }
+
     #[test]
     fn max_active_refusal_requeues_even_with_an_exhausted_attempt_budget() {
         let now = "2026-11-10T00:47:09Z";
@@ -62094,6 +62245,155 @@ mod tests {
         assert_eq!(monitor.occupied_slot_count(), 0);
         assert!(!monitor.queue.contains(&42));
         assert!(result.requeued.is_empty());
+    }
+
+    /// One confirmed launch of a registered member in autonomous mode.
+    fn launched_member_monitor() -> IssueMonitorState {
+        let mut monitor = acked_delivery_monitor();
+        monitor.set_autonomous_mode(true);
+        monitor.agent_roster = Some(
+            serde_json::from_value(serde_json::json!({
+                "schema_version": 1,
+                "revision": 1,
+                "members": [{"agent_member_id": "member", "name": "Member",
+                    "agent_id": "codex", "created_at": "2026-06-26T00:00:00Z"}]
+            }))
+            .unwrap(),
+        );
+        monitor
+            .launch_confirmations
+            .get_mut(&42)
+            .unwrap()
+            .confirmed_at = "2026-09-01T22:43:45Z".into();
+        monitor
+    }
+
+    /// Settle Issue 42 as Blocked through one of the two release paths.
+    fn settle_member_as_blocked(
+        monitor: &mut IssueMonitorState,
+        exited: bool,
+    ) -> IssueMonitorIdleReconciliation {
+        let mut observed = settlements(&[(42, IssueMonitorExecutionSettlement::Blocked)]);
+        if exited {
+            observed.get_mut(&42).unwrap().exited_holder_session_id = Some("holder".into());
+            return monitor.reconcile_dead_terminal_launches(&observed, IDLE_NOW);
+        }
+        monitor.record_window_snapshot(idle_snapshot(
+            IDLE_NOW,
+            vec![idle_observation(
+                "tab-1::agent-42",
+                Some(42),
+                WindowState::Idle,
+                false,
+            )],
+        ));
+        monitor.reconcile_idle_windows(&observed, IDLE_NOW)
+    }
+
+    /// Scheduler FR-014: a member that declares it cannot go on failed the
+    /// work. The Issue waits in the queue for the PM's next assignment.
+    #[test]
+    fn a_member_that_settles_as_blocked_returns_the_issue_to_the_pm() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        for exited in [false, true] {
+            let mut monitor = launched_member_monitor();
+            let disk = monitor.prefs();
+            let outcome = settle_member_as_blocked(&mut monitor, exited);
+            assert_eq!(outcome.released, vec![42], "exited={exited}");
+            assert!(outcome.requeued.is_empty(), "exited={exited}");
+            assert_eq!(
+                monitor
+                    .take_pending_idle_pane_closes()
+                    .into_iter()
+                    .map(|close| close.window_id)
+                    .collect::<Vec<_>>(),
+                if exited {
+                    Vec::new()
+                } else {
+                    vec!["tab-1::agent-42".to_string()]
+                },
+                "exited={exited}"
+            );
+            assert!(
+                monitor.pending_effects().iter().any(|effect| matches!(
+                    effect.payload,
+                    IssueMonitorEffectPayload::ReleaseClaim {
+                        issue_number: 42,
+                        ..
+                    }
+                )),
+                "exited={exited}: the claim is released"
+            );
+
+            // Older prefs and the next scans neither revive the launch nor
+            // start it again, and the same settlement is counted once.
+            monitor.rebase_daemon_driver_prefs(&disk);
+            settle_member_as_blocked(&mut monitor, exited);
+            monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, Vec::new()));
+            scan_issue_monitor_candidates(
+                &mut monitor,
+                &[auto_issue(
+                    42,
+                    "## Acceptance Criteria\n- [ ] AC-1: remaining\n",
+                )],
+                IDLE_NOW,
+            );
+            assert_eq!(monitor.active_count(), 0, "exited={exited}");
+            assert_eq!(monitor.attempt_count(42), 1, "exited={exited}");
+            assert!(monitor.queued_issue_numbers().contains(&42));
+            assert_eq!(
+                monitor
+                    .assignment_waits()
+                    .iter()
+                    .map(|wait| (wait.issue_number, wait.cause))
+                    .collect::<Vec<_>>(),
+                vec![(42, AgentAssignmentWaitCause::WorkFailed)],
+                "exited={exited}"
+            );
+            assert!(monitor.agent_schedule_launch_exclusion(42).is_some());
+        }
+    }
+
+    #[test]
+    fn a_blocked_settlement_after_the_work_was_handed_over_is_not_a_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        for exited in [false, true] {
+            for state in ["merged", "reviewing", "delivering"] {
+                let mut monitor = launched_member_monitor();
+                match state {
+                    "merged" => {
+                        monitor.merged_deliveries.insert(
+                            42,
+                            MergedIssueDelivery {
+                                pr_number: 420,
+                                merge_sha: Some("merge42".into()),
+                                merged_at: Some("2026-09-07T03:00:00Z".into()),
+                            },
+                        );
+                    }
+                    "reviewing" => monitor.begin_review(42, 420, "sha42"),
+                    _ => monitor.set_autonomous_phase(42, AutonomousPhase::Delivering),
+                }
+                let phase = monitor.autonomous_record(42).map(|record| record.phase);
+                let outcome = settle_member_as_blocked(&mut monitor, exited);
+                assert_eq!(outcome.released, vec![42], "{state} exited={exited}");
+                assert_eq!(monitor.active_count(), 0, "{state} exited={exited}");
+                assert_eq!(monitor.attempt_count(42), 0, "{state} exited={exited}");
+                assert_eq!(
+                    monitor.autonomous_record(42).map(|record| record.phase),
+                    phase,
+                    "{state} exited={exited}"
+                );
+                assert!(
+                    monitor
+                        .autonomous_record(42)
+                        .is_none_or(|record| record.work_failure.is_none()),
+                    "{state} exited={exited}"
+                );
+            }
+        }
     }
 
     #[test]

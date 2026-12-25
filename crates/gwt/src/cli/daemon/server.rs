@@ -2003,6 +2003,15 @@ fn issue_monitor_queue_version(project_root: &Path) -> Option<String> {
     ))
 }
 
+/// The queue a pass has read. One that left the work to another reader, or
+/// found the scheduler off, has read none, so the next change starts a pass.
+fn queue_version_read_by(
+    version: Option<String>,
+    pass: &Option<crate::issue_cache::MonitorWorkingSetPass>,
+) -> Option<String> {
+    pass.as_ref().and(version)
+}
+
 /// Wait for the next pass: the interval, or a queue other than the one the
 /// last pass read. `false` on shutdown.
 async fn wait_for_next_working_set_pass(
@@ -2051,7 +2060,7 @@ fn spawn_issue_monitor_working_set_reader(
             })
             .await
             {
-                Ok((version, Ok(_))) => read_version = version,
+                Ok((version, Ok(pass))) => read_version = queue_version_read_by(version, &pass),
                 Ok((version, Err(error))) => {
                     read_version = version;
                     tracing::warn!(
@@ -21586,9 +21595,13 @@ exit 0
                 "test working-set reader",
             )
             .unwrap();
+            let contended =
+                super::run_issue_monitor_working_set_pass(&repo).expect("contended pass");
+            assert_eq!(contended, None);
             assert_eq!(
-                super::run_issue_monitor_working_set_pass(&repo).expect("contended pass"),
-                None
+                super::queue_version_read_by(Some("queue".into()), &contended),
+                None,
+                "the queue is still to be read"
             );
             assert!(!calls.exists(), "a held pass is left to its reader");
         }
@@ -21597,6 +21610,10 @@ exit 0
             .expect("working-set pass")
             .expect("the pass ran");
         assert_eq!(pass.filled, vec![44, 45], "one free slot plus one spare");
+        assert_eq!(
+            super::queue_version_read_by(Some("queue".into()), &Some(pass.clone())).as_deref(),
+            Some("queue")
+        );
         assert!(pass.rows_changed);
         let set = crate::issue_cache::load_monitor_working_set(&cache_root, "example/repo")
             .expect("published working set");

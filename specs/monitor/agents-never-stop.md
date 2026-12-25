@@ -2,7 +2,7 @@
 id: agents-never-stop
 title: "実装エージェントを止めない — queue に入れたものは必ず実行でき、依頼・再起動・更新・その他の操作で止まらない"
 area: monitor
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -96,7 +96,7 @@ Child owner Issue #6899 verifies disabled automatic drains do not block host lau
 - AC-3: 自動更新の適用は、稼働中の窓を作業途中で失わない（区切りを待つか、適用後に AC-2 で再開する）。更新待ちが無期限に残らない
 - AC-4: 必須 CI の単発失敗は、gwt が失敗 job の 1 回 rerun を自動で行ってから判定する。同じ head・同じ失敗で複数世代が blocked を繰り返さない
 - AC-5: 検証 lease の待ちで窓が止まらない。他プロジェクトを含めて FIFO の公平性があり、失敗した先頭 job が待ち行列を塞がず、再投入で順番を失わない。待ち時間の上限と、その間の窓の状態が観測できる
-- AC-6: blocked を宣言した世代は、PM の close/stop/requeue/launch_now 手順なしに後継へ引き継がれる。同じ理由での blocked 再宣言はしない
+- AC-6: blocked を宣言した世代は、PM の close/stop/requeue/launch_now 手順なしに後継へ引き継がれる。同じ理由での blocked 再宣言はしない（v3 r1 で読み替え、2026-12-25：担当の登録がある自律モードでは、枠と窓は手順なしに片付くが、次の担当は PM が割当で決める。specs/core/scheduler.md FR-014。それまで課題は投入待ちに残る）
 - AC-7: 残作業 0 の Issue を Monitor が繰り返し起動しない
 - AC-8: 進捗の無い窓（一定時間 activity 無し、Board 投稿無し）を gwt が検出し、本人へ再開指示を届けるか、理由を needs_human に 1 件だけ出す。idle 窓にも指示が届く
 - AC-9: provider の capacity/rate limit で新しい窓または作業途中の窓が止まったままにならない。別 provider への切替か、待機と自動再開が行われる
@@ -143,6 +143,7 @@ AC-13 is proven by the existing canonical native/model/Stop/fallback contrasts a
 
 ## 変更履歴
 
+- v3 r1（2026-12-25、#8526）：意味変更。AC-6 を、成果が原因の失敗は PM が次の担当を決める裁定（specs/core/scheduler.md FR-014）に合わせて読み替えた。
 - v2 r1（2026-12-24、#4804）：意味変更。起動の繰り返しが上限に達したとき、自動運転の全体ではなく、その Issue だけを止める規則を FR-005・AC-14 に追加した。
 - v1 r3（2026-12-08、#8149）：機能要件を FR-001〜FR-004 として起こした（原典に FR 形式の記述が無く、「振る舞い」の中心原則と機能要件の節の記述から起こした起草時の案。意味は足していない）。
 - v1 r1（2026-12-03）：Issue #5876 から移行（初版）。移行対象は本文の spec artifact のみで、plan／tasks artifact は移行していない。
