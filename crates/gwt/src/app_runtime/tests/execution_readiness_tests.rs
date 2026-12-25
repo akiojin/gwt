@@ -1807,20 +1807,12 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                 .issue_monitor_project_root
                 .as_ref()
                 .unwrap();
-            let wait = owner_monitor_read(root, 2359)
-                .agent_schedule_launch_exclusion(2359)
-                .expect("the fixture launched without a decision");
-            assert!(
-                wait.contains("no member is assigned"),
-                "a startup fault is not the member's work failing: {wait}"
-            );
-            assign_recommended_members(root, &gwt_core::paths::gwt_sessions_dir());
             let mut retry = owner_monitor_read(root, 2359);
             retry.synchronize_agent_issue_schedule(root).unwrap();
             assert_eq!(
                 retry.agent_schedule_launch_exclusion(2359),
                 None,
-                "the retired startup must leave the Issue schedulable"
+                "a startup fault is no work failure, so the queued Issue starts again without a new decision"
             );
             let retry_at = retry
                 .autonomous_record(2359)
