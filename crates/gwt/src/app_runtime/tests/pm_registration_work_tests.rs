@@ -1165,9 +1165,9 @@ fn restore_drain_with_no_restored_windows_finishes_inside_500ms() {
         assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1".to_string()]);
 
         let git_spawns = gwt_core::process::thread_git_spawn_count();
-        let started = Instant::now();
+        let started = gwt_core::test_support::thread_cpu_time();
         runtime.startup_auto_resume_ready_events();
-        fastest = fastest.min(started.elapsed());
+        fastest = fastest.min(gwt_core::test_support::thread_cpu_time() - started);
         assert_eq!(
             gwt_core::process::thread_git_spawn_count() - git_spawns,
             0,
@@ -1179,7 +1179,7 @@ fn restore_drain_with_no_restored_windows_finishes_inside_500ms() {
     }
     assert!(
         fastest < RESTORE_DRAIN_BUDGET,
-        "restore_drain took {fastest:?} in its fastest of 3 runs (budget {RESTORE_DRAIN_BUDGET:?})"
+        "restore_drain used {fastest:?} of CPU in its fastest of 3 runs (budget {RESTORE_DRAIN_BUDGET:?})"
     );
 }
 

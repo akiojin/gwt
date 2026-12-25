@@ -75,7 +75,8 @@ impl Fixture {
                 path.to_str().expect("utf8"),
             ],
         );
-        path
+        // Git and gwt report the long name of a short Windows temp path.
+        dunce::canonicalize(path).expect("worktree path")
     }
 
     fn write(root: &Path, relative: &str, content: &str) {

@@ -100,7 +100,8 @@ fn copy_into_home(source: &Path, home_path: &Path) -> io::Result<()> {
     if let Some(parent) = home_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::copy(source, home_path).map(|_| ())
+    // A half-written home file would count as imported.
+    gwt_core::atomic_file::write_atomic(home_path, &fs::read(source)?)
 }
 
 /// Move `source` into the home file. `fs::rename` cannot cross filesystem
@@ -113,7 +114,7 @@ fn move_into_home(source: &Path, home_path: &Path) -> io::Result<()> {
     match fs::rename(source, home_path) {
         Ok(()) => Ok(()),
         Err(_) => {
-            fs::copy(source, home_path)?;
+            copy_into_home(source, home_path)?;
             fs::remove_file(source)
         }
     }

@@ -15,7 +15,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gwt::daemon_supervisor::{
@@ -76,18 +76,6 @@ fn seed_live_endpoint(gwt_home: &Path, project_root: &Path, pid: u32) -> Runtime
     endpoint.project_transport_url = Some("http://127.0.0.1:1".into());
     persist_endpoint(&scope.endpoint_path(gwt_home), &endpoint).expect("persist endpoint");
     scope
-}
-
-fn wait_until(deadline: Duration, mut predicate: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while started.elapsed() < deadline {
-        if predicate() {
-            return true;
-        }
-        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    predicate()
 }
 
 struct Fixture {
@@ -480,7 +468,8 @@ fn a_contended_prefs_lock_bounds_the_supervisor_authority_probe() {
     });
     // Safety ceiling only: the lock stays held until a bounded result arrives.
     // Always release it before joining, including the expected RED path.
-    let result = receive.recv_timeout(Duration::from_secs(5));
+    // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
+    let result = receive.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
     fs2::FileExt::unlock(&lock).unwrap();
     thread.join().unwrap();
     supervisor.shutdown();
@@ -590,12 +579,10 @@ fn ensure_running_replaces_a_daemon_that_exited() {
         .expect("first ensure");
     assert!(matches!(first, DaemonEnsureOutcome::Spawned { .. }));
 
-    assert!(
-        wait_until(Duration::from_secs(5), || {
-            !supervisor.has_live_child_for(&fixture.project_root, &fixture.gwt_home)
-        }),
-        "the supervisor must reap its exited child instead of leaving a zombie"
-    );
+    // The supervisor must reap its exited child instead of leaving a zombie.
+    gwt_core::test_support::wait_until("the supervisor reaped its exited child", || {
+        !supervisor.has_live_child_for(&fixture.project_root, &fixture.gwt_home)
+    });
 
     let second = supervisor
         .ensure_running_with(&fixture.project_root, inputs())
