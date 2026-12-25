@@ -174,7 +174,20 @@ pub(crate) fn pool_account_for_launch(
         }
         Err(error) => return Err(format!("Could not restore the execution account: {error}")),
     };
-    let mut store = store;
+    let name = || config.agent_id.display_name();
+    if resume_account.is_some_and(|saved| store.accounts_off.contains(&saved.account_id)) {
+        return Err(format!(
+            "The {} account this conversation belongs to is turned off. Turn it on in gwt's settings to continue it.",
+            name()
+        ));
+    }
+    if store.tool_is_off(tool) {
+        return Err(format!(
+            "Every {} account is turned off. Turn one on in gwt's settings.",
+            name()
+        ));
+    }
+    let mut store = store.without_accounts_off();
     if let Some(root) = project_root {
         let holds_conversation = |store: &Store| {
             resume_account.is_some_and(|saved| store.account(&saved.account_id).is_some())
@@ -804,6 +817,24 @@ mod tests {
                 .unwrap();
         assert_eq!(launch.account.account_id, "first");
         assert_eq!(config.env_vars["GROK_HOME"], first.to_str().unwrap());
+
+        let used = |id: &str, on: bool| {
+            execution_environments::mutate(|store| Ok(store.set_account_used(id, on, &[])?))
+                .unwrap()
+        };
+        let start = |config: &mut LaunchConfig| {
+            pool_account_for_launch(config, None, None, home.path(), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        execution_environments::mutate(|store| Ok(store.register_account("codex").is_some()))
+            .unwrap();
+        used("first", false);
+        assert_eq!(start(&mut fresh()), Ok(Some("second".into())));
+        used("second", false);
+        // Not even with the tool's own sign-in.
+        assert!(start(&mut fresh()).unwrap_err().contains("turned off"));
+        used("first", true);
+        used("second", true);
 
         account_homes::remove("grok", "second").unwrap();
         let mut config = crate::session_launch::launch_config_from_persisted_session(&previous);

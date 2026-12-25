@@ -135,6 +135,10 @@ pub struct Store {
     /// Project Manager's list and the order of the accounts, which are kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     account_order: Vec<String>,
+    /// Accounts the user turned off on this computer. No project and no
+    /// Project Manager starts on one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub accounts_off: BTreeSet<String>,
     /// The user allowed a speed that is paid on top of the plan (Issue #9052,
     /// launch-resolver FR-023). Nothing else ever turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -159,6 +163,7 @@ impl Default for Store {
             environments: Vec::new(),
             pm_environment_ids: Vec::new(),
             account_order: Vec::new(),
+            accounts_off: BTreeSet::new(),
             paid_speed_allowed: false,
             agent_priorities: BTreeMap::new(),
             deleted_environment_ids: BTreeSet::new(),
@@ -472,6 +477,66 @@ impl Store {
         Ok(())
     }
 
+    /// Use an account on this computer, or stop using it. It stays signed in,
+    /// and what runs on it goes on. Turning the last one off is refused:
+    /// nothing could start any more.
+    pub fn set_account_used(
+        &mut self,
+        account_id: &str,
+        on: bool,
+        servers: &[String],
+    ) -> Result<(), Refusal> {
+        let is_server = servers.iter().any(|id| id == account_id);
+        if self.account(account_id).is_none() && !is_server {
+            return Err(Refusal("This account is no longer registered.".into()));
+        }
+        if on {
+            self.accounts_off.remove(account_id);
+            return Ok(());
+        }
+        // Work starts on a model server only where the user says so.
+        let another = self
+            .accounts
+            .iter()
+            .any(|other| other.id != account_id && !self.accounts_off.contains(&other.id));
+        if !is_server && !another {
+            return Err(Refusal(
+                "Keep at least one account on. Nothing could start without it.".into(),
+            ));
+        }
+        self.accounts_off.insert(account_id.to_owned());
+        Ok(())
+    }
+
+    /// Whether every account of `tool` is turned off, so that it starts
+    /// nothing, not even with the tool's own sign-in.
+    pub(crate) fn tool_is_off(&self, tool: &str) -> bool {
+        let mut pool = self
+            .accounts
+            .iter()
+            .filter(|account| account.tool == tool)
+            .peekable();
+        pool.peek().is_some() && pool.all(|account| self.accounts_off.contains(&account.id))
+    }
+
+    /// What starts something: nothing here is turned off.
+    pub(crate) fn without_accounts_off(mut self) -> Self {
+        if self.accounts_off.is_empty() {
+            return self;
+        }
+        let off_tools: Vec<String> = self
+            .environments
+            .iter()
+            .map(|environment| environment.via_tool.clone())
+            .filter(|tool| self.tool_is_off(tool))
+            .collect();
+        self.environments
+            .retain(|environment| !off_tools.contains(&environment.via_tool));
+        let off = std::mem::take(&mut self.accounts_off);
+        self.accounts.retain(|account| !off.contains(&account.id));
+        self
+    }
+
     /// Whether a session of `environment` may sign in with `account`.
     fn runs_in(&self, account: &Account, environment: &ExecutionEnvironment) -> bool {
         account.tool == environment.via_tool || account.id == environment.account_id
@@ -617,7 +682,7 @@ impl Store {
             crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
         self.accounts
             .retain(|account| prefs.uses_sign_in(&account.id));
-        Ok(self)
+        Ok(self.without_accounts_off())
     }
 
     /// What a project uses of this computer: nothing starts on the rest.
@@ -627,7 +692,7 @@ impl Store {
             .retain(|account| prefs.uses_sign_in(&account.id));
         used.environments
             .retain(|environment| prefs.uses_environment(&environment.id));
-        used
+        used.without_accounts_off()
     }
 
     /// Why a project cannot turn `account_id` off, if it cannot: its tool
@@ -668,6 +733,7 @@ impl Store {
         };
         let removed = self.accounts.remove(index);
         self.account_order.retain(|id| id != account_id);
+        self.accounts_off.remove(account_id);
         if let Some(next) = self
             .accounts
             .iter()
@@ -1051,6 +1117,11 @@ pub fn account_order(store: &Store) -> Vec<String> {
 /// Save the order the accounts of this computer are used in.
 pub fn set_account_order(account_ids: &[String]) -> io::Result<()> {
     mutate(|store| Ok(store.set_account_order(account_ids, &model_server_ids()?)?)).map(|_| ())
+}
+
+/// Use an account on this computer, or stop using it.
+pub fn set_account_used(account_id: &str, on: bool) -> io::Result<()> {
+    mutate(|store| Ok(store.set_account_used(account_id, on, &model_server_ids()?)?)).map(|_| ())
 }
 
 /// Register the account of every tool in `tools` that carries its own
@@ -1893,6 +1964,45 @@ mod tests {
         let moved = ids(&["claude-2", "codex", "claude"]);
         store.set_account_order(&moved, &[]).unwrap();
         assert_eq!(places(&store), moved);
+    }
+
+    /// tools-and-accounts FR-021 and AC-016.
+    #[test]
+    fn an_account_that_is_turned_off_starts_nothing_and_keeps_its_place() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        let servers = ids(&["model-server-1"]);
+        let order = ids(&["codex", "claude", "claude-2", "model-server-1"]);
+        store.set_account_order(&order, &servers).unwrap();
+        let places = |store: &Store| -> Vec<String> {
+            let used = store.used_by(&Default::default());
+            crate::pm_registry::project_manager_places(&used, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+
+        store.set_account_used("claude", false, &servers).unwrap();
+        assert_eq!(places(&store), ["codex", "claude-2"]);
+        assert!(!store.tool_is_off("claude"));
+        store.set_account_used("claude-2", false, &servers).unwrap();
+        assert!(store.tool_is_off("claude") && !store.tool_is_off("codex"));
+        assert_eq!(places(&store), ["codex"]);
+        let last = store.set_account_used("codex", false, &servers);
+        assert!(last.unwrap_err().0.contains("Keep at least one"));
+        store
+            .set_account_used("model-server-1", false, &servers)
+            .unwrap();
+        assert!(store.set_account_used("gone", false, &servers).is_err());
+
+        let content = serde_json::to_string(&store).unwrap();
+        let mut store = serde_json::from_str::<Store>(&content).unwrap();
+        assert_eq!(store.accounts_off.len(), 3);
+        store.set_account_used("claude", true, &servers).unwrap();
+        assert_eq!(places(&store), ["codex", "claude"]);
+        assert_eq!(store.account_order(&servers), order);
     }
 
     #[test]
