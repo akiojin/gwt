@@ -8,7 +8,7 @@ use std::{
 };
 
 use fs2::FileExt;
-use gwt_config::{board_config::GitHubDiscussionConfig, BoardProviderKind, ProjectBoardConfig};
+use gwt_config::{board_config::GitHubDiscussionConfig, ProjectBoardConfig};
 use gwt_core::coordination::{self, BoardEntry};
 use gwt_github::{
     client::http::{
@@ -176,14 +176,8 @@ impl SyncReport {
 }
 
 fn binding_for(root: &Path) -> Option<GitHubDiscussionConfig> {
-    let config =
-        ProjectBoardConfig::load_from_work_dir(&gwt_core::paths::gwt_repo_local_work_dir(root));
-    let binding = config.github_discussion?;
-    (config
-        .provider
-        .unwrap_or_else(crate::board_provider::current_kind)
-        == BoardProviderKind::Local)
-        .then_some(binding)
+    ProjectBoardConfig::load_from_work_dir(&gwt_core::paths::gwt_repo_local_work_dir(root))
+        .github_discussion
 }
 
 /// What the Board screen shows about the copy. Never asks GitHub.
@@ -222,13 +216,15 @@ fn load_state(root: &Path, binding: &GitHubDiscussionConfig) -> Result<SyncState
     let path = coordination::coordination_dir(root).join(STATE_FILE);
     match std::fs::read(path) {
         Ok(bytes) => {
-            let state: SyncState = serde_json::from_slice(&bytes)
-                .map_err(|e| format!("invalid Discussion sync state: {e}"))?;
-            Ok(if &state.binding == binding {
-                state
-            } else {
-                SyncState::new(binding.clone())
-            })
+            // The state only remembers what GitHub already has, so an unreadable
+            // one is rebuilt from there like one of another repository.
+            let state = serde_json::from_slice::<SyncState>(&bytes)
+                .inspect_err(
+                    |error| tracing::warn!(%error, "Discussion sync state is unreadable; reading again"),
+                )
+                .ok()
+                .filter(|state| &state.binding == binding);
+            Ok(state.unwrap_or_else(|| SyncState::new(binding.clone())))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SyncState::new(binding.clone())),
         Err(e) => Err(e.to_string()),
@@ -1207,6 +1203,26 @@ mod tests {
         let mut state = load_state(root.path(), &state.binding).unwrap();
         synchronize(root.path(), &mut state, &remote).unwrap();
         assert_eq!(remote.topics.borrow()[0].comments.len(), 1);
+    }
+    /// The state only remembers what GitHub already has. An unreadable copy is
+    /// read again from GitHub instead of stopping every later sync.
+    #[test]
+    fn an_unreadable_state_is_rebuilt_without_posting_twice() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = Discussion::default();
+        let mut state = state();
+        let entry = post(root.path(), BoardEntryKind::Decision, "topic");
+        reply(root.path(), &entry, BoardEntryKind::Decision, "response");
+        synchronize(root.path(), &mut state, &remote).unwrap();
+        let path = coordination::coordination_dir(root.path()).join(STATE_FILE);
+        std::fs::write(&path, "{\"binding\":").unwrap();
+
+        let mut state = load_state(root.path(), &state.binding).unwrap();
+        while !synchronize(root.path(), &mut state, &remote).unwrap() {}
+
+        assert_eq!(remote.topics.borrow().len(), 1);
+        assert_eq!(remote.topics.borrow()[0].comments.len(), 1);
+        assert_eq!(state.received, 0);
     }
     #[test]
     fn plain_remote_comments_are_stable_board_replies_without_echo() {

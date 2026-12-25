@@ -2760,15 +2760,15 @@ mod tests {
         let server = HookLiveTestServer::start(vec![(Duration::ZERO, StatusCode::NO_CONTENT)]);
         let event = hook_live_test_event("UserPromptSubmit", None);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() + Duration::from_millis(250),
+            gwt_core::test_support::hang_deadline(),
         );
 
         emit_live_event_with_policy(
             &event,
             &server.target("private-forward-token"),
             HookLiveRetryPolicy {
-                per_attempt_timeout: Duration::from_millis(100),
-                overall_deadline: Duration::from_millis(100),
+                per_attempt_timeout: gwt_core::deadline_budget::HANG_GUARD,
+                overall_deadline: gwt_core::deadline_budget::HANG_GUARD,
                 retry_delay: Duration::ZERO,
             },
         )

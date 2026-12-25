@@ -2265,6 +2265,10 @@ fn run_monitor_queue_push<E: CliEnv>(
             &root,
             "issue.monitor.queue.push with kind, level, reasoning or tool",
         )?;
+        // Refuse before any GitHub claim is written for the Issues.
+        settings
+            .check()
+            .map_err(|error| io_as_api_error(io::Error::other(error)))?;
     }
     if let Some(member) = agent_member_id {
         guard_assignment_authority(&root, "issue.monitor.queue.push with agent_member_id")?;
@@ -12408,14 +12412,8 @@ mod tests {
                     .send(listener.local_addr().expect("Windows scan mock address"))
                     .expect("publish Windows scan mock address");
                 for _ in 0..3 {
-                    let (stream, _) =
-                        tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
-                            .await
-                            .expect("Windows launch_now must connect to the GUI scan authority")
-                            .expect("accept scan client");
-                    let mut socket = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    tokio_tungstenite::accept_hdr_async(
+                    let (stream, _) = listener.accept().await.expect("accept scan client");
+                    let mut socket = tokio_tungstenite::accept_hdr_async(
                         stream,
                         |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
                          response: tokio_tungstenite::tungstenite::handshake::server::Response| {
@@ -12431,17 +12429,14 @@ mod tests {
                             );
                             Ok(response)
                         },
-                    ),
-                )
-                .await
-                .expect("Windows scan client must complete its WebSocket handshake")
-                .expect("accept authenticated scan WebSocket");
-                    let message =
-                        tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())
-                            .await
-                            .expect("Windows scan client must send its request frame")
-                            .expect("scan request frame")
-                            .expect("valid scan request frame");
+                    )
+                    .await
+                    .expect("accept authenticated scan WebSocket");
+                    let message = socket
+                        .next()
+                        .await
+                        .expect("scan request frame")
+                        .expect("valid scan request frame");
                     let text = message.into_text().expect("text scan request");
                     let request: serde_json::Value =
                         serde_json::from_str(text.as_ref()).expect("scan request JSON");
@@ -12467,9 +12462,8 @@ mod tests {
                 }
             });
         });
-        let address = address_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("Windows scan mock ready");
+        let address =
+            gwt_core::test_support::recv_event(&address_rx, "Windows scan mock is listening");
         let pane_url = format!("ws://{address}/internal/pane-ws");
         let _pane_url = ScopedEnvOverride::set(gwt_agent::GWT_PANE_WS_URL_ENV, &pane_url);
         let _token = ScopedEnvOverride::set(
@@ -14289,6 +14283,20 @@ mod tests {
         assert!(run(&mut env, push(&member), &mut String::new()).is_err());
         assert_eq!(env.client.call_log(), calls);
         crate::save_issue_monitor_prefs(&path, &saved).unwrap();
+        // So is a tool that does not exist.
+        let mut unknown_tool = push(&member);
+        let IssueCommand::MonitorQueuePush {
+            settings,
+            agent_member_id,
+            ..
+        } = &mut unknown_tool
+        else {
+            unreachable!()
+        };
+        settings.tool = Some("no-such-tool".into());
+        *agent_member_id = None;
+        assert!(run(&mut env, unknown_tool, &mut String::new()).is_err());
+        assert_eq!(env.client.call_log(), calls);
         assert_eq!(
             serde_json::to_value(saved.issue_work_settings(42)).unwrap(),
             serde_json::json!({
@@ -20355,80 +20363,84 @@ command = "my-agent-cli"
                         .unwrap();
                         ready_tx.send(()).unwrap();
                         let mut handlers = tokio::task::JoinSet::new();
-                        let requests = tokio::time::timeout(Duration::from_secs(30), async {
-                            for _ in 0..16 {
-                                let stream = listener.accept().await.unwrap();
-                                let status = status.clone();
-                                let received_waits = Arc::clone(&received_waits);
-                                handlers.spawn(async move {
-                                    let (reader, mut writer) = stream.into_split();
-                                    let mut reader = BufReader::new(reader);
-                                    let mut line = String::new();
-                                    reader.read_line(&mut line).await.unwrap();
-                                    let _: IpcHandshakeRequest =
-                                        serde_json::from_str(line.trim()).unwrap();
-                                    let handshake = IpcHandshakeResponse {
-                                        protocol_version: DAEMON_PROTOCOL_VERSION,
-                                        daemon_version: "test".into(),
-                                        accepted: true,
-                                        rejection_reason: None,
-                                    };
-                                    writer
-                                        .write_all(
-                                            format!(
-                                                "{}\n",
-                                                serde_json::to_string(&handshake).unwrap()
-                                            )
-                                            .as_bytes(),
-                                        )
-                                        .await
-                                        .unwrap();
-                                    line.clear();
-                                    reader.read_line(&mut line).await.unwrap();
-                                    let frame: ClientFrame =
-                                        serde_json::from_str(line.trim()).unwrap();
-                                    // Model a loaded worker after receipt, beyond the old GUI budget.
-                                    tokio::time::sleep(Duration::from_millis(300)).await;
-                                    let response = match frame {
-                                        ClientFrame::Status => DaemonFrame::Status(DaemonStatus {
+                        let requests =
+                            // test-hygiene: allow-wall-clock-deadline Hang guard only: the sixteen requests decide.
+                            tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+                                for _ in 0..16 {
+                                    let stream = listener.accept().await.unwrap();
+                                    let status = status.clone();
+                                    let received_waits = Arc::clone(&received_waits);
+                                    handlers.spawn(async move {
+                                        let (reader, mut writer) = stream.into_split();
+                                        let mut reader = BufReader::new(reader);
+                                        let mut line = String::new();
+                                        reader.read_line(&mut line).await.unwrap();
+                                        let _: IpcHandshakeRequest =
+                                            serde_json::from_str(line.trim()).unwrap();
+                                        let handshake = IpcHandshakeResponse {
                                             protocol_version: DAEMON_PROTOCOL_VERSION,
                                             daemon_version: "test".into(),
-                                            uptime_seconds: 0,
-                                            broadcast_channels: 0,
-                                            connections: 1,
-                                            issue_monitor: Some(status),
-                                        }),
-                                        ClientFrame::Publish { payload, .. } => {
-                                            let wait = &payload["payload"]["wait"];
-                                            // This transport mock must not serialize eight fsyncs
-                                            // on its current-thread runtime before replying.
-                                            // Real-daemon wait-control tests cover commit-before-ACK.
-                                            received_waits.lock().unwrap().push(wait.clone());
-                                            DaemonFrame::Ack
-                                        }
-                                        other => panic!("unexpected frame: {other:?}"),
-                                    };
-                                    let _ = writer
-                                        .write_all(
-                                            format!(
-                                                "{}\n",
-                                                serde_json::to_string(&response).unwrap()
+                                            accepted: true,
+                                            rejection_reason: None,
+                                        };
+                                        writer
+                                            .write_all(
+                                                format!(
+                                                    "{}\n",
+                                                    serde_json::to_string(&handshake).unwrap()
+                                                )
+                                                .as_bytes(),
                                             )
-                                            .as_bytes(),
-                                        )
-                                        .await;
-                                });
-                            }
-                            while let Some(result) = handlers.join_next().await {
-                                result.unwrap();
-                            }
-                        })
-                        .await;
+                                            .await
+                                            .unwrap();
+                                        line.clear();
+                                        reader.read_line(&mut line).await.unwrap();
+                                        let frame: ClientFrame =
+                                            serde_json::from_str(line.trim()).unwrap();
+                                        // Model a loaded worker after receipt, beyond the old GUI budget.
+                                        tokio::time::sleep(Duration::from_millis(300)).await;
+                                        let response = match frame {
+                                            ClientFrame::Status => {
+                                                DaemonFrame::Status(DaemonStatus {
+                                                    protocol_version: DAEMON_PROTOCOL_VERSION,
+                                                    daemon_version: "test".into(),
+                                                    uptime_seconds: 0,
+                                                    broadcast_channels: 0,
+                                                    connections: 1,
+                                                    issue_monitor: Some(status),
+                                                })
+                                            }
+                                            ClientFrame::Publish { payload, .. } => {
+                                                let wait = &payload["payload"]["wait"];
+                                                // This transport mock must not serialize eight fsyncs
+                                                // on its current-thread runtime before replying.
+                                                // Real-daemon wait-control tests cover commit-before-ACK.
+                                                received_waits.lock().unwrap().push(wait.clone());
+                                                DaemonFrame::Ack
+                                            }
+                                            other => panic!("unexpected frame: {other:?}"),
+                                        };
+                                        let _ = writer
+                                            .write_all(
+                                                format!(
+                                                    "{}\n",
+                                                    serde_json::to_string(&response).unwrap()
+                                                )
+                                                .as_bytes(),
+                                            )
+                                            .await;
+                                    });
+                                }
+                                while let Some(result) = handlers.join_next().await {
+                                    result.unwrap();
+                                }
+                            })
+                            .await;
                         requests.is_ok()
                     })
             }
         });
-        ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        gwt_core::test_support::recv_event(&ready_rx, "fixture endpoint is published");
         let stop = Arc::new(AtomicBool::new(false));
         let load_ready = Arc::new(std::sync::Barrier::new(3));
         let failures = std::thread::scope(|threads| {

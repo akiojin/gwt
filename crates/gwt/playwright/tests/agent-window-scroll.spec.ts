@@ -413,8 +413,12 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     await page.setViewportSize({ width: 390, height: 520 });
     await expect.poll(async () => (await gridRows()).at(-1), "the shrunken layout refits the PTY grid")
       .toBeLessThan(rowsBefore);
-    const screen = (await tile.locator(".xterm-screen").boundingBox())!;
-    expect(screen.y + screen.height, "the input row stays above the keyboard").toBeLessThanOrEqual(520);
+    // Opening the key row on focus also sends a smaller grid, so that one alone
+    // does not say that the shrunken layout has reached the screen.
+    await expect.poll(async () => {
+      const screen = (await tile.locator(".xterm-screen").boundingBox())!;
+      return screen.y + screen.height;
+    }, "the input row stays above the keyboard").toBeLessThanOrEqual(520);
     await expect(focused, "the keyboard stays up").toHaveCount(1);
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await terminalInputs(page, "agent-1")).slice(before)).toEqual(["日本", "\r"]);

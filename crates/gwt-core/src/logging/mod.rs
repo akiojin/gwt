@@ -25,6 +25,7 @@ pub mod event;
 pub mod fmt_layer;
 pub mod housekeep;
 pub mod init;
+mod panic_record;
 pub mod reader;
 pub mod ui_forwarder;
 pub mod writer;

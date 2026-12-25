@@ -638,6 +638,66 @@ fn stale_incomplete_pin_without_marker_is_reclaimed_before_sweep() {
     assert!(report.deleted.contains(&expired));
 }
 
+/// One damaged worktree used to stop the sweep for the whole repository.
+#[test]
+fn a_damaged_worktree_keeps_what_it_may_reach_and_the_rest_is_swept() {
+    for damage in ["head", "journal", "descriptor", "grace-marker"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let index_root = tmp.path().join("index");
+        let repo = compute_repo_hash("https://github.com/akiojin/gwt.git");
+        let v2_root = index_root.join(repo.as_str()).join("file-index-v2");
+        let (damaged_hash, healthy_hash) = ("111122223333ffff", "aaaabbbbccccdddd");
+        let seed = |hash: &str, name: &str| {
+            seed_view_closure(
+                &v2_root,
+                repo.as_str(),
+                hash,
+                &format!("base-{name}"),
+                &format!("overlay-{name}"),
+                &format!("snapshot-{name}"),
+            )
+        };
+        let damaged = seed(damaged_hash, "damaged");
+        let active = seed(healthy_hash, "active");
+        let unused = seed(healthy_hash, "unused");
+        let damaged_root = v2_root.join("worktrees").join(damaged_hash);
+        let healthy_root = v2_root.join("worktrees").join(healthy_hash);
+        write_head(&damaged_root.join("head.json"), &damaged.view_id, None, 1);
+        write_head(&healthy_root.join("head.json"), &active.view_id, None, 1);
+        let mut live = vec![healthy_hash.to_string()];
+        let broken = match damage {
+            "head" => damaged_root.join("head.json"),
+            "journal" => damaged_root.join("head.previous.json"),
+            "descriptor" => damaged.view.join("descriptor.json"),
+            _ => damaged_root.join(".gc-orphaned.json"),
+        };
+        fs::write(&broken, b"{").unwrap();
+        if damage != "grace-marker" {
+            live.push(damaged_hash.to_string());
+        }
+
+        sweep_file_index_v2(&gc_options(&index_root, repo.clone(), live.clone(), NOW_NS))
+            .unwrap_or_else(|error| panic!("{damage}: {error}"));
+
+        assert!(!unused.view.exists(), "{damage}: unused View kept");
+        assert!(!unused.overlay.exists(), "{damage}: unused Overlay kept");
+        for kept in [&damaged, &active] {
+            assert!(kept.view.is_dir() && kept.overlay.is_dir(), "{damage}");
+            assert!(kept.base.is_dir(), "{damage}");
+        }
+        assert_eq!(
+            unused.base.exists(),
+            damage != "grace-marker",
+            "{damage}: a base is kept only while a closure is unknown"
+        );
+        if damage == "grace-marker" {
+            let later = NOW_NS + 2 * HOUR_NS;
+            sweep_file_index_v2(&gc_options(&index_root, repo.clone(), live, later)).unwrap();
+            assert!(!damaged_root.exists(), "the restarted grace must still end");
+        }
+    }
+}
+
 #[test]
 fn live_incomplete_pin_without_marker_fails_closed() {
     let tmp = tempfile::tempdir().unwrap();

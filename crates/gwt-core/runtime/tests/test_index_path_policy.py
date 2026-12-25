@@ -60,6 +60,55 @@ class IndexPathPolicyTests(unittest.TestCase):
             self.assertIn("src.rs", rels)
             self.assertNotIn("local-secret.txt", rels)
 
+    def test_ignore_rules_select_the_files_git_selects(self):
+        if shutil.which("git") is None:
+            self.skipTest("git is the reference for ignore rules")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            env = git_fixture_env()
+            subprocess.run(["git", "init", str(root)], check=True, capture_output=True, env=env)
+            rules = {
+                ".gitignore": [
+                    "# comment", "/package-lock.json", "*.log", "!keep.log", "logs/", "!logs/kept.rs",
+                    "cache/*", "!cache/keep/", "/docs/*.tmp.md", "**/gen/*.rs", "a/**/z.rs", "[bc]at.rs",
+                    "[!d]og.rs", "q?.rs", "\\#hash.rs", "\\!bang.rs", "trail.rs   ", "x+y.rs", "sub/only",
+                ],
+                "nested/.gitignore": ["*.rs", "!view.rs", "/top.txt"],
+                ".git/info/exclude": ["shared.rs", "notes.rs"],
+            }
+            rules[".gitignore"].append("!shared.rs")
+            for name, lines in rules.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            names = [
+                "package-lock.json", "web/package-lock.json", "a.log", "keep.log", "deep/keep.log",
+                "logs/kept.rs", "cache/x.rs", "cache/keep/y.rs", "cache/keep/z.log",
+                "docs/a.tmp.md", "docs/in/a.tmp.md", "gen/a.rs", "m/gen/a.rs", "m/gen/in/a.rs",
+                "a/z.rs", "a/b/c/z.rs", "bat.rs", "cat.rs", "hat.rs", "dog.rs", "fog.rs", "q1.rs", "q12.rs",
+                "#hash.rs", "!bang.rs", "trail.rs", "x+y.rs", "xxy.rs", "sub/only", "m/sub/only",
+                "nested/view.rs", "nested/other.rs", "nested/in/view.rs", "nested/top.txt", "nested/in/top.txt",
+                "shared.rs", "notes.rs", "plain.rs",
+            ]
+            for name in names:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("text\n", encoding="utf-8")
+            listed = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "--others", "--exclude-per-directory=.gitignore",
+                 f"--exclude-from={root / '.git/info/exclude'}", "-z"],
+                check=True, capture_output=True, text=True, env=env,
+            ).stdout.split("\0")
+            expected = {name for name in names if name in listed}
+
+            for collector, found in {
+                "legacy": {path.relative_to(root).as_posix() for path in runner.collect_files(root)},
+                "strict": {name for name, _ in runner._collect_file_index_v2_files_strict(root)},
+            }.items():
+                with self.subTest(collector=collector):
+                    self.assertEqual({name for name in names if name in found}, expected)
+
     def test_collect_files_denies_common_generated_directories(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"

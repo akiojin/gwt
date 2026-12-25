@@ -1215,6 +1215,7 @@ const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
 /// specs-only changes before listing it.
 const SPECS_PATH_MENTIONS: &[&str] = &[
     ".github/workflows/lint.yml",
+    ".github/workflows/spec-version-notice.yml",
     "crates/gwt-core/runtime/chroma_index_runner.py",
     "crates/gwt-core/runtime/test_chroma_index_runner.py",
     "crates/gwt-core/runtime/tests/test_search_match_mode.py",
@@ -1242,6 +1243,8 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "scripts/ci_specs_only.py",
     "scripts/spec-bindings.mjs",
     "scripts/spec-bindings.test.mjs",
+    "scripts/spec_version_notice.mjs",
+    "scripts/spec_version_notice.test.mjs",
     "scripts/test_ci_specs_only.py",
     "scripts/test_release_candidate.py",
     "scripts/validate-specs.mjs",

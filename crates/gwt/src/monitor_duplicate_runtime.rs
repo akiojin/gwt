@@ -262,7 +262,7 @@ enum WorkerCommand {
     Stop,
     Reconcile {
         deadline: std::time::Instant,
-        done: std::sync::mpsc::Sender<()>,
+        done: std::sync::mpsc::Sender<io::Result<()>>,
     },
     #[cfg(any(test, feature = "test-gh-guard"))]
     Pause {
@@ -296,7 +296,8 @@ impl MonitorRuntimeScan {
         Ok(true)
     }
 
-    /// Publish the host census now and wait until that pass commits.
+    /// Publish the host census now and wait until that pass commits. An error
+    /// means that the stored census is still the old one.
     ///
     /// The worker otherwise wakes on a 5s timeout. A close that has already
     /// reaped its child still occupies an active slot until the next pass,
@@ -321,8 +322,7 @@ impl MonitorRuntimeScan {
                 kind,
                 "Monitor runtime reconciliation did not finish before the scan",
             )
-        })?;
-        Ok(())
+        })?
     }
 }
 
@@ -427,7 +427,7 @@ pub fn spawn(
                 let _deadline = request.as_ref().map(|(deadline, _)| {
                     gwt_core::operation_deadline::ScopedOperationDeadline::enter(*deadline)
                 });
-                if let Some(current) = snapshot() {
+                let published = if let Some(current) = snapshot() {
                     for entry in current {
                         let registration = &entry.registration;
                         retained.insert(
@@ -435,10 +435,12 @@ pub fn spawn(
                             entry,
                         );
                     }
-                    reconcile_retained_projects(&projects, &mut retained);
-                }
+                    reconcile_retained_projects(&projects, &mut retained)
+                } else {
+                    Err(io::Error::other("Monitor runtime registry is unavailable"))
+                };
                 if let Some((_, done)) = request {
-                    let _ = done.send(());
+                    let _ = done.send(published);
                 }
                 if draining {
                     break;
@@ -454,8 +456,8 @@ pub fn spawn(
 fn reconcile_retained_projects(
     projects: &BTreeMap<PathBuf, PathBuf>,
     retained: &mut BTreeMap<(String, u64), RegisteredMonitorRuntime>,
-) {
-    reconcile_projects(projects, &retained.values().cloned().collect::<Vec<_>>());
+) -> io::Result<()> {
+    let published = reconcile_projects(projects, &retained.values().cloned().collect::<Vec<_>>());
     // A reaped leader can still own descendants. Process requests before
     // pruning, and release each captured group/Job before discarding its handle.
     retained.retain(|_, entry| {
@@ -473,11 +475,17 @@ fn reconcile_retained_projects(
             }
         }
     });
+    published
 }
 
 // Project roots can be separate worktrees of one repository. Their prefs and
 // host census key are shared, so publish one complete census per prefs path.
-fn reconcile_projects(projects: &BTreeMap<PathBuf, PathBuf>, entries: &[RegisteredMonitorRuntime]) {
+/// An error is a census that was not stored. A duplicate that could not be
+/// settled afterwards is only logged: the next pass looks at it again.
+fn reconcile_projects(
+    projects: &BTreeMap<PathBuf, PathBuf>,
+    entries: &[RegisteredMonitorRuntime],
+) -> io::Result<()> {
     let mut repositories = BTreeMap::new();
     for (root, sessions) in projects {
         repositories
@@ -485,6 +493,7 @@ fn reconcile_projects(projects: &BTreeMap<PathBuf, PathBuf>, entries: &[Register
             .or_insert((root, sessions));
     }
     let mut censuses = BTreeMap::new();
+    let mut unpublished = None;
     for (prefs_path, (project, sessions)) in repositories {
         let entries = entries
             .iter()
@@ -494,26 +503,42 @@ fn reconcile_projects(projects: &BTreeMap<PathBuf, PathBuf>, entries: &[Register
             })
             .cloned()
             .collect::<Vec<_>>();
-        let result = if entries.is_empty() {
-            let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                std::time::Instant::now() + Duration::from_secs(5),
-            );
-            // Empty hosts still release dead-host accounting, but have no
-            // captured runtime that could consume a machine-wide census.
-            publish_counts(project, &entries).map(|_| ())
-        } else {
-            let inventory = censuses
+        // Empty hosts still release dead-host accounting, but have no
+        // captured runtime that could consume a machine-wide census.
+        let inventory = (!entries.is_empty()).then(|| {
+            censuses
                 .entry(sessions)
                 .or_insert_with(|| {
                     crate::session_inventory::ProjectSessionCensus::capture(sessions)
                 })
-                .observe(project);
-            reconcile_project(project, sessions, &entries, &inventory)
-        };
-        if let Err(error) = result {
+                .observe(project)
+        });
+        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            std::time::Instant::now() + Duration::from_secs(5),
+        );
+        let warn = |error: &io::Error| {
             tracing::warn!(target: "gwt.monitor.runtime", project = %project.display(), %error, "runtime reconciliation failed; retaining unknown authority");
+        };
+        let census = match &inventory {
+            Some(_) => publish_project_census(project, sessions, &entries).map(Some),
+            None => publish_counts(project, &entries).map(|_| None),
+        };
+        match (census, &inventory) {
+            (Ok(Some(census)), Some(inventory)) => {
+                if let Err(error) =
+                    settle_duplicate_runtimes(project, sessions, &entries, inventory, &census)
+                {
+                    warn(&error);
+                }
+            }
+            (Ok(_), _) => {}
+            (Err(error), _) => {
+                warn(&error);
+                unpublished.get_or_insert(error);
+            }
         }
     }
+    unpublished.map_or(Ok(()), Err)
 }
 
 fn counts(entries: &[RegisteredMonitorRuntime]) -> BTreeMap<u64, usize> {
@@ -548,7 +573,12 @@ fn publish_counts(
                         .is_some_and(|started| started != snapshot.host_started_at)
                         || !crate::process::is_host_process_alive(snapshot.host_pid))
             })
-            .map(|snapshot| (snapshot.host_pid, snapshot.host_started_at))
+            .map(|snapshot| {
+                // Nobody else writes for a dead host, so its last stamp must
+                // not outlive it when the clock was set back.
+                let ended = crate::issue_monitor::stamp_after(&snapshot.observed_at, &now);
+                (snapshot.host_pid, snapshot.host_started_at, ended)
+            })
             .collect::<Vec<_>>();
         let counts = counts(entries);
         let windows = entries
@@ -563,10 +593,22 @@ fn publish_counts(
                 )
             })
             .collect();
-        let unchanged = prefs
+        let previous = prefs
             .monitor_runtime_counts
-            .get(&format!("{host_pid}:{host_started_at}"))
+            .get(&format!("{host_pid}:{host_started_at}"));
+        let unchanged = previous
             .is_some_and(|previous| previous.counts == counts && previous.windows == windows);
+        let observed_at = previous
+            .filter(|previous| {
+                crate::issue_monitor::stamped_before_the_clock_went_back(
+                    &previous.observed_at,
+                    &now,
+                )
+            })
+            .map_or_else(
+                || now.clone(),
+                |previous| crate::issue_monitor::stamp_after(&previous.observed_at, &now),
+            );
         // observed_at is an ordering fence, not a heartbeat. Preserve it
         // until membership changes; claim deadlines remain separate updates.
         if dead_hosts.is_empty() && unchanged {
@@ -576,8 +618,8 @@ fn publish_counts(
             crate::IssueMonitorConfig::default(),
             prefs.clone(),
         );
-        for (pid, started) in dead_hosts {
-            monitor.record_monitor_runtime_counts(pid, started, BTreeMap::new(), &now);
+        for (pid, started, ended) in dead_hosts {
+            monitor.record_monitor_runtime_counts(pid, started, BTreeMap::new(), ended);
         }
         if !unchanged {
             monitor.record_monitor_runtime_windows(
@@ -585,7 +627,7 @@ fn publish_counts(
                 host_started_at,
                 counts,
                 windows,
-                &now,
+                observed_at,
             );
         }
         *prefs = monitor.prefs();
@@ -896,6 +938,7 @@ fn reclaim_closed_idle_runtimes(
     refresh_inventory
 }
 
+#[cfg(test)]
 fn reconcile_project(
     project_root: &Path,
     sessions_dir: &Path,
@@ -903,8 +946,26 @@ fn reconcile_project(
     inventory: &crate::session_inventory::SessionInventory,
 ) -> io::Result<()> {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        // test-hygiene: allow-wall-clock-deadline The bound the host puts on one Project pass; only a stuck pass reaches it.
         std::time::Instant::now() + Duration::from_secs(5),
     );
+    let census = publish_project_census(project_root, sessions_dir, entries)?;
+    settle_duplicate_runtimes(project_root, sessions_dir, entries, inventory, &census)
+}
+
+/// One project's stored census, with what it was decided from.
+struct ProjectCensus {
+    prefs: crate::IssueMonitorPrefs,
+    /// Read again only when this pass ended a runtime.
+    refreshed_inventory: Option<crate::session_inventory::SessionInventory>,
+    counts: BTreeMap<u64, usize>,
+}
+
+fn publish_project_census(
+    project_root: &Path,
+    sessions_dir: &Path,
+    entries: &[RegisteredMonitorRuntime],
+) -> io::Result<ProjectCensus> {
     let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
     let prefs = crate::load_issue_monitor_prefs(&prefs_path)?;
     let stopped =
@@ -913,8 +974,27 @@ fn reconcile_project(
     let refreshed_inventory = (stopped || reclaimed).then(|| {
         crate::session_inventory::ProjectSessionCensus::capture(sessions_dir).observe(project_root)
     });
+    let counts = publish_counts(project_root, entries)?;
+    Ok(ProjectCensus {
+        prefs,
+        refreshed_inventory,
+        counts,
+    })
+}
+
+fn settle_duplicate_runtimes(
+    project_root: &Path,
+    sessions_dir: &Path,
+    entries: &[RegisteredMonitorRuntime],
+    inventory: &crate::session_inventory::SessionInventory,
+    census: &ProjectCensus,
+) -> io::Result<()> {
+    let ProjectCensus {
+        prefs,
+        refreshed_inventory,
+        counts: complete_counts,
+    } = census;
     let inventory = refreshed_inventory.as_ref().unwrap_or(inventory);
-    let complete_counts = publish_counts(project_root, entries)?;
     // The PM asked for these seats next to the running one, so they are not
     // duplicates. Only the exact bound Session is exempt.
     let alongside = prefs
@@ -1143,7 +1223,7 @@ mod prefs_io_tests {
         )]);
         let before = crate::session_inventory::ProjectSessionCensus::captures_for_test();
         for _ in 0..2 {
-            reconcile_projects(&projects, &[]);
+            reconcile_projects(&projects, &[]).unwrap();
         }
         assert!(crate::load_issue_monitor_prefs(&path)
             .unwrap()
@@ -1155,6 +1235,71 @@ mod prefs_io_tests {
             0,
             "an idle project must release dead-host slots without a machine-wide Session census"
         );
+    }
+
+    /// The census of a host that ended before the clock was set back carries a
+    /// future stamp. Its slot must still come free.
+    #[test]
+    fn a_dead_host_is_released_after_the_clock_was_set_back() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let project = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(project.path());
+        let path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
+        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let own_started = crate::process::host_process_start_time(std::process::id()).unwrap();
+        for (pid, started, issue) in [(u32::MAX, 1, 6743), (std::process::id(), own_started, 7)] {
+            monitor.record_monitor_runtime_counts(
+                pid,
+                started,
+                BTreeMap::from([(issue, 1)]),
+                "2099-01-01T00:00:00Z",
+            );
+        }
+        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+
+        assert!(publish_counts(project.path(), &[]).unwrap().is_empty());
+        assert!(crate::load_issue_monitor_prefs(&path)
+            .unwrap()
+            .monitor_runtime_counts
+            .values()
+            .all(|host| host.counts.is_empty()));
+    }
+
+    /// The caller releases a slot on this answer, so a census that was not
+    /// stored must not read as success.
+    #[test]
+    fn a_census_that_was_not_stored_is_reported() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let project = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(project.path());
+        let worker = |runtimes: Option<Vec<RegisteredMonitorRuntime>>| {
+            spawn(
+                project.path().to_path_buf(),
+                gwt_core::paths::gwt_sessions_dir(),
+                move || runtimes.clone(),
+            )
+            .unwrap()
+        };
+        assert!(worker(None)
+            .scan_trigger()
+            .publish_current_census()
+            .is_err());
+        worker(Some(Vec::new()))
+            .scan_trigger()
+            .publish_current_census()
+            .unwrap();
+
+        let path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for path in [path.clone(), path.with_extension("committed.json")] {
+            std::fs::write(path, "not json").unwrap();
+        }
+        assert!(worker(Some(Vec::new()))
+            .scan_trigger()
+            .publish_current_census()
+            .is_err());
     }
 
     #[test]
@@ -1632,7 +1777,7 @@ mod tests {
         );
         crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let projects = BTreeMap::from([(project.path().to_path_buf(), sessions)]);
-        reconcile_projects(&projects, &[]);
+        reconcile_projects(&projects, &[]).unwrap();
         let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
         let monitor =
             crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
@@ -2251,7 +2396,8 @@ mod stop_tests {
             reconcile_retained_projects(
                 &BTreeMap::from([(project.path().into(), sessions.clone())]),
                 &mut retained,
-            );
+            )
+            .unwrap();
             // test-hygiene: allow-wall-clock-deadline Bound the real OS descendant exit after the host's captured-tree cleanup.
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             // test-hygiene: allow-wall-clock-deadline Observe process exit directly; elapsed time only caps a failed fixture.
