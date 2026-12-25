@@ -674,8 +674,8 @@ Elevated existing operations:
   Never answer that nothing changed from an earlier read or a previous reply.
   If a read fails or times out, say the state is unknown and why instead of
   repeating the last known state.
-- Name running work by the assigned agent name and its work; keep the Issue
-  number and title as supporting context, never a pane or window ID. Omit
+- Name running work by its Issue title and number, never by a pane or window
+  ID. Omit
   internal identifiers, raw diagnostics, and process narration unless
   the user asks for them.
 - Post each material digest, decision, and blocker to the Reports surface
@@ -1004,8 +1004,8 @@ the previous status or acting on open work.
 - Maintain the current-status card separately from Reports with
   `pm.status.set`. Send `items`, each with `kind`: `working` or `waiting`,
   a short `text` in the user's language, and an RFC 3339 `started_at`.
-  Lead active-work text with the assigned agent name from the named active
-  row in `issue.monitor.status`, then describe what that agent is doing.
+  Lead active-work text with the Issue title and number from the active
+  row in `issue.monitor.status`, then say where that work stands.
   Include a concrete `next_trigger` and `user_action` as the action the
   user must take, or JSON null when no user action is needed.
   `stale_after_minutes` defaults to 15; pass it only when a different
@@ -3081,15 +3081,15 @@ and urgency.
 
 ## Reporting cadence
 
-- Report running work with the assigned agent name as the subject:
-  "<name> is handling <work>". Keep the Issue number as supporting context.
-  Use this form in conversation, submission summaries, `pm.status.set`
-  items, and escalations. On a handover, report "<old name> to <new name>"
-  and use the new name for subsequent updates. For an unnamed legacy window
-  or the PM, retain the existing window-title and Issue fallback.
+- Report running work with the work as the subject: "<Issue title> (#<number>)
+  is <where it stands>". Agents are not people to introduce, so leave out who
+  does it. Name the tool or model only when it matters to the user, such as
+  when a limit moved the work: "<old tool> to <new tool>". Use this form in
+  conversation, submission summaries, `pm.status.set` items, and escalations.
+  Work without an Issue goes by its window title.
 - Default each user-facing report to 3-6 lines; never exceed six logical lines
-  in a non-Q&A summary. Lead with the outcome, identify affected agents by
-  assigned agent name and work, and keep complete supporting detail in `details`
+  in a non-Q&A summary. Lead with the outcome, name the affected work by its
+  Issue title and number, and keep complete supporting detail in `details`
   and `refs`, including links to the owning Issue or Board entry. Requested
   detailed answers and joined user Q&A retain their full answer. A pane or window ID may accompany a
   diagnostic artifact, but it is never the only user-facing identity. If
@@ -4173,26 +4173,23 @@ mod tests {
     }
 
     #[test]
-    fn contract_reports_running_work_by_assigned_agent_name() {
+    fn contract_reports_running_work_by_its_issue_and_not_by_an_agent_name() {
         let reporting = section("## Reporting cadence");
         for phrase in [
-            "assigned agent name",
-            "<name> is handling <work>",
-            "Issue number as supporting context",
-            "<old name> to <new name>",
+            "\"<Issue title> (#<number>)",
+            "leave out who does it",
+            "<old tool> to <new tool>",
         ] {
-            assert!(
-                reporting.contains(phrase),
-                "missing named reporting rule: {phrase}"
-            );
+            assert!(reporting.contains(phrase), "missing rule: {phrase}");
         }
         let current = section("## Current PM status");
-        assert!(current.contains("assigned agent name"));
+        assert!(current.contains("Lead active-work text with the Issue title and number"));
         let references = reference_sections(gwt_contract())
             .find(|(name, _)| *name == "escalation-and-reporting.md")
             .unwrap()
             .1;
-        assert!(references.contains("assigned agent name"));
+        assert!(references.contains("name the affected work by its\n  Issue title and number"));
+        assert!(!format!("{reporting}{current}{references}").contains("agent name"));
     }
 
     #[test]

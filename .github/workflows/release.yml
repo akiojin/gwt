@@ -328,46 +328,35 @@ jobs:
 
   build-msi:
     name: Build MSI installer (Windows)
-    needs: create-tag
+    # Packages the binaries build-gwt built, as build-dmg does. It used to
+    # repeat the same 38-minute release build on a second Windows runner.
+    needs: [create-tag, build-gwt]
     if: needs.create-tag.outputs.tag_name != ''
     runs-on: windows-latest
     env:
       RELEASE_VERSION: ${{ needs.create-tag.outputs.version }}
       WIX_VERSION: "6.0.2"
     steps:
+      # The installer definition and its icon come from the repository.
       - uses: actions/checkout@v7
-      # Issue #8213: develop carries the version of the last formal release.
-      # A release candidate is built from that source with its own version, so
-      # the binary reports `X.Y.Z-rc.N` to the update check. The edit stays in
-      # this checkout; Cargo rewrites Cargo.lock for the workspace packages.
-      - name: Apply release candidate version
-        if: needs.create-tag.outputs.prerelease == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          perl -0pi -e 's/^version = "[^"]+"/version = "$ENV{RELEASE_VERSION}"/m' Cargo.toml
-          grep -m1 '^version = ' Cargo.toml
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/download-artifact@v8
         with:
-          targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: gwt-msi
-        continue-on-error: true
+          name: gwt-windows-x86_64.zip
+          path: build-gwt-artifact
+      - name: Unpack the release binaries
+        run: Expand-Archive -Path build-gwt-artifact/gwt-windows-x86_64.zip -DestinationPath bin
       - name: Install WiX Toolset
         run: |
           dotnet tool install --global wix --version $env:WIX_VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           wix extension add -g WixToolset.UI.wixext/$env:WIX_VERSION
-      - name: Build gwt bundle binaries
-        run: cargo build --release -p gwt --target x86_64-pc-windows-msvc --bin gwt --bin gwtd
       - name: Build MSI
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           # An MSI ProductVersion is numeric. Every candidate of X.Y.Z and its
           # formal release carry X.Y.Z; wix/main.wxs lets one replace another.
           $msiVersion = $env:RELEASE_VERSION -replace '-rc\..*$', ''
-          wix build -arch x64 -ext WixToolset.UI.wixext/$env:WIX_VERSION -out dist/gwt-windows-x86_64.msi -src wix/main.wxs -d Version=$msiVersion -bindpath gwt=target/x86_64-pc-windows-msvc/release
+          wix build -arch x64 -ext WixToolset.UI.wixext/$env:WIX_VERSION -out dist/gwt-windows-x86_64.msi -src wix/main.wxs -d Version=$msiVersion -bindpath gwt=bin
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -625,10 +614,13 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/test.yml
 
+  # Lint decides nothing below. Started with the rest, its macOS Clippy took a
+  # macOS runner while `Check (macOS)`, which upload-release waits for, stood
+  # in the queue for 25 minutes (v9.187.0-rc.369).
   verify-lint:
     name: Verify Lint
-    needs: create-tag
-    if: needs.create-tag.outputs.prerelease == 'true'
+    needs: [create-tag, verify-build]
+    if: ${{ !cancelled() && needs.create-tag.outputs.prerelease == 'true' }}
     permissions:
       actions: read
       contents: read
