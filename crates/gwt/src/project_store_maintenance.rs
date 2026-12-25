@@ -11,6 +11,10 @@ use std::{
     time::SystemTime,
 };
 
+/// A store unused for no longer than this is not listed
+/// (specs/core/project-data-directory.md FR-023).
+const UNUSED_STORE_DAYS: i64 = 180;
+
 type StateStamp = Option<(SystemTime, u64)>;
 
 struct StateGuard(Vec<(PathBuf, StateStamp)>);
@@ -24,14 +28,21 @@ impl StateGuard {
             .map(Self)
     }
 
-    fn check(&self) -> io::Result<()> {
+    fn is_current(&self) -> io::Result<bool> {
         for (path, stamp) in &self.0 {
             if state_stamp(path)? != *stamp {
-                return Err(io::Error::other("open projects or Session ledger changed; remaining stores were retained, rerun workspace.project_prune with dry_run=true"));
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(true)
     }
+}
+
+/// The stores that open projects and running Sessions still need, and the
+/// files that tell when this list may have changed.
+struct Protection {
+    guard: StateGuard,
+    stores: BTreeSet<String>,
 }
 
 fn state_stamp(path: &Path) -> io::Result<StateStamp> {
@@ -49,8 +60,8 @@ pub struct Report {
     pub retained: BTreeMap<String, usize>,
     pub manifest_hash: String,
     pub quarantine_dir: Option<PathBuf>,
-    /// A read-only inventory can finish while the fleet changes. Apply always
-    /// reloads protection and refuses changes during its own inspection/moves.
+    /// A read-only inventory can finish while the fleet changes. Apply reads
+    /// the protection again whenever it changed before a move.
     pub protection_changed: bool,
     #[serde(skip)]
     fingerprints: BTreeMap<String, Vec<u8>>,
@@ -108,27 +119,35 @@ pub fn inspect(
     Ok(report)
 }
 
-/// Apply only a still-current dry-run manifest. Moves preserve the entire store.
+/// Apply only a still-current dry-run manifest, to all its candidates or to the
+/// `ids` picked from them. Moves preserve the entire store.
+///
+/// Agents write their Sessions all the time, so a changed ledger is no reason
+/// to stop: the protected stores are read again before the next move, and one
+/// that became protected meanwhile stays.
 fn quarantine(
     projects: &Path,
-    protected: &BTreeSet<String>,
+    protect: &dyn Fn() -> io::Result<Protection>,
     now: UtcTimestamp,
     manifest: &str,
-    guard: Option<&StateGuard>,
+    ids: &[String],
 ) -> io::Result<Report> {
-    if let Some(guard) = guard {
-        guard.check()?;
-    }
+    let mut protection = protect()?;
     let projects = dunce::canonicalize(projects)?;
-    let mut plan = inspect(&projects, protected, now)?;
+    let mut plan = inspect(&projects, &protection.stores, now)?;
     if manifest.is_empty() || plan.manifest_hash != manifest {
         return Err(io::Error::other("project quarantine plan changed or manifest_hash is missing; run workspace.project_prune with dry_run=true and review the new manifest_hash"));
     }
+    if let Some(unknown) = ids.iter().find(|id| !plan.candidates.contains(id)) {
+        return Err(io::Error::other(format!(
+            "{unknown} is not a candidate of the reviewed plan; pick ids from its candidates"
+        )));
+    }
+    if !ids.is_empty() {
+        plan.candidates.retain(|id| ids.contains(id));
+    }
     if plan.candidates.is_empty() {
         return Ok(plan);
-    }
-    if let Some(guard) = guard {
-        guard.check()?;
     }
     let parent = projects
         .parent()
@@ -152,6 +171,10 @@ fn quarantine(
         destination.join("manifest.json"),
         serde_json::to_vec_pretty(&plan)?,
     )?;
+    let changed = |what: &str| {
+        io::Error::other(format!("{what}; remaining stores were retained, inspect the recovery manifest in {} and rerun the dry run", destination.display()))
+    };
+    let mut moved = Vec::new();
     for id in &plan.candidates {
         // Both absolute targets are constructed from a validated single hash component.
         // Recheck immediately before rename; a changed writer invalidates the plan.
@@ -165,18 +188,32 @@ fn quarantine(
             ));
         }
         if store_fingerprint(&source, now).ok().as_ref() != plan.fingerprints.get(id) {
-            return Err(io::Error::other("project stores changed during quarantine; remaining stores were retained, inspect the recovery manifest and rerun the dry run"));
+            return Err(changed("project stores changed during quarantine"));
         }
-        if let Some(guard) = guard {
-            guard.check()?;
+        if !protection.guard.is_current()? {
+            protection = protect().map_err(|error| {
+                changed(&format!(
+                    "open projects or the Session ledger could not be read again: {error}"
+                ))
+            })?;
         }
-        fs::rename(source, target)?;
+        if protection.stores.contains(id) {
+            *plan
+                .retained
+                .entry("open_project_or_session".to_owned())
+                .or_default() += 1;
+            continue;
+        }
+        fs::rename(source, target)
+            .map_err(|error| changed(&format!("could not move {id}: {error}")))?;
+        moved.push(id.clone());
     }
+    plan.candidates = moved;
     Ok(plan)
 }
 
 /// Resolve only current/open roots. Historical endpoint paths are never rehashed here.
-pub fn run(project_root: &Path, dry_run: bool, manifest: Option<&str>) -> io::Result<Report> {
+fn load_protection(project_root: &Path) -> io::Result<Protection> {
     // Canonical Session writes atomically replace a child in this directory;
     // session.json changes when an open project changes. Detect both during
     // inventory and immediately before each move.
@@ -213,7 +250,7 @@ pub fn run(project_root: &Path, dry_run: bool, manifest: Option<&str>) -> io::Re
     }
     roots.sort();
     roots.dedup();
-    let protected = roots
+    let stores = roots
         .into_iter()
         .flat_map(|root| {
             let mut hashes = vec![gwt_core::repo_hash::compute_path_hash(&root)
@@ -229,22 +266,30 @@ pub fn run(project_root: &Path, dry_run: bool, manifest: Option<&str>) -> io::Re
             hashes
         })
         .collect();
+    Ok(Protection { guard, stores })
+}
+
+/// List the unused stores, or move the reviewed ones aside.
+pub fn run(
+    project_root: &Path,
+    dry_run: bool,
+    manifest: Option<&str>,
+    ids: &[String],
+) -> io::Result<Report> {
     let projects = gwt_core::paths::gwt_projects_dir();
+    let now = UtcTimestamp::now();
     if dry_run {
-        let mut plan = inspect(
-            &projects,
-            &protected,
-            gwt_core::timestamp::UtcTimestamp::now(),
-        )?;
-        plan.protection_changed = guard.check().is_err();
+        let protection = load_protection(project_root)?;
+        let mut plan = inspect(&projects, &protection.stores, now)?;
+        plan.protection_changed = !protection.guard.is_current().unwrap_or(false);
         Ok(plan)
     } else {
         quarantine(
             &projects,
-            &protected,
-            gwt_core::timestamp::UtcTimestamp::now(),
+            &|| load_protection(project_root),
+            now,
             manifest.unwrap_or_default(),
-            Some(&guard),
+            ids,
         )
     }
 }
@@ -277,7 +322,7 @@ fn fingerprint_tree(
         return Err("linked_state");
     }
     if UtcTimestamp::from(metadata.modified().map_err(|_| "unreadable_state")?)
-        > now - time::Duration::days(1)
+        > now - time::Duration::days(UNUSED_STORE_DAYS)
     {
         return Err("recent_state");
     }
@@ -449,20 +494,26 @@ mod tests {
         store
     }
 
+    fn unprotected() -> io::Result<Protection> {
+        Ok(Protection {
+            guard: StateGuard::capture(&[])?,
+            stores: BTreeSet::new(),
+        })
+    }
+
     #[test]
     fn project_prune_dry_run_and_quarantine_preserve_bytes_and_require_manifest() {
         let (temp, projects) = fixture();
         let id = "0123456789abcdef";
         let store = workspace(&projects, id);
         let bytes = fs::read(store.join("workspace.json")).unwrap();
-        let now = gwt_core::timestamp::UtcTimestamp::now() + Duration::days(2);
+        let now = gwt_core::timestamp::UtcTimestamp::now() + Duration::days(UNUSED_STORE_DAYS + 1);
         let plan = inspect(&projects, &BTreeSet::new(), now).unwrap();
         assert_eq!(plan.candidates.len(), 1);
         assert!(store.exists());
         assert!(!temp.path().join("project-quarantine").exists());
-        assert!(quarantine(&projects, &BTreeSet::new(), now, "wrong", None).is_err());
-        let result =
-            quarantine(&projects, &BTreeSet::new(), now, &plan.manifest_hash, None).unwrap();
+        assert!(quarantine(&projects, &unprotected, now, "wrong", &[]).is_err());
+        let result = quarantine(&projects, &unprotected, now, &plan.manifest_hash, &[]).unwrap();
         let moved = result.quarantine_dir.unwrap().join(id);
         assert!(!store.exists());
         assert_eq!(fs::read(moved.join("workspace.json")).unwrap(), bytes);
@@ -492,7 +543,7 @@ mod tests {
         let plan = inspect(
             &projects,
             &protected,
-            gwt_core::timestamp::UtcTimestamp::now() + Duration::days(2),
+            gwt_core::timestamp::UtcTimestamp::now() + Duration::days(UNUSED_STORE_DAYS + 1),
         )
         .unwrap();
         assert!(plan.candidates.is_empty(), "{plan:?}");
@@ -509,14 +560,14 @@ mod tests {
     fn project_prune_refuses_changed_plan_and_keeps_live_daemon_owner() {
         let (_temp, projects) = fixture();
         let store = workspace(&projects, "0123456789abcdef");
-        let now = gwt_core::timestamp::UtcTimestamp::now() + Duration::days(2);
+        let now = gwt_core::timestamp::UtcTimestamp::now() + Duration::days(UNUSED_STORE_DAYS + 1);
         let plan = inspect(&projects, &BTreeSet::new(), now).unwrap();
         fs::write(
             store.join("workspace.json"),
             br#"{"viewport":{},"windows":[{}]}"#,
         )
         .unwrap();
-        assert!(quarantine(&projects, &BTreeSet::new(), now, &plan.manifest_hash, None).is_err());
+        assert!(quarantine(&projects, &unprotected, now, &plan.manifest_hash, &[]).is_err());
         let daemon = store.join("runtime/daemon");
         fs::create_dir_all(&daemon).unwrap();
         let scope = gwt_core::daemon::RuntimeScope::new(
@@ -544,25 +595,84 @@ mod tests {
             .is_empty());
     }
 
+    /// #8554: agents write their Sessions all the time. A changed ledger is
+    /// read again before the next move instead of ending the whole run.
     #[test]
-    fn project_prune_retains_nested_unknown_state_and_refuses_changed_global_protection() {
+    fn project_prune_rereads_a_changed_ledger_and_keeps_a_store_that_became_protected() {
+        let (temp, projects) = fixture();
+        let opened = workspace(&projects, "0000000000000002");
+        let unused = workspace(&projects, "0000000000000003");
+        let now = UtcTimestamp::now() + Duration::days(UNUSED_STORE_DAYS + 1);
+        let plan = inspect(&projects, &BTreeSet::new(), now).unwrap();
+        let ledger = temp.path().join("sessions.json");
+        fs::write(&ledger, b"0").unwrap();
+        let reads = std::cell::Cell::new(0);
+        let protect = || {
+            let guard = StateGuard::capture(std::slice::from_ref(&ledger))?;
+            reads.set(reads.get() + 1);
+            // The first reader is followed by another agent's write.
+            if reads.get() == 1 {
+                fs::write(&ledger, b"changed")?;
+            }
+            Ok(Protection {
+                guard,
+                stores: if reads.get() == 1 {
+                    BTreeSet::new()
+                } else {
+                    BTreeSet::from(["0000000000000002".to_owned()])
+                },
+            })
+        };
+        let result = quarantine(&projects, &protect, now, &plan.manifest_hash, &[]).unwrap();
+        assert_eq!(reads.get(), 2, "an unchanged ledger is not read again");
+        assert_eq!(result.candidates, ["0000000000000003"]);
+        assert!(opened.is_dir());
+        assert!(!unused.exists());
+    }
+
+    /// #8554 (FR-023): the user picks from the listed stores.
+    #[test]
+    fn project_prune_moves_only_the_picked_candidates() {
+        let (_temp, projects) = fixture();
+        let picked = workspace(&projects, "0000000000000001");
+        let kept = workspace(&projects, "0000000000000002");
+        let now = UtcTimestamp::now() + Duration::days(UNUSED_STORE_DAYS + 1);
+        let plan = inspect(&projects, &BTreeSet::new(), now).unwrap();
+        let apply = |ids: &[&str]| {
+            let ids = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+            quarantine(&projects, &unprotected, now, &plan.manifest_hash, &ids)
+        };
+        assert!(apply(&["00000000000000ff"]).is_err());
+        assert!(picked.is_dir() && kept.is_dir());
+        assert_eq!(
+            apply(&["0000000000000001"]).unwrap().candidates,
+            ["0000000000000001"]
+        );
+        assert!(!picked.exists());
+        assert!(kept.is_dir());
+    }
+
+    /// AC-013: 181 days without use list a store, 179 days do not.
+    #[test]
+    fn project_prune_lists_a_store_only_after_180_days_without_use() {
+        let (_temp, projects) = fixture();
+        workspace(&projects, "0123456789abcdef");
+        let listed = |days| {
+            let now = UtcTimestamp::now() + Duration::days(days);
+            inspect(&projects, &BTreeSet::new(), now)
+                .unwrap()
+                .candidates
+                .len()
+        };
+        assert_eq!(listed(179), 0);
+        assert_eq!(listed(181), 1);
+    }
+
+    #[test]
+    fn project_prune_retains_nested_unknown_state() {
         let (_temp, projects) = fixture();
         let store = workspace(&projects, "0123456789abcdef");
-        let now = gwt_core::timestamp::UtcTimestamp::now() + Duration::days(2);
-        let plan = inspect(&projects, &BTreeSet::new(), now).unwrap();
-        let state = projects.parent().unwrap().join("session.json");
-        fs::write(&state, b"before").unwrap();
-        let guard = StateGuard::capture(std::slice::from_ref(&state)).unwrap();
-        fs::write(&state, b"changed-open-projects").unwrap();
-        assert!(quarantine(
-            &projects,
-            &BTreeSet::new(),
-            now,
-            &plan.manifest_hash,
-            Some(&guard)
-        )
-        .is_err());
-        assert!(store.is_dir());
+        let now = UtcTimestamp::now() + Duration::days(UNUSED_STORE_DAYS + 1);
         let unknown = store.join("project-state/customer-data");
         fs::create_dir_all(&unknown).unwrap();
         fs::write(unknown.join("works.json"), br#"{"work_items":[]}"#).unwrap();
@@ -583,6 +693,6 @@ mod tests {
             "last_worktree_path = 'legacy-project'\n",
         )
         .unwrap();
-        assert!(run(home.path(), true, None).is_ok());
+        assert!(run(home.path(), true, None, &[]).is_ok());
     }
 }
