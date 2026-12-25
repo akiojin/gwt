@@ -4382,6 +4382,7 @@ fn shared_roster_watcher_broadcasts_without_mutation_and_rejects_retired_context
                     context,
                     foreground,
                     event,
+                    ..
                 } => Some((context.clone(), foreground.clone(), event.clone())),
                 _ => None,
             })
