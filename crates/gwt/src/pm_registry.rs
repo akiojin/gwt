@@ -372,11 +372,8 @@ pub(crate) fn project_manager_places(
     let rows = crate::usage_reading::accounts();
     let mut places = Vec::new();
     for tool in project_manager_tools(store, saved) {
-        // A frontend on the ChatGPT plan runs under the limits of Codex.
-        let limits = crate::frontend_contract::limits_of(&tool);
         let held = holds
-            .get(limits)
-            .or_else(|| holds.get(&tool))
+            .get(&tool)
             .and_then(|until| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(until))
             .filter(|until| until.signed_duration_since(now).whole_seconds() > 0)
             .map(|until| Room {
@@ -395,7 +392,7 @@ pub(crate) fn project_manager_places(
                 // would take stands for it.
                 let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
                 let model = model.as_deref()?;
-                crate::usage_reading::account_with_room(&rows, store, limits, model, least, now).1
+                crate::usage_reading::account_with_room(&rows, store, &tool, model, least, now).1
             });
             places.push(ProjectManagerPlace {
                 tool,
@@ -406,7 +403,7 @@ pub(crate) fn project_manager_places(
         }
         for account in accounts {
             let room = held.or_else(|| {
-                crate::usage_reading::room_of(&rows, limits, account, model.as_deref()?, now)
+                crate::usage_reading::room_of(&rows, &tool, account, model.as_deref()?, now)
             });
             places.push(ProjectManagerPlace {
                 tool: tool.clone(),

@@ -2,7 +2,6 @@ use super::*;
 use crate::agent_names::Proficiency;
 use crate::environment_choice::{self, kept_from_agents, Place};
 use crate::execution_environments::{self, Store};
-use crate::frontend_contract::limits_of;
 use crate::launch_wizard::model_ranks::{
     first_level_offered, has_levels, level_unavailable, model_for, RankedModel,
 };
@@ -399,7 +398,6 @@ impl IssueMonitorPrefs {
             _ => None,
         };
         let room = |tool: &str, model: &str, least| {
-            let tool = limits_of(tool);
             crate::usage_reading::account_with_room(&limits, store, tool, model, least, now).1
         };
         // Where the Project Manager would start; nothing here knows its Session.
@@ -422,7 +420,7 @@ impl IssueMonitorPrefs {
                         .and_then(|model| room(&tool, &model, kept_from_agents(shared))),
                     shared_with_project_manager: shared,
                     project_manager_is_here: project_manager
-                        .is_some_and(|place| limits_of(&place.tool) == limits_of(&tool)),
+                        .is_some_and(|place| place.tool == tool),
                     // Faster speeds of Claude Code are paid; the plans of the
                     // others include theirs, or they have none.
                     gives_the_speed: !fast || tool == "codex",
@@ -1296,39 +1294,6 @@ mod tests {
         assert_eq!(tools_for(&prefs), ["codex", "codex"]);
         prefs.execution_environments = listed(&[("claude", "claude")]);
         assert_eq!(tools_for(&prefs), ["claude", "claude"]);
-    }
-
-    /// The frontend-tools-alignment specification, FR-002, and the
-    /// runtime-environment-model specification, FR-029.
-    #[test]
-    fn a_frontend_on_the_chatgpt_plan_runs_its_models_under_its_limits() {
-        let home = tempfile::tempdir().unwrap();
-        let _machine = machine(&home, &["codex"], &["gpt-8-astra", "gpt-8-sol"]);
-        let _user_home = gwt_core::test_support::ScopedEnvOverride::set("HOME", home.path());
-        let connect = |provider: &str| {
-            let settings = home.path().join(".hermes/config.yaml");
-            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-            let text = format!("model:\n  provider: {provider}\n  default: some-model\n");
-            std::fs::write(settings, text).unwrap();
-        };
-        let mut prefs = roster_prefs();
-        prefs.execution_environments = listed(&[("hermes", "hermes")]);
-        decide(&mut prefs, 1, serde_json::json!({"level": "level_3"}));
-        let model = |prefs: &IssueMonitorPrefs| {
-            started(prefs, "m-claude", 1).map(|(tool, model, _)| (tool, model))
-        };
-        connect("openai-codex");
-        let on_the_plan = Some(("hermes".to_string(), Some("gpt-8-astra".to_string())));
-        assert_eq!(model(&prefs), on_the_plan);
-
-        prefs
-            .provider_quota_holds
-            .insert("codex".into(), LATER.into());
-        assert_eq!(pick(&prefs, 1), None, "Codex's limit is Hermes's too");
-
-        // Another provider has limits of its own, and gwt passes no model.
-        connect("anthropic-by-use");
-        assert_eq!(model(&prefs), Some(("hermes".to_string(), None)));
     }
 
     /// launch-resolver FR-019 to FR-021, AC-018 to AC-020.

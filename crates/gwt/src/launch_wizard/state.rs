@@ -1370,13 +1370,6 @@ impl LaunchWizardState {
         };
         self.apply_saved_model(model.as_deref());
         self.model_fallback_notice = None;
-        // A provider saved for another model must not go with this one.
-        if let Some(provider) = gwt_agent::resolve_agent_id(&tool)
-            .filter(|tool| *tool == gwt_agent::AgentId::Hermes)
-            .and_then(|tool| crate::frontend_contract::chatgpt_provider(&tool))
-        {
-            self.hermes_provider = provider.to_string();
-        }
         self.apply_restored_reasoning(super::options::reasoning_step(
             &tool,
             Some(&self.model),

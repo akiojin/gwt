@@ -5508,19 +5508,8 @@ fn hold_reset_after<'holds>(
     provider: &str,
     now: gwt_core::timestamp::UtcTimestamp,
 ) -> Option<&'holds str> {
-    let of = |tool: &str| {
-        let reset_at = holds.get(tool)?;
-        (parse_rfc3339_utc(reset_at)? > now).then_some(reset_at.as_str())
-    };
-    // Tools on one plan share its limits, so either of them hitting one holds
-    // both (the runtime-environment-model specification, FR-029).
-    of(provider).or_else(|| {
-        let shared = crate::frontend_contract::limits_of(provider);
-        holds
-            .keys()
-            .filter(|held| crate::frontend_contract::limits_of(held) == shared)
-            .find_map(|held| of(held))
-    })
+    let reset_at = holds.get(provider)?;
+    (parse_rfc3339_utc(reset_at)? > now).then_some(reset_at.as_str())
 }
 
 fn hold_clock_label(reset_at: &str) -> String {
