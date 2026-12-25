@@ -39,6 +39,7 @@ const ROOT_MODULES = new Set([
   "project-chat.js",
   "side-list.js",
   "tasks-view.js",
+  "finished-work.js",
   "needs-you.js",
   "chat-notices.js",
   "home-quote.js",

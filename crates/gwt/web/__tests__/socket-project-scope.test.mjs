@@ -507,6 +507,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     tuningController: { disconnectTuning() {} },
     handleLaunchWizardTransportChange() {}, markRunningBranchCleanupsInterrupted() {},
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
+    finishedWork: { disconnected() {} },
     requestDecisionCounts() {},
     executionEnvironmentsModel: {
       read: executionEnvironmentsModel.read,

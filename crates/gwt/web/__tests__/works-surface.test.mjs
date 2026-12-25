@@ -1120,35 +1120,6 @@ test("Monitor: a session that ends leaves its pane", async () => {
   f.surface.dispose();
 });
 
-test("Monitor: results stay out of the switch while nothing can read them", async () => {
-  const f = await crewFixture();
-  assert.deepEqual([...f.surface.element.querySelectorAll(".works-views [data-view]")].map(node => node.dataset.view), ["now", "split", "history"]);
-  f.surface.dispose();
-});
-
-test("Monitor: results are read on opening, sorted by kind and level, and a failure keeps the last ones", async () => {
-  const requests = []; let connected = true;
-  const f = await crewFixture({ onLoadResults: id => { requests.push(id); return connected; } });
-  const results = () => f.surface.element.querySelector(".monitor-results");
-  const click = async selector => { f.surface.element.querySelector(selector).click(); await settle(); };
-  assert.deepEqual(requests, [], "nothing is asked before the view opens");
-  await click('.works-views [data-view="results"]');
-  assert.equal(requests.length, 1);
-  assert.match(results().textContent, /Reading results/);
-  const row = (kind, level, done) => ({ kind, level, tool: "codex", model: "m", done, first_try: done, sent_back: 0, raised: 0, gave_up: 0, median_minutes: 65 });
-  assert.equal(f.surface.applyResults({ request_id: requests[0] + 9, rows: [row("design", "level_3", 1)] }), false, "a stale reply changes nothing");
-  f.surface.applyResults({ request_id: requests[0], rows: [row("implementation", "level_1", 4), row("implementation", "level_2", 2), row("design", "level_3", 1)] }); await settle();
-  assert.deepEqual([...results().querySelectorAll("tbody tr td:first-child")].map(node => node.textContent), ["DesignLevel 3", "ImplementationLevel 2", "ImplementationLevel 1"]);
-  assert.match(results().querySelector("tbody").textContent, /1h 5m/);
-  await click('[data-action="reload-results"]');
-  f.surface.applyResults({ request_id: requests[1], rows: [], error: "The records could not be read." }); await settle();
-  assert.equal(results().querySelector('[role="alert"]').textContent, "The records could not be read.");
-  connected = false;
-  await click('[data-action="reload-results"]');
-  assert.match(results().querySelector('[role="alert"]').textContent, /Not connected/);
-  f.surface.dispose();
-});
-
 test("Monitor: agent history shows now, before and next without inventing a plan", async () => {
   const plan = createUiStateStore({ snapshot: null });
   let asked = 0;

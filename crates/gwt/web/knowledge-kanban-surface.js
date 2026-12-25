@@ -2,6 +2,7 @@ import { isContainedPlacement } from "./agent-kanban-surface.js";
 import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland, projectAutonomyState } from "./react/islands.js";
+import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
 import { TASK_GROUPS, runNote, selectionView, tasksView } from "./tasks-view.js";
 import { renderUiContent, createRepositoryLabelChip } from "./ui-content.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
@@ -942,6 +943,7 @@ export function createKnowledgeKanbanSurface({
   loadIssueThemes = () => {},
   // The project's themes as `project-themes.js` derived them.
   issueThemes = () => ({ themes: [], truncated: false, completedToday: null }),
+  finishedWork = createFinishedWork({ send: () => {} }),
   // The one project stop/start: what `ProjectAutonomy` needs.
   projectAutonomy = () => ({ autonomy: null }),
   openShell = null,
@@ -5305,7 +5307,8 @@ export function createKnowledgeKanbanSurface({
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
           ready: !state.loading && !state.error, searchGap: state.semanticGap });
-        return { ...list, split, query: state.query, autonomy: projectAutonomy(),
+        return { ...list, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read()) : null,
+          finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
           failure: state.error ? "The tasks could not be read · Details" : "",
@@ -5341,8 +5344,9 @@ export function createKnowledgeKanbanSurface({
             () => reportSurfaceError({ key: issueWindowErrorKey(windowId), title: "Issue window", message: state.error })),
           reload: () => { requestKnowledgeBridge(windowId, state.kind, true); renderKnowledgeBridge(windowId); },
           search: query => { state.query = query; state.tasksShown = {}; scheduleKnowledgeSearch(windowId, state.kind); },
-          setFilter: change(filter => { state.issueListFilter = filter; state.tasksShown = {}; }),
-          setView: change(view => { state.viewMode = view; }),
+          loadFinished: finishedWork.load,
+          setFilter: change(filter => { state.issueListFilter = filter; state.tasksShown = {}; if (filter === "finished") finishedWork.load(); }),
+          setView: change(view => { state.viewMode = view; if (view === "results") finishedWork.load(); }),
           fold: change((id, folded) => { state.taskFolds[id] = folded; }),
           show: change((id, count) => { state.tasksShown[id] = count; }),
           pick: change(number => { if (!state.queueSelection.delete(number)) state.queueSelection.add(number); }),
@@ -6072,6 +6076,11 @@ export function createKnowledgeKanbanSurface({
           return;
         }
         renderKnowledgeBridge(windowId);
+      });
+      finishedWork.store.subscribeFrame(work => work, () => {
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.viewMode === "results" || state.issueListFilter === "finished") issueWindowViewModel.update(() => ({ windowId }));
+        }
       });
       issueWindowViewModel.subscribe(model => model, ({ windowId, detailOnly, focusPreview }) => {
         const element = windowMap.get(windowId);

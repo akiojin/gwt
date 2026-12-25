@@ -1226,7 +1226,7 @@ test("Tasks lists what moves first and shows a state as a filter", async (t) => 
   const rows = () => [...body.querySelectorAll(".knowledge-row")].map(row => [row.dataset.group, Number(row.dataset.issueNumber)]);
   assert.deepEqual(rows(), [["active",3],["queued",2],["backlog",1]], "closed issues stay out of the list");
   assert.deepEqual([...body.querySelectorAll("[data-issue-list-filter]")].map(node => node.textContent),
-    ["All 3", "Active 1", "Queued 1", "Not queued 1"]);
+    ["All 3", "Active 1", "Queued 1", "Not queued 1", "Finished"]);
   setFilter(body, "waiting");
   assert.deepEqual(rows(), [["queued",2]]);
   assert.equal(body.querySelector('[data-issue-list-filter="waiting"]').getAttribute("aria-pressed"), "true");

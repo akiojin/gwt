@@ -152,6 +152,77 @@ pub fn last_tool(project_root: &Path, issue_number: u64) -> Option<String> {
         })
 }
 
+/// One Issue whose work landed, as its last landing recorded it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FinishedTask {
+    pub issue_number: u64,
+    /// Unset when the project's Issue cache does not have it.
+    pub title: Option<String>,
+    /// What worked on it when it landed.
+    pub tool: String,
+    pub model: Option<String>,
+    pub landed_at: String,
+    /// From its first start to this landing.
+    pub minutes: Option<u64>,
+}
+
+/// What the Tasks screen shows of finished work, read from the file once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FinishedWork {
+    pub rows: Vec<WorkResultRow>,
+    /// The latest first, at most [`FINISHED_LIMIT`].
+    pub finished: Vec<FinishedTask>,
+}
+
+pub const FINISHED_LIMIT: usize = 200;
+
+pub fn finished_work(project_root: &Path) -> io::Result<FinishedWork> {
+    let mut finished = finished(&read(project_root)?);
+    finished.truncate(FINISHED_LIMIT);
+    let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
+    for task in &mut finished {
+        task.title = crate::issue_cache::load_issue_title_from_cache(&cache, task.issue_number);
+    }
+    Ok(FinishedWork {
+        rows: summarize(project_root)?,
+        finished,
+    })
+}
+
+fn finished(lines: &[Line]) -> Vec<FinishedTask> {
+    let mut running: BTreeMap<u64, (&str, Option<&str>, &str)> = BTreeMap::new();
+    let mut landed: Vec<FinishedTask> = Vec::new();
+    for line in lines {
+        match &line.event {
+            Event::Started { tool, model, .. } => {
+                let since = running
+                    .get(&line.issue_number)
+                    .map_or(line.at.as_str(), |(_, _, since)| since);
+                running.insert(line.issue_number, (tool, model.as_deref(), since));
+            }
+            Event::Landed => {
+                // A landing with no recorded start is older than this file.
+                let Some((tool, model, since)) = running.remove(&line.issue_number) else {
+                    continue;
+                };
+                landed.retain(|task| task.issue_number != line.issue_number);
+                landed.push(FinishedTask {
+                    issue_number: line.issue_number,
+                    title: None,
+                    tool: tool.to_string(),
+                    model: model.map(str::to_string),
+                    landed_at: line.at.clone(),
+                    minutes: minutes(since, &line.at),
+                });
+            }
+        }
+    }
+    // Work that started again is not finished.
+    landed.retain(|task| !running.contains_key(&task.issue_number));
+    landed.reverse();
+    landed
+}
+
 /// The results of every kind, level, model and tool that has worked on this project,
 /// however few there are.
 pub fn summarize(project_root: &Path) -> io::Result<Vec<WorkResultRow>> {
@@ -426,6 +497,37 @@ mod tests {
             })
             .collect();
         assert_eq!(counts, [(1, (1, 0, 1, 1), 0), (2, (1, 1, 0, 0), 2)]);
+    }
+
+    #[test]
+    fn a_finished_task_is_listed_once_with_what_worked_on_it_when_it_landed() {
+        let lines = [
+            landed(9, 0),
+            started(1, 1, "claude"),
+            started(2, 2, "claude"),
+            started(1, 5, "codex"),
+            landed(1, 11),
+            landed(2, 12),
+            landed(2, 13),
+            started(3, 14, "codex"),
+            landed(3, 20),
+            started(3, 21, "codex"),
+            started(1, 30, "claude"),
+            landed(1, 34),
+        ];
+        let seen: Vec<_> = finished(&lines)
+            .into_iter()
+            .map(|task| (task.issue_number, task.tool, task.model, task.minutes))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (1, "claude".into(), Some("opus".into()), Some(4)),
+                (2, "claude".into(), Some("opus".into()), Some(10)),
+            ],
+            "the latest first; work that started again is not finished"
+        );
+        assert_eq!(finished(&lines[..5])[0].minutes, Some(10));
     }
 
     #[test]

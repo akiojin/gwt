@@ -50,6 +50,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
       import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
+      import { createFinishedWork } from "/finished-work.js";
       import { createProjectThemes } from "/project-themes.js";
       import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
@@ -528,6 +529,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const poolLoginEventModel = createUiStateStore(null);
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
+      const finishedWorkReplies = createUiStateStore({ reply: null });
+      const finishedWork = createFinishedWork({ send, repliesModel: finishedWorkReplies });
       const repositoryRepliesModel = createUiStateStore({ reply: null });
       // SPEC specs-screen: the last answer to a Specs screen request.
       const specRepliesModel = createUiStateStore({ reply: null });
@@ -1237,6 +1240,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!connected) {
           failAgentEnvironmentPriority("Connection lost before the priority change was confirmed.");
           executionEnvironments.connectionLost();
+          finishedWork.disconnected();
         } else if (rosterHost) {
           send({ kind: "get_execution_environments" });
         }
@@ -3949,6 +3953,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } = createKnowledgeKanbanSurface({
         send,
         parentThemeForIssue: number => projectThemes.parentTheme(number),
+        finishedWork,
         issueThemes: () => readIssueThemes?.() ?? { themes: [], truncated: false, completedToday: null },
         projectAutonomy: projectAutonomyProps,
         openShell: () => openShell(),
@@ -5685,6 +5690,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "project_environment_set":
             projectEnvironmentSetsModel.update(state => ({ ...state, [event.project_root]: event }));
+            break;
+          case "finished_work":
+            finishedWorkReplies.update(() => ({ reply: event }));
             break;
           case "themes":
           case "theme_error":

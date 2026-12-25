@@ -3,6 +3,7 @@ import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { chooseInViewsMenu } from "./_helpers/tasks-screen";
 
 // #4499: real Chromium and checkout assets, deterministic protocol projections.
 // This suite proves the queue UI contract, not a real agent launch.
@@ -50,7 +51,7 @@ const group = (page: Page, state: string) => page.locator(`.knowledge-row[data-g
 const inGroup = (page: Page, state: string, number: number) => page.locator(`.knowledge-row[data-group="${state}"][data-issue-number="${number}"]`);
 const stateOf = (page: Page, number: number) => row(page, number).locator(".task-row__state");
 const reasonOf = (page: Page, number: number) => row(page, number).locator('[data-key="reason"]');
-const filterBy = (page: Page, key: "open" | "active" | "waiting" | "unqueued") => page.locator(`[data-issue-list-filter="${key}"]`).click();
+const filterBy = (page: Page, key: "open" | "active" | "waiting" | "unqueued" | "finished") => page.locator(`[data-issue-list-filter="${key}"]`).click();
 // What the Project Manager reports: the switch on top reads it with the queue's own state.
 const pmStatus = (page: Page, paused: boolean) => ({ kind: "pm_status", project_key: new URL(page.url()).pathname.split("/").filter(Boolean).at(-1),
   available: true, paused, auto_start: true, configured_agent_id: "claude", loop_interval_secs: 60, is_running: true });
@@ -1226,6 +1227,42 @@ test("a workspace reply during a press keeps the pressed row, and closing the de
 });
 
 // SPEC issue-window-sole-work-surface FR-057..FR-061.
+// SPEC issue-window-sole-work-surface FR-063, FR-064 (AC-058, AC-059).
+test("finished tasks and results are read when they are chosen and fit every width", async ({ page }, info) => {
+  await reportPm(page, false);
+  const screen = page.locator(".tasks-screen");
+  await expect(page.locator('[data-issue-list-filter="open"]')).toHaveAttribute("aria-pressed", "true");
+  for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height });
+    await page.mouse.move(0, 0);
+    const shot = async (name: string) => {
+      const path = info.outputPath(`tasks-${name}-${width}.png`);
+      await page.screenshot({ path });
+      await info.attach(`tasks-${name}-${width}`, { path, contentType: "image/png" });
+      expect(await page.locator(".issue-bridge-root .knowledge-list-pane").evaluate(node => node.scrollWidth <= node.clientWidth),
+        `${name} does not scroll sideways at ${width}px`).toBe(true);
+    };
+    await filterBy(page, "finished");
+    const days = screen.locator("[data-finished-day]");
+    await expect(days.locator("h2").first()).toHaveText("Today");
+    await expect(days.first().locator(".knowledge-row-number")).toHaveText(["#41", "#40"]);
+    await expect(days.first().locator(".knowledge-row small").first()).toContainText("claude · opus-5.2");
+    await expect(days.nth(1).locator(".knowledge-row-title")).toHaveText("Issue #38");
+    await shot("finished");
+    await chooseInViewsMenu(screen, '[data-issue-view="results"]');
+    const table = screen.locator(".work-results table");
+    await expect(table.locator("td > b")).toHaveText(["Design", "Implementation", "Implementation", "Bug fix"]);
+    await expect(table.locator("tbody tr").nth(1)).toContainText("Level 2");
+    await shot("results");
+    await screen.getByRole("button", { name: "← Tasks", exact: true }).click();
+    await expect(days.first()).toBeVisible();
+  }
+  await screen.getByRole("searchbox", { name: "Find a task" }).fill("receipt");
+  await expect(screen.locator("[data-finished-number]")).toHaveCount(1);
+  await filterBy(page, "open");
+  await expect(screen.locator("[data-finished-number]")).toHaveCount(0);
+});
+
 test("the Tasks screen shows every open task under its theme and fits every width", async ({ page }, info) => {
   await page.evaluate(() => {
     const fixture = window as any;
@@ -1257,7 +1294,7 @@ test("the Tasks screen shows every open task under its theme and fits every widt
   await expect(sections.nth(2), "a finished theme is folded").toContainText("Almost done");
   await expect(sections.nth(2).locator(".task-section__fold")).toHaveAttribute("aria-expanded", "false");
   await expect(row(page, 70), "a theme is no task").toHaveCount(0);
-  await expect(page.locator("[data-issue-list-filter]")).toHaveText(["All 12", "Active 4", "Queued 2", "Not queued 6"]);
+  await expect(page.locator("[data-issue-list-filter]")).toHaveText(["All 12", "Active 4", "Queued 2", "Not queued 6", "Finished"]);
   await expect(page.locator('.task-run [data-count="done-today"]')).toHaveText("2");
   await expect(page.locator('[data-role="run-note"]')).toHaveText("Tasks start in the PM's order as places open.");
   await expect(stateOf(page, 11)).toHaveText("Needs you");
@@ -1749,7 +1786,18 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
           if (message.kind==="load_knowledge_bridge") fixture.__queueBaseLoad=fixture.__queueLoad;
           if (!inboxFirst) this.emit({kind:"knowledge_entries",...fixture.__queueLoad,entries,selected_number:null,refresh_enabled:true});
         }
-        else if(message.kind==="load_themes") {
+        else if(message.kind==="load_finished_work") {
+          const at = (days:number, hour:number) => { const day = new Date(); day.setDate(day.getDate() - days); day.setHours(hour, 5, 0, 0); return day.toISOString(); };
+          const work = (kind:string, level:string, model:string, tool:string, done:number, first_try:number, sent_back:number, median_minutes:number) =>
+            ({kind,level,model,tool,started:done+1,done,first_try,sent_back,raised:sent_back,gave_up:0,median_minutes});
+          this.emit({kind:"finished_work",request_id:message.request_id,finished:[
+            {issue_number:41,title:"Read the invoice files in the new format with a title that is long enough to be cut on one line, whatever the width of the page is",tool:"claude",model:"opus-5.2",landed_at:at(0,1),minutes:95},
+            {issue_number:40,title:"Send the receipt again when the first try fails",tool:"codex",model:"gpt-6.1-sol",landed_at:at(0,0),minutes:18},
+            {issue_number:38,title:null,tool:"codex",model:null,landed_at:at(1,20),minutes:null},
+            {issue_number:31,title:"Choose the page size",tool:"claude",model:"haiku-5.1",landed_at:at(6,9),minutes:7}],
+            rows:[work("implementation","level_1","haiku-5.1","claude",14,11,2,12), work("implementation","level_2","gpt-6.1-sol","codex",9,7,1,34),
+              work("bug_fix","level_1","haiku-5.1","claude",6,3,3,21), work("design","level_3","opus-5.2","claude",3,3,0,95)]});
+        } else if(message.kind==="load_themes") {
           const theme = (number:number, title:string, issues_total:number, issues_completed:number, issues:number[]) => ({number,title,
             url:`https://github.com/example/repo/issues/${number}`,issues_total,issues_completed,issues:issues.map(number=>({number,in_repository:true}))});
           if (manyThemes) { this.emit({kind:"themes",request_id:message.request_id,view:{completed_today:2,themes:[

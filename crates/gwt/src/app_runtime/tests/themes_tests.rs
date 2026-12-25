@@ -90,7 +90,9 @@ fn themes_reply(fixture: &mut ThemesFixture, event: serde_json::Value) -> serde_
         .flatten()
         .filter(|event| event.target == DispatchTarget::Client("themes".into()))
         .map(|event| serde_json::to_value(&event.event).unwrap())
-        .filter(|value| value["kind"] == "themes" || value["kind"] == "theme_error")
+        .filter(|value| {
+            ["themes", "theme_error", "finished_work"].contains(&value["kind"].as_str().unwrap())
+        })
         .collect();
     assert_eq!(replies.len(), 1, "one reply to the requesting client");
     replies.remove(0)
@@ -126,6 +128,49 @@ fn themes_screen_reads_themes_and_what_was_completed_today() {
     assert_eq!(themes[0]["issues_total"], 2);
     assert_eq!(themes[0]["issues_completed"], 1);
     assert_eq!(themes[0]["issues"][1]["state"], "closed");
+}
+
+// issue-window-sole-work-surface FR-063: the records are read when asked, off
+// the event loop, and the titles come from the project's Issue cache.
+#[test]
+fn finished_work_is_read_from_the_records_with_its_titles() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = themes_fixture(temp.path(), true);
+    Cache::new(issue_cache_root(&fixture.repo))
+        .write_snapshot(&sample_issue_snapshot(
+            9,
+            "Shared status bar",
+            &[],
+            "body",
+            "2026-04-20T00:00:00Z",
+        ))
+        .unwrap();
+    let records = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo)
+        .with_file_name("work-results.jsonl");
+    std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+    std::fs::write(
+        &records,
+        concat!(
+            r#"{"issue_number":9,"at":"2026-12-25T01:00:00Z","event":"started","tool":"codex","model":"m"}"#,
+            "\n",
+            r#"{"issue_number":9,"at":"2026-12-25T01:30:00Z","event":"landed"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let reply = themes_reply(
+        &mut fixture,
+        serde_json::json!({"kind": "load_finished_work", "request_id": 4}),
+    );
+
+    assert_eq!(reply["kind"], "finished_work");
+    assert_eq!(reply["request_id"], 4);
+    assert_eq!(reply["finished"][0]["title"], "Shared status bar");
+    assert_eq!(reply["finished"][0]["minutes"], 30);
+    assert_eq!(reply["rows"][0]["done"], 1);
+    assert!(reply.get("error").is_none());
 }
 
 #[test]
