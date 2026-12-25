@@ -296,6 +296,16 @@ fn sharing_of(root: &Path, target: &Result<Target, Reason>) -> BoardSharing {
     sharing
 }
 
+/// The GitHub account behind each post that came from another machine. A post
+/// of this machine has none.
+pub(crate) fn accounts(root: &Path) -> impl Fn(&str) -> Option<String> {
+    let ledger = match target(root) {
+        Some(Ok(target)) => Some(store_for(root, &target).ledger()),
+        _ => None,
+    };
+    move |entry_id| ledger.as_ref()?.get(entry_id)?.account.clone()
+}
+
 /// Whether a round may start now.
 fn is_due(root: &Path, state: &SyncState, now: UtcTimestamp) -> bool {
     if state.next_attempt.is_none_or(|at| now >= at) {

@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BoardEntry, BoardEntryKind};
+use super::{AuthorKind, BoardEntry, BoardEntryKind};
 use crate::timestamp::UtcTimestamp;
 
 pub const DISCUSSION_INDEX_FILE_NAME: &str = "discussion-index.json";
@@ -19,6 +19,20 @@ pub const DISCUSSION_STORE_VERSION: u32 = 1;
 /// Exchanges without new evidence after which a disagreement goes to the
 /// decision maker (FR-027).
 pub const STALLED_ROUND_TRIPS: usize = 2;
+
+/// Posts of agents one question to another person takes before a person has to
+/// say something (team-work-on-github FR-020).
+pub const PERSON_QUESTION_REPLIES: usize = 6;
+
+/// Which question to another person a post belongs to, and on the question
+/// itself, whom it is put to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersonQuestion {
+    pub question_id: String,
+    /// The GitHub account, on the question only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
 
 /// How a question ended (FR-044).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -164,6 +178,25 @@ pub struct BoardQuestion {
     pub asked_at: UtcTimestamp,
     #[serde(default)]
     pub closing: Option<Closing<QuestionEnding>>,
+    /// Set when the question is put to another person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<PersonThread>,
+}
+
+/// A question to another person and what was said about it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersonThread {
+    pub to: String,
+    /// Posts after the question, in the order they arrived.
+    pub replies: Vec<String>,
+    /// Posts of agents since a person last wrote in the thread.
+    pub agent_replies: usize,
+}
+
+impl PersonThread {
+    pub fn replies_left(&self) -> usize {
+        PERSON_QUESTION_REPLIES.saturating_sub(self.agent_replies)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -256,6 +289,15 @@ impl BoardDiscussionStore {
                     owners: entry.related_owners.clone(),
                     asked_at: entry.created_at,
                     closing: None,
+                    person: entry
+                        .person_question
+                        .as_ref()
+                        .and_then(|question| question.to.clone())
+                        .map(|to| PersonThread {
+                            to,
+                            replies: Vec::new(),
+                            agent_replies: 0,
+                        }),
                 });
                 true
             }
@@ -316,7 +358,43 @@ impl BoardDiscussionStore {
         }
     }
 
+    /// Count a post of a question to another person. Posts of this machine's
+    /// other agents stay out: only what the other person can read counts.
+    fn person_reply(&mut self, entry: &BoardEntry) -> bool {
+        let person = entry.author_kind == AuthorKind::User;
+        let Some(thread) = self
+            .questions
+            .iter_mut()
+            .filter(|question| question.closing.is_none())
+            .find_map(|question| {
+                let id = &question.entry_id;
+                let thread = question.person.as_mut()?;
+                let named = entry
+                    .person_question
+                    .as_ref()
+                    .is_some_and(|it| &it.question_id == id);
+                let under = person
+                    && entry
+                        .parent_id
+                        .as_ref()
+                        .is_some_and(|parent| parent == id || thread.replies.contains(parent));
+                (named || under).then_some(thread)
+            })
+        else {
+            return false;
+        };
+        if thread.replies.contains(&entry.id) {
+            return false;
+        }
+        thread.replies.push(entry.id.clone());
+        thread.agent_replies = if person { 0 } else { thread.agent_replies + 1 };
+        true
+    }
+
     fn reply(&mut self, entry: &BoardEntry) -> bool {
+        if self.person_reply(entry) {
+            return true;
+        }
         let Some(parent) = &entry.parent_id else {
             return false;
         };
@@ -408,7 +486,6 @@ fn closing<E>(entry: &BoardEntry, ending: E, evidence: &[String]) -> Closing<E> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coordination::AuthorKind;
 
     fn entry(author: &str, kind: BoardEntryKind, act: Option<BoardDiscussionAct>) -> BoardEntry {
         let mut entry = BoardEntry::new(
@@ -467,6 +544,49 @@ mod tests {
             store,
             BoardDiscussionStore::from_entries([&old_question, &ask, &first, &second])
         );
+    }
+
+    #[test]
+    fn a_question_to_a_person_counts_the_agents_until_a_person_writes() {
+        let mut ask = entry(
+            "a",
+            BoardEntryKind::Question,
+            Some(BoardDiscussionAct::AskQuestion),
+        );
+        ask.person_question = Some(PersonQuestion {
+            question_id: ask.id.clone(),
+            to: Some("sota".into()),
+        });
+        let answer = |author_kind| {
+            let mut answer = reply("b", &ask);
+            answer.author_kind = author_kind;
+            if answer.author_kind == AuthorKind::Agent {
+                answer.person_question = Some(PersonQuestion {
+                    question_id: ask.id.clone(),
+                    to: None,
+                });
+            }
+            answer
+        };
+        let mut store = BoardDiscussionStore::from_entries([&ask]);
+        let left = |store: &BoardDiscussionStore| {
+            let thread = store.questions[0].person.as_ref().unwrap();
+            (thread.replies.len(), thread.replies_left())
+        };
+        for count in 1..=PERSON_QUESTION_REPLIES {
+            let post = answer(AuthorKind::Agent);
+            assert!(store.apply_entry(&post));
+            assert!(!store.apply_entry(&post), "one post counts once");
+            assert_eq!(left(&store), (count, PERSON_QUESTION_REPLIES - count));
+        }
+        // What this machine's agents say among themselves is not in the thread.
+        assert!(!store.apply_entry(&reply("c", &ask)));
+        let comment = answer(AuthorKind::User);
+        assert!(store.apply_entry(&comment));
+        assert_eq!(left(&store), (7, PERSON_QUESTION_REPLIES));
+        let mut under = reply("person", &comment);
+        under.author_kind = AuthorKind::User;
+        assert!(store.apply_entry(&under));
     }
 
     #[test]
