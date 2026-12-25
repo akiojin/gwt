@@ -177,7 +177,10 @@ test.describe("Agents approved baseline", () => {
     await expect(reviews).toBeHidden();
     const reviewer = roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-purpose');
     await expect(reviewer).toContainText("Review · Issue #4000");
+    // It works on a task now, so it opens on that task's screen.
     await reviewer.click();
+    await expect(page.locator(".task-talk").getByRole("heading", { level: 1 })).toContainText("#4000");
+    await page.locator('.task-talk [data-view="terminal"]').click();
     await expect(agentTerminal(page, "review-window")).toBeVisible();
     await openRail(page, "agents");
     await page.evaluate(() => (window as any).__agentsFixture.census(["pm-window", "agent-one"]));

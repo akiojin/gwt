@@ -355,7 +355,7 @@ test.describe("Project Hub and routes", () => {
     const add = view.locator("[data-hub-add]");
     await expect(add.locator('[data-hub-action="open-folder"]')).toBeVisible();
     await expect(add.locator('[data-hub-action="clone"]')).toBeVisible();
-    await expect(page.locator(".app-foot")).toContainText("PM: Hikari");
+    await expect(page.locator(".app-foot")).not.toContainText("Hikari");
     // "Ready" and "Running" are two items with space between them.
     const ready = row.locator("[data-project-health]");
     const running = row.locator("[data-project-autonomy-state]");

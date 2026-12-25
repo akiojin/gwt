@@ -3,7 +3,7 @@ import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation 
 import { createUiStateStore } from "./ui-state-store.js";
 import { focusElement, mountIsland, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { TASK_GROUPS, runNote, selectionView, tasksView } from "./tasks-view.js";
+import { TASK_GROUPS, looseWork, runNote, selectionView, tasksView } from "./tasks-view.js";
 import { createRepositoryLabelChip } from "./ui-content.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
@@ -830,6 +830,7 @@ export function createKnowledgeKanbanSurface({
   // The one project stop/start: what `ProjectAutonomy` needs.
   projectAutonomy = () => ({ autonomy: null }),
   openShell = null,
+  openWindow,
   openReports = () => {},
   specsForIssue = () => [],
   currentProjectRoot = () => undefined,
@@ -3833,6 +3834,9 @@ export function createKnowledgeKanbanSurface({
         };
       }
 
+      const windowIssue = data => agentActivityModel?.read().agents?.find(agent => agent.window_id === data.id)?.issue_number
+        ?? data.linked_issue_number ?? data.placement?.issue_number;
+
       function issueScreenView(windowId, state) {
         const windows = issueProjectWindows(windowId);
         const all = filteredIssueEntries(state);
@@ -3845,10 +3849,11 @@ export function createKnowledgeKanbanSurface({
         const queue = canonicalQueuedKnowledgeEntries(state).map(entry => entry.number);
         const themes = issueThemes(), { status, statusObserved } = issueMonitorModel.read();
         const split = state.viewMode === "split";
+        const loose = looseWork({ windows, filter: state.issueListFilter, query: state.query, toolOf: data => windowRoleBadgeLabel?.(data) || data.agent_id, issueOf: windowIssue });
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
           ready: !state.loading && !state.error, searchGap: state.semanticGap });
-        return { ...list, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: issueMonitorModel.read().status?.verification_capacity }) : null,
+        return { ...list, loose, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: issueMonitorModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
@@ -3866,7 +3871,8 @@ export function createKnowledgeKanbanSurface({
         const openNotice = (key, report) => { if (key && !openSurfaceNotice(key)) { report(); openSurfaceNotice(key); } };
         return {
           open: number => requestKnowledgeDetail(windowId, state.kind, number),
-          openTheme, openShell, openReports,
+          openTheme, openShell, openReports, openWindow,
+          closeWindow: id => send({ kind: "close_window", id }),
           create: () => ensureIssueNewPopover().open(),
           openSettings: () => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } })),
           openCapacity: () => {
@@ -4027,7 +4033,7 @@ export function createKnowledgeKanbanSurface({
             if (windowCatalogModel) {
               state.monitorSubscriptions.push(windowCatalogModel.subscribeFrame(model =>
                 JSON.stringify(model.catalog.appState.tabs.flatMap(tab => tab.workspace?.windows || [])
-                  .map(windowData => [windowData.id, windowData.session_id, windowData.linked_issue_number,
+                  .map(windowData => [windowData.id, windowData.session_id, windowData.linked_issue_number, windowData.purpose_title,
                     windowData.placement?.kind === "issue_preview" ? windowData.placement.issue_number : null,
                     Object.hasOwn(model.catalog.runtimeStates, windowData.id)
                       ? model.catalog.runtimeStates[windowData.id] : windowData.status])), () => {

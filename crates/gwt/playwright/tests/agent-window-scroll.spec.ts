@@ -67,14 +67,12 @@ test.describe("Agent window scrollback lifecycle", () => {
       await setActiveAgentTab(page, "agent-2");
       await expect(agentTile(page, "agent-1")).toBeHidden();
       await emitTerminalText(page, "agent-1", numberedLines(`hidden-${index}`, 20));
-      // Inert native caches retain a measured grid while another agent is shown.
-      // Output must parse immediately so visible Issue mirrors remain live.
-      await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi!.bufferText("agent-1")))
-        .toContain(`hidden-${index} 020`);
-      await expectPendingRefresh(page, "agent-1", false);
 
+      // Nobody sees a hidden terminal, so its output waits until it is shown.
       await setActiveAgentTab(page, "agent-1");
       await expect(agentTile(page, "agent-1")).toBeVisible();
+      await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi!.bufferText("agent-1")))
+        .toContain(`hidden-${index} 020`);
       await expectPendingRefresh(page, "agent-1", false);
       await waitForScrollableTerminal(page, "agent-1");
       await expectWheelMovesScrollback(page, "agent-1");
@@ -92,12 +90,11 @@ test.describe("Agent window scrollback lifecycle", () => {
     await setActiveAgentTab(page, "agent-2");
     await expect(agentTile(page, "agent-1")).toBeHidden();
     await emitTerminalSnapshot(page, "agent-1", numberedLines("snapshot-replay", 220));
-    await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi!.bufferText("agent-1")))
-      .toContain("snapshot-replay 220");
-    await expectPendingRefresh(page, "agent-1", false);
 
     await setActiveAgentTab(page, "agent-1");
     await expect(agentTile(page, "agent-1")).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi!.bufferText("agent-1")))
+      .toContain("snapshot-replay 220");
     await expectPendingRefresh(page, "agent-1", false);
     await waitForScrollableTerminal(page, "agent-1");
     await expectWheelMovesScrollback(page, "agent-1");

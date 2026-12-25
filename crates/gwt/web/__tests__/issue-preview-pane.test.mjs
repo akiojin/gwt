@@ -408,9 +408,13 @@ test("no preview pane is rendered when the Issue has no auto-launched agent", as
 test("app.js wires the read-only mirror and the Windowize handoff", () => {
   assert.match(
     appSource,
-    /createTerminalRuntime:\s*\(id,\s*terminalRoot,\s*options\)\s*=>\s*\n?\s*createTerminalRuntime\(id,\s*terminalRoot,\s*options\)/,
+    /createTerminalRuntime:\s*hostTerminal,/,
     "the Issue surface receives the shared terminal runtime factory",
   );
+  const host = extractFunctionBody(appSource, "hostTerminal");
+  assert.match(host, /terminalHosts\.set\(id, \{ root, options \}\)[\s\S]*: createTerminalRuntime\(id, root, options\)/,
+    "the preview passes readOnly on, and keeps its place while the agent's own screen shows the terminal");
+  assert.match(extractFunctionBody(appSource, "returnTerminal"), /hosted \? host\.options : \{\}/, "a returned terminal is read-only in the preview again");
   assert.match(
     appSource,
     /windowizeIssuePreviewWindow:\s*\(id\)\s*=>\s*\{[\s\S]*undockAgentWindowMessage\(/,

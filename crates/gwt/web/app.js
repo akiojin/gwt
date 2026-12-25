@@ -2061,19 +2061,22 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       // Preserve navigation requests while their window is being created.
-      function requestWindowFrame(windowId) {
+      function requestWindowFrame(windowId, { terminal = false } = {}) {
         if (!windowId) {
           return;
         }
         if (workspaceWindowById(windowId) && windowMap.has(windowId)) {
           pendingFrameWindowId = null;
-          frameWindow(windowId, { animate: false });
+          frameWindow(windowId, { terminal });
           return;
         }
         // Not mounted yet — frame it as soon as it lands.
         pendingFrameWindowId = windowId;
         focusWindowRemotely(windowId);
       }
+
+      // From a view of its output, an agent opens on its terminal.
+      const showAgentTerminal = id => requestWindowFrame(id, { terminal: true });
 
       // Called after each workspace render, once `windowMap` reflects the new
       // state, so a frame requested before the window existed still happens.
@@ -2086,7 +2089,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             windowMap.has(windowId)
           ) {
             pendingFrameWindowId = null;
-            frameWindow(windowId, { animate: false });
+            frameWindow(windowId);
           }
         }
 
@@ -3215,6 +3218,24 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return runtime;
       }
 
+      const ownTerminalRoot = id => windowMap.get(id)?.querySelector(".window-body .terminal-root");
+
+      // An agent that stands in a card or an Issue preview has its terminal
+      // there. A screen that shows the agent borrows it and then gives it back.
+      const terminalHosts = new Map();
+      function hostTerminal(id, root, options) {
+        terminalHosts.set(id, { root, options });
+        return taskTerminalId === id || splitSurfaces?.containsWindow(id) ? terminalMap.get(id) : createTerminalRuntime(id, root, options);
+      }
+      function returnTerminal(id, from) {
+        const runtime = terminalMap.get(id), host = terminalHosts.get(id);
+        if (!runtime || runtime.terminalContainer !== from || splitSurfaces?.containsWindow(id)) return;
+        if (host && !host.root.isConnected) terminalHosts.delete(id);
+        const hosted = host?.root.isConnected && isContainedPlacement(workspaceWindowById(id));
+        const root = hosted ? host.root : ownTerminalRoot(id);
+        if (root) reparentTerminalRuntime(id, runtime, root, hosted ? host.options : {});
+      }
+
       function currentNativeWindow(windowId, state = appState) {
         return (state.tabs || []).filter(tab => tab.project_key === routeProjectKey)
           .flatMap(tab => tab.workspace?.windows || []).find(data => data.id === windowId);
@@ -3775,6 +3796,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         issueThemes: () => readIssueThemes?.() ?? { themes: [], truncated: false, completedToday: null },
         projectAutonomy: projectAutonomyProps,
         openShell: () => openShell(),
+        openWindow: id => openAgentWindow(id),
         openReports: () => bugReport.open(),
         loadIssueThemes: () => loadIssueThemes(),
         currentProjectRoot: () => activeProjectTab()?.project_root,
@@ -3792,21 +3814,19 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         pendingIndexOpenTargetsByPreset,
         knowledgeKindForPreset,
         focusWindowLocally,
-        sendWindowFocus: requestWindowFrame,
+        sendWindowFocus: showAgentTerminal,
         focusOrSpawnPreset,
         openIssueLaunchWizard,
         launchPending,
         // SPEC-3671 FR-007 / FR-008: the Issue preview mounts the shared terminal
         // runtime read-only, so the live output streams but no input path exists.
-        createTerminalRuntime: (id, terminalRoot, options) =>
-          createTerminalRuntime(id, terminalRoot, options),
+        createTerminalRuntime: hostTerminal,
         windowDisplayTitle,
         windowRoleBadgeLabel,
         // Windowize keeps the existing placement transport and opens the live Agents view.
         windowizeIssuePreviewWindow: (id) => {
-          const windowData = workspaceWindowById(id);
           send(undockAgentWindowMessage(id));
-          requestWindowFrame(id);
+          showAgentTerminal(id);
         },
         // Issue #3884: the Issue row status row (agent name / state / last
         // activity line / elapsed time) reads the same live-activity sources the
@@ -4290,9 +4310,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       const agentKanbanSurface = createAgentKanbanSurface({
         activeWorkspace,
-        onUndockAgent: requestWindowFrame,
-        createTerminalRuntime: (id, terminalRoot) =>
-          createTerminalRuntime(id, terminalRoot),
+        onUndockAgent: showAgentTerminal,
+        createTerminalRuntime: hostTerminal,
         send,
         windowDisplayTitle,
         windowRoleBadgeLabel,
@@ -4511,13 +4530,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           // surface that hosts it (Agent Kanban card / Issue preview pane), not to
           // this inactive surface body. Mounting it here would steal the live terminal
           // away from the visible host.
-          if (!isContainedPlacement(windowData)) {
-            if (splitSurfaces?.containsWindow(id)) {
-              mountWindowTerminal(windowData, terminalRoot);
-            } else {
-              deferredTerminalSessions.set(id, windowData.session_id);
-            }
-          }
+          if (splitSurfaces?.containsWindow(id)) mountWindowTerminal(windowData, terminalRoot);
+          else if (!isContainedPlacement(windowData)) deferredTerminalSessions.set(id, windowData.session_id);
           // SPEC #3885 FR-011: an Issue-bound agent gets its Issue header above the
           // terminal it already owns; the terminal itself stays interactive.
           syncIssueWindowHeader(windowData, element);
@@ -4765,8 +4779,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // SPEC-3671 FR-010: Windowize (and Agent Kanban undock) moves a window back
         // into Agents without changing its preset, so `mountWindowBody` does not
         // run again. Reclaim the live terminal into this window's own body.
-        if (surface === "terminal" && !isContainedPlacement(windowData) && taskTerminalId !== windowData.id
-            && (!deferredTerminalSessions.has(windowData.id) || splitSurfaces?.containsWindow(windowData.id))) {
+        if (surface === "terminal" && taskTerminalId !== windowData.id && (splitSurfaces?.containsWindow(windowData.id)
+            || !isContainedPlacement(windowData) && !deferredTerminalSessions.has(windowData.id))) {
           const terminalRoot = element.querySelector(".window-body .terminal-root");
           if (
             terminalRoot &&
@@ -4837,9 +4851,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // its xterm. Output and snapshots received before that wait in the bounded
       // batcher and pendingSnapshotMap, as they do for a runtime not yet fitted.
       function mountShownTerminalRuntime(windowId) {
-        if (!deferredTerminalSessions.has(windowId) || !splitSurfaces?.containsWindow(windowId)) return;
-        const terminalRoot = windowMap.get(windowId)?.querySelector(".window-body .terminal-root");
-        if (terminalRoot) frontendUnits.terminalHost.createRuntime(windowId, terminalRoot);
+        const root = ownTerminalRoot(windowId);
+        if (!root) return;
+        if (!splitSurfaces?.containsWindow(windowId)) returnTerminal(windowId, root);
+        else if (deferredTerminalSessions.has(windowId) || isContainedPlacement(workspaceWindowById(windowId))) {
+          frontendUnits.terminalHost.createRuntime(windowId, root);
+        }
       }
 
       function renderWorkspace(workspace) {
@@ -6130,20 +6147,18 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           lastOutput = { id, terminal };
           return () => { lastOutput = null; terminal.dispose(); };
         }
-        const own = () => windowMap.get(id)?.querySelector(".window-body .terminal-root");
-        if (!workspaceWindowById(id) || !own()) return undefined;
+        if (!workspaceWindowById(id) || !ownTerminalRoot(id)) return undefined;
         taskTerminalId = id;
         // Files dropped on this screen, and their progress, belong to that window.
         root.dataset.windowId = id;
-        const runtime = createTerminalRuntime(id, own());
+        const runtime = createTerminalRuntime(id, ownTerminalRoot(id));
         reparentTerminalRuntime(id, runtime, root);
         if (terminalToFocus === id) runtime.terminal.focus();
         terminalToFocus = null;
         return () => {
           if (taskTerminalId === id) taskTerminalId = null;
           delete root.dataset.windowId;
-          const runtime = terminalMap.get(id);
-          if (runtime?.terminalContainer === root && own()) reparentTerminalRuntime(id, runtime, own());
+          returnTerminal(id, root);
         };
       }
       splitSurfaces = createSplitSurfaces({
@@ -6381,7 +6396,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       function openExistingSurfaceWindow(windowData) {
         focusWindowLocally(windowData.id);
         // Reuse the live view in the fixed layout.
-        frameWindow(windowData.id, { animate: false });
+        frameWindow(windowData.id);
       }
 
       // The Tasks menu returns to a shell that is still running, which no other
