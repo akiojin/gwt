@@ -13,7 +13,7 @@ const PROBE: &str = r#"query($owner: String!, $repo: String!, $after: String) {
     repository(owner: $owner, name: $repo) {
         id visibility viewerPermission hasDiscussionsEnabled
         fresh: discussions(first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
-            nodes { id number url body authorAssociation }
+            nodes { id number url body author { login __typename } authorAssociation }
             pageInfo { endCursor hasNextPage }
         }
         active: discussions(first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
@@ -29,9 +29,9 @@ pub(super) const TOPIC_DELTA: &str = r#"query($owner: String!, $repo: String!, $
             id
             fresh: comments(first: 50, after: $after) {
                 nodes {
-                    id body author { login } createdAt authorAssociation
+                    id body author { login __typename } createdAt authorAssociation
                     replies(first: 50) {
-                        nodes { id body author { login } createdAt authorAssociation }
+                        nodes { id body author { login __typename } createdAt authorAssociation }
                         pageInfo { endCursor hasNextPage }
                     }
                 }
@@ -50,7 +50,7 @@ const REPLIES: &str = r#"query($id: ID!, $after: String) {
     node(id: $id) {
         ... on DiscussionComment {
             replies(first: 100, after: $after) {
-                nodes { id body author { login } createdAt authorAssociation }
+                nodes { id body author { login __typename } createdAt authorAssociation }
                 pageInfo { endCursor hasNextPage }
             }
         }
@@ -380,10 +380,7 @@ fn next_cursor(
 /// A post can close an escalation or wake the PM, so only people who can
 /// already write to the repository are read (FR-008, FR-015).
 fn is_trusted(node: &Value) -> bool {
-    matches!(
-        node.get("authorAssociation").and_then(Value::as_str),
-        Some("OWNER" | "MEMBER" | "COLLABORATOR")
-    )
+    super::graphql_author_is_trusted(node)
 }
 
 fn comment(node: &Value, operation: &str) -> Result<Option<DiscussionComment>, ApiError> {

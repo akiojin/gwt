@@ -473,9 +473,9 @@ and gwt runs none for you:
   the phone on the PC. The phone never signs in to GitHub. Later connections
   need neither.
 
-It is turned off by default and lives in Settings > Phone connection. It is
-**not available yet**: gwt's GitHub App and the page the phone opens are not
-published, and it has not been verified on physical phones or on Windows.
+It is turned off by default and lives in Settings > Phone connection. It has
+**not been verified on physical phones yet**, and it cannot be turned on on
+Windows.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
 
