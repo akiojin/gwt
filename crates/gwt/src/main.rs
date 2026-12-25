@@ -3696,6 +3696,7 @@ mod tests {
         assert!(hub_frontend_event_allowed(&FrontendEvent::GithubApps {
             action: gwt::github_apps::GithubAppsAction::Read,
             project_key: None,
+            person: true,
         }));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
@@ -12077,9 +12078,7 @@ fn main() -> std::io::Result<()> {
                     ready.set_usage_refresh(usage_refresh.clone());
                     gwt::github_apps::identity::install_for_window();
                     // A removal that the last run did not finish goes on.
-                    let _ = std::thread::Builder::new()
-                        .name("gwt-github-app-startup".into())
-                        .spawn(gwt::github_apps::follow_deleted_agents);
+                    gwt::github_apps::worker::continue_removals();
                     if let Ok(mut roots) = capacity_projects.write() {
                         *roots = ready.capacity_observation_contexts();
                     }

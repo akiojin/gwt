@@ -1869,6 +1869,15 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 )
             }
             "pr.review.submit" => {
+                // The person could otherwise approve their own pull request
+                // with their own App (github-identity-separation FR-049).
+                if params["event"] == "APPROVE" && gwt_core::github_identity::writes_with_app() {
+                    return Err(ApiError::PermissionDenied {
+                        message: "gwt's GitHub App does not approve pull requests. Approve it on \
+                                  GitHub yourself, or send REQUEST_CHANGES or COMMENT."
+                            .into(),
+                    });
+                }
                 let mut patch = params.clone();
                 patch
                     .as_object_mut()
