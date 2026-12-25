@@ -8,7 +8,7 @@ import test from "node:test";
 import { parseHTML } from "linkedom";
 import { scanModule, assertBaseline, checkRepository, scanReactSource, isReactBoundary, isRenderingModule, assertMigrationAllowlist, assertMigrationContract } from "../../../../scripts/check-pull-render.mjs";
 import { createUiStateStore } from "../ui-state-store.js";
-import { applyBranchEntriesEvent } from "../branch-list-state.js";
+import { loadProfileWindowSurface, typeInto } from "./profile-window-fixture.mjs";
 const keys = findings => findings.map(finding => finding.key);
 const receiverKeys = findings => [...new Set(findings.map(finding => JSON.stringify([finding.file, finding.root, finding.context])))];
 
@@ -655,24 +655,19 @@ test("direct named imports follow exported function bodies for at most two modul
   assert.ok(scanModule(entry, "entry.js").some(finding => finding.kind === "unresolved-call"));
 });
 
-test("Board receipt and Branch subscriber data imports reject DOM mutations in their helpers", () => {
-  for (const [sourceName, dependencyName, exportedName, marker, context] of [
-    ["board-logs-surface", "board-surface", "boardEntryMentionsSelf", "export function boardEntryMentionsSelf(entry, selfKeys = []) {", "/board_entries"],
-    ["app", "branch-list-state", "applyBranchEntriesEvent", "export function applyBranchEntriesEvent(state, event) {", "/branch_entries"],
-  ]) {
-    const source = readFileSync(new URL(`../${sourceName}.js`, import.meta.url), "utf8");
-    const dependency = readFileSync(new URL(`../${dependencyName}.js`, import.meta.url), "utf8");
-    const file = `crates/gwt/web/${dependencyName}.js`;
-    const inspect = module => scanModule(source, `crates/gwt/web/${sourceName}.js`, {
-      modules: new Map([[file, module]]),
-      rootName: sourceName === 'app' ? 'renderBranchEntries' : 'applyBoardReceipt',
-    }).filter(finding => finding.context === (sourceName === 'app' ? '' : context)
-      && (finding.file === file || source.split("\n")[finding.line - 1].includes(exportedName)));
-    assert.deepEqual(inspect(dependency), []);
-    const mutated = dependency.replace(marker, `${marker} document.body.textContent = "bypass";`);
-    assert.notEqual(mutated, dependency);
-    assert.ok(inspect(mutated).some(finding => finding.kind === "dom-write" && finding.file === file));
-  }
+test("Board receipt data imports reject DOM mutations in their helpers", () => {
+  const source = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8");
+  const dependency = readFileSync(new URL("../board-surface.js", import.meta.url), "utf8");
+  const file = "crates/gwt/web/board-surface.js";
+  const inspect = module => scanModule(source, "crates/gwt/web/board-logs-surface.js", {
+    modules: new Map([[file, module]]), rootName: "applyBoardReceipt",
+  }).filter(finding => finding.context === "/board_entries"
+    && (finding.file === file || source.split("\n")[finding.line - 1].includes("boardEntryMentionsSelf")));
+  assert.deepEqual(inspect(dependency), []);
+  const marker = "export function boardEntryMentionsSelf(entry, selfKeys = []) {";
+  const mutated = dependency.replace(marker, `${marker} document.body.textContent = "bypass";`);
+  assert.notEqual(mutated, dependency);
+  assert.ok(inspect(mutated).some(finding => finding.kind === "dom-write" && finding.file === file));
 });
 
 test("imported function parameter defaults retain the receiver boundary", () => {
@@ -895,7 +890,7 @@ test("Profile receivers resolve only shared model updates", () => {
   assert.deepEqual(profileReceivers(scanModule(app, appFile, { modules })), []);
 
   const directRender = profile.replace('function applyProfileReceiveEvent(event) {',
-    'function applyProfileReceiveEvent(event) { renderProfile(event.id);');
+    'function applyProfileReceiveEvent(event) { islands.get(event.id).container.textContent = event.kind;');
   assert.notEqual(directRender, profile, 'the direct-render mutation must target the real receiver');
   assert.ok(scanModule(directRender, profileFile, { rootName: 'applyProfileReceiveEvent' })
     .some(finding => finding.kind.startsWith('dom-')));
@@ -908,21 +903,14 @@ test("Profile receivers resolve only shared model updates", () => {
 });
 
 test("Profile reconnect preserves newer edits while a sent rename is unconfirmed", async t => {
-  const source = readFileSync(new URL('../profile-window-surface.js', import.meta.url), 'utf8')
-    .replace('"/ui-state-store.js"', JSON.stringify(new URL('../ui-state-store.js', import.meta.url).href));
-  const { createProfileWindowSurface } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const { createProfileWindowSurface } = await loadProfileWindowSurface();
   const { document, window } = parseHTML('<html><body><div class="pane"><div class="window-body"></div></div></body></html>');
-  const previousDocument = globalThis.document;
-  globalThis.document = document;
-  t.after(() => { globalThis.document = previousDocument; });
+  const previous = { document: globalThis.document, window: globalThis.window };
+  Object.assign(globalThis, { document, window });
+  t.after(() => { Object.assign(globalThis, previous); });
   const pane = document.querySelector('.pane'), sends = [];
   const surface = createProfileWindowSurface({
-    send: event => sends.push(event), windowMap: new Map([['profile', pane]]),
-    createNode(tag, className, text = '') {
-      const node = document.createElement(tag);
-      node.className = className; node.textContent = text; return node;
-    },
-    focusWindowLocally() {}, sendWindowFocus() {},
+    send: event => sends.push(event), focusWindowLocally() {}, sendWindowFocus() {},
   });
   t.after(() => surface.disposeProfileWindow('profile'));
   const snapshot = name => ({ active_profile: name, selected_profile: name, os_env: [],
@@ -930,14 +918,14 @@ test("Profile reconnect preserves newer edits while a sent rename is unconfirmed
   surface.mountProfileWindow({ id: 'profile' }, pane.firstChild);
   surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot: snapshot('review') });
   const name = pane.querySelector('.profile-field input');
-  name.value = 'renamed'; name.dispatchEvent(new window.Event('input'));
+  typeInto(name, 'renamed');
   surface.flushProfileSave('profile');
   assert.equal(sends.at(-1).name, 'renamed');
   // The backend commits this rename, but its reply is lost. Undoing the name
   // locally does not restore the server identity used by the next save.
-  name.value = 'review'; name.dispatchEvent(new window.Event('input'));
+  typeInto(name, 'review');
   const description = pane.querySelector('.profile-textarea');
-  description.value = 'newer unsaved draft'; description.dispatchEvent(new window.Event('input'));
+  typeInto(description, 'newer unsaved draft');
   surface.flushProfileSave('profile');
   assert.equal(sends.at(-1).current_name, 'review');
   surface.applyProfileReceiveEvent({ kind: 'profile_error', id: 'profile', message: 'profile not found: review' });
@@ -967,7 +955,7 @@ test("Profile reconnect preserves newer edits while a sent rename is unconfirmed
   assert.deepEqual(sends.at(-1), { kind: 'load_profile', id: 'profile' });
   assert.equal(sends.length, before + 2);
   const nextName = pane.querySelector('.profile-field input');
-  nextName.value = 'next-rename'; nextName.dispatchEvent(new window.Event('input'));
+  typeInto(nextName, 'next-rename');
   surface.flushProfileSave('profile');
   const pending = sends.length;
   surface.resyncProfile(['profile']);
@@ -978,31 +966,21 @@ test("Profile reconnect preserves newer edits while a sent rename is unconfirmed
 });
 
 test("Profile disposal cancels pending saves and remounts without closed-window data", async t => {
-  const source = readFileSync(new URL('../profile-window-surface.js', import.meta.url), 'utf8')
-    .replace('"/ui-state-store.js"', JSON.stringify(new URL('../ui-state-store.js', import.meta.url).href));
-  const { createProfileWindowSurface } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const { createProfileWindowSurface } = await loadProfileWindowSurface();
   const { document, window } = parseHTML('<html><body></body></html>');
-  const previousDocument = globalThis.document;
-  globalThis.document = document;
-  t.after(() => { globalThis.document = previousDocument; });
+  const previous = { document: globalThis.document, window: globalThis.window };
+  Object.assign(globalThis, { document, window });
+  t.after(() => { Object.assign(globalThis, previous); });
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const sends = [], windowMap = new Map();
+  const sends = [];
   const surface = createProfileWindowSurface({
     send: message => sends.push(message),
-    createNode: (tag, className, text = '') => {
-      const node = document.createElement(tag);
-      node.className = className;
-      node.textContent = text;
-      return node;
-    },
-    windowMap,
     focusWindowLocally() {},
     sendWindowFocus() {},
   });
   const mount = () => {
     const pane = document.createElement('div');
     pane.innerHTML = '<div class="window-body"></div>';
-    windowMap.set('profile', pane);
     surface.mountProfileWindow({ id: 'profile' }, pane.firstChild);
     return pane;
   };
@@ -1013,16 +991,14 @@ test("Profile disposal cancels pending saves and remounts without closed-window 
   const pane = mount();
   surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot });
   const input = pane.querySelector('.profile-field input');
-  input.value = 'pending';
-  input.dispatchEvent(new window.Event('input'));
+  typeInto(input, 'pending');
   surface.disposeProfileWindow('profile');
-  windowMap.delete('profile');
   t.mock.timers.tick(1000);
   assert.equal(sends.filter(message => message.kind === 'save_profile').length, 0);
-  assert.equal(surface.profileStateMap.has('profile'), false);
+  assert.equal(surface.readProfileState('profile'), null);
   surface.applyProfileReceiveEvent({ kind: 'profile_snapshot', id: 'profile', snapshot });
   surface.applyProfileReceiveEvent({ kind: 'profile_error', id: 'profile', message: 'late error' });
-  assert.equal(surface.profileStateMap.has('profile'), false);
+  assert.equal(surface.readProfileState('profile'), null);
   const remounted = mount();
   assert.equal(sends.filter(message => message.kind === 'load_profile').length, 2);
   assert.equal(remounted.querySelector('.profile-field input'), null);
@@ -1115,13 +1091,13 @@ test("cleanup and branch error receivers commit shared data and reject direct re
   assert.deepEqual(selected(scanModule(knowledge, knowledgeFile)), []);
   assert.deepEqual(selected(scanModule(surface, surfaceFile, { rootName: 'applyBranchCleanupReceiveEvent' })), []);
   assert.deepEqual(selected(scanModule(app, appFile, { modules })), []);
-  const bypass = surface.replace('case "branch_cleanup_result": {',
-    'case "branch_cleanup_result": { renderBranches(event.id);');
+  const bypass = surface.replace('case "branch_cleanup_result":',
+    'case "branch_cleanup_result": branchCleanupDialog.textContent = event.id;');
   assert.notEqual(bypass, surface);
   assert.ok(selected(scanModule(bypass, surfaceFile, { rootName: 'applyBranchCleanupReceiveEvent' }))
     .some(finding => finding.kind.startsWith('dom-')));
-  const errorBypass = surface.replace('case "branch_error": {',
-    'case "branch_error": { renderBranches(event.id);');
+  const errorBypass = surface.replace('case "branch_error":',
+    'case "branch_error": branchCleanupDialog.textContent = event.message;');
   assert.notEqual(errorBypass, surface);
   assert.ok(selected(scanModule(errorBypass, surfaceFile, { rootName: 'applyBranchCleanupReceiveEvent' }))
     .some(finding => finding.kind.startsWith('dom-')));
@@ -1435,50 +1411,6 @@ test("Knowledge error completions commit shared state and reject direct renderin
   }
 });
 
-
-test("Branch entry receivers commit shared state and reject direct rendering", () => {
-  const file = 'crates/gwt/web/app.js';
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const findings = source => scanModule(source, file).filter(finding =>
-    finding.root === 'receive' && finding.context === '/branch_entries');
-  assert.deepEqual(findings(app), []);
-  for (const bypass of ['document.body.textContent = event.id;',
-    'frontendUnits.branchesFileTreeSurface.renderBranches(event.id);']) {
-    const mutated = app.replace('case "branch_entries": {', `case "branch_entries": { ${bypass}`);
-    assert.notEqual(mutated, app);
-    assert.ok(findings(mutated).length > 0);
-  }
-});
-
-test("Branch receipts isolate entries and cleanup before synchronous ingestion", () => {
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const model = app.slice(app.indexOf('const branchEntriesViewModel ='),
-    app.indexOf('\n\n', app.indexOf('branchEntriesViewModel.subscribe(')));
-  const arm = app.match(/case "branch_entries": \{[\s\S]*?\n          \}/)[0];
-  const states = new Map(), counts = [];
-  const frontendUnits = { branchesFileTreeSurface: {
-    ensureBranchListState(id) {
-      if (!states.has(id)) states.set(id, { entries: [] });
-      return states.get(id);
-    },
-    renderBranches() {},
-  } };
-  const receive = new Function('createUiStateStore', 'applyBranchEntriesEvent', 'frontendUnits',
-    'syncBranchSelectionState', 'applyOperatorTelemetryCounts', `${model}\nreturn event => { switch(event.kind) { ${arm} } };`)(
-    createUiStateStore, applyBranchEntriesEvent, frontendUnits, () => {}, value => counts.push(value.branches));
-  const event = { kind: 'branch_entries', id: 'branches', load_id: 2, phase: 'hydrated',
-    entries: [{ name: 'work/accepted', cleanup_ready: true, cleanup: { availability: 'safe' } }] };
-  receive(event);
-  event.entries[0].name = 'changed';
-  event.entries[0].cleanup.availability = 'blocked';
-  const state = states.get('branches');
-  assert.equal(state.entries[0].name, 'work/accepted');
-  assert.equal(state.lastHydratedByName.get('work/accepted').availability, 'safe');
-  receive({ ...event, load_id: 1, entries: [] });
-  assert.equal(state.entries.length, 1);
-  receive({ ...event, load_id: 3, entries: [] });
-  assert.deepEqual(counts, [1, 0]);
-});
 
 // SPEC #6943 T-022 / T-023 (AC-7, AC-8): React source may not write the DOM
 // outside hosts/, and no new imperative rendering module may appear.

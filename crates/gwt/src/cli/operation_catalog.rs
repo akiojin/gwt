@@ -374,6 +374,14 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "handover.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "handover.save",
+        aliases: &[],
+    },
+    Operation {
         name: "hook.doctor",
         aliases: &[],
     },
@@ -836,7 +844,23 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.plan.receipts",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.plan.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.message.cancel",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.message.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.message.reply",
         aliases: &[],
     },
     Operation {
@@ -869,6 +893,14 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "pm.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.team_work",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.team_work.change",
         aliases: &[],
     },
     Operation {

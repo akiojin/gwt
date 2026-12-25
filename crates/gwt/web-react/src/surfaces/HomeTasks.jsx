@@ -1,10 +1,16 @@
 import { localTimeLabel } from "./time-labels.js";
 import { useEffect, useRef, useState } from 'react';
 import { projectDisplayName } from '../../../web/project-page-metadata.js';
-import { TASK_STATUS_LABELS } from '../components/TaskCard.jsx';
 import { useStoreSelector } from '../store/useStoreSelector.js';
 
 const selectState = state => state;
+const TASK_STATUS_LABELS = {
+  pending: 'Queued',
+  in_progress: 'In progress',
+  waiting: 'Waiting',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
 
 export function HomeTasks({ store, projects, actions, epoch }) {
   const state = useStoreSelector(store, selectState);

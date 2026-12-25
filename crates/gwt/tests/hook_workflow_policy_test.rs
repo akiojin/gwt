@@ -65,6 +65,7 @@ fn semantic_classifier_distinguishes_json_operation_effects() {
     let cases = [
         ("issue.view", json!({}), GovernanceEffect::Observe),
         ("pm.plan.status", json!({}), GovernanceEffect::Observe),
+        ("pm.plan.receipts", json!({}), GovernanceEffect::Observe),
         ("pm.plan.apply", json!({}), GovernanceEffect::Protected),
         (
             "pr.create",

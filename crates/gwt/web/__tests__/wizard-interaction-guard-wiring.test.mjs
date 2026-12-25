@@ -936,3 +936,21 @@ test("Claude has its own Fast toggle and other agents never expose Ultrafast", (
     assert.doesNotMatch(harness.document.querySelector("#wizard-body").textContent, /Ultrafast|Fast mode/);
   } finally { harness.restore(); }
 });
+
+// Issue #9052: nobody picks a model where gwt knows the tool's models.
+test("a new launch shows the model gwt picks and offers no model or reasoning field", () => {
+  const harness = createWizardHarness();
+  try {
+    const render = overrides => harness.surface.applyLaunchWizardStateEvent({ wizard: holderWizard({
+      show_manual_setup: true, show_agent_settings: true, selected_agent_id: "claude",
+      model_options: [{ label: "Opus", value: "opus" }, { label: "Fable", value: "fable" }],
+      selected_model: "opus", selected_reasoning: "medium", ...overrides,
+    }) });
+    const body = () => harness.document.querySelector("#wizard-body");
+    render({ model_is_chosen: true });
+    assert.equal(body().querySelector('[aria-label="Model"], .launch-range__input'), null);
+    assert.match(body().textContent, /opus · medium/);
+    render({});
+    assert.ok(body().querySelector('[aria-label="Model"]'), "a saved profile still shows its model");
+  } finally { harness.restore(); }
+});

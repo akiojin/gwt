@@ -310,25 +310,21 @@ export function createLaunchWizardSurface({
       // Issue #7771 (SPEC #7007 mock v3): a new launch on an Issue is planned
       // in three stages. These draw the parts the settings form does not
       // have: the registered agents with their traits, and the rows of the
-      // plan. An agent's traits are fixed, so nothing here edits them.
+      // plan. An agent is a name and a personality: the model and the
+      // reasoning come from the Issue, and nobody chooses them here.
       function appendIssuePlanTraits(parent, agent) {
-        const traits = createNode("div", "assignee-traits");
-        const add = (label, value, modifier) => {
-          const chip = createNode(
-            "span",
-            modifier ? `assignee-trait ${modifier}` : "assignee-trait",
-            `${label} `,
-          );
-          chip.appendChild(createNode("b", "", value));
-          traits.appendChild(chip);
-        };
-        add("Reasoning", agent.reasoning || "Tool default");
-        add("Speed", agent.speed || "Tool default");
-        if (agent.personality) {
-          add("Personality", agent.personality, "assignee-trait--personality");
+        if (!agent.personality) {
+          return;
         }
+        const traits = createNode("div", "assignee-traits");
+        const chip = createNode(
+          "span",
+          "assignee-trait assignee-trait--personality",
+          "Personality ",
+        );
+        chip.appendChild(createNode("b", "", agent.personality));
+        traits.appendChild(chip);
         parent.appendChild(traits);
-        return traits;
       }
 
       function appendIssuePlanAssignees(parent, plan, onAssign) {
@@ -339,7 +335,7 @@ export function createLaunchWizardSurface({
         parent.appendChild(issue);
         const section = createLaunchSection(
           "Assignee candidates",
-          "Registered agents in roster order. The first one that can take the launch is chosen; pick another to change it. Traits belong to the agent and are not changed here.",
+          "Registered agents in roster order. The first one that can take the launch is chosen; pick another to change it.",
         );
         const list = createNode("div", "start-method-list assignee-list");
         for (const agent of plan.assignees || []) {
@@ -375,7 +371,7 @@ export function createLaunchWizardSurface({
         const agent = (plan.assignees || []).find((candidate) => candidate.selected);
         const section = createLaunchSection(
           "Assignee",
-          "The agent this launch starts as. Its traits are fixed and this plan does not override them.",
+          "The agent this launch starts as.",
         );
         const row = createNode("div", "launch-note issue-plan-assignee");
         row.appendChild(
@@ -2051,7 +2047,15 @@ export function createLaunchWizardSurface({
               appendChoiceOrSelectField(grid, "Agent", launchWizard.agent_options || [], launchWizard.selected_agent_id,
                 value => sendWizardAction({ kind: "set_agent", agent_id: value }));
             }
-            if (launchWizard.selected_agent_id === "grok" || launchWizard.selected_agent_id === "muse"
+            if (launchWizard.model_is_chosen) {
+              const chosen = createLaunchField("Model");
+              chosen.appendChild(createNode("div", "launch-note", [
+                launchWizard.selected_model || "Tool default", launchWizard.selected_reasoning,
+              ].filter(Boolean).join(" · ")));
+              chosen.appendChild(createNode("div", "launch-field-help",
+                "gwt picks the model and reasoning for new work."));
+              grid.appendChild(chosen);
+            } else if (launchWizard.selected_agent_id === "grok" || launchWizard.selected_agent_id === "muse"
               || launchWizard.selected_agent_id === "qwen") {
               appendTextField(
                 grid,
@@ -2186,37 +2190,39 @@ export function createLaunchWizardSurface({
             "Provider, model, profile, toolsets and skills for the Hermes agent, listed from your ~/.hermes config. Blank fields use your hermes setup (config.yaml); pick Other… for values not in config.",
           );
           const grid = createNode("div", "launch-form-grid");
-          appendHermesChoiceField(
-            grid,
-            "Provider",
-            launchWizard.hermes_provider,
-            launchWizard.hermes_provider_options || [],
-            (value) =>
-              sendWizardAction({
-                kind: "set_hermes_option",
-                field: "provider",
-                value,
-              }),
-            { otherPlaceholder: "custom provider id", customLabel: "Custom provider" },
-          );
-          // Issue #3863 AC-1: model candidates follow the selected provider
-          // (`providers.<id>.models`); the wizard state stays free-text so
-          // "Other…" still reaches `set_model` unchanged.
-          appendHermesChoiceField(
-            grid,
-            "Model",
-            launchWizard.selected_model,
-            launchWizard.hermes_model_options || [],
-            (value) =>
-              sendWizardAction({
-                kind: "set_model",
-                model: value,
-              }),
-            {
-              otherPlaceholder: "e.g. anthropic/claude-sonnet-4",
-              customLabel: "Custom model",
-            },
-          );
+          if (!launchWizard.model_is_chosen) {
+            appendHermesChoiceField(
+              grid,
+              "Provider",
+              launchWizard.hermes_provider,
+              launchWizard.hermes_provider_options || [],
+              (value) =>
+                sendWizardAction({
+                  kind: "set_hermes_option",
+                  field: "provider",
+                  value,
+                }),
+              { otherPlaceholder: "custom provider id", customLabel: "Custom provider" },
+            );
+            // Issue #3863 AC-1: model candidates follow the selected provider
+            // (`providers.<id>.models`); the wizard state stays free-text so
+            // "Other…" still reaches `set_model` unchanged.
+            appendHermesChoiceField(
+              grid,
+              "Model",
+              launchWizard.selected_model,
+              launchWizard.hermes_model_options || [],
+              (value) =>
+                sendWizardAction({
+                  kind: "set_model",
+                  model: value,
+                }),
+              {
+                otherPlaceholder: "e.g. anthropic/claude-sonnet-4",
+                customLabel: "Custom model",
+              },
+            );
+          }
           appendHermesChoiceField(
             grid,
             "Profile",

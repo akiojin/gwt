@@ -81,6 +81,11 @@ test('structure measurement separates lexical sites, surface construction and re
     absent: true, retired_by: '8c69dd61c5ccbad3949344430faa6939faa04392',
     construction_sites: [], dom_operation_sites: [], xterm_entry_sites: [] },
     'a scope retired by a known commit is reported as absent, not hidden');
+  const pm = 'crates/gwt/web/pm-chat.js';
+  const withoutView = new Map(modules);
+  withoutView.set(pm, modules.get(pm).replace("export function createPmChat() { document.createElement('div'); }", ''));
+  const view = measureModules(withoutView).dom_scopes.find(scope => scope.scope === 'createPmChat');
+  assert.deepEqual([view.file, view.absent, view.retired_by], [pm, true, 'Issue #9190']);
   const renamed = new Map(modules);
   renamed.set(app, modules.get(app).replace('function writeOutput() {}', ''));
   assert.throws(() => measureModules(renamed), /Missing audit scope: crates\/gwt\/web\/app\.js:writeOutput/,

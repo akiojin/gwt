@@ -1,0 +1,898 @@
+//! What became of each PM message (SPEC-3431 FR-081/082/086, Issue #9152).
+//!
+//! The delivery receipts prove only that a prompt reached its agent. This log
+//! beside them adds what the PM asked for and what came back: the reply and its
+//! deadline, a cancellation, and the one overdue notice. It never holds a gate:
+//! a missing reply stops neither the agent, its PR nor its completion.
+//!
+//! Every write runs under the delivery receipts' lock, so a cancellation and an
+//! acknowledgement of the same message cannot both win.
+
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use gwt_core::timestamp::UtcTimestamp;
+use serde::{Deserialize, Serialize};
+use time::Duration;
+
+use super::{
+    load_pm_delivery_operation_receipts_unlocked, load_pm_delivery_receipts_unlocked,
+    sync_parent_directory, validated_pm_delivery_operation, with_pm_prefs_lock, PmDeliveryReceipt,
+    PmDeliveryReceiptStatus, PM_DELIVERY_LOOKUP_ANSWER,
+};
+
+/// The same grace an owner handoff gets to save its state.
+pub const PM_MESSAGE_REPLY_TIMEOUT_SECS: u64 = 15 * 60;
+pub const PM_MESSAGE_REPLY_TIMEOUT_RANGE: std::ops::RangeInclusive<u64> = 60..=86_400;
+/// The most messages one `pm.message.read` page returns.
+pub const PM_MESSAGE_MAX_PAGE: usize = 100;
+const EXCERPT_CHARS: usize = 200;
+const REASON_CHARS: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmMessageOutcome {
+    Accepted,
+    Refused,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PmMessageReply {
+    pub outcome: PmMessageOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub recorded_at: UtcTimestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PmMessageCancellation {
+    pub reason: String,
+    pub recorded_at: UtcTimestamp,
+}
+
+/// What the PM asked for when it sent one message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmMessageRequest {
+    pub operation_id: String,
+    pub target_window_id: String,
+    pub text: String,
+    /// `None` asks for no reply.
+    pub reply_timeout_secs: Option<u64>,
+    /// The undelivered message this one takes the place of.
+    pub replaces: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct MessageRow {
+    operation_id: String,
+    recorded_at: UtcTimestamp,
+    #[serde(flatten)]
+    event: MessageEvent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum MessageEvent {
+    Sent {
+        target_window_id: String,
+        excerpt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_deadline: Option<UtcTimestamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<String>,
+    },
+    /// The pane refused the message before any of it was written.
+    NotSent {
+        reason: String,
+    },
+    Replied {
+        outcome: PmMessageOutcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Cancelled {
+        reason: String,
+    },
+    OverdueNoticed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmMessageState {
+    /// The agent has not acknowledged it yet.
+    Undelivered,
+    /// Delivered; no reply was asked for.
+    Delivered,
+    AwaitingReply,
+    Accepted,
+    Refused,
+    Completed,
+    Cancelled,
+    NotSent,
+}
+
+/// One message as `pm.message.read` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PmMessage {
+    pub operation_id: String,
+    pub state: PmMessageState,
+    /// A requested reply is missing past its deadline.
+    pub overdue: bool,
+    pub target_window_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<String>,
+    pub excerpt: String,
+    pub sent_at: UtcTimestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_deadline: Option<UtcTimestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<PmMessageReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<PmMessageCancellation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_sent_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overdue_noticed_at: Option<UtcTimestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
+}
+
+impl PmMessage {
+    fn sent(operation_id: String, sent_at: UtcTimestamp) -> Self {
+        Self {
+            operation_id,
+            state: PmMessageState::Undelivered,
+            overdue: false,
+            target_window_id: String::new(),
+            target_session_id: None,
+            excerpt: String::new(),
+            sent_at,
+            reply_deadline: None,
+            reply: None,
+            cancelled: None,
+            not_sent_reason: None,
+            overdue_noticed_at: None,
+            replaces: None,
+            replaced_by: None,
+        }
+    }
+
+    fn reply_is_missing(&self) -> bool {
+        self.reply_deadline.is_some()
+            && self.reply.is_none()
+            && self.cancelled.is_none()
+            && self.not_sent_reason.is_none()
+    }
+
+    fn settle(&mut self, receipt: Option<&PmDeliveryReceipt>, now: UtcTimestamp) {
+        self.target_session_id = receipt.map(|receipt| receipt.target_session_id.clone());
+        self.state = if self.cancelled.is_some() {
+            PmMessageState::Cancelled
+        } else if let Some(reply) = &self.reply {
+            match reply.outcome {
+                PmMessageOutcome::Accepted => PmMessageState::Accepted,
+                PmMessageOutcome::Refused => PmMessageState::Refused,
+                PmMessageOutcome::Completed => PmMessageState::Completed,
+            }
+        } else if self.not_sent_reason.is_some() {
+            PmMessageState::NotSent
+        } else if receipt.is_none_or(|it| it.status != PmDeliveryReceiptStatus::Verified) {
+            PmMessageState::Undelivered
+        } else if self.reply_deadline.is_some() {
+            PmMessageState::AwaitingReply
+        } else {
+            PmMessageState::Delivered
+        };
+        self.overdue =
+            self.reply_is_missing() && self.reply_deadline.is_some_and(|deadline| deadline < now);
+    }
+}
+
+fn messages_path(receipt_path: &Path) -> PathBuf {
+    receipt_path.with_file_name("pm-messages.jsonl")
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn one_line(text: &str, chars: usize) -> String {
+    let text = gwt_core::error_ledger::redact_credentials(text);
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(chars) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+/// Fold the log, oldest message first. A last row without its newline was cut
+/// off by a crash and is skipped here; the next append removes it.
+fn load(receipt_path: &Path) -> io::Result<Vec<PmMessage>> {
+    let raw = match fs::read_to_string(messages_path(receipt_path)) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let complete = raw.rfind('\n').map_or("", |end| &raw[..end]);
+    let mut messages: Vec<PmMessage> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for line in complete.lines().filter(|line| !line.trim().is_empty()) {
+        let row: MessageRow = serde_json::from_str(line).map_err(io::Error::other)?;
+        let at = match (index.get(&row.operation_id), &row.event) {
+            (Some(at), _) => *at,
+            (None, MessageEvent::Sent { .. }) => {
+                index.insert(row.operation_id.clone(), messages.len());
+                messages.push(PmMessage::sent(row.operation_id.clone(), row.recorded_at));
+                messages.len() - 1
+            }
+            (None, _) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "PM message log has a row for a message that was never sent",
+                ))
+            }
+        };
+        if let MessageEvent::Sent {
+            replaces: Some(replaced),
+            ..
+        } = &row.event
+        {
+            if let Some(replaced) = index.get(replaced) {
+                messages[*replaced].replaced_by = Some(row.operation_id.clone());
+            }
+        }
+        let message = &mut messages[at];
+        match row.event {
+            MessageEvent::Sent {
+                target_window_id,
+                excerpt,
+                reply_deadline,
+                replaces,
+            } => {
+                message.target_window_id = target_window_id;
+                message.excerpt = excerpt;
+                message.reply_deadline = reply_deadline;
+                message.replaces = replaces;
+                message.not_sent_reason = None;
+            }
+            MessageEvent::NotSent { reason } => message.not_sent_reason = Some(reason),
+            MessageEvent::Replied { outcome, reason } => {
+                message.reply = Some(PmMessageReply {
+                    outcome,
+                    reason,
+                    recorded_at: row.recorded_at,
+                });
+            }
+            MessageEvent::Cancelled { reason } => {
+                message.cancelled = Some(PmMessageCancellation {
+                    reason,
+                    recorded_at: row.recorded_at,
+                });
+            }
+            MessageEvent::OverdueNoticed => message.overdue_noticed_at = Some(row.recorded_at),
+        }
+    }
+    Ok(messages)
+}
+
+/// Append rows durably. The caller holds the delivery lock.
+fn append(
+    receipt_path: &Path,
+    now: UtcTimestamp,
+    rows: Vec<(String, MessageEvent)>,
+) -> io::Result<()> {
+    let path = messages_path(receipt_path);
+    let mut lines = Vec::new();
+    for (operation_id, event) in rows {
+        let row = MessageRow {
+            operation_id,
+            recorded_at: now,
+            event,
+        };
+        serde_json::to_writer(&mut lines, &row).map_err(io::Error::other)?;
+        lines.push(b'\n');
+    }
+    let existing = match fs::read(&path) {
+        Ok(existing) => existing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let complete = existing
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |end| end + 1);
+    if complete < existing.len() {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_len(complete as u64)?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    file.write_all(&lines)?;
+    file.sync_all()?;
+    sync_parent_directory(&path)
+}
+
+fn find(receipt_path: &Path, operation_id: &str) -> io::Result<PmMessage> {
+    load(receipt_path)?
+        .into_iter()
+        .find(|message| message.operation_id == operation_id)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no PM message has operation {operation_id}; inspect pm.message.read"),
+            )
+        })
+}
+
+fn receipt(receipt_path: &Path, operation_id: &str) -> io::Result<Option<PmDeliveryReceipt>> {
+    let receipts = load_pm_delivery_operation_receipts_unlocked(
+        &PM_DELIVERY_LOOKUP_ANSWER,
+        receipt_path,
+        operation_id,
+    )?;
+    Ok(validated_pm_delivery_operation(&receipts, operation_id)?
+        .last()
+        .copied()
+        .cloned())
+}
+
+/// Record a message before it is written to the pane, after withdrawing the
+/// one it replaces. A replay of the same operation adds nothing.
+pub fn record_pm_message(
+    receipt_path: &Path,
+    request: &PmMessageRequest,
+    now: UtcTimestamp,
+) -> io::Result<()> {
+    with_pm_prefs_lock(receipt_path, || {
+        let messages = load(receipt_path)?;
+        if let Some(existing) = messages
+            .iter()
+            .find(|message| message.operation_id == request.operation_id)
+        {
+            if existing.cancelled.is_some() {
+                return Err(invalid("this PM message was cancelled; send a new one"));
+            }
+            if existing.not_sent_reason.is_none() {
+                return Ok(());
+            }
+        }
+        if let Some(replaced) = &request.replaces {
+            cancel(
+                receipt_path,
+                replaced,
+                &format!("replaced by {}", request.operation_id),
+                now,
+            )?;
+        }
+        append(
+            receipt_path,
+            now,
+            vec![(
+                request.operation_id.clone(),
+                MessageEvent::Sent {
+                    target_window_id: request.target_window_id.clone(),
+                    excerpt: one_line(&request.text, EXCERPT_CHARS),
+                    reply_deadline: request
+                        .reply_timeout_secs
+                        .map(|seconds| now + Duration::seconds(seconds as i64)),
+                    replaces: request.replaces.clone(),
+                },
+            )],
+        )
+    })
+}
+
+/// A failed send that never reached the pane leaves nobody to reply. A send
+/// whose fate is unknown keeps waiting.
+pub fn record_pm_message_failure(
+    receipt_path: &Path,
+    operation_id: &str,
+    reason: &str,
+    now: UtcTimestamp,
+) -> io::Result<()> {
+    with_pm_prefs_lock(receipt_path, || {
+        let message = find(receipt_path, operation_id)?;
+        if message.not_sent_reason.is_some()
+            || receipt(receipt_path, operation_id)?
+                .is_some_and(|receipt| receipt.status != PmDeliveryReceiptStatus::Refused)
+        {
+            return Ok(());
+        }
+        append(
+            receipt_path,
+            now,
+            vec![(
+                operation_id.to_string(),
+                MessageEvent::NotSent {
+                    reason: one_line(reason, REASON_CHARS),
+                },
+            )],
+        )
+    })
+}
+
+/// Record the addressed agent's answer. The same answer twice is one record;
+/// `accepted` may still become `refused` or `completed`, which are final.
+pub fn reply_to_pm_message(
+    receipt_path: &Path,
+    session_id: &str,
+    operation_id: &str,
+    outcome: PmMessageOutcome,
+    reason: Option<&str>,
+    now: UtcTimestamp,
+) -> io::Result<PmMessage> {
+    let reason = reason
+        .map(|reason| one_line(reason, REASON_CHARS))
+        .filter(|reason| !reason.is_empty());
+    if outcome == PmMessageOutcome::Refused && reason.is_none() {
+        return Err(invalid("a refused PM message needs a reason"));
+    }
+    with_pm_prefs_lock(receipt_path, || {
+        let mut message = find(receipt_path, operation_id)?;
+        let receipt = receipt(receipt_path, operation_id)?;
+        if receipt
+            .as_ref()
+            .is_none_or(|receipt| receipt.target_session_id != session_id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "only the agent this PM message was sent to can reply to it",
+            ));
+        }
+        if message.cancelled.is_some() {
+            return Err(invalid("this PM message was cancelled"));
+        }
+        match &message.reply {
+            Some(reply) if reply.outcome == outcome => {}
+            Some(reply) if reply.outcome != PmMessageOutcome::Accepted => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "this PM message already has a final reply",
+                ));
+            }
+            Some(_) if outcome == PmMessageOutcome::Accepted => unreachable!("same outcome"),
+            _ => {
+                append(
+                    receipt_path,
+                    now,
+                    vec![(
+                        operation_id.to_string(),
+                        MessageEvent::Replied {
+                            outcome,
+                            reason: reason.clone(),
+                        },
+                    )],
+                )?;
+                message.reply = Some(PmMessageReply {
+                    outcome,
+                    reason,
+                    recorded_at: now,
+                });
+            }
+        }
+        message.settle(receipt.as_ref(), now);
+        Ok(message)
+    })
+}
+
+/// Withdraw a message its agent has not taken up. The prompt may already sit in
+/// the agent's input; its own prompt hook then drops it
+/// ([`cancelled_pm_message`]).
+pub fn cancel_pm_message(
+    receipt_path: &Path,
+    operation_id: &str,
+    reason: &str,
+    now: UtcTimestamp,
+) -> io::Result<PmMessage> {
+    with_pm_prefs_lock(receipt_path, || {
+        cancel(receipt_path, operation_id, reason, now)
+    })
+}
+
+fn cancel(
+    receipt_path: &Path,
+    operation_id: &str,
+    reason: &str,
+    now: UtcTimestamp,
+) -> io::Result<PmMessage> {
+    let reason = one_line(reason, REASON_CHARS);
+    if reason.is_empty() {
+        return Err(invalid("cancelling a PM message needs a reason"));
+    }
+    let mut message = find(receipt_path, operation_id)?;
+    let receipt = receipt(receipt_path, operation_id)?;
+    if message.cancelled.is_none() {
+        // Grok records the prompt when its turn begins, before it proves the
+        // turn was accepted, so that message is already on its way in.
+        if message.reply.is_some()
+            || receipt.as_ref().is_some_and(|receipt| {
+                receipt.status == PmDeliveryReceiptStatus::Verified || receipt.grok_prompt.is_some()
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("PM message {operation_id} was already delivered; send a new message to change course"),
+            ));
+        }
+        append(
+            receipt_path,
+            now,
+            vec![(
+                operation_id.to_string(),
+                MessageEvent::Cancelled {
+                    reason: reason.clone(),
+                },
+            )],
+        )?;
+        message.cancelled = Some(PmMessageCancellation {
+            reason,
+            recorded_at: now,
+        });
+    }
+    message.settle(receipt.as_ref(), now);
+    Ok(message)
+}
+
+/// The cancellation of one message, for the paths that must not deliver it.
+/// Takes no lock: the acknowledgement checks again under the lock.
+pub fn cancelled_pm_message(
+    receipt_path: &Path,
+    operation_id: &str,
+) -> io::Result<Option<PmMessageCancellation>> {
+    Ok(load(receipt_path)?
+        .into_iter()
+        .find(|message| message.operation_id == operation_id)
+        .and_then(|message| message.cancelled))
+}
+
+/// Which messages `pm.message.read` lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmMessageFilter {
+    #[default]
+    All,
+    Undelivered,
+    AwaitingReply,
+    Overdue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PmMessagePage {
+    /// How many messages match the filter, including those not listed.
+    pub total: usize,
+    pub messages: Vec<PmMessage>,
+}
+
+/// The matching messages, newest first.
+pub fn list_pm_messages(
+    receipt_path: &Path,
+    filter: PmMessageFilter,
+    limit: usize,
+    now: UtcTimestamp,
+) -> io::Result<PmMessagePage> {
+    let (mut messages, receipts) = with_pm_prefs_lock(receipt_path, || {
+        Ok((
+            load(receipt_path)?,
+            load_pm_delivery_receipts_unlocked(receipt_path)?,
+        ))
+    })?;
+    let latest: HashMap<&str, &PmDeliveryReceipt> = receipts
+        .iter()
+        .map(|receipt| (receipt.operation_id.as_str(), receipt))
+        .collect();
+    for message in &mut messages {
+        message.settle(latest.get(message.operation_id.as_str()).copied(), now);
+    }
+    messages.retain(|message| match filter {
+        PmMessageFilter::All => true,
+        PmMessageFilter::Undelivered => message.state == PmMessageState::Undelivered,
+        PmMessageFilter::AwaitingReply => message.state == PmMessageState::AwaitingReply,
+        PmMessageFilter::Overdue => message.overdue,
+    });
+    let total = messages.len();
+    messages.reverse();
+    messages.truncate(limit.min(PM_MESSAGE_MAX_PAGE));
+    Ok(PmMessagePage { total, messages })
+}
+
+/// One message by its operation id.
+pub fn read_pm_message(
+    receipt_path: &Path,
+    operation_id: &str,
+    now: UtcTimestamp,
+) -> io::Result<PmMessage> {
+    with_pm_prefs_lock(receipt_path, || {
+        let mut message = find(receipt_path, operation_id)?;
+        message.settle(receipt(receipt_path, operation_id)?.as_ref(), now);
+        Ok(message)
+    })
+}
+
+/// Messages whose deadline passed since the PM was last told. Each one is
+/// returned once, ever: the notice is durable before it is shown, so another
+/// PM or a restarted gwt does not repeat it.
+pub fn take_overdue_pm_messages(
+    receipt_path: &Path,
+    now: UtcTimestamp,
+) -> io::Result<Vec<PmMessage>> {
+    let overdue = |message: &PmMessage| {
+        message.overdue_noticed_at.is_none()
+            && message.reply_is_missing()
+            && message.reply_deadline.is_some_and(|it| it < now)
+    };
+    // Most turns have nothing overdue; they read one file and take no lock.
+    if !load(receipt_path)?.iter().any(overdue) {
+        return Ok(Vec::new());
+    }
+    with_pm_prefs_lock(receipt_path, || {
+        let mut messages = load(receipt_path)?;
+        messages.retain(overdue);
+        for message in &mut messages {
+            message.settle(receipt(receipt_path, &message.operation_id)?.as_ref(), now);
+        }
+        append(
+            receipt_path,
+            now,
+            messages
+                .iter()
+                .map(|message| (message.operation_id.clone(), MessageEvent::OverdueNoticed))
+                .collect(),
+        )?;
+        Ok(messages)
+    })
+}
+
+/// What the delivered prompt adds so that its agent can answer. The wording
+/// depends only on the request, so a replay delivers the same body.
+pub fn pm_message_reply_instruction(operation_id: &str, timeout_secs: u64) -> String {
+    format!(
+        " (The PM asks for a reply within {} minutes: run gwtd operation `pm.message.reply` with \
+         params {{\"operation_id\":\"{operation_id}\",\"outcome\":\"accepted\"}}. outcome is \
+         accepted, refused or completed; refused needs a reason. Keep working meanwhile: a \
+         missing reply blocks nothing.)",
+        timeout_secs.div_ceil(60)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        finish_pm_delivery_receipt, prepare_pm_delivery_receipt, PmDeliveryReceipt,
+    };
+    use super::*;
+
+    const FIRST: &str = "11111111-1111-4111-8111-111111111111";
+    const SECOND: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn at(seconds: i64) -> UtcTimestamp {
+        UtcTimestamp::parse_rfc3339("2026-12-25T00:00:00Z").unwrap() + Duration::seconds(seconds)
+    }
+
+    fn send(path: &Path, id: &str, reply_timeout_secs: Option<u64>, replaces: Option<&str>) {
+        record_pm_message(
+            path,
+            &PmMessageRequest {
+                operation_id: id.into(),
+                target_window_id: "tab::agent".into(),
+                text: "Rebase\nonto the base branch".into(),
+                reply_timeout_secs,
+                replaces: replaces.map(str::to_string),
+            },
+            at(0),
+        )
+        .unwrap();
+        prepare_pm_delivery_receipt(
+            path,
+            &PmDeliveryReceipt {
+                operation_id: id.into(),
+                recorded_at: at(0).to_rfc3339_seconds(),
+                status: PmDeliveryReceiptStatus::Prepared,
+                principal_session_id: "pm".into(),
+                target_window_id: "tab::agent".into(),
+                target_session_id: "agent".into(),
+                body_sha256: "a".repeat(64),
+                grok_prompt: None,
+                reason: None,
+            },
+        )
+        .unwrap();
+    }
+
+    fn acknowledge(path: &Path, id: &str) -> io::Result<PmDeliveryReceiptStatus> {
+        finish_pm_delivery_receipt(
+            path,
+            id,
+            "agent",
+            &"a".repeat(64),
+            PmDeliveryReceiptStatus::Verified,
+            None,
+        )
+    }
+
+    fn rows(path: &Path) -> usize {
+        fs::read_to_string(messages_path(path))
+            .unwrap()
+            .lines()
+            .count()
+    }
+
+    #[test]
+    fn only_the_addressed_agent_replies_and_one_answer_is_one_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        send(&path, FIRST, Some(900), None);
+        acknowledge(&path, FIRST).unwrap();
+        let reply = |session: &str, outcome, reason: Option<&str>| {
+            reply_to_pm_message(&path, session, FIRST, outcome, reason, at(60))
+        };
+        for stranger in ["pm", "other-agent", ""] {
+            assert_eq!(
+                reply(stranger, PmMessageOutcome::Accepted, None)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        assert!(reply("agent", PmMessageOutcome::Refused, Some("  ")).is_err());
+        assert_eq!(rows(&path), 1);
+
+        let accepted = reply("agent", PmMessageOutcome::Accepted, None).unwrap();
+        assert_eq!(accepted.state, PmMessageState::Accepted);
+        assert_eq!(
+            reply("agent", PmMessageOutcome::Accepted, None).unwrap(),
+            accepted
+        );
+        assert_eq!(rows(&path), 2);
+        assert_eq!(
+            reply("agent", PmMessageOutcome::Completed, Some("done"))
+                .unwrap()
+                .state,
+            PmMessageState::Completed
+        );
+        reply("agent", PmMessageOutcome::Completed, Some("done")).unwrap();
+        assert_eq!(rows(&path), 3);
+        assert_eq!(
+            reply("agent", PmMessageOutcome::Refused, Some("changed my mind"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+    }
+
+    #[test]
+    fn a_cancelled_message_is_never_acknowledged_and_a_delivered_one_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        send(&path, FIRST, Some(900), None);
+        assert!(cancelled_pm_message(&path, FIRST).unwrap().is_none());
+        let cancelled = cancel_pm_message(&path, FIRST, "scope changed", at(5)).unwrap();
+        assert_eq!(cancelled.state, PmMessageState::Cancelled);
+        assert_eq!(
+            cancel_pm_message(&path, FIRST, "again", at(6))
+                .unwrap()
+                .cancelled,
+            cancelled.cancelled
+        );
+        assert!(cancelled_pm_message(&path, FIRST).unwrap().is_some());
+        assert!(acknowledge(&path, FIRST).is_err());
+        assert!(take_overdue_pm_messages(&path, at(9_000))
+            .unwrap()
+            .is_empty());
+
+        // A new message withdraws the undelivered one it replaces.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        send(&path, FIRST, None, None);
+        send(&path, SECOND, None, Some(FIRST));
+        let page = list_pm_messages(&path, PmMessageFilter::All, 10, at(1)).unwrap();
+        assert_eq!(page.messages[1].state, PmMessageState::Cancelled);
+        assert_eq!(page.messages[1].replaced_by.as_deref(), Some(SECOND));
+        acknowledge(&path, SECOND).unwrap();
+        let error = cancel_pm_message(&path, SECOND, "too late", at(9)).unwrap_err();
+        assert!(error.to_string().contains("already delivered"), "{error}");
+        let third = PmMessageRequest {
+            operation_id: "33333333-3333-4333-8333-333333333333".into(),
+            target_window_id: "tab::agent".into(),
+            text: "instead".into(),
+            reply_timeout_secs: None,
+            replaces: Some(SECOND.into()),
+        };
+        assert!(record_pm_message(&path, &third, at(9)).is_err());
+        assert_eq!(
+            list_pm_messages(&path, PmMessageFilter::All, 10, at(9))
+                .unwrap()
+                .total,
+            2
+        );
+    }
+
+    #[test]
+    fn each_overdue_message_is_announced_once_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        assert!(take_overdue_pm_messages(&path, at(0)).unwrap().is_empty());
+        send(&path, FIRST, Some(900), None);
+        send(&path, SECOND, None, None);
+        acknowledge(&path, FIRST).unwrap();
+        assert!(take_overdue_pm_messages(&path, at(900)).unwrap().is_empty());
+        // Nothing is held in memory: every call reads the durable log again.
+        let noticed = take_overdue_pm_messages(&path, at(901)).unwrap();
+        assert_eq!(noticed.len(), 1);
+        assert_eq!(noticed[0].operation_id, FIRST);
+        assert_eq!(noticed[0].excerpt, "Rebase onto the base branch");
+        assert!(noticed[0].overdue);
+        assert!(take_overdue_pm_messages(&path, at(902)).unwrap().is_empty());
+        let overdue = list_pm_messages(&path, PmMessageFilter::Overdue, 10, at(902)).unwrap();
+        assert_eq!(overdue.total, 1);
+        assert_eq!(overdue.messages[0].state, PmMessageState::AwaitingReply);
+        // A late reply still counts and ends it.
+        reply_to_pm_message(
+            &path,
+            "agent",
+            FIRST,
+            PmMessageOutcome::Accepted,
+            None,
+            at(1_000),
+        )
+        .unwrap();
+        assert!(!read_pm_message(&path, FIRST, at(2_000)).unwrap().overdue);
+    }
+
+    #[test]
+    fn older_receipts_a_refused_send_and_a_cut_off_row_stay_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        // Receipts from before this log have no message row.
+        fs::write(
+            &path,
+            format!(
+                "{{\"operation_id\":\"{FIRST}\",\"recorded_at\":\"2026-12-01T00:00:00Z\",\"status\":\"prepared\",\"principal_session_id\":\"pm\",\"target_window_id\":\"w\",\"target_session_id\":\"agent\",\"body_sha256\":\"{}\"}}\n",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            list_pm_messages(&path, PmMessageFilter::All, 10, at(0))
+                .unwrap()
+                .total,
+            0
+        );
+        acknowledge(&path, FIRST).unwrap();
+
+        let request = PmMessageRequest {
+            operation_id: SECOND.into(),
+            target_window_id: "tab::agent".into(),
+            text: "hello".into(),
+            reply_timeout_secs: Some(60),
+            replaces: None,
+        };
+        record_pm_message(&path, &request, at(0)).unwrap();
+        record_pm_message_failure(&path, SECOND, "target is not live", at(1)).unwrap();
+        assert_eq!(
+            read_pm_message(&path, SECOND, at(500)).unwrap().state,
+            PmMessageState::NotSent
+        );
+        assert!(take_overdue_pm_messages(&path, at(500)).unwrap().is_empty());
+        let mut log = fs::read_to_string(messages_path(&path)).unwrap();
+        log.push_str("{\"operation_id\":\"cut");
+        fs::write(messages_path(&path), log).unwrap();
+        // The same operation may be tried again once the target is back.
+        record_pm_message(&path, &request, at(600)).unwrap();
+        assert_eq!(rows(&path), 3);
+        assert_eq!(
+            read_pm_message(&path, SECOND, at(601)).unwrap().state,
+            PmMessageState::Undelivered
+        );
+    }
+}

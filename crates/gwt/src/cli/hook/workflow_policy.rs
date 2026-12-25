@@ -781,7 +781,8 @@ fn is_escalation_event(event: &HookEvent) -> bool {
         .get("operation")
         .and_then(serde_json::Value::as_str)
     {
-        Some("issue.comment") => true,
+        // Answering the PM: the PM may be asking why this window is stuck.
+        Some("issue.comment" | "pm.message.reply") => true,
         Some("board.post") => {
             envelope
                 .get("params")
@@ -1007,6 +1008,7 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "daemon.status"
             | "execution.status"
             | "execution.continue"
+            | "handover.read"
             | "hook.health"
             | "fleet.inventory"
             | "fleet.orphans"
@@ -1018,9 +1020,12 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "perf.violations"
             | "pm.capabilities"
             | "pm.conversation.list"
+            | "pm.message.read"
             | "pm.overall.status"
             | "pm.projects"
+            | "pm.plan.receipts"
             | "pm.plan.status"
+            | "pm.team_work"
             | "pm.request_tasks.read"
             | "pm.status"
             | "project.execution.status"
@@ -2539,6 +2544,7 @@ JSON"#;
     fn pm_plan_operations_preserve_identity_and_mutation_boundaries() {
         for (operation, admitted) in [
             ("pm.plan.status", true),
+            ("pm.plan.receipts", true),
             ("pm.plan.apply", false),
             ("pm.request_tasks.read", true),
             ("pm.request_tasks.apply", false),
@@ -2546,6 +2552,8 @@ JSON"#;
             ("pm.request_tasks.sync", false),
             ("pm.request_tasks.request_change", false),
             ("pm.shared_work.change", false),
+            ("pm.team_work", true),
+            ("pm.team_work.change", false),
         ] {
             let event = HookEvent {
                 tool_name: Some("Bash".to_string()),
