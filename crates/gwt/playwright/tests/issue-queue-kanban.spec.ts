@@ -1496,7 +1496,7 @@ test("Issues list bursts render once while controls remain synchronous", async (
       (window as any).__monitorBurst = {
         read: () => {
           for (const [id, run] of [...frames]) { frames.delete(id); run(performance.now()); }
-          return { rows: rowAdds(), active: !!board.querySelector('[data-queue-column="active"] [data-issue-number="3"]'),
+          return { rows: rowAdds(), active: !!board.querySelector('[data-group="active"][data-issue-number="3"]'),
             latest: board.querySelector('[data-issue-number="3"] [data-key="tier-minimum"]')?.textContent };
         },
         dispose,
@@ -2036,7 +2036,7 @@ test("an unfocused Issue window reflects a launch while animation frames are sus
     const start = performance.now();
     const rendered = new Promise<number>(resolve => {
       const observer = new MutationObserver(() => {
-        if (!document.querySelector('[data-queue-column="active"] [data-issue-number="3"]')) return;
+        if (!document.querySelector('[data-group="active"][data-issue-number="3"]')) return;
         observer.disconnect();
         resolve(performance.now() - start);
       });

@@ -56,6 +56,8 @@ import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
+import { TasksScreen } from "../surfaces/TasksScreen.jsx";
+export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
 
@@ -115,6 +117,7 @@ const islands = Object.freeze({
   "initial-setup": InitialSetup,
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
+  "tasks-screen": TasksScreen,
   "phone-connection": PhoneConnection,
   "developer-mode": DeveloperMode,
   "workspace-resume-picker": WorkspaceResumePicker,

@@ -38,6 +38,7 @@ const ROOT_MODULES = new Set([
   "home-conversation.js",
   "project-chat.js",
   "side-list.js",
+  "tasks-view.js",
   "home-quote.js",
   "home-tasks.js",
   "home-tasks-model.js",

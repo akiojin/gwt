@@ -46,8 +46,7 @@ const COPY = {
     more: { label: "More", title: "All screens" },
     chat: { label: "PM", title: "Talk with this project's Project Manager" },
     needs: { label: "Needs you", title: "Decisions waiting in this project" },
-    issues: { label: "Tasks", title: "Tasks: what is waiting, running and done (⌘G)" },
-    themes: { label: "Themes", title: "Themes: groups of tasks and how far each has come" },
+    issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘G)" },
     works: { label: "Monitor", title: "Monitor: the agents at work now, their output, and why one is waiting" },
     history: { label: "Agent history", title: "Agent history: assignments and plans for this project" },
     board: { label: "Board", title: "Board: reports, requests, and blockers posted between agents (⌘B)" },
@@ -92,7 +91,6 @@ const DESTINATIONS = Object.freeze([
   { id: "chat", surface: "chat", place: "project" },
   { id: "needs", kind: "needs", surface: "needs", place: "project" },
   { id: "issues", surface: "issues", place: "project" },
-  { id: "themes", surface: "themes", place: "project-more" },
   { id: "works", surface: "works", place: "project-more" },
   { id: "history", surface: "project-agents", rail: "agents", place: "project-more" },
   { id: "board", surface: "board", place: "project-more" },
@@ -116,7 +114,9 @@ function countOf(value) {
 
 // The model the React surfaces render: every label, title and reason is
 // decided here, from the definition, the page's handlers and the live state.
-function chromeView(state, handlers) {
+function chromeView(shown, handlers) {
+  // One theme is a page of the Tasks tab.
+  const state = shown.surface === "themes" ? { ...shown, surface: "issues" } : shown;
   const entry = destination => {
     const copy = COPY.destinations[destination.copy || destination.id];
     const reason = destination.kind === "sheet" || typeof handlers[destination.opens || destination.id] === "function"

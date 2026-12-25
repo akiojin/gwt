@@ -28,7 +28,7 @@ const FRAME = {
   "#app-side-bug": ["bug"],
   ".app-tabs": ["tab-home", "tab-projects", "tab-tasks", "tab-notifications", "tab-more"],
   ".project-screens__tab": ["chat", "needs", "issues"],
-  "#project-more": ["themes", "works", "history", "board", "specs", "index", "branches", "logs", "profile", "project-settings"],
+  "#project-more": ["works", "history", "board", "specs", "index", "branches", "logs", "profile", "project-settings"],
 };
 const drawn = (document, part) => [...document.querySelectorAll(`${part} [data-destination], ${part}[data-destination]`)].map(node => node.dataset.destination);
 

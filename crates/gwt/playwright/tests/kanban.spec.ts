@@ -607,8 +607,8 @@ test.describe("Issue Bridge load recovery", () => {
         dependency: { blocked_by: [{ number: 44 }], cycle: false, bundle_with: [] },
       }] });
     });
-    const row = page.locator('.surface-knowledge [data-queue-column="queued"] [data-issue-number="3273"]');
-    const assertQueueOrder = () => expect.poll(() => page.locator('.surface-knowledge [data-queue-column="queued"] .knowledge-row')
+    const row = page.locator('.surface-knowledge [data-group="queued"][data-issue-number="3273"]');
+    const assertQueueOrder = () => expect.poll(() => page.locator('.surface-knowledge .knowledge-row[data-group="queued"]')
       .evaluateAll(rows => rows.map(row => row.getAttribute("data-issue-number")))).toEqual(["3273", "3095"]);
     await expect(row.locator(".knowledge-row-badge")).toHaveText("Blocked by dependency");
     await expect(row.locator(".knowledge-row-badge")).toHaveAttribute("data-tone", "needs-input");
@@ -1007,7 +1007,7 @@ test.describe("Issue Bridge load recovery", () => {
     // C-107: only the last scan is read here; the other numbers have their own places.
     await expect(issueSurface.locator(".knowledge-monitor-bar [data-metric]")).toHaveCount(1);
     await expect(issueSurface.locator('.knowledge-monitor-bar [data-metric="last-scan"]')).toHaveText("No scan yet");
-    await expect(issueSurface.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
+    await expect(issueSurface.locator('.knowledge-row[data-group="active"]')).toHaveCount(0);
 
     const launchNow = issueSurface.locator('[data-issue-number="3273"] [data-action="launch-now"]');
     await expect(launchNow).toHaveAccessibleName("Launch now Issue #3273");

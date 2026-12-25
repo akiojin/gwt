@@ -1530,97 +1530,6 @@ body {
   background: color-mix(in oklab, var(--color-accent) 16%, transparent);
 }
 
-/* Issue #3561: the Autonomous control is a state switch (role="switch"), not an
-   action button. The label names the setting, the track/knob and the state
-   word show the current value, and only the server status moves it. */
-.knowledge-monitor-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  padding: 4px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-surface-elevated);
-  color: var(--color-text);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-/* Issue #7988: the value is unknown until the first Issues status arrives. */
-.knowledge-monitor-switch[aria-disabled="true"] {
-  color: var(--color-text-disabled);
-  cursor: progress;
-}
-
-.knowledge-monitor-switch:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
-}
-
-.knowledge-monitor-switch__track {
-  position: relative;
-  flex: 0 0 auto;
-  width: 34px;
-  height: 18px;
-  border-radius: var(--radius-pill);
-  background: var(--color-border-strong);
-  transition: background var(--motion-fast) var(--motion-curve);
-}
-
-.knowledge-monitor-switch__knob {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--color-surface);
-  transition: transform var(--motion-fast) var(--motion-curve);
-}
-
-.knowledge-monitor-switch__state {
-  min-width: 3ch;
-  color: var(--color-text-muted);
-}
-
-.knowledge-monitor-switch[aria-checked="true"] .knowledge-monitor-switch__track {
-  background: var(--color-accent);
-}
-
-.knowledge-monitor-switch[aria-checked="true"] .knowledge-monitor-switch__knob {
-  transform: translateX(16px);
-}
-
-.knowledge-monitor-switch[aria-checked="true"] .knowledge-monitor-switch__state {
-  color: var(--color-text-strong);
-}
-
-/* SPEC #3885 Phase 5 (T-032..T-035): the Issue window's Issues band, the
-   "+ New" popover body and the detail pane. Operator tokens and the shared
-   `.modal-*` primitive only. */
-.knowledge-monitor-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
-}
-
-.knowledge-monitor-bar .wizard-button {
-  min-height: 30px;
-  padding-block: var(--space-1);
-}
-
-.knowledge-monitor-bar [data-action="monitor-settings"] {
-  margin-left: auto;
-}
-
 /* Issue #5284: linked status only; diagnostics live in notifications. */
 .knowledge-notification-badge {
   max-width: 100%;
@@ -1628,16 +1537,6 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
-}
-
-.knowledge-monitor-capacity-badge[data-tone="warning"] {
-  color: var(--color-state-needs-input);
-  border-color: var(--color-state-needs-input);
-}
-
-.knowledge-monitor-capacity-badge[data-tone="info"] {
-  color: var(--color-text-muted);
-  border-color: var(--color-border);
 }
 
 .knowledge-notification-badge[hidden] {
@@ -1648,7 +1547,10 @@ body {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
+/* /Issue #5284 */
 
+/* SPEC #3885 Phase 5 (T-033, T-035): the "+ New" popover body and the detail
+   pane. Operator tokens and the shared `.modal-*` primitive only. */
 .issue-new-body {
   display: grid;
   gap: var(--space-3);
@@ -1741,10 +1643,6 @@ body {
   background: var(--color-surface-elevated);
   color: var(--color-text);
   font-size: var(--type-sm);
-}
-
-.issue-queue-rule[data-held="true"] {
-  color: var(--color-text);
 }
 
 .issue-detail-state {
@@ -1845,34 +1743,6 @@ body {
 }
 /* /SPEC #3885 Phase 5 */
 
-.knowledge-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 12px;
-  border: none;
-  border-bottom: 1px solid var(--color-border);
-  background: transparent;
-  color: var(--color-text);
-  cursor: default;
-  text-align: left;
-}
-
-.knowledge-row-select {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  text-align: left;
-}
-
 .knowledge-row-actions {
   display: flex;
   align-items: center;
@@ -1929,14 +1799,6 @@ body {
 .knowledge-row-badge[data-tone="remote"] {
   background: color-mix(in oklab, var(--color-state-remote) 18%, transparent);
   color: var(--color-state-remote);
-}
-
-.knowledge-row-secondary {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
 }
 
 .knowledge-row-secondary-item {
@@ -2018,20 +1880,6 @@ body {
   opacity: 0.45;
 }
 
-.knowledge-row:hover {
-  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
-}
-
-.knowledge-row.selected {
-  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
-}
-
-.knowledge-row:last-child {
-  border-bottom: none;
-}
-
-.knowledge-row-main,
-.knowledge-row-meta,
 .knowledge-detail-head {
   display: flex;
   align-items: center;
@@ -2039,30 +1887,11 @@ body {
   gap: 8px;
 }
 
-.knowledge-row-main {
-  align-items: flex-start;
-}
-
-.knowledge-row-title {
-  min-width: 0;
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
-  font-weight: 600;
-  color: var(--color-text-strong);
-  overflow-wrap: anywhere;
-}
-
-.knowledge-row-number,
 .knowledge-detail-subtitle {
   font-family: var(--font-mono);
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-mono);
   color: var(--color-text-muted);
-}
-
-.knowledge-row-meta {
-  flex-wrap: wrap;
-  justify-content: flex-start;
 }
 
 .knowledge-meta-copy {
@@ -2136,75 +1965,6 @@ body {
   color: var(--color-text-muted);
 }
 
-/* Issue #3884 AC-6: the read-only agent status row on an Issue row — name,
- * last activity line, elapsed time, Windowize (the state is the row's primary
- * badge, SPEC #3885 AC-5). Spans both row columns so every running agent is
- * visible from the list. */
-.issue-agent-status {
-  grid-column: 1 / -1;
-  display: grid;
-  /* Row 1: title · elapsed · Windowize (the state is the Issue row's primary
-     badge, SPEC #3885 AC-5). Row 2: the activity line spans the full width so a
-     long agent title is not squeezed by it. */
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 4px 8px;
-  min-width: 0;
-  margin-top: 4px;
-  padding: 6px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-}
-
-.issue-agent-status-title-wrap {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-}
-
-.issue-agent-status-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--type-sm);
-  font-weight: 600;
-  color: var(--color-text);
-}
-
-.issue-agent-status-meta,
-.issue-agent-status-elapsed {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: 0;
-  color: var(--color-text-muted);
-}
-
-.issue-agent-status-elapsed {
-  font-variant-numeric: tabular-nums;
-}
-
-.issue-agent-status-output {
-  grid-column: 1 / -1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: 0;
-  color: var(--color-text-muted);
-}
-
-.issue-agent-status-output:empty {
-  display: none;
-}
-
 /* SPEC-3671 FR-007: the Issue window's read-only agent mirror. It sits above the
  * Issue detail so an auto-launched agent is visible without opening a window. */
 .issue-preview {
@@ -2262,22 +2022,6 @@ body {
 .issue-preview-terminal .terminal-root {
   position: absolute;
   inset: 0;
-}
-
-/* SPEC #3885 T-005 (FR-003a / FR-012): after Windowize the status row slot
- * shows a "Shown in Agents" face with no second input face. */
-.issue-agent-status.is-in-agents {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
-}
-
-.issue-agent-status-placeholder {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  color: var(--color-text-muted);
 }
 
 /* SPEC #3885 Phase 2b (T-018 / T-005 / FR-014): the split view. Each running
@@ -6817,71 +6561,7 @@ a.gwt-hub__project:hover,
   align-items: center;
   text-decoration: none;
 }
-
-/* #4499: queue-first Issue board. */
-.knowledge-monitor-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.knowledge-monitor-controls { flex: 0 0 auto; }
-/* FR-046: one list; the headings part it by what each issue waits for. */
-.issue-queue-board { display: flex; flex-direction: column; }
-.issue-queue-column { min-width: 0; border: 1px solid transparent; padding: 0; }
-.issue-queue-column[hidden] { display: none; }
-.issue-queue-heading {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  margin: 0;
-  padding: var(--space-2) var(--space-3) var(--space-1);
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
-  color: var(--color-text);
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-.issue-queue-select { display: flex; align-items: center; justify-content: center; }
-.issue-bulk-bar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-border);
-  background: color-mix(in oklab, var(--color-accent) 12%, var(--color-surface));
-  font-size: var(--type-xs);
-}
-.issue-list-empty { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-5) var(--space-3); }
-.issue-list-empty p { margin: 0; max-width: 60ch; }
-.issue-queue-feedback { font-size: var(--type-xs); color: var(--color-text-muted); }
-.issue-queue-feedback:not(:empty) { padding: var(--space-2); }
 .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(240px, 28%); }
-/* A row is one line: selection, number and title, who works on it, state, actions. */
-.issue-queue-column .knowledge-row {
-  position: relative;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  gap: 0 var(--space-2);
-  min-height: 38px;
-  padding: var(--space-1) var(--space-3);
-}
-.issue-queue-column .knowledge-row > .issue-queue-select { grid-column: 1; grid-row: 1; }
-/* Without its own zero minimum the line keeps the whole title's width and runs under the buttons. */
-.issue-queue-column .knowledge-row > .knowledge-row-select { grid-column: 2; grid-row: 1; grid-template-columns: minmax(0, 1fr); gap: 0; }
-.issue-queue-column .knowledge-row > .knowledge-row-actions { grid-column: 3; grid-row: 1; }
-.issue-queue-column .knowledge-row-main { align-items: center; }
-.issue-queue-column .knowledge-row-main > div { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; }
-.issue-queue-column .knowledge-row-number { flex: 0 0 auto; min-width: 7ch; }
-.issue-queue-column .knowledge-row-title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-/* The title gives way first: a label cut to one letter says nothing. */
-.issue-queue-column .issue-card-labels { flex: 0 0 auto; flex-wrap: nowrap; max-width: 40%; margin: 0; overflow: hidden; }
-.issue-queue-column .knowledge-row-secondary { padding-left: calc(7ch + var(--space-2)); }
-.issue-queue-column .knowledge-row > :is(.issue-agent-status, .issue-card-updated) { grid-column: 2 / -1; }
-.issue-row-agents { display: flex; flex: 0 0 auto; gap: var(--space-0-5); }
 .issue-agent-avatar {
   display: inline-grid;
   place-items: center;
@@ -6895,87 +6575,27 @@ a.gwt-hub__project:hover,
   line-height: 1;
 }
 .issue-agent-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.issue-bridge-root .workspace-toolbar-main { grid-template-columns: minmax(100px, 320px) max-content minmax(0, 1fr); align-items: center; }
-.issue-bridge-root .knowledge-heading { display: none; }
-.issue-bridge-root .knowledge-search { width: 100%; }
 
 /* SPEC #6476: keep phone tabs tappable and toolbar rows clear of each other. */
 @media (max-width: 600px) {
   .issue-bridge-root .knowledge-state-filter button,
-  .issue-bridge-root .knowledge-monitor-controls :is(button, input),
-  .issue-bridge-root .knowledge-search,
-  .issue-bridge-root .workspace-toolbar-actions button,
-  .issue-bridge-root .issue-queue-select,
-  .issue-bridge-root .knowledge-row-select,
   .issue-bridge-root .knowledge-row-actions button,
   .issue-bridge-root .knowledge-row-menu-item { min-height: 44px; }
-  .issue-bridge-root .knowledge-monitor-controls .issue-monitor-limit input { min-width: 44px; }
-  .issue-bridge-root .knowledge-row-select { align-content: center; }
   .issue-bridge-root .knowledge-row-menu > summary {
     display: grid;
     place-items: center;
     min-width: 44px;
     min-height: 44px;
   }
-  .issue-bridge-root .workspace-toolbar-main { flex-basis: 100%; grid-template-columns: minmax(0, 1fr) max-content; }
-  .issue-bridge-root .issue-list-filters { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); justify-self: stretch; }
-  .issue-bridge-root .issue-list-filters button { padding-inline: var(--space-1); }
-  .issue-bulk-bar button { min-height: 44px; }
-  .issue-bridge-root .issue-queue-select { min-width: 44px; }
-  /* The controls above leave a phone too little height for the list: keep it
-     tall enough for a few rows and let the window scroll. */
-  .issue-bridge-root { overflow-y: auto; }
-  .issue-bridge-root > .issue-list-shell { flex: 1 0 26rem; }
-  .issue-queue-column .knowledge-row { grid-template-columns: 44px minmax(0, 1fr) auto; padding-inline: 0 var(--space-2); }
-  /* The buttons of a row leave no room for its title beside them. */
-  .issue-queue-column .knowledge-row > .knowledge-row-select { grid-column: 2 / -1; }
-  .issue-queue-column .knowledge-row > .knowledge-row-actions { grid-column: 2 / -1; grid-row: 2; justify-self: end; flex-wrap: wrap; }
-  .issue-queue-column .knowledge-row-main { flex-wrap: wrap; }
-  .issue-queue-column .knowledge-row-main > div { flex-basis: 100%; }
-  .issue-queue-column .knowledge-row-title { white-space: normal; }
-  .issue-queue-column .issue-card-labels { display: none; }
 }
 
 .issue-bridge-root[data-preview-hidden="true"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
 .issue-bridge-root[data-preview-hidden="true"] .knowledge-detail-pane { display: none; }
 /* Issue #5321: selection preview. */
 .issue-bridge-root { container-type: inline-size; }
-/* Issue 4499 AC-M1: actions, then filters in DOM and visual order. */
-.issue-bridge-root .knowledge-monitor-bar {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  flex-shrink: 0;
-  gap: var(--space-2);
-  overflow-x: auto;
-}
-.issue-bridge-root .knowledge-monitor-controls { flex-wrap: nowrap; margin: 0; }
-.issue-bridge-root .knowledge-monitor-bar [data-action="monitor-settings"] { margin-left: 0; }
-.issue-monitor-limit { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); white-space: nowrap; }
-.issue-monitor-limit input { width: 6ch; min-height: 30px; padding: var(--space-1); border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-text); font-family: var(--font-mono); }
-.issue-monitor-limit input:disabled { color: var(--color-text-muted); }
 .issue-bridge-root .settings-issues-options:not([open]) { display: none; }
-.issue-list-filters { flex-wrap: wrap; justify-self: start; }
-.issue-list-filters button { white-space: nowrap; }
-/* Too narrow for one row: the filters take the row below the search. */
-@container (max-width: 1100px) {
-  .issue-bridge-root .workspace-toolbar-main { grid-template-columns: minmax(0, 1fr) max-content; }
-  .issue-bridge-root .issue-list-filters { grid-column: 1 / -1; }
-}
-.issue-bridge-root .issue-list-filters[hidden] { display: none; }
-.issue-queue-rule { padding: var(--space-1) var(--space-3); color: var(--color-text-muted); font-size: var(--type-xs); }
-.issue-queue-column[data-queue-column="needs"] .issue-queue-heading { color: var(--color-state-needs-input); }
-.issue-queue-column[data-queue-column="error"] .issue-queue-heading { color: var(--color-state-blocked); }
-.issue-queue-column .knowledge-row-secondary-item[data-key="queue-priority"] {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .issue-card-labels { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
-.issue-card-label, .issue-card-provenance { padding: 0 var(--space-1); border: 1px solid var(--color-border); color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
-.knowledge-row[data-queue-source="manual"] .issue-card-provenance { color: var(--color-state-needs-input); }
-.issue-card-updated { color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
-.issue-backlog-more { width: 100%; }
-.issue-queue-column > .knowledge-empty { margin: var(--space-2) var(--space-3); padding: var(--space-3); border: 1px dashed var(--color-border-strong); }
+.issue-card-label { padding: 0 var(--space-1); border: 1px solid var(--color-border); color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(320px, 34%); }
 .issue-bridge-root[data-preview-hidden="true"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
 .issue-bridge-root .knowledge-list-pane { grid-area: 1 / 1; }
@@ -8295,7 +7915,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .issue-card-labels { min-width: 0; flex-wrap: nowrap; overflow: hidden; align-items: center; }
 .issue-card-label { min-width: 0; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; border-color: var(--github-label-color, var(--color-border)); background: color-mix(in srgb, var(--github-label-color, var(--color-surface)) 18%, var(--color-surface)); color: var(--color-text); }
 .issue-card-label-overflow { flex: none; font-size: var(--type-xs); color: var(--color-text-muted); }
-.issue-card-provenance { flex: none; }
 
 /* Issue #6476: Settings > Phone connection. */
 .phone-connection {

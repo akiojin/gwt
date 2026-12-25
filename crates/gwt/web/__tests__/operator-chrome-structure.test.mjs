@@ -2221,7 +2221,7 @@ test("Selected list rows mark active item with aria-current", () => {
     // setAttribute and removeAttribute calls exist somewhere in app.js.
     // The descriptive label is just for the failure message.
   }
-  // Count occurrences: knowledge, profile, logs, file-tree, plus the
+  // Count occurrences: knowledge split pairs, profile, logs, file-tree, plus the
   // project-tabs case from PR #2455. SPEC-3064 Phase 3 (E6): per-window
   // surfaces extracted from app.js count too.
   const rowSurfacesSource = [
@@ -2235,12 +2235,12 @@ test("Selected list rows mark active item with aria-current", () => {
   const removeMatches =
     rowSurfacesSource.match(/removeAttribute\("aria-current"\)/g) || [];
   assert.ok(
-    setMatches.length >= 5,
-    `expected >= 5 aria-current set calls (project tab + 4 row types), got ${setMatches.length}`,
+    setMatches.length >= 4,
+    `expected >= 4 aria-current set calls (project tab + 3 row types; the Tasks rows are React), got ${setMatches.length}`,
   );
   assert.ok(
-    removeMatches.length >= 4,
-    `expected >= 4 aria-current remove calls (the environment set list is rebuilt instead), got ${removeMatches.length}`,
+    removeMatches.length >= 3,
+    `expected >= 3 aria-current remove calls (the environment set list is rebuilt instead), got ${removeMatches.length}`,
   );
 });
 

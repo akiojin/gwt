@@ -3,29 +3,23 @@ import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 
-// Themes: the screen of a project that groups Issues (Issue #7643, SPEC #7007
-// T-025). Theme list → theme detail → the issues under it. The store carries
-// the view the host derived; every row is one click target that opens the
-// next level (design item 126).
+// One theme of a project (Issue #7643, SPEC #7007 T-025), opened from the
+// Tasks screen, which lists the themes. The store carries the view the host
+// derived; every row is one click target that opens that task.
 const selectView = state => state;
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 // Every string this surface shows.
 const COPY = {
-  title: "Themes",
-  lead: "A theme groups several issues. The PM records a theme from what you ask for or decide in the conversation on Home. Each theme is a GitHub Issue, and its progress comes from GitHub.",
-  stats: { in_progress: "Themes in progress", almost_done: "Themes almost done", completedToday: "Issues completed today" },
+  title: "Theme",
   status: { in_progress: "In progress", almost_done: "Almost done" },
-  loading: "Loading themes…",
-  refresh: "Refresh",
+  loading: "Loading the theme…",
+  gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  deleted: number => `Theme #${number} was deleted.`,
-  emptyTitle: "No themes yet",
-  emptyBody: "The PM records a theme when you ask for something or decide something in the conversation on Home. A GitHub Issue that has sub-issues also appears here.",
   progress: (total, completed) => `${plural(total, "issue")} under it · ${completed} completed`,
-  back: "Back to themes",
+  back: "Tasks",
   kind: total => `Theme · ${plural(total, "issue")} under it`,
   github: number => `This theme is a GitHub Issue: #${number}`,
   openGithub: "Open on GitHub",
@@ -46,7 +40,7 @@ const COPY = {
   deleteLead: "Deleting is the only way to correct a theme that was recorded by mistake. It closes the theme's GitHub Issue and keeps the issues under it. Themes cannot be merged. To move an issue to another theme, tell the Project Manager.",
   deleteButton: "Delete theme",
   dialogTitle: "Delete this theme?",
-  dialogBody: (title, number) => `"${title}" leaves this list: GitHub Issue #${number} is closed on GitHub as not planned.`,
+  dialogBody: (title, number) => `"${title}" leaves the Tasks screen: GitHub Issue #${number} is closed on GitHub as not planned.`,
   dialogImpact: total => `${total === 1 ? "The 1 issue" : `The ${total} issues`} under it ${total === 1 ? "stays as it is" : "stay as they are"}.`,
   dialogUndo: "Nothing is erased. Reopen the Issue on GitHub to bring the theme back.",
   deleting: "Deleting…",
@@ -79,58 +73,6 @@ function Badge({ status }) {
   return <span className="project-themes__badge" data-status={status}>{COPY.status[status]}</span>;
 }
 
-function ThemeList({ view, actions, headingRef }) {
-  const count = status => view.themes.filter(theme => theme.status === status).length;
-  return (
-    <>
-      <header className="project-themes__header">
-        <h1 tabIndex={-1} ref={headingRef}>{COPY.title}</h1>
-        <p className="project-themes__lead">{COPY.lead}</p>
-      </header>
-      {view.loaded ? (
-        <dl className="project-themes__stats">
-          <div><dd data-themes-stat="in_progress">{count("in_progress")}</dd><dt>{COPY.stats.in_progress}</dt></div>
-          <div><dd data-themes-stat="almost_done">{count("almost_done")}</dd><dt>{COPY.stats.almost_done}</dt></div>
-          <div><dd data-themes-stat="completed_today">{view.completedToday}</dd><dt>{COPY.stats.completedToday}</dt></div>
-        </dl>
-      ) : null}
-      <p className="project-themes__status" aria-live="polite">
-        {view.loading ? COPY.loading : view.notice ? COPY.deleted(view.notice.deleted) : ""}
-      </p>
-      {view.error ? <p className="project-themes__error" role="alert">{view.error}</p> : null}
-      {view.loaded && view.themes.length ? (
-        <ul className="project-themes__list" data-themes-list>
-          {view.themes.map(theme => (
-            <li key={theme.number}>
-              <button type="button" className="project-themes__row" data-theme-number={theme.number} onClick={() => actions.openTheme(theme.number)}>
-                <span className="project-themes__row-text">
-                  <span className="project-themes__row-title">{`${theme.title} (#${theme.number})`}</span>
-                  <span className="project-themes__meta">{COPY.progress(theme.total, theme.completed)}</span>
-                  <Progress theme={theme} />
-                </span>
-                <Badge status={theme.status} />
-                <span className="project-themes__chevron" aria-hidden="true">›</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {view.loaded && !view.themes.length ? (
-        <div className="project-themes__empty" data-themes-empty>
-          <h2>{COPY.emptyTitle}</h2>
-          <p>{COPY.emptyBody}</p>
-        </div>
-      ) : null}
-      {view.truncated ? <p className="project-themes__hint">{COPY.truncated}</p> : null}
-      <div className="project-themes__actions">
-        <button type="button" data-themes-refresh disabled={view.loading} onClick={actions.reload}>
-          {view.error ? COPY.retry : COPY.refresh}
-        </button>
-      </div>
-    </>
-  );
-}
-
 function ThemeDetail({ view, theme, actions, headingRef, deleteRef }) {
   return (
     <>
@@ -143,6 +85,7 @@ function ThemeDetail({ view, theme, actions, headingRef, deleteRef }) {
           <a href={theme.url} target="_blank" rel="noopener noreferrer">{COPY.openGithub}</a>
         </p>
       </header>
+      {view.error ? <p className="project-themes__error" role="alert">{view.error}</p> : null}
       <section className="project-themes__group">
         <h2>{COPY.about}</h2>
         <p>{theme.summary || COPY.noSummary}</p>
@@ -250,10 +193,17 @@ export function ProjectThemes({ store, actions }) {
   }, [dialogOpen]);
 
   return (
-    <section className="project-themes" aria-label={COPY.title} ref={rootRef} data-themes-view={theme ? "theme" : "themes"}>
+    <section className="project-themes" aria-label={COPY.title} ref={rootRef} data-themes-view={theme ? "theme" : "none"}>
       {theme
         ? <ThemeDetail view={view} theme={theme} actions={actions} headingRef={headingRef} deleteRef={deleteRef} />
-        : <ThemeList view={view} actions={actions} headingRef={headingRef} />}
+        : (
+          <>
+            <button type="button" className="project-themes__back" data-themes-back onClick={actions.closeTheme}>{`← ${COPY.back}`}</button>
+            {view.error ? <p className="project-themes__error" role="alert">{view.error}</p>
+              : <p className="project-themes__status" aria-live="polite">{view.loading || !view.loaded ? COPY.loading : COPY.gone}</p>}
+            {view.error ? <div className="project-themes__actions"><button type="button" data-themes-refresh disabled={view.loading} onClick={actions.reload}>{COPY.retry}</button></div> : null}
+          </>
+        )}
       {dialogOpen ? createPortal(
         <div className="modal-backdrop open" data-theme-delete-dialog>
           <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby="project-themes-delete-title" ref={dialogRef}>

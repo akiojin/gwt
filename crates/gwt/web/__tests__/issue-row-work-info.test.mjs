@@ -18,25 +18,12 @@ import {
   createActiveWorkProjectionModel,
   formatLifecycleStateLabel,
 } from "../issue-other-surface.js";
+import { importKnowledgeSurface } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
-async function importSurfaceModule() {
-  const source = readFileSync(
-    resolve(here, "../knowledge-kanban-surface.js"),
-    "utf8",
-  ).replace(
-    'from "/focus-trap.js"',
-    'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-  ).replace(
-    'from "./launch-pending-controller.js"',
-    'from "data:text/javascript,export function createLaunchOperationId(){return%20%22work-row-test%22}"',
-  );
-  return import(
-    `data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`
-  );
-}
+const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "work-row-test" });
 
 function knowledgeEntry(number, refs = []) {
   return {
@@ -216,21 +203,10 @@ test("the Issue row shows Work lifecycle, attention reason, and PR state", async
     knowledgeEntry(3671, [{ id: "work-3671", branch: "work/issue-3671" }]),
   ]);
 
-  // SPEC #3885 T-004: the Work state is folded into the row's single primary
-  // badge and its (at most two) secondary items.
-  const row = fixture.body.querySelector('[data-issue-number="3671"]');
-  const badge = row.querySelector(".knowledge-row-badge");
-  // The fixture rows are Issues-launched, so the Issues state is the badge and
-  // the Work attention reason is the secondary line.
-  assert.equal(badge.textContent, "Launched");
-  assert.equal(badge.dataset.tone, "active");
-  assert.equal(badge.dataset.stateKey, "monitor:launched");
-  assert.equal(row.querySelector(".knowledge-row-work"), null, "no separate Work band");
-  const reason = row.querySelector('.knowledge-row-secondary-item[data-kind="reason"]');
-  assert.equal(reason.textContent, "Waiting on review");
-  assert.equal(row.querySelector('.knowledge-row-secondary-item[data-key="recorded"]').textContent, "Recorded work");
-  assert.equal(row.querySelector('.knowledge-row-secondary-item[data-key="pr"]'), null,
-    "the recorded-work explanation takes the second bounded secondary slot");
+  const row = fixture.body.querySelector('.knowledge-row[data-issue-number="3671"]');
+  assert.equal(row.querySelector('[data-key="reason"]').textContent, "Waiting on review");
+  assert.equal(row.querySelector('[data-key="recorded"]').textContent, "Recorded work");
+  assert.equal(row.querySelector(".task-pill").textContent, "PR #3699");
 });
 
 test("an Issue with no correlated Work renders no Work block", async (t) => {
@@ -239,13 +215,13 @@ test("an Issue with no correlated Work renders no Work block", async (t) => {
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(9999, [])]);
 
   const row = fixture.body.querySelector('[data-issue-number="9999"]');
-  assert.equal(row.querySelector(".knowledge-row-badge").textContent, "Launched");
-  assert.equal(row.querySelector('.knowledge-row-secondary-item[data-key="pr"]'), null);
-  assert.equal(row.querySelector('[data-action="continue-work"]'), null);
+  assert.ok(!row.querySelector(".task-pill"));
+  fixture.surface.requestKnowledgeDetail("win-1", "issue", 9999);
+  assert.ok(!fixture.body.querySelector('[data-action="continue-work"]'));
 });
 
 // FR-013.
-test("Continue work, Resume, and Clean Up are reachable from the Issue row", async (t) => {
+test("Continue work, Resume, and Clean Up are reachable from the task", async (t) => {
   const fixture = await makeFixture({
     projection: {
       active_works: [
@@ -269,8 +245,8 @@ test("Continue work, Resume, and Clean Up are reachable from the Issue row", asy
     knowledgeEntry(3671, [{ id: "work-3671", branch: "work/issue-3671" }]),
   ]);
 
-  const row = fixture.body.querySelector('[data-issue-number="3671"]');
-  assert.equal(row.querySelector(".knowledge-row-badge").textContent, "Launched");
+  fixture.surface.requestKnowledgeDetail("win-1", "issue", 3671);
+  const row = fixture.body.querySelector(".knowledge-detail-pane");
   row.querySelector('[data-action="continue-work"]').click();
   assert.deepEqual(fixture.continued, [
     { workId: "work-3671" },
@@ -279,9 +255,7 @@ test("Continue work, Resume, and Clean Up are reachable from the Issue row", asy
   row.querySelector('[data-action="resume-work"]').click();
   assert.deepEqual(fixture.resumed, ["work-3671"]);
 
-  // Clean Up is the third action, so it lives in the row's overflow menu.
-  const cleanup = row.querySelector('.knowledge-row-menu [data-action="cleanup-work"]');
-  assert.ok(cleanup, "Clean Up is reachable from the overflow menu");
+  const cleanup = row.querySelector('[data-action="cleanup-work"]');
   cleanup.click();
   assert.equal(fixture.cleaned.length, 1);
   assert.equal(fixture.cleaned[0].candidate.branch, "work/issue-3671");
@@ -301,6 +275,7 @@ test("Clean Up stays disabled while the backend reports a cleanup blocker", asyn
     knowledgeEntry(3671, [{ id: "work-3671", branch: "work/issue-3671" }]),
   ]);
 
+  fixture.surface.requestKnowledgeDetail("win-1", "issue", 3671);
   const cleanup = fixture.body.querySelector('[data-action="cleanup-work"]');
   assert.equal(cleanup.disabled, true);
   cleanup.click();

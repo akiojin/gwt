@@ -99,7 +99,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
-      import { createProjectAutonomyControl } from "/project-autonomy.js";
+      import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
@@ -260,7 +260,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           environments: () => openExecutionEnvironments(),
           agents: () => openAgents("ledger"),
           bug: () => bugReport.open(),
-          ...Object.fromEntries(["chat", "needs", "issues", "themes", "works", "board", "branches", "settings", "updates"]
+          ...Object.fromEntries(["chat", "needs", "issues", "works", "board", "branches", "settings", "updates"]
             .map(surface => [surface, () => openSurface(surface)])),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openAgents("project"),
@@ -365,6 +365,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const windowMap = new Map();
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
+      let readIssueThemes;
       let updateThemeConnection = () => {};
       let updateRepositoryConnection = () => {};
       let projectSpecs = null;
@@ -2720,7 +2721,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           hubSocket.send(JSON.stringify(message));
           return "sent";
         },
-        onOpenThemes: () => openSurface("themes"),
+        onOpenThemes: () => openSurface("issues"),
         onDecisionsChange: () => requestDecisionCounts(),
       }) : null;
 
@@ -3987,6 +3988,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } = createKnowledgeKanbanSurface({
         send,
         parentThemeForIssue: number => projectThemes.parentTheme(number),
+        issueThemes: () => readIssueThemes?.() ?? { themes: [], truncated: false, completedToday: null },
+        projectAutonomy: projectAutonomyProps,
+        openShell: () => openShell(),
+        openReports: () => bugReport.open(),
         loadIssueThemes: () => loadIssueThemes(),
         currentProjectRoot: () => activeProjectTab()?.project_root,
         sendKnowledgeSemanticSearchNow,
@@ -4419,13 +4424,31 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
 
       function projectAutonomyControl(options) {
-        return createProjectAutonomyControl({ ...options, document,
-          onForceStopResult: message => {
-            const id = "force-stop-not-sent";
-            if (message) alertsToasts.push({ id, level: "error", title: "Force stop", message, dismissible: true, timeoutMs: 0 });
-            else alertsToasts.dismiss(id);
-          },
-        });
+        return createProjectAutonomyControl({ ...options, document, onForceStopResult: showForceStopResult });
+      }
+
+      function showForceStopResult(message) {
+        const id = "force-stop-not-sent";
+        if (message) alertsToasts.push({ id, level: "error", title: "Force stop", message, dismissible: true, timeoutMs: 0 });
+        else alertsToasts.dismiss(id);
+      }
+
+      function sendProjectAutonomy(running, force_stop, automatic) {
+        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) });
+      }
+
+      // What the project stop/start of this page's own screens works on.
+      function projectAutonomyProps() {
+        const { status, statusObserved } = issueMonitorModel.read();
+        return {
+          projectTitle: activeProjectTab()?.title || "",
+          onSetRunning: projectAutonomyOperation({ send: sendProjectAutonomy, onForceStopResult: showForceStopResult }),
+          autonomy: statusObserved ? {
+            monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
+            active_agents: status.active_count ?? 0, drain: status.drain,
+            start_notice: status.automatic_start_notice === true,
+          } : null,
+        };
       }
 
       // The controller is created before Settings so pm_status may hydrate its
@@ -6192,18 +6215,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
       const worksAutonomy = projectAutonomyControl({
         projectTitle: () => activeProjectTab()?.title || "",
-        send: (running, force_stop, automatic) => send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
+        send: sendProjectAutonomy,
       });
       function syncWorksAutonomy() {
-        const { status, statusObserved } = issueMonitorModel.read();
-        worksAutonomy.update(statusObserved ? {
-          monitor_enabled: status.enabled === true, pm_paused: projectAutonomyPmModel.read().paused,
-          active_agents: status.active_count ?? 0, drain: status.drain,
-          start_notice: status.automatic_start_notice === true,
-        } : null);
+        worksAutonomy.update(projectAutonomyProps().autonomy);
       }
       issueMonitorModel.subscribe(model => model.statusObserved ? model.status : null, syncWorksAutonomy);
       projectAutonomyPmModel.subscribe(state => state.paused, syncWorksAutonomy);
+      projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
       syncWorksAutonomy();
       const monitorIssueReason = number => {
         const { inboxByIssue, humanAttention } = issueMonitorModel.read();
@@ -6553,8 +6572,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onOpenConversation: ({ messageId }) => openPmMessage(messageId),
         getProjectKey: activeProjectKey,
         onHierarchyChange: renderAllKnowledgeBridgeWindows,
+        onClose: ({ deleted }) => {
+          openSurface("issues");
+          if (deleted) alertsToasts.push({ id: "theme-deleted", level: "info", title: `Theme #${deleted} was deleted`, message: "", timeoutMs: 4000 });
+        },
       });
       loadIssueThemes = projectThemes.loadHierarchy;
+      readIssueThemes = projectThemes.view;
       updateThemeConnection = connected => {
         projectThemes.updateConnection(connected);
         projectSpecs.updateConnection(connected);
@@ -6681,7 +6705,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // which it supersedes.
       {
         const url = new URL(window.location.href);
-        const target = url.searchParams.get("view");
+        // The themes are on the Tasks screen; older links still name their own.
+        const view = url.searchParams.get("view"), target = view === "themes" ? "issues" : view;
         if (target === "agents" || target === "settings" || PROJECT_SCREENS.includes(target)) {
           url.searchParams.delete("view");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);

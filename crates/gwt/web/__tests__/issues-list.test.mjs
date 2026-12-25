@@ -1,5 +1,5 @@
-// The Issues list of mock v4 (SPEC issue-window-sole-work-surface FR-046..FR-050,
-// AC-039..AC-043): headings, filters, the bar for selected rows, and what the
+// The Tasks screen (SPEC issue-window-sole-work-surface FR-046..FR-061,
+// AC-039..AC-056): order, filters, the bar for selected rows, and what the
 // detail says about a failure, the agents and the way to Home.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -7,15 +7,10 @@ import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { keepHomeQuote, takeHomeQuote } from "../home-quote.js";
+import { importKnowledgeSurface } from "./knowledge-surface-module.mjs";
 
 const url = path => new URL(path, import.meta.url).href;
-async function importSurface() {
-  let source = readFileSync(new URL("../knowledge-kanban-surface.js", import.meta.url), "utf8")
-    .replace('from "/focus-trap.js"', 'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"')
-    .replace('from "./launch-pending-controller.js"', 'from "data:text/javascript,export function createLaunchOperationId(){return%20%22t%22}"');
-  source = source.replace(/from "\.\/([^"]+)"/g, (_, name) => `from "${url(`../${name}`)}"`);
-  return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
-}
+const importSurface = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "t" });
 const issue = (number, monitor_state = null, extra = {}) => ({ number, title: `Issue ${number}`, state: "open",
   labels: [], is_spec: false, monitor_state, queue_position: null, related_work_refs: [], ...extra });
 const agent = (id, number, extra = {}) => ({ id, preset: "agent", session_id: `s-${id}`, linked_issue_number: number, status: "running", ...extra });
@@ -52,8 +47,7 @@ async function mount({ windows = [], surface: extra = {} } = {}) {
     request_id: load.request_id, entries, refresh_enabled: true });
   const action = name => body.querySelector(`[data-action="${name}"]`);
   const filter = name => body.querySelector(`[data-issue-list-filter="${name}"]`);
-  const headings = () => [...body.querySelectorAll("[data-queue-column]")].filter(node => !node.hidden)
-    .map(node => [node.querySelector("h3").textContent, [...node.querySelectorAll(".knowledge-row")].map(row => Number(row.dataset.issueNumber))]);
+  const rows = () => [...body.querySelectorAll(".knowledge-row")].map(row => [Number(row.dataset.issueNumber), row.querySelector(".task-row__state").textContent]);
   const openDetail = (entry, detail = {}) => {
     surface.requestKnowledgeDetail(win.id, "issue", entry.number);
     const state = surface.knowledgeBridgeStateMap.get(win.id);
@@ -62,17 +56,17 @@ async function mount({ windows = [], surface: extra = {} } = {}) {
     surface.renderKnowledgeBridge(win.id);
     return body.querySelector(".knowledge-detail-pane");
   };
-  return { surface, body, sent, show, action, filter, headings, openDetail, close: () => surface.clearKnowledgeBridgeState(win.id) };
+  return { surface, body, sent, show, action, filter, rows, openDetail, close: () => surface.clearKnowledgeBridgeState(win.id) };
 }
 
-test("AC-039: every issue is under exactly one heading, in the order a person looks", async t => {
+test("AC-039: every issue is listed once, in the order a person looks", async t => {
   const page = await mount({ windows: [agent("run", 3), agent("ask", 8, { status: "waiting" }), agent("broken", 9, { status: "error" })] });
   t.after(page.close);
   page.show([issue(1, "needs_human", { error_message: "Which format?" }), issue(2, "launch_failed", { error_message: "no such tool" }),
     issue(3, "launched"), issue(4, "blocked_by_claim"), issue(5, "queued", { queue_position: 1 }), issue(6),
     issue(7, null, { state: "closed" }), issue(8, "launched"), issue(9, "launched")]);
-  assert.deepEqual(page.headings(), [["Needs you · 2", [1, 8]], ["Error · 2", [2, 9]], ["Stuck · 1", [4]],
-    ["Running · 1", [3]], ["Waiting to start · 1", [5]], ["Not in the queue · 1", [6]]]);
+  assert.deepEqual(page.rows(), [[8, "Needs you"], [1, "Needs you"], [9, "Error"], [2, "Error"], [3, "Running"], [4, "Stuck"],
+    [5, "Queued · 1"], [6, "Not queued"]]);
 });
 
 test("AC-040: the filters count what they show, and closed issues are not in the list", async t => {
@@ -80,20 +74,21 @@ test("AC-040: the filters count what they show, and closed issues are not in the
   t.after(page.close);
   page.show([issue(1, "launch_failed"), issue(2), issue(3, null, { state: "closed" }), issue(4, "released")]);
   const labels = [...page.body.querySelectorAll("[data-issue-list-filter]")].map(node => node.textContent);
-  assert.deepEqual(labels, ["Open 3", "In progress 1", "Waiting to start 0", "Not in the queue 1"]);
+  assert.deepEqual(labels, ["All 3", "Active 1", "Queued 0", "Not queued 1"]);
   assert.equal(page.filter("open").getAttribute("aria-pressed"), "true");
-  assert.deepEqual(page.headings().at(-1), ["Done · 1", [4]], "work that landed on an issue GitHub still has open stays reachable");
+  assert.deepEqual(page.rows()[1], [4, "Done"], "work that landed on an issue GitHub still has open stays reachable");
   page.filter("active").click();
-  assert.deepEqual(page.headings(), [["Error · 1", [1]]]);
+  assert.deepEqual(page.rows(), [[1, "Error"]]);
 
   const search = page.body.querySelector(".knowledge-search");
   search.value = "nothing like this";
   search.dispatchEvent(new window.Event("input", { bubbles: true }));
-  assert.deepEqual(page.headings(), []);
-  assert.match(page.body.querySelector(".issue-list-empty").textContent, /No issues match “nothing like this”/);
+  assert.deepEqual(page.rows(), []);
+  assert.match(page.body.querySelector(".issue-list-empty").textContent, /No open task matches “nothing like this”/);
   page.action("issue-list-search").click();
+  await new Promise(resolve => setTimeout(resolve));
   assert.equal(search.value, "");
-  assert.deepEqual(page.headings(), [["Error · 1", [1]]]);
+  assert.deepEqual(page.rows(), [[1, "Error"]]);
 });
 
 test("AC-040: a closed issue opens in the detail, and a list of only closed issues says where they are", async t => {
@@ -103,7 +98,7 @@ test("AC-040: a closed issue opens in the detail, and a list of only closed issu
   const closed = issue(3, null, { state: "closed" });
   page.show([closed]);
   assert.equal(page.body.querySelectorAll(".knowledge-row").length, 0);
-  assert.match(page.body.querySelector(".issue-list-empty").textContent, /^No open issues\. Closed issues open from their theme, Search or a link\./);
+  assert.match(page.body.querySelector(".issue-list-empty").textContent, /^No open tasksClosed tasks open from their theme, Search or a link\./);
   page.action("issue-list-closed").click();
   assert.equal(home, 1);
   assert.match(page.openDetail(closed).textContent, /This issue is closed\. It is shown because you opened it\./);
@@ -121,34 +116,40 @@ test("AC-039: the detail names the state like the list, with the cause beside it
 });
 
 test("AC-049: an issue in the queue says why it does not start, and says nothing when nothing holds it", async t => {
-  const page = await mount({ surface: { formatResume: value => ({ text: `today ${value.slice(11, 16)}`, title: value }) } });
+  let started = true;
+  const page = await mount({ surface: { projectAutonomy: () => ({ autonomy: { monitor_enabled: started, pm_paused: !started, active_agents: 0 } }), formatResume: value => ({ text: `today ${value.slice(11, 16)}`, title: value }) } });
   t.after(page.close);
   const waiting = issue(5, "queued", { queue_position: 1 });
   const status = change => page.surface.applyIssueMonitorStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2,
     terminal_queue: [{ number: 5 }], ...change });
   page.show([waiting]);
-  const rule = () => page.body.querySelector('[data-queue-column="queued"] .issue-queue-rule').textContent;
+  const note = () => page.body.querySelector('[data-role="run-note"]').textContent;
   const detail = () => page.body.querySelector(".issue-detail-wait")?.textContent ?? null;
   status({});
   page.openDetail(waiting);
-  assert.equal(rule(), "Launches from top to bottom");
+  assert.equal(note(), "Tasks start in the PM's order as places open.");
   status({ enabled: true, state: "disabled" });
-  assert.equal(rule(), "Launches from top to bottom", "a started project is not called stopped before its next scan");
+  assert.equal(note(), "Tasks start in the PM's order as places open.", "a started project is not called stopped before its next scan");
   assert.equal(detail(), null);
   for (const [change, text] of [
-    [{ enabled: false, state: "disabled" }, /project is stopped/],
     [{ state: "auth_required" }, /sign in again/],
     [{ github_budget: { core: { throttled: true, backoff_until: "2026-12-25T14:00:00Z" } } }, /GitHub's request limit is reached\. The queue goes on today 14:00\./],
     [{ state: "quota_hold", quota_hold: { provider: "codex", reset_at: "2026-12-25T18:30:00Z" } }, /AI tool's limit is reached\. The queue goes on today 18:30\./],
     [{ active_count: 2 }, /All 2 places are in use/],
   ]) {
     status(change);
-    assert.match(rule(), text);
+    assert.match(note(), text);
     assert.match(detail(), text);
   }
+  started = false;
+  status({ enabled: false, state: "disabled" });
+  assert.equal(note(), "Stopped. Turn it on, and the queue goes on from the top.");
+  assert.match(detail(), /project is stopped/);
+  started = true;
   status({});
   page.show([issue(5, "not_ready", { queue_position: 1, exclusion_reason: "no acceptance criteria" })]);
-  assert.equal(rule(), "Launches from top to bottom", "one issue's reason is not the project's");
+  assert.equal(note(), "Tasks start in the PM's order as places open.", "one issue's reason is not the project's");
+  assert.match(page.body.querySelector('.knowledge-row [data-key="reason"]').textContent, /no acceptance criteria/);
   page.openDetail(issue(5, "not_ready", { queue_position: 1 }));
   assert.equal(detail(), "no acceptance criteria");
 });
@@ -158,7 +159,7 @@ test("a project without issues says how work starts and leads to Home", async t 
   const page = await mount({ surface: { openHome: () => { home += 1; } } });
   t.after(page.close);
   page.show([]);
-  assert.match(page.body.querySelector(".issue-list-empty").textContent, /No issues yet/);
+  assert.match(page.body.querySelector(".issue-list-empty").textContent, /No tasks yet/);
   page.action("issue-list-none").click();
   assert.equal(home, 1);
 });
@@ -169,16 +170,18 @@ test("AC-041: selected issues move together in one message and nothing moves bef
   page.surface.applyIssueMonitorStatus({ enabled: true, terminal_queue: [{ number: 1 }, { number: 2 }, { number: 3 }] });
   page.show([issue(1, "queued"), issue(2, "queued"), issue(3, "queued"), issue(4), issue(5)]);
   const pick = number => page.body.querySelector(`[data-issue-number="${number}"] [data-action="queue-select"]`).click();
-  assert.equal(page.body.querySelector(".issue-bulk-bar"), null);
+  assert.ok(!page.body.querySelector(".task-pick"), "the list by theme has no boxes to tick");
+  page.filter("unqueued").click();
   for (const number of [4, 5]) pick(number);
   assert.equal(page.body.querySelector(".issue-bulk-count").textContent, "2 selected");
   assert.equal(page.action("bulk-queue-remove").disabled, true);
   page.action("bulk-queue-push").click();
   assert.deepEqual(page.sent.at(-1), { kind: "issue_monitor_queue_push", issue_numbers: [4, 5] });
-  assert.equal(page.headings().find(([title]) => title.startsWith("Not in the queue"))[1].length, 2);
+  assert.equal(page.rows().length, 2);
   assert.match(page.body.querySelector(".issue-queue-feedback").textContent, /waiting for server confirmation/);
-  assert.equal(page.body.querySelector(".issue-bulk-bar"), null);
+  assert.ok(!page.body.querySelector(".issue-bulk-bar"));
 
+  page.filter("waiting").click();
   for (const number of [2, 3]) pick(number);
   page.action("bulk-queue-front").click();
   assert.deepEqual(page.sent.at(-1), { kind: "reorder_issue_monitor_issues", issue_numbers: [2, 3, 1] });
@@ -186,9 +189,9 @@ test("AC-041: selected issues move together in one message and nothing moves bef
   assert.equal(page.action("bulk-queue-front").disabled, true, "it already starts first");
   page.action("bulk-queue-remove").click();
   assert.deepEqual(page.sent.at(-1), { kind: "issue_monitor_queue_remove", issue_numbers: [1] });
-  pick(4);
+  pick(3);
   page.action("bulk-clear").click();
-  assert.equal(page.body.querySelector(".issue-bulk-bar"), null);
+  assert.ok(!page.body.querySelector(".issue-bulk-bar"));
 });
 
 test("AC-042: a failed issue says what happened, its impact and the next step without operation names", async t => {
@@ -211,7 +214,7 @@ test("AC-042: the detail lists everyone on the issue by name and opens each one'
   t.after(page.close);
   const entry = issue(3, "launched");
   page.show([entry]);
-  assert.deepEqual([...page.body.querySelectorAll(".issue-row-agents .issue-agent-avatar")].map(node => node.getAttribute("aria-label")), ["Aster", "Birch"]);
+  assert.deepEqual([...page.body.querySelectorAll('.knowledge-row [data-key="who"]')].map(node => node.textContent), ["Codex"], "a row names the tools");
   const rows = [...page.openDetail(entry).querySelectorAll(".issue-detail-agent")];
   assert.deepEqual(rows.map(row => [row.querySelector(".issue-detail-agent-name").textContent, row.querySelector(".knowledge-row-badge").textContent]),
     [["Aster", "Running"], ["Birch", "Needs input"]]);
