@@ -1768,80 +1768,13 @@ test("shared overlays use semantic z-index tokens in interaction order", () => {
 
 });
 
-test("WebView modal text uses native selection and terminal overlays use explicit copy", () => {
+test("WebView modal text uses native selection", () => {
   const modalShellRule = inlineStyle.match(/\.modal-shell\s*\{[\s\S]*?\}/);
   assert.ok(modalShellRule, "expected shared modal shell CSS rule");
   assert.doesNotMatch(
     modalShellRule[0],
     /user-select\s*:\s*none/,
     "modal shells must not disable browser-native text selection",
-  );
-
-  const visibleOverlayRule = inlineStyle.match(
-    /\.terminal-overlay\.visible\s*\{[\s\S]*?\}/,
-  );
-  assert.ok(visibleOverlayRule, "expected visible terminal overlay CSS rule");
-  assert.match(visibleOverlayRule[0], /pointer-events:\s*auto/);
-  assert.match(visibleOverlayRule[0], /user-select:\s*text/);
-
-  const overlayMessageRule = inlineStyle.match(/\.overlay-message\s*\{[\s\S]*?\}/);
-  assert.ok(overlayMessageRule, "expected terminal overlay message CSS rule");
-  assert.match(overlayMessageRule[0], /user-select:\s*text/);
-  assert.match(appSource, /copyButton\.className\s*=\s*"overlay-copy-button"/);
-  assert.match(
-    appSource,
-    /copyButton\.addEventListener\("click"[\s\S]*copyTerminalOverlayMessage\(windowData\.id\)/,
-    "terminal overlays must use an explicit copy button instead of modal-shell auto-copy",
-  );
-});
-
-test("terminal overlay never covers raw terminal status details", () => {
-  const visibleToggle = appSource.match(
-    /overlay\.classList\.toggle\(\s*"visible",\s*([\s\S]*?)\s*\);/,
-  );
-  assert.ok(visibleToggle, "expected terminal overlay visibility toggle");
-  assert.match(
-    visibleToggle[1],
-    /shouldShowOverlay/,
-    "expected terminal overlay visibility to be driven by the named guard",
-  );
-  const overlayVisibilitySource = appSource.match(
-    /const\s+shouldShowOverlay\s*=\s*([\s\S]*?);\s*const\s+shouldSpin/,
-  );
-  assert.ok(overlayVisibilitySource, "expected shouldShowOverlay guard");
-  assert.equal(
-    overlayVisibilitySource[1].trim(),
-    "false",
-    "terminal status details must never add a foreground overlay over the raw TTY",
-  );
-  assert.doesNotMatch(
-    overlayVisibilitySource[1],
-    /runtimeState\s*===\s*"error"/,
-    "error status details must stay in terminal status surfaces instead of an overlay",
-  );
-  assert.doesNotMatch(
-    overlayVisibilitySource[1],
-    /runtimeState\s*===\s*"running"/,
-    "running launch details must not cover the raw terminal TTY with an overlay",
-  );
-  const spinnerSource = appSource.match(
-    /const\s+shouldSpin\s*=\s*([\s\S]*?);\s*const\s+spinner/,
-  );
-  assert.ok(spinnerSource, "expected shouldSpin guard");
-  assert.equal(
-    spinnerSource[1].trim(),
-    "false",
-    "hidden terminal overlays must never run a foreground startup spinner",
-  );
-  assert.doesNotMatch(
-    spinnerSource[1],
-    /runtimeState\s*===\s*"error"/,
-    "error status details must not start a foreground terminal overlay spinner",
-  );
-  assert.doesNotMatch(
-    spinnerSource[1],
-    /runtimeState\s*===\s*"running"/,
-    "running launch details must not start a foreground terminal overlay spinner",
   );
 });
 
@@ -2847,22 +2780,6 @@ test("terminal transcript host paints every xterm layer as an opaque dark body (
       block,
       /transparent|backdrop-filter|opacity:\s*0\.[0-9]/i,
       `${selector} must not let the Canvas or sibling windows show through text`,
-    );
-  }
-});
-
-test("terminal overlay surfaces are opaque and copyable, not translucent glass (SPEC-2356 FR-033)", () => {
-  for (const selector of [".terminal-overlay", ".terminal-overlay.visible"]) {
-    const block = cssBlockContaining(inlineStyle, selector);
-    assert.doesNotMatch(
-      block,
-      /transparent|backdrop-filter|opacity:\s*0\.[0-9]/i,
-      `${selector} must not use translucent readable backgrounds`,
-    );
-    assert.match(
-      block,
-      /background:\s*(?:#0a0d12|var\(\s*--color-canvas-dark\s*\)|var\(\s*--color-surface(?:-elevated)?\s*\)|color-mix\([^;]+var\(\s*--color-canvas-dark\s*\)[^;]+\))/i,
-      `${selector} must use an opaque terminal/text surface background`,
     );
   }
 });
@@ -3876,12 +3793,12 @@ test("body and terminal single click focus the window without moving the camera"
     /bounds/,
     "focusWindowRemotely must never attach bounds",
   );
-  // The non-terminal body click and terminal-root / overlay click all focus
+  // The non-terminal body click and terminal-root click both focus
   // only (no center → no camera move). Pinned as source patterns since these
   // listeners live inside the window mount closures.
   assert.match(
     appSource,
-    /terminalRoot\.addEventListener\("mousedown",\s*\(\)\s*=>\s*\{\s*focusWindowRemotely\(windowData\.id\);\s*\}\)/,
+    /mountIsland\("terminal-host", container, \{\s*id,\s*onPress: \(\) => focusWindowRemotely\(id\),/,
     "terminal click must focus only (no camera move)",
   );
   assert.match(
@@ -3987,14 +3904,12 @@ test("Runtime status updates skip unchanged DOM and dependent surface writes", (
     "renderedRuntimeStatusKeys.get(windowId) === nextRuntimeStatusKey",
   );
   const chipIndex = statusBody.indexOf("chip.classList.remove(");
-  const overlayIndex = statusBody.indexOf("const overlay = element.querySelector");
   const telemetryIndex = statusBody.indexOf("recomputeOperatorTelemetry");
 
   assert.notEqual(keyIndex, -1, "applyStatus must compute a runtime status key");
   assert.notEqual(guardIndex, -1, "applyStatus must guard unchanged runtime status");
   for (const [label, index] of [
     ["status chip class writes", chipIndex],
-    ["overlay lookup/writes", overlayIndex],
     ["telemetry recompute", telemetryIndex],
   ]) {
     assert.notEqual(index, -1, `applyStatus must still contain ${label}`);

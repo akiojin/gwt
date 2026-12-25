@@ -1,3 +1,4 @@
+import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { WorkTerminalHeader, WorksOverview } from "../surfaces/WorksOverview.jsx";
 import { BoardFrame } from "../surfaces/BoardFrame.jsx";
@@ -83,6 +84,7 @@ const islands = Object.freeze({
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
   "terminal-text-preview": TerminalTextPreview,
+  "terminal-host": TerminalHost,
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,

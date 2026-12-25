@@ -506,17 +506,6 @@ export function createTerminalAttachments({
         return writeClipboardText(text.trimEnd(), () => focusTerminal(terminal));
       }
 
-      async function copyTerminalOverlayMessage(windowId) {
-        const element = windowMap.get(windowId);
-        const messageEl = element?.querySelector(".terminal-overlay .overlay-message");
-        if (!messageEl) {
-          return false;
-        }
-        return writeClipboardText(messageEl.textContent, () => {
-          focusTerminal(terminalMap.get(windowId)?.terminal);
-        });
-      }
-
       function installTerminalCopyHandlers(windowId, terminalRoot, terminal) {
         const copyState = {
           mouseDown: false,
@@ -869,7 +858,6 @@ export function createTerminalAttachments({
       return {
         writeClipboardText,
         copyTerminalOutput,
-        copyTerminalOverlayMessage,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
         installTerminalFileDropHandlers,

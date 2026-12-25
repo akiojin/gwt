@@ -491,28 +491,6 @@ fn embedded_web_terminal_clipboard_async_path_restores_focus() {
 }
 
 #[test]
-fn embedded_web_terminal_overlay_text_is_copyable() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("className = \"overlay-copy-button\"")
-            && html.contains("Copy")
-            && html.contains("copyTerminalOverlayMessage"),
-        "expected terminal overlay to expose an explicit copy button wired to the overlay message",
-    );
-    assert!(
-        html.contains(".terminal-overlay.visible")
-            && html.contains("user-select: text")
-            && html.contains("pointer-events: auto"),
-        "expected visible terminal overlays to allow normal text selection",
-    );
-    assert!(
-        html.contains("writeClipboardText(messageEl.textContent"),
-        "expected overlay copy to reuse the shared clipboard writer",
-    );
-}
-
-#[test]
 fn embedded_web_terminal_image_paste_sends_backend_event_without_text_fallback() {
     let html = frontend_bundle_source();
 
