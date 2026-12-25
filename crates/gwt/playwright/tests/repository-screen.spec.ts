@@ -72,6 +72,8 @@ test.describe("Branches", () => {
         await screen.locator(target).evaluate(node => {
           const root = node.closest(".repo-screen")!;
           root.scrollTop += node.getBoundingClientRect().top - root.getBoundingClientRect().top;
+          // The picture is of the drawn page, not of the moment after the jump.
+          return new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
         });
         const shot = info.outputPath(`branches-${part}-${width}.png`);
         await page.screenshot({ path: shot });

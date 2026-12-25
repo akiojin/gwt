@@ -133,6 +133,9 @@ test.describe("Machine settings", () => {
           `${tab} keeps the page still at ${width}px`).toBe(true);
         expect(await settings.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
           `${tab} does not scroll sideways at ${width}px`).toBe(true);
+        expect(await panel.locator(".settings-card .settings-row-title:visible").evaluateAll(titles => titles
+          .filter(title => title.getBoundingClientRect().left < title.closest(".settings-card")!.getBoundingClientRect().left + 8)
+          .map(title => title.textContent)), `${tab} keeps its text off the card's edge at ${width}px`).toEqual([]);
         const shot = info.outputPath(`settings-${tab}-${width}.png`);
         await page.screenshot({ path: shot });
         await info.attach(`settings-${tab}-${width}`, { path: shot, contentType: "image/png" });
