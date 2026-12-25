@@ -682,7 +682,7 @@ test("queue detail provenance follows authoritative terminal queue", async (t) =
   state.detail = { number: 11, title: "Issue 11", labels: [], sections: [] };
   surface.applyIssueMonitorStatus({ ...STATUS, terminal_queue: [{ number: 11, queued_by: "auto-refill" }] });
   surface.renderKnowledgeBridge("win-1");
-  assert.equal(body.querySelector(".issue-detail-provenance")?.textContent, "Queued by: Auto-refill");
+  assert.equal(body.querySelector(".issue-detail-provenance")?.textContent, "Queued by: Earlier version");
 });
 
 
@@ -763,7 +763,7 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   assert.equal(pill.getAttribute("aria-disabled"), "true", "no notification action is available");
   pill.click();
   assert.equal(sent.length, before, "an unavailable notification action sends no control messages");
-  assert.match(select.getAttribute("aria-description"), /Auto-refill/i);
+  assert.match(select.getAttribute("aria-description"), /earlier version of gwt/i);
   assert.equal(select.querySelectorAll('[tabindex="0"]').length, 0, "no extra tab stops inside a button");
   event(heading, "focusout");
   event(heading, "mouseover");

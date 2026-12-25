@@ -469,17 +469,17 @@ fn a_failed_nominated_launch_reports_its_reason_and_starts_nobody() {
 
 /// AC-5.
 #[test]
-fn queue_refill_and_manual_launch_respect_a_nominated_launch() {
+fn queue_and_manual_launch_respect_a_nominated_launch() {
     let project = Project::new();
     project.launch_now(json!({"number": RUNNING, "agent_member_id": project.members[2]}));
     // The first Session ended and the Issue is back in the queue.
     project.observe_running(&[]);
     project.edit(|prefs| {
         let mut monitor = IssueMonitorState::with_prefs(Default::default(), prefs.clone());
-        monitor.terminal_queue_push(&[RUNNING], "auto-refill", "2026-12-23T00:00:00Z");
+        monitor.terminal_queue_push(&[RUNNING], "operator", "2026-12-23T00:00:00Z");
         *prefs = monitor.prefs();
     });
-    let refill = |project: &Project| {
+    let next = |project: &Project| {
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         let mut monitor = project.monitor();
         crate::scan_issue_monitor_candidates(
@@ -503,7 +503,7 @@ fn queue_refill_and_manual_launch_respect_a_nominated_launch() {
                 .map(|request| request.issue_number),
         )
     };
-    assert_eq!(refill(&project), (true, None), "while it is starting");
+    assert_eq!(next(&project), (true, None), "while it is starting");
 
     // An independent manual launch of anyone else still works meanwhile.
     project.open("manual", NEXT, None, 0);
@@ -521,9 +521,9 @@ fn queue_refill_and_manual_launch_respect_a_nominated_launch() {
     .is_err());
 
     let session = project.materialize("named", 2).unwrap();
-    assert_eq!(refill(&project), (true, None), "while its member works");
+    assert_eq!(next(&project), (true, None), "while its member works");
     project.end("named", 2, &session);
-    assert!(!refill(&project).0, "the hold ends with the Session");
+    assert!(!next(&project).0, "the hold ends with the Session");
 }
 
 /// AC-6: a launch by hand answers no queue instruction, so the next one adds a
