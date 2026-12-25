@@ -3234,6 +3234,26 @@ fn gwts_app_never_approves_a_pull_request() {
         Some(r#"{"id":19,"pull_request_url":"https://api.github.com/repos/octo/gwt/pulls/7","state":"CHANGES_REQUESTED","body":"no"}"#),
     )
     .unwrap();
+
+    // A client that started with the App keeps its token when the project goes
+    // back to the person's login meanwhile.
+    let kept = HttpIssueClient::with_transport(
+        FakeTransport::new(),
+        "ghs_dummy".to_string(),
+        "octo",
+        "gwt",
+    );
+    let refusal = kept
+        .pm_settings_mutate(
+            "pr.review.submit",
+            &serde_json::json!({"number":7,"event":"APPROVE"}),
+            &before,
+        )
+        .unwrap_err();
+    assert!(
+        refusal.to_string().contains("does not approve"),
+        "{refusal}"
+    );
 }
 
 // ---------------------------------------------------------------------------
