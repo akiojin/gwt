@@ -32,7 +32,7 @@ test("the wizard's own parts are styled with Operator tokens only", () => {
     [".launch-agent-setup {", ".launch-agent-setup__action"],
     [".launch-environment", ".launch-environment__title"],
     [".launch-pool-impact {", ".launch-pool-impact__title"],
-    [".assignee-traits", "/* end issue-plan */"],
+    [".issue-plan-tool", "/* end issue-plan */"],
     [".launch-multi-choice {", "}"],
   ]) {
     const start = css.indexOf(from);

@@ -1794,6 +1794,27 @@ fn materialize_managed_gwt_assets_for_targets(
     Ok(hook_bin)
 }
 
+/// Which tool gwt could not connect to a project, so the reason shows on that
+/// tool's row (tools-and-accounts FR-030).
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct HookConfigError {
+    tool: &'static str,
+    message: String,
+}
+
+fn hook_config_error(tool: &'static str, message: String) -> io::Error {
+    io::Error::other(HookConfigError { tool, message })
+}
+
+/// The tool a failed regeneration was about, when it was about one.
+pub fn hook_config_error_tool(error: &io::Error) -> Option<&'static str> {
+    error
+        .get_ref()?
+        .downcast_ref::<HookConfigError>()
+        .map(|error| error.tool)
+}
+
 pub fn regenerate_existing_managed_hook_configs(worktree: &Path) -> io::Result<()> {
     if crate::pm_registry::is_canonical_pm_worktree(worktree) {
         return refresh_managed_gwt_assets_for_pm_worktree(worktree);
@@ -1830,9 +1851,10 @@ fn regenerate_managed_hook_configs_for_targets(
     let (_hook_bin_guard, hook_bin) = install_hook_bin_override()?;
     if targets.contains(&ManagedAssetTarget::ClaudeCode) {
         let result = generate_settings_local(worktree).map_err(|error| {
-            io::Error::other(format!(
-                "failed to regenerate Claude hook settings: {error}"
-            ))
+            hook_config_error(
+                "claude",
+                format!("failed to regenerate Claude hook settings: {error}"),
+            )
         });
         settle_hook_config(worktree, ManagedAssetTarget::ClaudeCode, optional, result)?;
     }
@@ -1842,7 +1864,10 @@ fn regenerate_managed_hook_configs_for_targets(
         let result = with_shared_repo_asset_lock(worktree, || {
             generate_codex_hooks_for_mode(worktree, codex_hook_discovery_mode).map_err(
                 |error| {
-                    io::Error::other(format!("failed to regenerate Codex hook settings: {error}"))
+                    hook_config_error(
+                        "codex",
+                        format!("failed to regenerate Codex hook settings: {error}"),
+                    )
                 },
             )?;
             for path in gwt_skills::codex_hooks_paths_for_codex_discovery(

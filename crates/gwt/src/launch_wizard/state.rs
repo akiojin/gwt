@@ -96,8 +96,9 @@ impl LaunchWizardState {
             settings_revisited: false,
             resolved_branch_name: None,
             open_branch_candidates: Vec::new(),
-            assignee_candidates: Vec::new(),
-            selected_assignee_id: None,
+            issue_tools: Vec::new(),
+            issue_tool: None,
+            issue_place: None,
         };
         state.branch_name = state.context.normalized_branch_name.clone();
         state.sync_selected_agent_options();
@@ -488,8 +489,11 @@ impl LaunchWizardState {
             LaunchWizardAction::SetLaunchTarget { target } => {
                 self.set_launch_target(target);
             }
-            LaunchWizardAction::SetAgentMember { agent_member_id } => {
-                self.select_assignee(&agent_member_id);
+            // Only the form with the saved agent settings has members, and it
+            // takes this action itself.
+            LaunchWizardAction::SetAgentMember { .. } => {}
+            LaunchWizardAction::SetIssueTool { tool } => {
+                self.select_issue_tool(tool.as_deref());
             }
             LaunchWizardAction::SetAgent { agent_id } => {
                 self.set_agent_id(&agent_id);
@@ -727,7 +731,7 @@ impl LaunchWizardState {
         }
 
         if self.issue_plan_blocks_submit() {
-            self.error = Some("Choose a registered agent that can take this launch".to_string());
+            self.error = Some("No tool can start this work now".to_string());
             return;
         }
 
@@ -907,7 +911,7 @@ impl LaunchWizardState {
                 self.selected = step_default_selection(self.step, self);
                 self.completion = None;
                 if self.issue_plan_enabled() {
-                    // Sets the target and starts the assignee as its traits say.
+                    // Sets the target and the tool that is chosen.
                     self.set_launch_target(LaunchTargetKind::Agent);
                 }
             }
@@ -1319,7 +1323,7 @@ impl LaunchWizardState {
             self.codex_speed = Default::default();
         } else {
             self.restore_agent_draft_or_defaults();
-            self.apply_assignee_profile();
+            self.apply_issue_tool_profile();
         }
     }
 

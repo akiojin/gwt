@@ -12,7 +12,7 @@ import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { NotificationOffer, NotificationSettings } from "../surfaces/NotificationSettings.jsx";
 import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
-import { HookCenter } from "../surfaces/HookCenter.jsx";
+import { ProjectScripts } from "../surfaces/ProjectScripts.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
@@ -44,7 +44,6 @@ import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
 import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
 import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
 import { HomeTasks } from "../surfaces/HomeTasks.jsx";
-import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
@@ -84,7 +83,7 @@ const islands = Object.freeze({
   "notification-offer": NotificationOffer,
   "pm-settings": PmSettingsPanel,
   "custom-agent-env-editor": CustomAgentEnvEditor,
-  "hook-center": HookCenter,
+  "project-scripts": ProjectScripts,
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
@@ -105,7 +104,6 @@ const islands = Object.freeze({
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,
   "home-tasks": HomeTasks,
-  "tool-navigation": ToolNavigation,
   "execution-environments": ExecutionEnvironments,
   "app-header": AppHeader,
   "app-header-nav": AppHeaderNav,

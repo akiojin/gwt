@@ -735,7 +735,7 @@ test.describe("Surface rail", () => {
     test.use({ hasTouch: true });
     const settingsPanelIds = [
       "general", "pm", "work", "environment", "board", "metrics", "system",
-      "supported-agents", "custom-agents", "agent-backends", "usage", "issues", "team", "hooks",
+      "custom-agents", "agent-backends", "usage", "issues", "team",
     ];
     // Issue #6476: a turned-on phone connection, so its buttons are measured too.
     // Registered after the embedded routes, which otherwise answer 404 first.

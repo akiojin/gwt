@@ -46,7 +46,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         updateTerminalGridMessage,
       } from "/agent-kanban-surface.js";
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
-      import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
+      import { createExecutionEnvironments } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createFinishedWork } from "/finished-work.js";
       import { createProjectThemes } from "/project-themes.js";
@@ -110,6 +110,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
       import { createProjectsFolder } from "/projects-folder.js";
+      import { createProjectHooks } from "/project-hooks.js";
       // Branch cleanup state, shared by the Branches and Issue surfaces; React
       // draws its dialog.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
@@ -1208,6 +1209,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
         if (connected) executionEnvironments.refreshVisibleAccounts();
         if (connected) projectsFolder.connected();
+        if (connected) projectHooks.connected();
         if (connected) requestDecisionCounts();
         if (connected) taskScreen?.connected();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
@@ -4618,9 +4620,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const toolActions = {
         tools: () => openExecutionEnvironments("tools"),
         envs: () => openExecutionEnvironments(),
-        hooks: () => openToolSettings("hooks"),
       };
-      const mountToolNavigation = parent => createToolNavigation(parent, toolActions);
+      const projectHooks = createProjectHooks({ send, projectRoot: () => activeProjectTab()?.project_root,
+        confirm: message => window.confirm(message) });
       const developerModeReplyModel = createUiStateStore(null);
       const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
       const teamReplyModel = createUiStateStore(null);
@@ -4629,7 +4631,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
       const {
-        applyHookDoctorEvent,
         applyGlobalUpdateSettings,
         applyUpdateApplyFailure,
         applyUpdateCheckLabel,
@@ -4647,7 +4648,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applySupportedAgentList,
         applySupportedAgentMaintenance,
         requestSupportedAgentRefresh,
-        resyncHookDoctor,
         resyncSettings,
         renderSettingsWindow,
         disposeSettingsBody,
@@ -4661,7 +4661,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         supportedAgents,
         customAgentsModel,
       } = createSettingsSurface({
-        mountToolNavigation,
+        onOpenTools: toolActions.tools,
         send,
         createNode,
         focusWindowLocally,
@@ -4670,6 +4670,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderUsagePanel,
         getIndexStatus,
         mountPmSettings: host => { pmSettingsPanel.mount(host); return () => pmSettingsPanel.unmount(host); },
+        projectHooks,
         mountProjectsFolder: host => projectsFolder.mount(host, "settings"),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         mountEnvironmentSets: mountProfileWindow,
@@ -5682,7 +5683,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             ownComputersReplyModel.update(() => event);
             break;
           case "hook_doctor":
-            applyHookDoctorEvent(event);
+            projectHooks.receive(event);
             break;
           case "system_settings":
           case "system_settings_updated":
@@ -5994,7 +5995,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Issue #7648: Execution environments is the one screen that shows
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
-        toolActions,
+        toolActions, projectHooks,
         document, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,

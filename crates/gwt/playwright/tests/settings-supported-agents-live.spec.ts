@@ -22,8 +22,17 @@ const backendFor = (info: TestInfo): Backend => BACKENDS[themeFor(info)] ?? {
 };
 const lines = async <T,>(path: string): Promise<T[]> => (await readFile(path, "utf8").catch(() => ""))
   .split("\n").filter(Boolean).map(line => JSON.parse(line));
-// Issue #5594: the column stays a short value; the reason is the cell's tooltip.
-const available = (row: Locator) => row.locator("td").nth(3);
+// The screen Tools: a row is a name and its buttons; versions are one press away.
+const rowOf = (tools: Locator, id: string) => tools.locator(`[data-setup-check="${id}"]`);
+async function versions(tools: Locator, name: string) {
+  await tools.getByRole("button", { name: `Details for ${name}`, exact: true }).click();
+  const facts = tools.getByRole("region", { name: "Version" });
+  await expect(facts).toBeVisible();
+  const [version, updates] = await facts.locator("dd").allTextContents();
+  await tools.getByRole("button", { name: "← Tools", exact: true }).click();
+  await expect(tools.getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();
+  return { version, updates };
+}
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 async function cursor(page: Page): Promise<number> {
@@ -55,15 +64,14 @@ async function screenshot(settings: Locator, info: TestInfo, name: string) {
   });
 }
 
-test.describe.serial("Supported Agents Settings (isolated live backend)", () => {
+test.describe.serial("Tools (isolated live backend)", () => {
   test.skip((!process.env.GWT_PLAYWRIGHT_BASE_URL && !process.env.GWT_L3_BACKENDS)
     || !process.env.GWT_L3_AGENT_FIXTURES, "requires checkout/fresh HOME with version and installer fixtures");
   test.use({ viewport: { width: 1440, height: 1000 } });
   test.setTimeout(120_000);
   let errors: string[];
   let release: (() => Promise<void>) | undefined;
-  let settings: Locator;
-  let panel: Locator;
+  let tools: Locator;
 
   test.beforeEach(async ({ page }, info) => {
     const backend = backendFor(info);
@@ -86,20 +94,13 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
     await page.evaluate(() => document.dispatchEvent(
       new CustomEvent("settings:open", { detail: { target: "supported-agents" } }),
     ));
-    settings = page.locator('.workspace-window[data-preset="settings"]').last();
-    await expect(settings).toBeVisible();
-    await expect(settings.getByRole("tab", { name: "Supported Agents", exact: true }))
-      .toHaveAttribute("aria-selected", "true");
-    panel = settings.locator('[data-settings-panel="supported-agents"]');
-    await expect(panel).toBeVisible();
+    tools = page.locator(".exec-env");
+    await expect(tools.getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();
     const catalogAfter = await cursor(page);
     await sendLiveGwtEvent(page, { kind: "list_supported_agents" });
-    await catalog(page, catalogAfter);
-    await expect(panel.locator("tbody [data-agent-id]")).toHaveCount(8);
-    await expect(panel.locator(".settings-help")).toContainText("At the next app startup");
-    await expect(panel.locator(".settings-help")).toContainText("installed agents with a verified update route");
-    await expect(panel.locator(".settings-help")).toContainText("Nothing is installed automatically");
-    await expect(panel.locator(".settings-help")).toContainText("refused while an agent window is running that tool");
+    const found = await catalog(page, catalogAfter);
+    await expect(tools.locator("[data-setup-check]")).toHaveCount(found.agents.length);
+    await expect(tools).toContainText("A tool that is running then is left alone. gwt never installs one by itself.");
   });
 
   test.afterEach(async ({ page }, info) => {
@@ -120,39 +121,23 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
   });
 
   test("shows the full catalog and distinguishes unknown from uninstalled versions", async ({ page }, info) => {
-    const claude = panel.locator('[data-agent-id="claude"]');
-    await expect(claude).toContainText("Installed");
-    await expect(claude).toContainText("2.1.0");
-    await expect(available(claude)).toHaveText("Unknown");
-    await expect(available(claude)).toHaveAttribute("title", /native release channel cannot be verified/i);
-    await expect(claude.getByRole("button", { name: /^Update / })).toHaveCount(0);
-    const hermes = panel.locator('[data-agent-id="hermes"]');
-    await expect(hermes).toContainText("Installed");
-    await expect(available(hermes)).toHaveText("Unknown");
-    await expect(available(hermes)).toHaveAttribute("title", /update channel and commit cannot be matched/i);
-    await expect(hermes.getByRole("button", { name: /^Update / })).toHaveCount(0);
-    const copilot = panel.locator('[data-agent-id="gh"]');
-    await expect(copilot).toContainText("Installed");
-    await expect(copilot).toContainText("1.0.0");
-    await expect(available(copilot)).toHaveText("Unknown");
-    await expect(available(copilot)).toHaveAttribute("title",
-      /distribution cannot be verified.*built-in CLI or an extension/i);
-    await expect(copilot.getByRole("button", { name: /^Update / })).toHaveCount(0);
-    const unknown = panel.locator('[data-agent-id="codex"]');
-    await expect(unknown).toContainText("Installed");
-    await expect(unknown.locator("td").nth(2)).toHaveText("Unknown");
-    await expect(unknown.locator("td").nth(2)).toHaveAttribute("title", "Installed version unavailable");
-    if (process.env.GWT_L3_BACKENDS) {
-      await expect(available(unknown)).toHaveText("Unknown");
-      await expect(available(unknown)).toHaveAttribute("title", /Fixture Codex metadata unavailable/);
-    }
-    const missing = panel.locator(`[data-agent-id="${MISSING_AGENT}"]`);
-    await expect(missing).toContainText("Not installed");
-    await expect(missing).not.toContainText("Unknown");
+    await expect(rowOf(tools, "claude").getByRole("button", { name: /^Update/ })).toHaveCount(0);
+    expect(await versions(tools, "Claude Code")).toEqual({ version: "2.1.0",
+      updates: expect.stringMatching(/native release channel cannot be verified/i) });
+    await expect(rowOf(tools, "hermes").getByRole("button", { name: /^Update/ })).toHaveCount(0);
+    expect((await versions(tools, "Hermes Agent")).updates).toMatch(/update channel and commit cannot be matched/i);
+    const copilot = await versions(tools, "GitHub Copilot");
+    expect(copilot.version).toBe("1.0.0");
+    expect(copilot.updates).toMatch(/distribution cannot be verified.*built-in CLI or an extension/i);
+    const unknown = await versions(tools, "Codex");
+    expect(unknown.version).toBe("Not known");
+    if (process.env.GWT_L3_BACKENDS) expect(unknown.updates).toMatch(/Fixture Codex metadata unavailable/);
+    await expect(rowOf(tools, MISSING_AGENT)).toHaveAttribute("data-state", "missing");
+    await expect(rowOf(tools, MISSING_AGENT).getByRole("button", { name: /^Details for/ })).toHaveCount(0);
     const state = await catalog(page);
-    expect(state.agents.map((agent: any) => agent.id)).toEqual([
+    expect(state.agents.map((agent: any) => agent.id)).toEqual(expect.arrayContaining([
       "claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh",
-    ]);
+    ]));
     if (process.env.GWT_L3_BACKENDS) {
       const metadata = await lines<{ id: string; stage: string }>(join(backendFor(info).home, "metadata-events.jsonl"));
       const codexStarted = metadata.findIndex(event => event.id === "codex" && event.stage === "started");
@@ -166,23 +151,19 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
       expect(state.agents.find((agent: any) => agent.id === "agy").available_version).toBe("1.3.5");
       expect(state.agents.find((agent: any) => agent.id === "gh").available_version).toBeNull();
     }
-    await settings.getByRole("tab", { name: "System", exact: true }).click();
-    await expect(panel).toBeHidden();
-    await settings.getByRole("tab", { name: "Supported Agents", exact: true }).click();
-    await expect(panel.locator("tbody [data-agent-id]")).toHaveCount(8);
-    await screenshot(settings, info, "supported-agents");
+    await screenshot(tools, info, "supported-agents");
   });
 
   test("refreshes Antigravity metadata, hides failed checks and updates its detected installation", async ({ page }, info) => {
     test.skip(!process.env.GWT_L3_BACKENDS, "requires the bounded official-distribution fixtures");
-    const backend = backendFor(info), row = panel.locator('[data-agent-id="agy"]');
+    const backend = backendFor(info), row = rowOf(tools, "agy");
     const unavailable = join(backend.home, "non-npm-metadata-unavailable");
     const refresh = async () => {
       const after = await cursor(page);
       await sendLiveGwtEvent(page, { kind: "list_supported_agents" });
       return catalog(page, after);
     };
-    await expect(row.getByRole("button", { name: "Update Antigravity CLI", exact: true })).toBeVisible();
+    await expect(row.getByRole("button", { name: "Update: Antigravity CLI", exact: true })).toBeVisible();
     await writeFile(unavailable, "unavailable");
     try {
       const failed = (await refresh()).agents.find((agent: any) => agent.id === "agy");
@@ -190,17 +171,16 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
       expect(failed.available_version).toBeNull();
       expect(failed.update_available).toBe(false);
       expect(failed.update_check_error).toContain("Fixture Antigravity metadata unavailable");
-      await expect(available(row)).toHaveText("Unknown");
-      await expect(available(row)).toHaveAttribute("title", /Fixture Antigravity metadata unavailable/);
-      await expect(row.getByRole("button", { name: /^Update / })).toHaveCount(0);
-      await expect(panel.locator('[data-agent-id="grok"]')).toContainText("2.0.0");
-      await screenshot(settings, info, "supported-agents-metadata-failed");
+      await expect(row.getByRole("button", { name: /^Update/ })).toHaveCount(0);
+      expect((await versions(tools, "Antigravity CLI")).updates).toMatch(/Fixture Antigravity metadata unavailable/);
+      expect((await versions(tools, "Grok Build")).updates).toBe("New version 2.0.0");
+      await screenshot(tools, info, "supported-agents-metadata-failed");
     } finally { await unlink(unavailable); }
     const recovered = (await refresh()).agents.find((agent: any) => agent.id === "agy");
     expect(recovered.available_version).toBe("1.3.5");
     expect(recovered.update_available).toBe(true);
     const after = await cursor(page);
-    await row.getByRole("button", { name: "Update Antigravity CLI", exact: true }).click();
+    await row.getByRole("button", { name: "Update: Antigravity CLI", exact: true }).click();
     const result = await maintenance(page, after, "agy", true);
     expect(result.before_version).toContain("1.0.0");
     expect(result.after_version).toContain("1.3.5");
@@ -208,8 +188,8 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
     expect(updated.installed_version).toContain("1.3.5");
     expect(updated.available_version).toBe("1.3.5");
     expect(updated.update_available).toBe(false);
-    await expect(row).toContainText("Latest");
-    await expect(row.getByRole("button", { name: /^Update / })).toHaveCount(0);
+    await expect(row.getByRole("button", { name: /^Update/ })).toHaveCount(0);
+    expect((await versions(tools, "Antigravity CLI")).updates).toBe("Up to date");
     // The app also reads the project's GitHub state through gh; only the
     // Copilot distribution surface is this maintenance flow's concern.
     const distribution = (args: string[]) => ["copilot", "extension"].includes(args[0]);
@@ -221,32 +201,34 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
     expect((await lines<{ command: string; args: string[] }>(join(backend.home, "rejected-operations.jsonl")))
       .filter(operation => operation.command !== "gh" || distribution(operation.args)),
     "no installer, updater or metadata route outside the verified ones").toEqual([]);
-    await screenshot(settings, info, "supported-agents-native-updated");
+    await screenshot(tools, info, "supported-agents-native-updated");
   });
 
   test("reports an actionable install failure, retries and immediately detects the installed CLI", async ({ page }, info) => {
     test.skip(!process.env.GWT_L3_BACKENDS, "requires the bounded Issue #5017 installer fixture");
-    const backend = backendFor(info), row = panel.locator('[data-agent-id="opencode"]');
+    const backend = backendFor(info), row = rowOf(tools, "opencode");
     const installs = async () => (await lines<string[]>(join(backend.home, "npm-argv.jsonl")))
       .filter(args => args[0] === "install" && args[2].startsWith("opencode-ai"));
     expect(await installs()).toHaveLength(0);
     let after = await cursor(page);
-    await row.getByRole("button", { name: "Install OpenCode", exact: true }).click();
+    await row.getByRole("button", { name: "Install: OpenCode", exact: true }).click();
+    await row.getByRole("button", { name: "Install now: OpenCode", exact: true }).click();
     const failure = await maintenance(page, after, "opencode", false);
     expect(failure.message).toMatch(/permission denied/i);
-    await expect(panel.locator('[data-agent-maintenance-id="opencode"]')).toContainText(/permissions.*retry/i);
-    await expect(row).toContainText("Not installed");
+    await expect(row.getByRole("alert")).toContainText(/permissions.*retry/i);
+    await expect(row).toHaveAttribute("data-state", "missing");
     expect(await installs()).toHaveLength(1);
     after = await cursor(page);
-    await row.getByRole("button", { name: "Install OpenCode", exact: true }).click();
+    const installNow = row.getByRole("button", { name: "Install now: OpenCode", exact: true });
+    if (!await installNow.isVisible()) await row.getByRole("button", { name: "Try again: OpenCode", exact: true }).click();
+    await installNow.click();
     const success = await maintenance(page, after, "opencode", true);
     expect(success.before_version).toBeNull();
     expect(success.after_version).toContain("1.0.0");
-    await expect(row).toContainText("Installed");
-    await expect(row).toContainText("1.0.0");
-    await expect(row).not.toContainText("Not installed");
+    await expect(row).toHaveAttribute("data-state", "ready");
+    expect((await versions(tools, "OpenCode")).version).toBe("1.0.0");
     expect(await installs()).toHaveLength(2);
-    await screenshot(settings, info, "supported-agents-installed");
+    await screenshot(tools, info, "supported-agents-installed");
     // AC-8: maintenance invalidates detection for the existing launch path;
     // no app restart and no fallback to offering still-missing built-ins.
     // Issues windows no longer open the wizard; the window-less route does.
@@ -282,11 +264,11 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
   // Issue #7744: a live agent holds back maintenance of its own tool only.
   test("protects a live agent's own tool, updates an unused tool beside it and persists automatic updates", async ({ page }, info) => {
     test.skip(!process.env.GWT_L3_BACKENDS, "requires the bounded Issue #5017 provider and installer fixtures");
-    const backend = backendFor(info), row = panel.locator('[data-agent-id="grok"]');
+    const backend = backendFor(info), row = rowOf(tools, "grok");
     const installerCount = async () => (await lines<string[]>(join(backend.home, "npm-argv.jsonl")))
       .filter(args => args[0] === "install").length;
     const launches = () => lines<{ pid: number; ppid: number }>(join(backend.home, "provider-argv.jsonl"));
-    await expect(row).toContainText("1.0.0");
+    expect((await versions(tools, "Grok Build")).version).toBe("1.0.0");
     // The project's own Project Manager is the live agent: it runs Claude Code.
     await expect.poll(async () => (await launches()).length, { timeout: 30_000 }).toBe(1);
     const provider = (await launches())[0];
@@ -317,16 +299,15 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
     const refusal = await maintenance(page, after, "claude", false);
     expect(refusal.message).toMatch(/^Claude Code is in use by .+\. Close those agent panes before maintenance\.$/);
     expect(refusal.message, "the refusal names the agent using the tool").toContain(pane.agent_name);
-    await expect(panel.locator('[data-agent-maintenance-id="claude"]')).toContainText(refusal.message);
+    await expect(rowOf(tools, "claude").getByRole("alert")).toContainText(refusal.message);
     expect(await installerCount(), "refusal cannot invoke any installer").toBe(installsBefore);
-    await screenshot(settings, info, "supported-agents-tool-in-use");
+    await screenshot(tools, info, "supported-agents-tool-in-use");
     // Grok has no agent running it, so it updates while Claude stays live.
     const unused = await cursor(page);
-    await row.getByRole("button", { name: "Update Grok Build", exact: true }).click();
+    await row.getByRole("button", { name: "Update: Grok Build", exact: true }).click();
     const result = await maintenance(page, unused, "grok", true);
     expect(result.before_version).toContain("1.0.0");
     expect(result.after_version).toContain("2.0.0");
-    await expect(panel.locator('[data-agent-maintenance-id="grok"]')).toContainText(/1\.0\.0.*2\.0\.0/);
     expect(await installerCount(), "only the unused tool is updated").toBe(installsBefore + 1);
     const unchanged = await runtime();
     expect({ child_pid: unchanged.child_pid, child_started_at: unchanged.child_started_at })
@@ -340,8 +321,8 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
     expect(updated.installed_version).toContain("2.0.0");
     expect(updated.available_version).toBe("2.0.0");
     expect(updated.update_available).toBe(false);
-    await expect(row).toContainText("Latest");
-    const automatic = panel.getByRole("checkbox", { name: "Automatically update agents", exact: true });
+    expect(await versions(tools, "Grok Build")).toEqual({ version: "2.0.0", updates: "Up to date" });
+    const automatic = tools.getByRole("checkbox", { name: "Update the installed tools when gwt starts", exact: true });
     await expect(automatic).not.toBeChecked();
     await automatic.check();
     await expect.poll(async () => readFile(join(backend.home, ".gwt/config.toml"), "utf8"))
@@ -349,7 +330,6 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
     await page.reload();
     await page.waitForFunction(() => (window as any).__gwtPlaywrightMessages?.some((entry: any) =>
       entry.payload.kind === "workspace_state"));
-    await expect(settings).toBeVisible();
     await page.evaluate(() => document.dispatchEvent(
       new CustomEvent("settings:open", { detail: { target: "supported-agents" } }),
     ));
@@ -358,6 +338,6 @@ test.describe.serial("Supported Agents Settings (isolated live backend)", () => 
     const persisted = await catalog(page, persistedAfter);
     await expect(automatic).toBeChecked();
     expect(persisted.auto_update).toBe(true);
-    await screenshot(settings, info, "supported-agents-updated");
+    await screenshot(tools, info, "supported-agents-updated");
   });
 });

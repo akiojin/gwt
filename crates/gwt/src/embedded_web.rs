@@ -113,7 +113,7 @@ root_js_modules! {
     "focus-trap.js" => "createFocusTrap",
     // SPEC-1939 Phase 12 / T-IDX-106 — Settings.Index tab renderer.
     "index-settings-panel.js" => "renderIndexSettingsPanel",
-    "hook-center-panel.js" => "renderHookCenterPanel",
+    "project-hooks.js" => "createProjectHooks",
     // SPEC-2008 Phase 24 — terminal viewport reflow primitives.
     "terminal-viewport-reflow.js" => "attachHostResizeReflow",
     // Issue #7702: IME composition commit gate. app.js imports it at module

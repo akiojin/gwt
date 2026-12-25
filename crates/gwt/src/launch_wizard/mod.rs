@@ -420,39 +420,37 @@ pub struct LaunchWizardSkippedEnvironmentView {
     pub reason: String,
 }
 
-/// Issue #7771: a registered agent offered as the assignee of a launch that
-/// starts work on an Issue, with what its sessions start as.
+/// A tool offered for a launch that starts work on an Issue (work-slots
+/// FR-002: nobody registers an agent, so there is none to choose).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LaunchWizardAssigneeCandidate {
-    pub agent_member_id: String,
-    pub name: String,
-    pub traits: crate::agent_names::AgentTraits,
-    /// Why this agent cannot take the launch now. `None` when it can.
+pub struct LaunchWizardToolCandidate {
+    /// `None` leaves the choice to gwt.
+    pub tool: Option<String>,
+    /// Why this tool cannot take the launch now. `None` when it can.
     pub unavailable_reason: Option<String>,
-    /// The tool and tuning the agent starts with: its traits on the
-    /// project's execution environment.
+    /// The tool, model and reasoning the Issue's work gets on it.
     pub profile: Option<LaunchWizardPreviousProfile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct LaunchWizardAssigneeView {
-    pub agent_member_id: String,
+pub struct LaunchWizardToolView {
+    /// `None` leaves the choice to gwt.
+    pub tool: Option<String>,
     pub name: String,
     pub selected: bool,
     pub available: bool,
     pub status: String,
-    pub personality: Option<String>,
 }
 
 /// Issue #7771 (SPEC #7007 mock v3): the three stages of a launch that
 /// starts work on an Issue.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LaunchWizardIssuePlanView {
-    /// `"assignee"`, `"plan"` or `"confirm"`. `None` while the start method
+    /// `"tool"`, `"plan"` or `"confirm"`. `None` while the start method
     /// is still being chosen.
     pub stage: Option<String>,
     pub issue_number: u64,
-    pub assignees: Vec<LaunchWizardAssigneeView>,
+    pub tools: Vec<LaunchWizardToolView>,
     pub branch: String,
     pub branch_detail: String,
     pub permissions: String,
@@ -484,7 +482,8 @@ pub struct LaunchWizardView {
     pub launch_target_options: Vec<LaunchWizardOptionView>,
     pub selected_launch_target: String,
     pub agent_options: Vec<LaunchWizardOptionView>,
-    pub agent_member_options: Vec<LaunchWizardOptionView>,
+    /// Which place the open settings belong to. The screen names tools only.
+    #[serde(skip_serializing)]
     pub selected_agent_member_id: Option<String>,
     pub selected_agent_id: String,
     /// gwt starts the model and reasoning of the work itself, so the form
@@ -1245,6 +1244,10 @@ pub enum LaunchWizardAction {
     SetAgentMember {
         agent_member_id: String,
     },
+    /// The tool a launch on an Issue starts on; `None` lets gwt choose.
+    SetIssueTool {
+        tool: Option<String>,
+    },
     SetModel {
         model: String,
     },
@@ -1421,8 +1424,11 @@ pub struct LaunchWizardState {
     /// SPEC-2359 US-83 / FR-444: eligible existing remote branches offered by the
     /// "open existing branch" picker. Set at hydration / Start Work open.
     pub open_branch_candidates: Vec<String>,
-    /// Issue #7771: registered agents offered as the assignee. Non-empty only
-    /// for a launch that plans an Issue's agent in three stages.
-    assignee_candidates: Vec<LaunchWizardAssigneeCandidate>,
-    selected_assignee_id: Option<String>,
+    /// Issue #7771: the tools offered for work on an Issue. Non-empty only
+    /// for a launch that is planned in the three stages.
+    issue_tools: Vec<LaunchWizardToolCandidate>,
+    /// Which of them is chosen.
+    issue_tool: Option<usize>,
+    /// The place that a launch on an Issue takes.
+    issue_place: Option<String>,
 }

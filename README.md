@@ -41,7 +41,7 @@ Issues, SPECs, search, and Board context rather than from branch management.
   times, and limit state in one place; an account's detail adds every window,
   enabled Usage credits, Codex's `Using credits` balance and observed
   credits/hour, and the Claude account usage opt-in. Missing limits show `—`.
-  Tools are installed and updated in Settings → Supported Agents.
+  Tools are installed and updated in the Tools section of the same screen.
   An environment is an account plus the tool agents reach it through. A tool
   that signs in to its own account (Claude Code, Codex, …) gets its environment
   automatically; add one for an account reached through Hermes Agent, OpenClaw,
@@ -249,8 +249,8 @@ that the reviewer was not involved in implementation, look under
 **Review windows** for the target Issue and any known implementers. Select the
 review task to open its terminal in **Works**.
 
-**Settings > Supported Agents** shows the complete catalog, installation status,
-and installed versions. Install missing CLIs there; update actions appear when
+The **Tools** section of **Tools and accounts** lists every supported tool. Install
+missing CLIs there; press a tool's name for its version. Updates appear when
 official distribution metadata confirms a newer version: npm for Codex, Grok,
 OpenCode, OpenClaw and Qwen Code, and the platform manifest for Antigravity. Claude native,
 Hermes, Muse Code and ZCode require manual updates because their effective update channel
@@ -401,12 +401,11 @@ unknown).
   **Monitor** lists the live agent terminals and can show them side by side.
 - **Execution environments** — the environments a project's sessions start on.
   **Accounts** lists each registered provider account with its usage, reset
-  times, and limit state. **Tool management** installs and updates the tools
-  themselves (Settings → **Supported Agents**); adding an account does not
-  install a tool.
-- **Settings** — **Application settings** (System, Supported Agents, Custom
-  Agents, Agent Backends, Usage & Limits) and **Project settings** (Issues
-  execution settings, Hook Center) for the open project.
+  times, and limit state. **Tools** installs and updates the tools themselves;
+  adding an account does not install a tool.
+- **Settings** — **Application settings** (System, Custom Agents, Agent
+  Backends, Usage & Limits) and **Project settings** (This project, Team) for
+  the open project.
 
 Autostart lives in **Settings > System > Launch GWT at login**. Enabling it
 installs an OS-native per-user entry (macOS LaunchAgent / Windows HKCU Run /
@@ -1155,7 +1154,7 @@ You do not register agents. When a task starts, gwt picks a tool and an account 
 A continuation prefers the tool and account its session had.
 Docker service, shell and routing settings remain project-specific.
 Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
-A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & assignee** (pick a registered agent; its reasoning, speed and personality are shown and stay as saved), **Launch plan** (assignee, execution environment, branch, where the session runs, permissions) and **Confirm**. The session starts as the agent you picked, on the project's execution environment. Resuming, starting with the last settings, opening an existing branch and **Open a shell** stay on the first screen. A launch without an Issue, and a project with no registered agent, keep the settings form.
+A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & tool** (gwt chooses the tool that has room, unless you pick one of the project's tools), **Launch plan** (tool, account, branch, where the session runs, permissions) and **Confirm**. gwt picks the model for the work. Resuming, starting with the last settings, opening an existing branch and **Open a shell** stay on the first screen. A launch without an Issue keeps the settings form.
 On a computer where agents were registered in an earlier version, Home says once that registration is gone. The names those
 agents had stay in the history, running work goes on, and what was written about how each agent should work can be read and
 copied in **Settings → Work**; new work does not get it.
@@ -2408,29 +2407,24 @@ and arbitrary Python/interpreter I/O are outside its inspection. Agents must use
 the same authorized path boundaries regardless of syntax and must not use another
 syntax to bypass a refusal.
 
-**Settings → Project → Hook Center** audits the selected project's hook
-configuration, binary fallbacks, Codex discovery/trust, and opt-in profile path.
-**Regenerate managed hooks** uses the existing managed-only repair and preserves
-user hooks. Trust registration and starting a new agent session remain separate;
-regeneration does not upgrade running sessions. An unknown binary observation
-does not imply trust or successful hook execution.
-If an audit reports invalid or unreadable configuration, fix the listed file
-and refresh the audit before regeneration is available.
-Repairs require the live project connection and are never replayed after
-reconnect. A lost repair reply leaves the outcome Unknown; a read-only refresh
-does not confirm completion. The latest audit and last repair outcome are shown
-separately.
+gwt keeps the hooks it adds to each tool in order by itself. It looks at the open
+project's hooks when you open **Tools and accounts** or the project's settings,
+and repairs what gwt wrote; your own hooks are left as they are. Only what gwt
+cannot repair, such as a file it may not write, is shown, on that tool's row with
+the reason and the file. Trusting Codex hooks and starting a new agent session
+remain separate; a repair does not upgrade running sessions. If the connection is
+lost during a repair, gwt looks again after it reconnects.
 
-**Your hooks** in the same Hook Center lists the scripts you registered for the
+**Settings → This project → Your scripts** lists the scripts you registered for the
 project and registers a new one from a timing (**Session start** or **Stop**)
 and a script location. A location is absolute, starts with `~/`, or is relative
 to the project; the script must exist and be executable. gwt starts a
 registered script when an agent session starts or an agent stops, in the
 agent's working directory, with `GWT_HOOK_TIMING` set to `session_start` or
 `stop`, and does not wait for it. A Stop that gwt blocks does not start it.
-Registered hooks are part of the audit: a script that is missing or no longer
-executable is reported and is not started. Registrations are saved on this
-computer under `~/.gwt/projects/`, not in the repository.
+A script that is missing or no longer executable is marked in the list and is not
+started. Registrations are saved on this computer under `~/.gwt/projects/`, not in
+the repository.
 
 If an agent stop or pane close reports unread Board evidence, read the bodies
 in that same agent session with JSON operation `board.show` and

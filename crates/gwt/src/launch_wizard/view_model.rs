@@ -146,7 +146,7 @@ impl LaunchWizardState {
         let show_manual_setup = self.show_manual_setup();
         let show_runtime_confirmation = self.show_runtime_confirmation();
         let fast_mode = self.fast_mode_enabled_for_current_agent();
-        // Issue #7771: the assignee stage stands where the settings form was.
+        // Issue #7771: the tool stage stands where the settings form was.
         let show_setup_form = show_manual_setup && !self.issue_plan_active();
         let show_hermes_options = show_setup_form && self.current_agent_supports_hermes_options();
         // The section holds the model alone.
@@ -186,7 +186,6 @@ impl LaunchWizardState {
             launch_target_options: launch_target_options_view(),
             selected_launch_target: launch_target_value(self.launch_target).to_string(),
             agent_options: self.agent_options_view(),
-            agent_member_options: Vec::new(),
             selected_agent_member_id: None,
             selected_agent_id: self.effective_agent_id().to_string(),
             model_is_chosen: work_model_is_chosen,
@@ -447,7 +446,7 @@ impl LaunchWizardState {
         if self.issue_plan_enabled() {
             // Issue #7771: "Configure and start" plans the Issue's agent, so
             // a plain shell gets its own way in.
-            methods[0].summary = "Choose the assignee and plan the launch".to_string();
+            methods[0].summary = "Choose the tool and plan the launch".to_string();
             methods.push(LaunchWizardStartMethodView {
                 kind: LaunchWizardStartMethodKind::OpenShell.value().to_string(),
                 label: "Open a shell".to_string(),

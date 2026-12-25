@@ -28,6 +28,7 @@ import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, s
 // - mountMessageStorage(host): where the open project keeps the messages
 //   between its agents, mounted the same way.
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
+// - projectHooks: the person's scripts for this project (project-hooks.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
 // - getIndexStatus: per-project shared index status snapshot owned by the
@@ -35,7 +36,6 @@ import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, s
 import { createInteractionGuard } from "./interaction-guard.js";
 import { renderIndexSettingsPanel } from "./index-settings-panel.js";
 import { renderCustomAgentEnvEditor } from "./custom-agent-env-editor.js";
-import { renderHookCenterPanel, hookRepairUnavailableReason } from "./hook-center-panel.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
@@ -127,7 +127,6 @@ const MACHINE_SETTINGS_TABS = [
   ["system", "System"],
 ];
 const TOOL_SETTINGS_TABS = [
-  ["supported-agents", "Supported Agents"],
   // Built-in backend profiles stay apart from External CLI agents (FR-099).
   ["custom-agents", "Custom Agents"],
   ["agent-backends", "Agent Backends"],
@@ -136,7 +135,6 @@ const TOOL_SETTINGS_TABS = [
 const PROJECT_SETTINGS_TABS = [
   ["issues", "This project"],
   ["team", "Team"],
-  ["hooks", "Hook Center"],
 ];
 
 // What limits this project now: its agents, or the limit of this computer.
@@ -303,137 +301,6 @@ function linkSettingsPanel(panel, windowId, tabId) {
   panel.setAttribute("aria-labelledby", settingsTabId(windowId, tabId));
 }
 
-// Keep vendor banners and build hashes in diagnostics, not comparison columns.
-function supportedAgentVersion(value) {
-  return value?.match(/(?:^|[\s(])v?(\d+\.\d+\.\d+(?:-[\da-z.-]+)?)(?:\+[\da-z.-]+)?(?=$|[\s)])/i)?.[1] || null;
-}
-
-// SPEC #5017: maintain the built-in catalog without changing launch profiles.
-function renderSupportedAgentsPanel(panel, agents, options) {
-  const document = panel.ownerDocument;
-  if (agents === null) {
-    panel.replaceChildren();
-    const loading = document.createElement("p");
-    loading.className = "settings-help";
-    loading.setAttribute("role", "status");
-    loading.textContent = "Loading agent detection…";
-    panel.appendChild(loading);
-    return;
-  }
-  const send = options?.send || (() => {});
-  const maintenance = options?.maintenanceByAgent || new Map();
-  const busy = Array.from(maintenance.values()).some((entry) => entry.pending);
-  // Keep the local checkbox mounted while catalog tables advance in a frame.
-  const automaticLabel = panel.querySelector(".settings-checkbox-label") || document.createElement("label");
-  for (const child of [...panel.childNodes]) if (child !== automaticLabel) child.remove();
-  automaticLabel.className = "settings-checkbox-label";
-  const automatic = automaticLabel.querySelector("input") || document.createElement("input");
-  automatic.type = "checkbox";
-  automatic.className = "settings-checkbox";
-  automatic.setAttribute("aria-label", "Automatically update agents");
-  automatic.checked = options?.autoUpdate === true;
-  automatic.disabled = busy;
-  automatic.onchange = () => {
-    send({ kind: "set_agent_auto_update", enabled: automatic.checked });
-  };
-  if (!automatic.parentNode) {
-    automaticLabel.appendChild(automatic);
-    automaticLabel.appendChild(document.createTextNode("Automatically update agents"));
-  }
-  if (automaticLabel.parentNode !== panel) panel.appendChild(automaticLabel);
-  const help = document.createElement("p");
-  help.className = "settings-help";
-  help.textContent = "At the next app startup, update installed agents with a verified update route and a known newer version. "
-    + "A tool is skipped while an agent window, including the Project Manager, is running it. "
-    + "Nothing is installed automatically. Manual installs and updates of a tool are refused while an agent window "
-    + "is running that tool; close those windows and retry. Update failures leave launches available.";
-  panel.appendChild(help);
-  const globalResult = maintenance.get("");
-  if (globalResult?.message) {
-    const status = document.createElement("p");
-    status.className = "settings-status";
-    status.setAttribute("role", globalResult.success === false ? "alert" : "status");
-    status.textContent = globalResult.message;
-    panel.appendChild(status);
-  }
-  const table = document.createElement("table");
-  table.className = "settings-supported-agents";
-  table.setAttribute("aria-label", "Supported agents and installed versions");
-  const head = document.createElement("thead");
-  const header = document.createElement("tr");
-  head.appendChild(header);
-  table.appendChild(head);
-  for (const label of ["Agent", "Status", "Installed version", "Available version", "Actions"]) {
-    const cell = document.createElement("th");
-    cell.setAttribute("scope", "col");
-    cell.textContent = label;
-    cell.title = label;
-    header.appendChild(cell);
-  }
-  const body = document.createElement("tbody");
-  table.appendChild(body);
-  for (const agent of agents) {
-    const row = document.createElement("tr");
-    body.appendChild(row);
-    row.dataset.agentId = agent.id;
-    const rawVersion = agent.installed_version?.trim();
-    const version = supportedAgentVersion(rawVersion);
-    const values = [
-      `${agent.name} (${agent.id})`,
-      agent.installed ? "Installed" : "Not installed",
-      agent.installed
-        ? version || "Unknown"
-        : "Not installed",
-      agent.available_version
-        ? agent.up_to_date
-          ? `${agent.available_version} · Latest`
-          : agent.available_version
-        : "Unknown",
-    ];
-    for (const value of values) {
-      const cell = document.createElement("td");
-      cell.textContent = value;
-      cell.title = value;
-      row.appendChild(cell);
-    }
-    if (agent.installed) row.children[2].title = rawVersion || "Installed version unavailable";
-    row.children[3].title = agent.update_check_error || agent.available_version || "Available version unavailable";
-    const actions = document.createElement("td");
-    const action = !agent.installed && agent.install_supported
-      ? "install"
-      : agent.installed && agent.update_available ? "update" : null;
-    if (action) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "wizard-button";
-      const label = `${action === "install" ? "Install" : "Update"} ${agent.name}`;
-      button.textContent = action === "install" ? "Install" : "Update";
-      button.setAttribute("aria-label", label);
-      button.disabled = busy;
-      button.addEventListener("click", () => {
-        send({ kind: "maintain_supported_agent", agent_id: agent.id, action });
-      });
-      actions.appendChild(button);
-    }
-    const result = maintenance.get(agent.id);
-    if (result?.message) {
-      const status = document.createElement("p");
-      status.className = "settings-status settings-agent-maintenance-result";
-      status.dataset.agentMaintenanceId = agent.id;
-      status.setAttribute("role", result.success === false ? "alert" : "status");
-      status.textContent = `${agent.name}: ${result.message}`;
-      if (result.before_version || result.after_version) {
-        status.textContent += ` Before: ${result.before_version || "Unknown (version unavailable)"}. `
-          + `After: ${result.after_version || "Unknown (version unavailable)"}.`;
-      }
-      status.title = status.textContent;
-      panel.appendChild(status);
-    }
-    row.appendChild(actions);
-  }
-  panel.appendChild(table);
-}
-
 function scopeSettingsControlIds(panel) {
   for (const control of panel.querySelectorAll("input[id], select[id]")) {
     const id = control.id;
@@ -507,9 +374,8 @@ function renderIssuesSettingsPanel(panel, options) {
 }
 
 export function switchSettingsTab(body, target, focus = false) {
-  if (target === "agents") target = "issues";
+  if (target === "agents" || target === "hooks") target = "issues";
   body.dataset.settingsSection = target;
-  body.toolNavigation?.show(target === "supported-agents" ? "tools" : target === "hooks" ? "hooks" : null);
   const tabs = body.querySelectorAll(".settings-tab");
   tabs.forEach((tab) => {
     const isSelected = tab.dataset.settingsTab === target;
@@ -540,11 +406,17 @@ function installSettingsOpenHandler(options) {
     focusOrSpawnPreset,
     setPendingTarget,
     activeProjectTab,
+    onOpenTools,
   } = options;
   document.addEventListener("settings:open", (event) => {
     const target = event?.detail?.section || event?.detail?.target || "general";
     const projectRoot = event?.detail?.project_root || activeProjectTab?.()?.project_root || "";
     const surfaceOwner = event?.detail?.surface_owner === "pm" ? "pm" : null;
+    // Links of earlier versions to what has a screen of its own now.
+    if (target === "supported-agents") {
+      onOpenTools();
+      return;
+    }
     if (target === "index") {
       focusOrSpawnPreset("index");
       return;
@@ -565,7 +437,7 @@ function installSettingsOpenHandler(options) {
 }
 
 export function createSettingsSurface({
-  mountToolNavigation,
+  onOpenTools = () => {},
   send,
   createNode,
   focusWindowLocally,
@@ -575,6 +447,7 @@ export function createSettingsSurface({
   getIndexStatus,
   mountPmSettings = null,
   mountProjectsFolder = null,
+  projectHooks = null,
   renderProjectEnvironments = null,
   mountEnvironmentSets = null,
   mountNotificationSettings = null,
@@ -957,58 +830,6 @@ export function createSettingsSurface({
           renderProjectEnvironmentSet(body, state);
         }
       });
-      const hookDoctorModel = createUiStateStore({}, { scheduleFrame });
-      let nextHookDoctorRequest = 0;
-      function requestHookDoctor(projectRoot, repair = false, recovering = false, userHookChange = null) {
-        if (!projectRoot || projectRoot !== activeProjectTab()?.project_root) return;
-        const current = hookDoctorModel.read()[projectRoot];
-        if (repair && hookRepairUnavailableReason(current)) return;
-        if (!recovering && current?.pending) return;
-        const requestId = ++nextHookDoctorRequest;
-        hookDoctorModel.update(state => ({ ...state, [projectRoot]: {
-          report: null, error: null, requestId, pending: true, repairRequested: repair,
-          lastRepairOutcome: repair ? "unknown" : current?.lastRepairOutcome ?? null,
-        } }));
-        const result = send(userHookChange
-          ? { kind: "update_user_hooks", request_id: requestId, change: userHookChange }
-          : { kind: "get_hook_doctor", request_id: requestId, repair });
-        if ((repair || userHookChange) && result === "unavailable") hookDoctorModel.update(state => ({ ...state, [projectRoot]: {
-          ...state[projectRoot], pending: false,
-          error: repair
-            ? "Repair could not be confirmed on this connection. Reconnect and refresh the audit; the repair will not be retried automatically."
-            : "The hook change could not be confirmed on this connection. Reconnect and refresh the audit; the change will not be retried automatically.",
-        } }));
-      }
-      function applyHookDoctorEvent(event) {
-        const current = hookDoctorModel.read()[event.project_root];
-        if (!current?.pending || current.requestId !== event.request_id) return;
-        hookDoctorModel.update(state => ({ ...state, [event.project_root]: {
-          ...current, pending: false, report: event.report || null,
-          error: event.error || (event.report ? null : "Hook audit did not return a report."),
-          lastRepairOutcome: current.repairRequested
-            ? !event.error && event.report?.repair?.repaired === true ? "regenerated"
-              : !event.error && event.report?.repair?.repaired === false ? "no_changes" : "unknown"
-            : current.lastRepairOutcome,
-        } }));
-      }
-      function renderHookCenterPanels(state = hookDoctorModel.read()) {
-        purgeDetachedSettingsBodies();
-        for (const body of settingsWindowBodies) {
-          const panel = body.querySelector('[data-settings-panel="hooks"]');
-          if (!panel) continue;
-          const root = body.dataset.settingsProjectRoot || "";
-          renderHookCenterPanel(panel, {
-            projectRoot: root, state: state[root], available: Boolean(root && root === activeProjectTab()?.project_root),
-            onRefresh: () => requestHookDoctor(root), onRepair: () => requestHookDoctor(root, true),
-            onChangeUserHook: change => {
-              if (change.action === "remove" && !window.confirm(
-                `Remove the hook "${change.script}"? New agent sessions stop running it. The script file stays.`)) return;
-              requestHookDoctor(root, false, false, change);
-            },
-          });
-        }
-      }
-      hookDoctorModel.subscribeFrame(state => state, renderHookCenterPanels);
       agentBackendsModel.subscribeFrame(state => state, state => {
         renderAgentBackendsPanelInAllSettingsWindows(state);
       });
@@ -1172,33 +993,6 @@ export function createSettingsSurface({
       });
       const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
       const supportedAgents = createSupportedAgents({ send, model: supportedAgentsModel });
-      const renderedSupportedAgentPanels = new WeakMap();
-
-      function supportedAgentPanelOptions() {
-        const state = supportedAgentsModel.read();
-        return {
-          autoUpdate: state.autoUpdateDraft ?? state.autoUpdate,
-          maintenanceByAgent: new Map(Object.entries(state.maintenanceByAgent)),
-          send(message) {
-            supportedAgents.begin(message);
-            if (message.kind === "maintain_supported_agent") renderSupportedAgentPanels();
-            send(message);
-          },
-        };
-      }
-
-      function renderSupportedAgentPanels() {
-        purgeDetachedSettingsBodies();
-        const state = supportedAgentsModel.read();
-        for (const body of settingsWindowBodies) {
-          const panel = body.querySelector("[data-settings-panel='supported-agents']");
-          if (panel && renderedSupportedAgentPanels.get(panel) !== state) {
-            renderSupportedAgentsPanel(panel, state.agents, supportedAgentPanelOptions());
-            renderedSupportedAgentPanels.set(panel, state);
-          }
-        }
-      }
-
       function applySupportedAgentList(event) {
         supportedAgentsModel.update(state => supportedAgentsListed(state, event));
       }
@@ -1207,7 +1001,6 @@ export function createSettingsSurface({
         supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
       }
 
-      supportedAgentsModel.subscribeFrame(state => state, () => renderSupportedAgentPanels());
       customAgentsModel.subscribeFrame(state => state, state => {
         if (state !== renderedCustomAgentsState) renderSettingsAgentList(state);
       });
@@ -1251,15 +1044,6 @@ export function createSettingsSurface({
         }
       }
 
-      function resyncHookDoctor() {
-        purgeDetachedSettingsBodies();
-        const root = activeProjectTab()?.project_root;
-        // Lost replies must recover after leaving the tab; never replay repair.
-        if (hookDoctorModel.read()[root]?.pending
-          || [...settingsWindowBodies].some(body => body.dataset.settingsProjectRoot === root && body.dataset.settingsSection === "hooks")) requestHookDoctor(root, false, true);
-        renderHookCenterPanels();
-      }
-
       function resyncSettings() {
         purgeDetachedSettingsBodies();
         if (settingsWindowBodies.size) {
@@ -1271,7 +1055,6 @@ export function createSettingsSurface({
           }
           renderSystemPanelInAllSettingsWindows();
         }
-        resyncHookDoctor();
       }
       let editingCustomAgentId = null;
 
@@ -1284,8 +1067,6 @@ export function createSettingsSurface({
       function disposeSettingsBody(body) {
         if (!body) return;
         body.settingsExplanations?.dispose();
-        body.toolNavigation?.unmount();
-        body.toolNavigation = null;
         body.themeControl?.();
         body.themeControl = null;
         body.notificationSettings?.unmount();
@@ -1526,7 +1307,7 @@ export function createSettingsSurface({
           row({
             title: "Agent tools",
             details: [setupState("tools")],
-            controls: [rowButton("Manage tools", () => switchSettingsTab(body, "supported-agents"), { action: "manage-agent-tools" })],
+            controls: [rowButton("Manage tools", onOpenTools, { action: "manage-agent-tools" })],
           }),
         );
         setupCard.dataset.setupChecks = "";
@@ -1652,12 +1433,6 @@ export function createSettingsSurface({
           machinePanels.system.append(createNode("h3", "settings-card-title", "My computers"), computers);
         }
 
-        const panelSupportedAgents = document.createElement("section");
-        panelSupportedAgents.className = "settings-panel hidden";
-        panelSupportedAgents.setAttribute("role", "tabpanel");
-        panelSupportedAgents.dataset.settingsPanel = "supported-agents";
-        linkSettingsPanel(panelSupportedAgents, windowData.id, "supported-agents");
-
         const panelAgents = document.createElement("section");
         panelAgents.className = "settings-panel hidden";
         panelAgents.setAttribute("role", "tabpanel");
@@ -1681,7 +1456,6 @@ export function createSettingsSurface({
         linkSettingsPanel(panelUsage, windowData.id, "usage");
         panelUsage.dataset.role = "settings-scroll";
 
-        bodyEl.appendChild(panelSupportedAgents);
         bodyEl.appendChild(panelAgents);
         bodyEl.appendChild(panelBackends);
         bodyEl.appendChild(panelUsage);
@@ -1698,12 +1472,6 @@ export function createSettingsSurface({
         linkSettingsPanel(panelTeam, windowData.id, "team");
         if (!body.dataset.settingsProjectRoot) panelTeam.appendChild(createNode("p", "settings-help", "Open a project first."));
         bodyEl.appendChild(panelTeam);
-        const panelHooks = document.createElement("section");
-        panelHooks.className = "settings-panel hidden";
-        panelHooks.setAttribute("role", "tabpanel");
-        panelHooks.dataset.settingsPanel = "hooks";
-        linkSettingsPanel(panelHooks, windowData.id, "hooks");
-        bodyEl.appendChild(panelHooks);
         const systemStatus = createNode("p", "settings-status settings-save-status");
         systemStatus.dataset.role = "system-settings-status";
         systemStatus.setAttribute("role", "status");
@@ -1734,13 +1502,14 @@ export function createSettingsSurface({
             help: "Agents that start in this project get these. With \"Pass nothing\" they get none. The Project Manager always gets the set \"default\".",
             controls: [select], details: [status],
           })));
-          panelIssues.appendChild(variables);
+          const scriptsHost = createDiv();
+          panelIssues.append(variables, scriptsHost);
+          body.projectScripts = projectHooks?.mount(scriptsHost) || null;
         }
 
         const layout = createDiv("settings-layout");
         layout.appendChild(tabs);
         layout.appendChild(bodyEl);
-        body.toolNavigation = mountToolNavigation?.(root);
         root.appendChild(toolbar);
         root.appendChild(layout);
         body.appendChild(root);
@@ -1777,7 +1546,6 @@ export function createSettingsSurface({
           const computers = body.querySelector("[data-settings-own-computers]");
           body.releaseOwnComputers?.();
           body.releaseOwnComputers = event.detail.section === "system" && computers ? ownComputers.mount(computers) : null;
-          if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
           if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
           if (event.detail.section === "general") body.githubApps ??= mountGithubApps?.(githubAppsHost) || null;
           if (event.detail.section === "environment" && !machinePanels.environment.firstChild) {
@@ -1792,9 +1560,9 @@ export function createSettingsSurface({
           if (event.detail.section === "issues" && body.dataset.settingsProjectRoot) {
             body.githubIdentity ??= mountGithubIdentity?.(identityHost) || null;
             send({ kind: "get_project_environment_set" });
+            projectHooks?.check();
           }
         });
-        renderHookCenterPanels();
         renderUpdateStatus(body, globalUpdateModel.read());
         body.addEventListener("focusout", event => {
           // activeElement can still be BODY until the next focusin fires.
@@ -1812,8 +1580,6 @@ export function createSettingsSurface({
         renderMachineSettings(body);
         renderSetupChecks(body);
         renderSystemPanel(bodyEl);
-        renderSupportedAgentsPanel(panelSupportedAgents, supportedAgentsModel.read().agents, supportedAgentPanelOptions());
-        renderedSupportedAgentPanels.set(panelSupportedAgents, supportedAgentsModel.read());
         renderUsagePanel(panelUsage);
         renderSettingsAgentList();
         // SPEC-1921 2026-05-18 amendment / FR-099: hydrate the Agent
@@ -1943,6 +1709,7 @@ export function createSettingsSurface({
         settingsWindowBodies,
         focusOrSpawnPreset,
         activeProjectTab,
+        onOpenTools,
         setPendingTarget: (target, surfaceOwner) => {
           pendingSettingsTabTargets.set(surfaceOwner, target);
         },
@@ -2556,8 +2323,6 @@ export function createSettingsSurface({
       }
 
       return {
-        hookDoctorModel,
-        applyHookDoctorEvent,
         applyGlobalUpdateSettings,
         applyUpdateApplyFailure,
         applyUpdateCheckLabel,
@@ -2582,7 +2347,6 @@ export function createSettingsSurface({
         applySupportedAgentList,
         applySupportedAgentMaintenance,
         requestSupportedAgentRefresh,
-        resyncHookDoctor,
         resyncSettings,
         renderSettingsWindow,
         disposeSettingsBody,
