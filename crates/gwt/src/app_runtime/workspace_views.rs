@@ -5367,7 +5367,6 @@ fn agent_roster_view_from_snapshot(
         revision: roster.revision,
         revision_decimal: roster.revision.to_string(),
         members,
-        project_crew: Some(prefs.project_crew.view(roster, project_key)),
         capacity: roster.implementation_enabled_count(),
         total_enabled: roster.enabled_count(),
         recommended_capacity: capacity
@@ -5603,44 +5602,6 @@ impl AppRuntime {
         expected_revision: Option<u64>,
         request_id: Option<String>,
     ) -> Vec<OutboundEvent> {
-        self.agent_roster_reply(
-            context,
-            client_id,
-            None,
-            action,
-            expected_revision,
-            request_id,
-        )
-    }
-
-    /// Save one change to the agents of this project alone, answered with the
-    /// project's roster (settings-and-profiles FR-035).
-    pub(crate) fn change_project_crew_events(
-        &mut self,
-        context: &ProjectContext,
-        client_id: &ClientId,
-        change: gwt::ProjectCrewChange,
-        request_id: String,
-    ) -> Vec<OutboundEvent> {
-        self.agent_roster_reply(
-            context,
-            client_id,
-            Some(change),
-            gwt::agent_names::AgentRosterAction::Read,
-            None,
-            Some(request_id),
-        )
-    }
-
-    fn agent_roster_reply(
-        &mut self,
-        context: &ProjectContext,
-        client_id: &ClientId,
-        change: Option<gwt::ProjectCrewChange>,
-        action: gwt::agent_names::AgentRosterAction,
-        expected_revision: Option<u64>,
-        request_id: Option<String>,
-    ) -> Vec<OutboundEvent> {
         self.invalidate_agent_roster_refreshes(context);
         let tuning = matches!(action, gwt::agent_names::AgentRosterAction::SetTuning(_));
         if tuning && request_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
@@ -5693,9 +5654,6 @@ impl AppRuntime {
         let reply_request_id = request_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             let mut immutable_snapshot = None;
-            let refused = change.and_then(|change| {
-                gwt::change_project_crew(&context_owned.project_root, &sessions_dir, change).err()
-            });
             let (prefs, error) =
                 if let gwt::agent_names::AgentRosterAction::SetTuning(request) = action {
                     let outcome = gwt::agent_registry::set_member_tuning(&request);
@@ -5754,7 +5712,7 @@ impl AppRuntime {
                         match view {
                             Ok(mut view) => {
                                 view.tuning_choices = Some(choices);
-                                view.error = refused.or(error);
+                                view.error = error;
                                 BackendEvent::AgentRoster {
                                     roster: view,
                                     request_id: reply_request_id,

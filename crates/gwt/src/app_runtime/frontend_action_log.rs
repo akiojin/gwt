@@ -587,24 +587,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("start_first_run_setup", "first_run_setup")
                 .target(format!("agents:{}", crew.agents.len()))
         }
-        FrontendEvent::ChangeCrew { change } => FrontendUserActionLog::new(
-            match change.as_ref() {
-                gwt::first_run_setup::CrewChange::Save { .. } => "save_agent",
-                gwt::first_run_setup::CrewChange::Remove { .. } => "remove_agent",
-            },
-            "agents",
-        ),
-        FrontendEvent::ChangeProjectCrew { change, .. } => FrontendUserActionLog::new(
-            match change.as_ref() {
-                gwt::ProjectCrewChange::Off { .. } => "leave_out_project_agent",
-                gwt::ProjectCrewChange::On { .. } => "use_project_agent",
-                gwt::ProjectCrewChange::Reset { .. } => "reset_project_agent",
-                gwt::ProjectCrewChange::ResetAll => "reset_project_agents",
-                gwt::ProjectCrewChange::Change { .. } => "change_project_agent",
-                gwt::ProjectCrewChange::Save { .. } => "save_project_agent",
-            },
-            "agents",
-        ),
         FrontendEvent::StartToolSignIn { tool } => {
             FrontendUserActionLog::new("start_tool_sign_in", "first_run_setup").agent(tool)
         }

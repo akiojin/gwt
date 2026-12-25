@@ -547,13 +547,6 @@ pub enum FrontendEvent {
         #[serde(default)]
         request_id: Option<String>,
     },
-    /// Change the agents of the current project alone (settings-and-profiles
-    /// FR-035). Answered like [`Self::AgentRoster`].
-    ChangeProjectCrew {
-        project_key: String,
-        request_id: String,
-        change: Box<crate::issue_monitor::ProjectCrewChange>,
-    },
     /// Read or reassign the authenticated project's persistent Agent schedule.
     AgentSchedule {
         action: crate::issue_monitor::AgentScheduleAction,
@@ -1381,11 +1374,6 @@ pub enum FrontendEvent {
     /// connections only.
     StartFirstRunSetup {
         crew: Box<crate::first_run_setup::SetupCrew>,
-    },
-    /// Change one member of this machine's crew (agent-registry). Hub
-    /// connections only.
-    ChangeCrew {
-        change: Box<crate::first_run_setup::CrewChange>,
     },
     /// Check the agent tools, GitHub and Git on this machine
     /// (first-run-setup FR-015). Response is [`BackendEvent::SetupChecks`].
@@ -2997,10 +2985,6 @@ pub struct AgentRosterView {
     #[serde(default)]
     pub revision_decimal: String,
     pub members: Vec<AgentRosterMemberView>,
-    /// What this project changes about the agents. The members above keep
-    /// this computer's own values.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_crew: Option<crate::issue_monitor::ProjectCrewView>,
     pub capacity: usize,
     #[serde(default)]
     pub total_enabled: usize,

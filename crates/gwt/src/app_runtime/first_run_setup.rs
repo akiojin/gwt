@@ -13,8 +13,6 @@ pub(super) enum SetupSave {
     ProjectManager(Option<String>, Option<String>),
     /// The setup in two steps: everyone at once.
     Crew(Box<setup::SetupCrew>),
-    /// One change to the crew of a machine that is in use.
-    Change(Box<setup::CrewChange>),
 }
 
 impl AppRuntime {
@@ -257,7 +255,6 @@ impl AppRuntime {
                 return Err("The Project Manager has a dedicated role.".into());
             }
             Some(SetupSave::Crew(crew)) => setup::start(&tools, *crew)?,
-            Some(SetupSave::Change(change)) => setup::change(*change)?,
         }
         let snapshot = gwt::agent_registry::SessionMemberSnapshot::load()
             .map_err(|error| format!("Could not read the agent ledger: {error}"))?;
