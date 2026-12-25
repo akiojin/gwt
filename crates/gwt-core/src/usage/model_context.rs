@@ -33,6 +33,46 @@ const KNOWN_FAMILIES: &[(&str, u64)] = &[
     ("codex", 400_000),
 ];
 
+/// Series aliases Claude Code resolves to its newest model of that series.
+const CLAUDE_ALIASES: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
+
+/// Whether `observed`, the model a transcript names, is another model than
+/// `requested`, the one the session was launched with (Issue #9052). A name
+/// that cannot be compared, such as an alias with its own rules, never differs.
+pub fn runs_another_model(requested: &str, observed: &str) -> bool {
+    let bare = |model: &str| {
+        let model = model.trim().to_ascii_lowercase();
+        model
+            .split_once('[')
+            .map_or(model.clone(), |(name, _)| name.to_string())
+    };
+    let (requested, observed) = (bare(requested), bare(observed));
+    if observed.is_empty() {
+        return false;
+    }
+    if CLAUDE_ALIASES.contains(&requested.as_str()) {
+        return !observed
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|part| part == requested);
+    }
+    // A full name may carry a provider prefix or a release date on one side.
+    (requested.starts_with("claude-") || requested.starts_with("gpt-"))
+        && !dated_name_of(&observed, &requested)
+        && !dated_name_of(&requested, &observed)
+}
+
+/// `name`, or `name` with a provider prefix and a release date or version.
+fn dated_name_of(model: &str, name: &str) -> bool {
+    model.find(name).is_some_and(|start| {
+        let (prefix, rest) = (&model[..start], &model[start + name.len()..]);
+        (prefix.is_empty() || prefix.ends_with(['.', '/']))
+            && (rest.is_empty()
+                || rest
+                    .strip_prefix(['-', '@'])
+                    .is_some_and(|date| date.len() >= 8 && date.as_bytes()[0].is_ascii_digit()))
+    })
+}
+
 /// Return the approximate context window size (in tokens) for a model name,
 /// or `None` when the model is unknown. Matching is case-insensitive and
 /// family-based (see `KNOWN_FAMILIES`) so versioned names such as
@@ -71,6 +111,38 @@ fn matches_family(model: &str, family: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_comparable_other_model_counts_as_another() {
+        for (requested, observed) in [
+            ("fable", "claude-fable-5-2"),
+            ("fable[1m]", "claude-fable-5-2"),
+            ("opus", "us.anthropic.claude-opus-5-20261001-v1:0"),
+            ("claude-opus-5", "claude-opus-5-20261001"),
+            ("claude-opus-5", "us.anthropic.claude-opus-5-20261001-v1:0"),
+            ("gpt-6.3-astra", "gpt-6.3-astra"),
+            ("opusplan", "claude-sonnet-5-6"),
+            ("default", "claude-opus-5"),
+            ("fable", ""),
+        ] {
+            assert!(
+                !runs_another_model(requested, observed),
+                "{requested} {observed}"
+            );
+        }
+        for (requested, observed) in [
+            ("fable", "claude-opus-5-6"),
+            ("claude-opus-5", "claude-opus-5-6"),
+            ("claude-opus-5-6", "claude-sonnet-5-6"),
+            ("gpt-6.3-astra", "gpt-6.3-astra-mini"),
+            ("gpt-6.3-astra", "gpt-6.2-sol"),
+        ] {
+            assert!(
+                runs_another_model(requested, observed),
+                "{requested} {observed}"
+            );
+        }
+    }
 
     #[test]
     fn fable_and_mythos_use_one_million_context() {
