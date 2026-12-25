@@ -1429,7 +1429,7 @@ body {
     justify-content: center;
   }
 
-  /* The entry is its icon, and its marks sit on the icon's corners, so no
+  /* The entry is its icon, and its marks sit beside the icon's corners, so no
      number of unread notices pushes the buttons beside it off the screen. */
   .app-head__nav .app-head__item {
     position: relative;
@@ -1450,7 +1450,7 @@ body {
 
   .app-head__nav :is(.app-head__count, .app-head__error) {
     position: absolute;
-    inset-inline-start: calc(50% + 2px);
+    inset-inline-end: 0;
   }
 
   .app-head__nav .app-head__count {

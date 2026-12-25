@@ -94,6 +94,9 @@ const DESTINATIONS = Object.freeze([
   { id: "tab-more", copy: "more", kind: "more", place: "tabs", opens: "more" },
 ]);
 
+// On a phone every screen without a tab of its own is reached through More.
+const TAB_SURFACES = DESTINATIONS.filter(({ place, surface }) => place === "tabs" && surface).map(({ surface }) => surface);
+
 const BADGE_MAX = 99;
 
 function countOf(value) {
@@ -162,6 +165,7 @@ function chromeView(state, handlers) {
       }
     } else if (destination.kind === "more") {
       view.expanded = Boolean(state.navigationOpen);
+      view.current = Boolean(state.surface) && ![...TAB_SURFACES, "pm"].includes(state.surface);
     }
     return view;
   });

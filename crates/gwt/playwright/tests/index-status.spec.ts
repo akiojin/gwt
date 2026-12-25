@@ -951,7 +951,10 @@ test.describe("Project Index status surface", () => {
         await expect(root.locator(".index-search-recent")).toContainText("terminal limit");
         await expect(root.locator(".index-search-health-summary")).toContainText("8/9 ready");
         await fits(width);
-        if (phone) await targets(width);
+        if (phone) {
+          await targets(width);
+          await expect(page.locator('.app-tabs [aria-current="page"]')).toHaveAttribute("data-destination", "tab-more");
+        }
         await shot(`search-empty-${width}`);
 
         const query = `terminal ${width}`;
