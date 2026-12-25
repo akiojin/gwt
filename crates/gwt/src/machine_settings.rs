@@ -27,6 +27,9 @@ pub struct MachineSettingsChange {
     /// An offered shell program, or an empty string for Automatic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_shell: Option<String>,
+    /// Where new projects are put, or an empty string for Automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_folder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,6 +40,12 @@ pub struct MachineSettingsChange {
 pub enum MachineSettingsError {
     #[error("this shell is not available on this computer")]
     UnknownShell,
+    #[error("choose a folder on this computer by its full path")]
+    FolderNotAbsolute,
+    #[error("this is a file, not a folder")]
+    NotAFolder,
+    #[error("gwt cannot write there; choose another folder")]
+    NotWritable,
     #[error("keep measurements for 1 to {MAX_RETENTION_DAYS} days")]
     InvalidRetention,
     #[error("config storage error: {0}")]
@@ -96,6 +105,101 @@ pub fn preferred_shell() -> Option<String> {
     available_shells().into_iter().find(|shell| *shell == saved)
 }
 
+/// Where a new project is put on this computer: the folder the person chose,
+/// or the one that holds the project used last, or `~/Workspace`.
+///
+/// Only the start for a new project. It is read when one is added, so an
+/// unreadable config falls back instead of refusing the project.
+pub fn projects_folder(
+    config: &Path,
+    last_used: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    load(config)
+        .ok()
+        .and_then(|settings| settings.projects_folder)
+        .or_else(|| last_used.and_then(Path::parent).map(Path::to_path_buf))
+        .or_else(|| home.map(|home| home.join("Workspace")))
+}
+
+/// The folder a person chose. It may not exist yet: cloning makes it.
+fn chosen_folder(value: &str, home: Option<&Path>) -> Result<PathBuf, MachineSettingsError> {
+    let path = match (value.strip_prefix('~'), home) {
+        (Some(""), Some(home)) => home.to_path_buf(),
+        (Some(rest), Some(home)) if rest.starts_with(['/', '\\']) => home.join(&rest[1..]),
+        _ => PathBuf::from(value),
+    };
+    if !path.is_absolute() {
+        return Err(MachineSettingsError::FolderNotAbsolute);
+    }
+    // The nearest part that exists decides whether the rest can be made.
+    match path.ancestors().find(|part| part.exists()) {
+        Some(part) if !part.is_dir() => Err(MachineSettingsError::NotAFolder),
+        Some(part) if !can_write(part) => Err(MachineSettingsError::NotWritable),
+        _ => Ok(path),
+    }
+}
+
+/// Whether this user may add something to the folder. Asks the system and
+/// writes nothing.
+#[cfg(unix)]
+fn can_write(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(folder.as_os_str().as_bytes())
+        // SAFETY: `path` is a valid NUL-terminated string for the whole call.
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
+}
+
+/// Windows answers only when something is written, so cloning reports it.
+#[cfg(not(unix))]
+fn can_write(_folder: &Path) -> bool {
+    true
+}
+
+/// What a person should know before projects go to `folder`: it works, but it
+/// can cause trouble later.
+fn folder_note(folder: &Path, home: Option<&Path>) -> Option<String> {
+    let names: Vec<_> = folder
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    let synced = |service: &str, how: &str| {
+        Some(format!(
+            "{service} {how} this folder. Files can collide while it syncs, and a project can break or slow down."
+        ))
+    };
+    if names.iter().any(|name| name == "Mobile Documents") {
+        return synced("iCloud", "syncs");
+    }
+    for (service, start) in [
+        ("OneDrive", "OneDrive"),
+        ("Dropbox", "Dropbox"),
+        ("Google Drive", "Google Drive"),
+        ("Google Drive", "GoogleDrive"),
+    ] {
+        if names.iter().any(|name| name.starts_with(start)) {
+            return synced(service, "syncs");
+        }
+    }
+    // macOS can keep these two in iCloud, and their path does not tell.
+    if cfg!(target_os = "macos")
+        && home.is_some_and(|home| {
+            ["Desktop", "Documents"]
+                .iter()
+                .any(|name| folder.starts_with(home.join(name)))
+        })
+    {
+        return synced("iCloud", "may sync");
+    }
+    ["/Volumes", "/media", "/run/media"]
+        .iter()
+        .any(|drives| folder.starts_with(drives))
+        .then(|| {
+            "This is on an external drive. While it is disconnected, the projects in it cannot be opened."
+                .to_owned()
+        })
+}
+
 fn load(path: &Path) -> Result<Settings, MachineSettingsError> {
     if !path.exists() {
         return Ok(Settings::default());
@@ -117,6 +221,14 @@ pub fn apply_change(
         }
         Some(_) => return Err(MachineSettingsError::UnknownShell),
     };
+    let folder = match change.projects_folder.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(value) => Some(Some(chosen_folder(
+            value,
+            gwt_config::home::user_home().as_deref(),
+        )?)),
+    };
     if change
         .measurement_retention_days
         .is_some_and(|days| !(1..=MAX_RETENTION_DAYS).contains(&days))
@@ -126,6 +238,9 @@ pub fn apply_change(
     Settings::update_at_path(path, |settings| {
         if let Some(shell) = shell {
             settings.terminal.shell = shell;
+        }
+        if let Some(folder) = folder {
+            settings.projects_folder = folder;
         }
         if let Some(enabled) = change.measurement_enabled {
             settings.perf.enabled = enabled;
@@ -146,14 +261,25 @@ fn display_path(path: &Path, home: Option<&PathBuf>) -> String {
     }
 }
 
-fn snapshot(path: &Path, shells: Vec<String>, error: Option<MachineSettingsError>) -> BackendEvent {
+fn snapshot(
+    path: &Path,
+    last_used: Option<&Path>,
+    shells: Vec<String>,
+    error: Option<MachineSettingsError>,
+) -> BackendEvent {
     let (settings, load_error) = match load(path) {
         Ok(settings) => (settings, None),
         Err(error) => (Settings::default(), Some(error)),
     };
     let directory = path.parent().unwrap_or(path);
+    let home = gwt_config::home::user_home();
+    let folder = projects_folder(path, last_used, home.as_deref());
     BackendEvent::MachineSettings {
-        settings_directory: display_path(directory, gwt_config::home::user_home().as_ref()),
+        settings_directory: display_path(directory, home.as_ref()),
+        projects_folder_note: folder
+            .as_deref()
+            .and_then(|folder| folder_note(folder, home.as_deref())),
+        projects_folder: folder.map(|folder| folder.display().to_string()),
         terminal_shell: settings.terminal.shell,
         terminal_shells: shells,
         measurement_enabled: settings.perf.enabled,
@@ -162,13 +288,17 @@ fn snapshot(path: &Path, shells: Vec<String>, error: Option<MachineSettingsError
     }
 }
 
-/// Answer `get_machine_settings`.
-pub fn get_event(path: &Path) -> BackendEvent {
-    snapshot(path, available_shells(), None)
+/// Answer `get_machine_settings`. `last_used` is the project used last.
+pub fn get_event(path: &Path, last_used: Option<&Path>) -> BackendEvent {
+    snapshot(path, last_used, available_shells(), None)
 }
 
 /// Save, let the running collector follow, and answer with the saved state.
-pub fn update_event(path: &Path, change: &MachineSettingsChange) -> BackendEvent {
+pub fn update_event(
+    path: &Path,
+    last_used: Option<&Path>,
+    change: &MachineSettingsChange,
+) -> BackendEvent {
     let shells = available_shells();
     let error = match apply_change(path, change, &shells) {
         Ok(perf) => {
@@ -179,7 +309,7 @@ pub fn update_event(path: &Path, change: &MachineSettingsChange) -> BackendEvent
         }
         Err(error) => Some(error),
     };
-    snapshot(path, shells, error)
+    snapshot(path, last_used, shells, error)
 }
 
 #[cfg(test)]
@@ -240,6 +370,77 @@ mod tests {
         assert_eq!(
             Settings::load_from_path(&path).unwrap().terminal.shell,
             None
+        );
+    }
+
+    #[test]
+    fn new_projects_go_to_the_chosen_folder_then_beside_the_last_one_then_home() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config.toml");
+        let home = directory.path().join("home");
+        let last = directory.path().join("work").join("app");
+        let place = |last: Option<&Path>| projects_folder(&config, last, Some(&home)).unwrap();
+        assert_eq!(place(None), home.join("Workspace"));
+        assert_eq!(place(Some(&last)), directory.path().join("work"));
+
+        let choose = |folder: &str| {
+            apply_change(
+                &config,
+                &MachineSettingsChange {
+                    projects_folder: Some(folder.into()),
+                    ..Default::default()
+                },
+                &shells(),
+            )
+        };
+        // It need not exist yet, and nothing is made or moved here.
+        let chosen = directory.path().join("new").join("projects");
+        choose(chosen.to_str().unwrap()).unwrap();
+        assert_eq!(place(Some(&last)), chosen);
+        assert!(!chosen.exists());
+
+        assert_eq!(
+            choose("projects"),
+            Err(MachineSettingsError::FolderNotAbsolute)
+        );
+        let under_a_file = config.join("projects");
+        assert_eq!(
+            choose(under_a_file.to_str().unwrap()),
+            Err(MachineSettingsError::NotAFolder)
+        );
+        assert_eq!(place(None), chosen);
+
+        choose("").unwrap();
+        assert_eq!(place(Some(&last)), directory.path().join("work"));
+    }
+
+    #[test]
+    fn a_folder_that_can_cause_trouble_later_says_so() {
+        let note = |folder: &str| folder_note(Path::new(folder), Some(Path::new("/home/dev")));
+        assert_eq!(note("/home/dev/Workspace"), None);
+        for (folder, says) in [
+            (
+                "/home/dev/Library/Mobile Documents/com~apple~CloudDocs/code",
+                "iCloud syncs",
+            ),
+            ("/home/dev/OneDrive - Example/code", "OneDrive syncs"),
+            ("/home/dev/Dropbox/code", "Dropbox syncs"),
+            ("/Volumes/Work/code", "external drive"),
+        ] {
+            assert!(note(folder).unwrap().contains(says), "{folder}");
+        }
+    }
+
+    #[test]
+    fn a_folder_may_be_written_from_the_home_mark() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path();
+        assert_eq!(chosen_folder("~/code", Some(home)), Ok(home.join("code")));
+        assert_eq!(chosen_folder("~", Some(home)), Ok(home.to_path_buf()));
+        // Another person's home is not this one.
+        assert_eq!(
+            chosen_folder("~someone/code", Some(home)),
+            Err(MachineSettingsError::FolderNotAbsolute)
         );
     }
 

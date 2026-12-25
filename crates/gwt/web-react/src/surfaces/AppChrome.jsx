@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { useSheet } from "../hosts/useSheet.js";
 import { ThemeToggle } from "./ThemeToggle.jsx";
 
 // The frame every page shares (Issue #7740, SPEC #7007 F-1): the header, the
@@ -10,26 +12,22 @@ import { ThemeToggle } from "./ThemeToggle.jsx";
 // definition; nothing about a destination is decided here. An entry with a
 // `reason` cannot be chosen: it stays in place and shows that reason.
 const selectModel = state => state;
+const selectProjects = state => state.projects;
 const selectFooterVersion = state => state.footer.version;
 const selectFooterPm = state => state.footer.pm;
 
 // One line icon for each screen, drawn with the text's colour.
 const ICONS = {
   home: ["M3 11l9-8 9 8", "M5 9.5V21h14V9.5", "M10 21v-6h4v6"],
-  decisions: ["M22 12h-6l-2 3h-4l-2-3H2", "M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"],
   notifications: ["M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9", "M13.7 21a2 2 0 0 1-3.4 0"],
-  themes: ["M4 6h16", "M8 12h12", "M8 18h12", "M4 12v6"],
-  issues: ["M3 4h5v16H3z", "M9.5 4h5v11h-5z", "M16 4h5v8h-5z"],
-  works: ["M22 12h-4l-3 8L9 4l-3 8H2"],
-  board: ["M4 5h16v11H9l-5 4z"],
-  specs: ["M8 5H5v16h14V5h-3", "M8 3h8v4H8z", "M9 12h6", "M9 16h6"],
-  index: ["M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M20 20l-4-4"],
   projects: ["M3 6h6l2 2h10v11H3z"],
   environments: ["M4 4h16v7H4z", "M4 13h16v7H4z", "M8 7.5h.01", "M8 16.5h.01"],
   agents: ["M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M4 21c0-4 4-6 8-6s8 2 8 6"],
   updates: ["M20 11a8 8 0 1 0-2.3 5.7", "M20 5v6h-6"],
   bug: ["M8 9a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0z", "M9.5 5.5L8 3", "M14.5 5.5L16 3", "M8 12H4", "M20 12h-4", "M8 8L5 6.5", "M16 8l3-1.5", "M8 16l-3 1.5", "M16 16l3 1.5"],
   settings: ["M4 8h16", "M4 16h16", "M14 6v4", "M9 14v4"],
+  open: ["M12 5v14", "M5 12h14"],
+  tasks: ["M4 6h16", "M4 12h16", "M4 18h10"],
   more: ["M4 4h6v6H4z", "M14 4h6v6h-6z", "M4 14h6v6H4z", "M14 14h6v6h-6z"],
 };
 
@@ -42,6 +40,7 @@ function Entry({ entry, onActivate }) {
       className="app-head__item"
       id={entry.elementId}
       data-destination={entry.id}
+      data-surface={entry.surface}
       data-unread={entry.unread}
       data-has-error={entry.hasError === undefined ? undefined : String(entry.hasError)}
       title={entry.title}
@@ -64,7 +63,7 @@ function Entry({ entry, onActivate }) {
       ) : null}
       <span className="app-head__label">{entry.label}</span>
       {entry.count === undefined ? null : (
-        <span className="app-head__count" data-unknown={entry.unknown} hidden={!entry.count}>{entry.count}</span>
+        <span className="app-head__count" hidden={!entry.count}>{entry.count}</span>
       )}
       {entry.hasError === undefined ? null : (
         <span className="app-head__error" hidden={!entry.hasError} aria-hidden="true">!</span>
@@ -135,14 +134,91 @@ function useEntries(store, onChoose) {
   };
 }
 
+const Badge = ({ project }) => project.needs
+  ? <span className="app-head__count side-row__needs" title={project.needsLabel} aria-label={project.needsLabel}>{project.needs}</span> : null;
+
+function TaskRow({ task, onFollow }) {
+  return (
+    <li>
+      <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`} onClick={event => onFollow(task, event)}>
+        <span className="side-row__icon side-row__icon--small" aria-hidden="true">{task.initial}</span>
+        <span className="task-mark__label">{task.project}</span>
+        <span className="side-row__name">{task.title}</span>
+        <TaskMark state={task.state} label={task.stateLabel} />
+      </a>
+    </li>
+  );
+}
+
+// The open projects and the tasks at work, the same on every page. They have a
+// store of their own, so a changed row redraws nothing else of the frame.
+function SideProjects({ store, onFollow }) {
+  const projects = useStoreSelector(store, selectProjects);
+  return (
+    <ul className="side-list" data-side-projects aria-label="Projects">
+      {projects.map(project => (
+        <li key={project.key}>
+          <a className="side-row" href={project.url} data-side-project={project.key} title={project.name}
+            aria-current={project.current ? "page" : undefined} onClick={event => onFollow(project, event)}>
+            <span className="side-row__icon" aria-hidden="true">{project.initial}</span>
+            <span className="side-row__name">{project.name}</span>
+            <TaskMark state={project.mark} label={project.note} />
+            <Badge project={project} />
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SideTasks({ store, onFollow }) {
+  const { loaded, tasks, more } = useStoreSelector(store, selectModel);
+  const [open, setOpen] = useState(false);
+  const row = task => <TaskRow key={task.id} task={task} onFollow={onFollow} />;
+  return (
+    <section className="side-tasks" data-side-tasks aria-labelledby="side-tasks-title">
+      <h2 className="side-heading" id="side-tasks-title">Tasks</h2>
+      {tasks.length || more.length ? (
+        <ul className="side-list">
+          {tasks.map(row)}
+          {more.length ? (
+            <li>
+              <button type="button" className="side-fold" data-side-more aria-expanded={open} onClick={() => setOpen(!open)}>
+                <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
+                {open ? "Show fewer" : `${more.length} more`}
+              </button>
+            </li>
+          ) : null}
+          {open ? more.map(row) : null}
+        </ul>
+      ) : <p className="side-note">{loaded ? "No tasks in progress" : "Loading tasks…"}</p>}
+    </section>
+  );
+}
+
+function SideMain({ draw, side, onFollow }) {
+  return (
+    <>
+      <div className="side-group">
+        {draw("main", "projects")}
+        <SideProjects store={side} onFollow={onFollow} />
+        {draw("open")}
+      </div>
+      <SideTasks store={side} onFollow={onFollow} />
+    </>
+  );
+}
+
 // The header's own entries. A project page also ships the skeleton of its
 // navigation and tabs, whose shared entries are drawn into `hosts`.
-export function AppHeaderNav({ store, onChoose, hosts: { head, ...hosts } = {} }) {
+export function AppHeaderNav({ store, side, onChoose, onFollow, hosts: { head, main, ...hosts } = {} }) {
   const { model, draw, popover } = useEntries(store, onChoose);
+  useSheet(main?.ownerDocument.getElementById("workspace-tools"), model.navigationOpen);
   return (
     <>
       <nav className="app-head__nav" aria-label={model.navLabel}>{draw("head")}</nav>
       {head ? createPortal(<SideHead model={model} />, head) : null}
+      {main ? createPortal(<SideMain draw={draw} side={side} onFollow={onFollow} />, main) : null}
       {Object.entries(hosts).map(([place, host]) => host ? createPortal(draw(place), host, place) : null)}
       {popover}
     </>
@@ -154,30 +230,90 @@ function SideHead({ model }) {
   return (
     <>
       <span className="app-head__brand">{model.brand}</span>
-      {model.device ? <span className="app-head__device" title="This machine">{model.device}</span> : null}
+      {model.device ? <span className="app-head__device" title="This computer">{model.device}</span> : null}
     </>
   );
 }
 
-// The navigation of a page without a project's own rail.
-export function AppSide({ store, onChoose, theme }) {
+// The navigation of a page that does not ship its skeleton.
+export function AppSide({ store, side, onChoose, onFollow, theme }) {
   const { model, draw, popover } = useEntries(store, onChoose);
   return (
-    <aside className="workspace-tools" id="workspace-tools" aria-label={model.sideLabel}>
+    <aside className="workspace-tools" id="workspace-tools" aria-label={model.sideLabel} data-sheet={model.navigationOpen || ""}>
       <div className="app-side__head"><SideHead model={model} /></div>
-      <nav className="op-rail__group op-rail__group--surfaces app-side__main" aria-label={model.sideLabel}>
-        {draw("main", "project")}
+      <nav className="app-side__main" aria-label="Projects and tasks">
+        <SideMain draw={draw} side={side} onFollow={onFollow} />
       </nav>
-      <div className="app-tools op-rail__group" role="group" aria-label={model.machineLabel}>
-        <span className="app-tools__label">{model.machineLabel}</span>
-        {draw("machine", "page-machine")}
+      <div className="app-tools" role="group" aria-label={model.machineLabel}>
+        <span className="side-heading">{model.machineLabel}</span>
+        {draw("machine")}
       </div>
       <div className="app-side__pm">
         {draw("pm")}
         {theme ? <ThemeToggle store={theme.store} onSelect={theme.onSelect} /> : null}
+        {draw("bug")}
       </div>
       {popover}
     </aside>
+  );
+}
+
+// The screens of one project: three tabs, and the rest behind More.
+export function ProjectScreens({ store, onChoose }) {
+  const model = useStoreSelector(store, selectModel);
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef(null);
+  const moreRef = useRef(null);
+  const rest = model.entries.filter(entry => entry.place === "project-more");
+  const current = rest.find(entry => entry.current);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const document = moreRef.current.ownerDocument;
+    const onClick = event => {
+      if (!moreRef.current.contains(event.target) && !menuRef.current.contains(event.target)) setOpen(false);
+    };
+    const onKeyDown = event => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      focusElement(moreRef.current);
+    };
+    document.addEventListener("click", onClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("click", onClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const choose = entry => {
+    // The menu closes over its focused item, so the focus goes to the tab that
+    // now names the screen; a screen with a place to type takes it from there.
+    if (open) focusElement(moreRef.current);
+    setOpen(false);
+    onChoose(entry.opens);
+  };
+  return (
+    <nav className="project-screens" aria-label={model.tabsLabel}>
+      {model.entries.filter(entry => entry.place === "project").map(entry => (
+        <button type="button" key={entry.id} className="project-screens__tab" data-destination={entry.id} data-surface={entry.surface}
+          title={entry.title} aria-label={entry.ariaLabel} aria-current={entry.current ? "page" : undefined} onClick={() => choose(entry)}>
+          {entry.label}
+          {entry.count ? <span className="app-head__count">{entry.count}</span> : null}
+        </button>
+      ))}
+      <button type="button" className="project-screens__tab" ref={moreRef} data-project-more aria-haspopup="menu" aria-expanded={open}
+        aria-controls="project-more" aria-current={current ? "page" : undefined} onClick={() => setOpen(!open)}>
+        {current ? current.label : "More"}
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 6l4 4 4-4" /></svg>
+      </button>
+      <div className="project-screens__menu" id="project-more" role="menu" aria-label="More screens" hidden={!open} ref={menuRef}>
+        {rest.map(entry => (
+          <button type="button" key={entry.id} role="menuitem" data-destination={entry.id} data-surface={entry.surface}
+            title={entry.title} aria-current={entry.current ? "page" : undefined} onClick={() => choose(entry)}>{entry.label}</button>
+        ))}
+      </div>
+    </nav>
   );
 }
 

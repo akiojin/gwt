@@ -527,8 +527,16 @@ function placesView(state) {
   };
 }
 
+// A project's own page shows its channel, or the decisions waiting in it.
+function projectPageView(state, route) {
+  const view = channelView(state) ?? homeConversationView(state, { decisions: false });
+  const decisions = homeConversationView({ ...state, projects: state.projects.filter(project => project.key === route.only) }, { decisions: true });
+  return { ...(route.decisions ? { ...decisions, pm: view.pm } : view), channel: null, decisionsUrl: null, inProject: true };
+}
+
 // What Home shows: the one conversation, or the place the user is in.
 function homeView(state, route) {
+  if (route.only) return projectPageView(state, route);
   const base = { ...homeConversationView(state, route), quote: route.quote };
   if (!state.all || route.decisions) return base;
   const places = placesView(state);
@@ -540,11 +548,14 @@ function homeView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
-  onOpenProjects = () => {}, onOpenTasks = () => {}, scheduleFrame,
+  onOpenProjects = () => {}, onOpenTasks = () => {}, scheduleFrame, projectKey = null,
 }) {
   const query = new URL(win.location.href).searchParams;
-  const route = { decisions: query.get("view") === "decisions", project: query.get("project"), message: query.get("message"),
-    quote: takeHomeQuote(win) };
+  // `projectKey` is the project whose own page this is: it shows that project
+  // alone, and `showDecisions` switches between the chat and its decisions.
+  const route = projectKey ? { only: projectKey, project: projectKey, decisions: false, message: null, quote: null }
+    : { decisions: query.get("view") === "decisions", project: query.get("project"), message: query.get("message"),
+      quote: takeHomeQuote(win) };
   // A link to a project's message opens that project's channel.
   const state = createUiStateStore(route.project ? { ...EMPTY_STATE, place: "channels", channel: route.project, jump: route.message } : EMPTY_STATE);
   const model = createUiStateStore(homeView(EMPTY_STATE, route), { scheduleFrame });
@@ -557,9 +568,11 @@ export function createHomeConversation({
   let olderPageRequest = null;
   let sessionsTurn = false;
 
+  const ownProject = projectKey ? { project_key: projectKey } : {};
+
   // The one read of the decisions Home shows.
   function requestDecisions() {
-    if (!historyRequest) send({ kind: "load_home_conversation", request_id: ++requestSequence });
+    if (!historyRequest) send({ kind: "load_home_conversation", request_id: ++requestSequence, ...ownProject });
   }
 
   function requestSessions() {
@@ -632,7 +645,7 @@ export function createHomeConversation({
       const older = overall ? all.before != null && { all_before: all.before } : Object.keys(history).length && { history };
       if (!older) return false;
       const requestId = ++requestSequence;
-      if (send({ kind: "load_home_conversation", request_id: requestId, ...older }) !== "sent") return false;
+      if (send({ kind: "load_home_conversation", request_id: requestId, ...older, ...ownProject }) !== "sent") return false;
       historyRequest = requestId;
       olderPageRequest = overall ? requestId : null;
       win.setTimeout(() => { if (historyRequest === requestId) historyRequest = null; }, SEND_TIMEOUT_MS);
@@ -804,5 +817,10 @@ export function createHomeConversation({
     island.unmount();
   }
 
-  return { element: container, receive, receiveCatalog, connected, connectionLost, dispose, actions };
+  function showDecisions(decisions) {
+    route.decisions = decisions;
+    model.update(() => homeView(state.read(), route));
+  }
+
+  return { element: container, receive, receiveCatalog, showDecisions, connected, connectionLost, dispose, actions };
 }

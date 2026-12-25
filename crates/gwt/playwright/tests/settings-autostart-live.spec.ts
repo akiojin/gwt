@@ -1,6 +1,7 @@
 /** Settings shared-state replies through the isolated live backend. */
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { gotoLiveGwt, openLiveGwtProject, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const PROJECT = process.env.GWT_PLAYWRIGHT_PROJECT_ROOT ?? process.cwd();
@@ -268,7 +269,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(settings.locator('[data-settings-panel="custom-agents"]')).toContainText("Fixture backend unavailable");
       const id = await settings.getAttribute("data-id");
       expect(id).toBeTruthy();
-      await page.locator('.op-rail__item[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await sendLiveGwtEvent(page, { kind: "close_window", id });
       await expect(settings).toHaveCount(0, { timeout: 30_000 });
       const reads = requests.length;
@@ -441,7 +442,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(panel).toContainText('Deleted custom agent "fixture-cli".');
       const id = await settings.getAttribute("data-id");
       expect(id).toBeTruthy();
-      await page.locator('.op-rail__item[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await sendLiveGwtEvent(page, { kind: "close_window", id });
       await expect(settings).toHaveCount(0, { timeout: 30_000 });
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "custom-agents" } })));
@@ -593,7 +594,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await secret.blur();
       const id = await settings.getAttribute("data-id");
       expect(id).toBeTruthy();
-      await page.locator('.op-rail__item[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await sendLiveGwtEvent(page, { kind: "close_window", id });
       await expect(settings).toHaveCount(0, { timeout: 30_000 });
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
@@ -658,7 +659,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
         expect(id).toBeTruthy();
         // A fixed host recreates its selected surface when its window closes.
         // Leave Settings first so this lifecycle probe actually unmounts it.
-        await page.locator('.op-rail__item[data-surface="agents"]').click();
+        await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
         await sendLiveGwtEvent(page, { kind: "close_window", id });
         // Closing is a backend round trip, not a latency assertion for this Issue.
         await expect(settings).toHaveCount(0, { timeout: 30_000 });

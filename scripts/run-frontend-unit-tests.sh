@@ -12,6 +12,8 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/home-conversation.test.mjs \
   crates/gwt/web/__tests__/issues-list.test.mjs \
   crates/gwt/web/__tests__/home-places.test.mjs \
+  crates/gwt/web/__tests__/side-list.test.mjs \
+  crates/gwt/web/__tests__/project-chat.test.mjs \
   crates/gwt/web/__tests__/home-tasks-model.test.mjs \
   crates/gwt/web/__tests__/first-run-setup.test.mjs \
   crates/gwt/web/__tests__/initial-setup.test.mjs \
@@ -124,6 +126,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/release-notes-window.test.mjs \
   crates/gwt/web/__tests__/bug-report.test.mjs \
   crates/gwt/web/__tests__/developer-mode.test.mjs \
+  crates/gwt/web/__tests__/team-settings.test.mjs \
   crates/gwt/web/__tests__/surface-window-reopen.test.mjs \
   crates/gwt/web/__tests__/logs-process-facet.test.mjs \
   crates/gwt/web/__tests__/logs-scope-facet.test.mjs \

@@ -31,7 +31,7 @@ test("Issue #5500: live sampler renews the machine snapshot and renders capacity
     await gotoLiveGwt(page, BASE, { enableTestBridge: true });
     await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
       .some(({ payload }: any) => payload.kind === "workspace_state"));
-    await page.locator(".op-rail").getByRole("button", { name: "Issues", exact: true }).click();
+    await page.locator('.project-screens [data-surface="issues"]').click();
     const surface = page.locator('.split-pane[data-surface="issues"] .workspace-window[data-preset="issue"]');
     await expect(surface).toHaveCount(1);
     await expect(surface).toBeVisible();

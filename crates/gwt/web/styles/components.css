@@ -130,9 +130,10 @@ body {
   /* SPEC-3038 US-1: the Command Rail is grid-docked so it is always visible
      and never overlays surface windows. */
   grid-template-columns: var(--app-side-width) 1fr;
-  grid-template-rows: 52px 1fr auto;
+  grid-template-rows: 52px auto 1fr auto;
   grid-template-areas:
     "rail projectbar"
+    "rail projectscreens"
     "rail surface"
     "rail appfoot";
 }
@@ -599,45 +600,49 @@ body {
   grid-area: rail;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
+  align-items: stretch;
   background: var(--color-surface);
   border-right: 1px solid var(--color-border);
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  scroll-padding: 60px 0 100px;
   z-index: var(--z-rail);
 }
 
-/* The name stays at the top and the PM at the bottom while the list between
-   them scrolls. */
+/* The name stays at the top; the projects and tasks between it and the parts
+   of this computer scroll by themselves. */
 .app-side__head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   display: flex;
   flex: none;
-  align-self: stretch;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   gap: var(--space-2);
   height: 52px;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-4);
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
 }
 
-.op-rail__group {
+.app-side__main {
+  flex: 1 1 auto;
+  min-height: 180px;
+  padding: var(--space-2);
+  overflow-y: auto;
+}
+
+.side-group,
+.side-list,
+.app-tools,
+.app-side__pm {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: var(--space-1);
-  flex-shrink: 0;
+  gap: 1px;
 }
 
-.app-tools {
-  padding-top: var(--space-2);
+.app-tools,
+.app-side__pm {
+  flex: none;
+  padding: var(--space-2);
+  border-top: 1px solid var(--color-border);
 }
 
 /* The entries a page shares with every other page are drawn in place. */
@@ -645,142 +650,101 @@ body {
   display: contents;
 }
 
-/* The PM and the theme rest at the bottom, below every screen. */
-.app-side__pm {
-  display: flex;
-  flex-direction: column;
-  align-self: stretch;
-  align-items: center;
-  gap: var(--space-2);
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  margin-top: auto;
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--color-border);
-  background: var(--color-surface);
+.app-side__pm .op-theme-toggle {
+  align-self: flex-start;
+  margin: var(--space-1) var(--space-2);
 }
 
-.app-tools__label {
+.side-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.side-heading {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  color: var(--color-text-muted);
+  font-family: var(--font-body);
+  font-size: var(--type-xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-normal);
+}
+
+.side-tasks > .side-heading {
+  padding-top: var(--space-4);
+}
+
+.side-note {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
   color: var(--color-text-muted);
   font-size: var(--type-xs);
-  font-weight: 600;
-  text-align: center;
 }
 
-.op-rail__spacer {
-  flex: 1;
-}
-
-/* Rail item — 40×40 ghost icon button. SPEC-2356 FR-030 carry-over: reset the
-   WebView2 / Chromium <button> UA chrome (border + grey background); state is
-   expressed via hover surface, icon color, and the token focus ring only. */
-.op-rail__item {
-  position: relative;
+/* One row of the navigation: a screen, a project or a task. */
+.workspace-tools .app-head__item,
+.side-row,
+.side-fold {
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  appearance: none;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
   border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
-  border-radius: var(--radius-md);
   color: var(--color-text-muted);
+  font-family: var(--font-body);
+  font-size: var(--type-caption);
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: start;
+  text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
-  user-select: none;
-  transition: background var(--motion-fast) var(--motion-curve),
-              color var(--motion-fast) var(--motion-curve);
 }
 
-.op-rail__item:hover {
+.side-row {
+  min-height: 36px;
+}
+
+:is(.side-row, .side-fold, .workspace-tools .app-head__item):hover {
   background: var(--color-surface-elevated);
   color: var(--color-text-strong);
 }
 
-.op-rail__item:focus-visible {
-  background: var(--color-surface-elevated);
-  color: var(--color-text-strong);
+:is(.side-row, .side-fold):focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: -2px;
 }
 
-.op-rail__item:active {
-  background: color-mix(in oklab, var(--color-accent) 14%, var(--color-surface-elevated));
-  color: var(--color-text-strong);
-}
-
-.op-rail__icon {
-  font-size: var(--type-md);
-  line-height: 1;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .op-rail__item {
-    transition: none;
-  }
-}
-
-/* Issue 4777 T-1 — surface entries. Unlike the 40px icon buttons below
-   them, a surface entry spans the rail and names itself under the icon; the
-   pressed entry is the surface the focused window belongs to, marked by a
-   2px accent edge so the state never rests on color alone. */
-.op-rail__group--surfaces,
-.app-tools {
-  align-self: stretch;
-  gap: 2px;
-}
-
-.op-rail__surface {
-  flex-direction: column;
-  gap: 3px;
-  width: 100%;
-  height: auto;
-  padding: var(--space-2) 2px;
-  border-radius: 0;
-  border-left: 2px solid transparent;
-}
-
-.op-rail__surface-icon {
-  width: 19px;
-  height: 19px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linejoin: round;
-}
-
-.op-rail__surface-label {
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  font-weight: 500;
-  line-height: 1.2;
-}
-
-.op-rail__surface[aria-pressed="true"] {
-  color: var(--color-text-strong);
+/* An accent edge marks the page shown, so the state never rests on colour alone. */
+.workspace-tools .app-head__item[aria-current="page"],
+.side-row[aria-current="page"] {
   background: var(--color-surface-elevated);
-  border-left-color: var(--color-accent);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+  color: var(--color-text-strong);
 }
 
-/* A shared entry in the navigation looks like the rail's own entries. */
-.workspace-tools .app-head__item {
-  flex-direction: column;
-  flex-shrink: 0;
-  justify-content: center;
-  gap: 3px;
-  width: 100%;
-  height: auto;
-  padding: var(--space-2) 2px;
-  border: 0;
-  border-left: 2px solid transparent;
-  border-radius: 0;
-  color: var(--color-text-muted);
+.workspace-tools .app-head__item[aria-disabled="true"] {
+  color: var(--color-text-disabled);
+}
+
+.workspace-tools .app-head__item[data-destination="projects"] {
+  width: auto;
+  align-self: flex-start;
+  min-height: 28px;
+  margin-top: var(--space-3);
   font-size: var(--type-xs);
-  font-weight: 500;
-  line-height: 1.2;
-  text-align: center;
-  white-space: normal;
+}
+
+.workspace-tools .app-head__item[data-destination="projects"] .app-head__icon {
+  display: none;
 }
 
 .app-head__icon {
@@ -794,99 +758,224 @@ body {
   stroke-linejoin: round;
 }
 
-.workspace-tools .app-head__item[aria-current="page"] {
-  border-left-color: var(--color-accent);
-  background: var(--color-surface-elevated);
+.workspace-tools .app-head__icon {
+  width: 18px;
+  height: 18px;
+}
+
+.workspace-tools .app-head__label,
+.side-row__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-row__name {
+  flex: 1 1 auto;
+}
+
+.workspace-tools .app-head__count {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.side-row__needs {
+  background: var(--color-state-needs-input);
+}
+
+.side-row__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.side-row[aria-current="page"] .side-row__icon {
+  border-color: var(--color-text-strong);
+  background: var(--color-text-strong);
+  color: var(--color-canvas);
+}
+
+.side-row__icon--small {
+  width: 18px;
+  height: 18px;
+}
+
+.side-fold {
+  min-height: 30px;
+  font-size: var(--type-xs);
+}
+
+.side-fold svg {
+  width: 18px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+
+/* What a task is doing, on every screen (components/TaskMark.jsx): the shape
+   says it, the colour repeats it. */
+.task-mark {
+  display: inline-grid;
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.task-mark svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.task-mark[data-state="waiting"] { color: var(--color-state-needs-input); }
+.task-mark[data-state="error"] { color: var(--color-state-blocked); }
+.task-mark[data-state="running"] { color: var(--color-state-active); }
+.task-mark .task-mark__solid { fill: currentColor; stroke: none; }
+.task-mark__cut { stroke: var(--color-surface); }
+.task-mark__track { opacity: 0.3; }
+
+/* Only a running task's mark turns, whole and slowly. useTurningMark.js sets
+   data-turning while the mark is in sight and gives it the angle of the clock. */
+.task-mark svg[data-turning="true"] {
+  animation: task-mark-turn 3.2s linear infinite;
+}
+
+:root[data-page-hidden] .task-mark svg {
+  animation: none;
+}
+
+@keyframes task-mark-turn {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-mark svg[data-turning="true"] {
+    animation: none;
+  }
+}
+
+.task-mark__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* The screens of one project, under the header. */
+.project-screens-host {
+  grid-area: projectscreens;
+  min-width: 0;
+}
+
+.project-screens {
+  position: relative;
+  z-index: var(--z-rail);
+  display: flex;
+  gap: 2px;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.project-screens__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 40px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-family: var(--font-body);
+  font-size: var(--type-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.project-screens__tab:hover {
   color: var(--color-text-strong);
 }
 
-.workspace-tools .app-head__item[aria-disabled="true"] {
-  color: var(--color-text-disabled);
+.project-screens__tab:focus-visible,
+.project-screens__menu button:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
 }
 
-/* Mock v4: one 32px row per screen, icon then name, once the rail is wide. */
-@media (min-width: 1024px) {
-  .workspace-tools {
-    align-items: stretch;
-  }
+.project-screens__tab[aria-current="page"] {
+  border-bottom-color: var(--color-accent);
+  color: var(--color-text-strong);
+}
 
-  .app-side__head {
-    justify-content: space-between;
-    padding: 0 var(--space-4);
-  }
+.project-screens__tab .app-head__count {
+  background: var(--color-state-needs-input);
+}
 
-  .workspace-tools > .op-rail__group {
-    padding-inline: var(--space-2);
-  }
+.project-screens__tab svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
 
-  .op-rail__group--surfaces,
-  .app-tools {
-    align-items: stretch;
-  }
+.project-screens__menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: calc(var(--space-3) + 180px);
+  z-index: var(--z-popover);
+  display: grid;
+  min-width: 200px;
+  max-height: min(70vh, 460px);
+  padding: var(--space-1);
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--shadow-2);
+}
 
-  .app-tools__label {
-    padding: 0 var(--space-2) var(--space-1);
-    text-align: start;
-  }
+.project-screens__menu[hidden] {
+  display: none;
+}
 
-  .op-rail__surface {
-    flex-direction: row;
-    justify-content: flex-start;
-    gap: var(--space-2);
-    min-height: 32px;
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-sm);
-  }
+.project-screens__menu button {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-body);
+  font-size: var(--type-caption);
+  text-align: start;
+  cursor: pointer;
+}
 
-  .op-rail__surface-icon {
-    flex: none;
-    width: var(--space-4);
-    height: var(--space-4);
-    line-height: 1;
-    text-align: center;
-  }
+.project-screens__menu button:hover {
+  background: var(--color-surface);
+}
 
-  .op-rail__surface-label {
-    overflow: hidden;
-    font-size: var(--type-caption);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .workspace-tools .app-head__item {
-    flex-direction: row;
-    justify-content: flex-start;
-    gap: var(--space-2);
-    min-height: 32px;
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-sm);
-    font-size: var(--type-caption);
-    text-align: start;
-    white-space: nowrap;
-  }
-
-  .workspace-tools .app-head__icon {
-    width: var(--space-4);
-    height: var(--space-4);
-  }
-
-  .workspace-tools .app-head__label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .workspace-tools .app-head__count {
-    margin-inline-start: auto;
-  }
-
-  .app-side__pm {
-    align-items: stretch;
-    padding: var(--space-2);
-  }
-
-  .app-side__pm .op-theme-toggle {
-    align-self: flex-start;
-  }
+.project-screens__menu button[aria-current="page"] {
+  background: var(--color-surface);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+  color: var(--color-text-strong);
 }
 
 /* The navigation beside the page already names gwt. */
@@ -897,7 +986,8 @@ body {
 }
 
 /* Below 861px the navigation is a sheet over the page: the tabs at the bottom
-   lead to the screens used most, and More opens the whole list. */
+   lead to the screens used most. Tasks opens the tasks alone, More the whole
+   navigation. */
 .app-tabs {
   display: none;
 }
@@ -905,9 +995,10 @@ body {
 @media (max-width: 860px) {
   #app {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 52px minmax(0, 1fr) auto auto;
+    grid-template-rows: 52px auto minmax(0, 1fr) auto auto;
     grid-template-areas:
       "projectbar"
+      "projectscreens"
       "surface"
       "appfoot"
       "tabs";
@@ -917,59 +1008,43 @@ body {
     display: none;
   }
 
-  .workspace-tools:has(~ .app-tabs [aria-expanded="true"]) {
+  .workspace-tools:is([data-sheet="more"], [data-sheet="tasks"]) {
     position: fixed;
     inset: 0 0 calc(57px + env(safe-area-inset-bottom)) 0;
     z-index: var(--z-overlay);
     display: flex;
-    align-items: stretch;
     border-right: 0;
   }
 
-  .app-side__head {
-    justify-content: space-between;
-    padding: 0 var(--space-4);
-  }
-
-  .workspace-tools .op-rail__group {
-    align-items: stretch;
-    padding-inline: var(--space-2);
-  }
-
-  .workspace-tools .op-rail__surface,
-  .workspace-tools .app-head__item {
-    flex-direction: row;
-    justify-content: flex-start;
-    gap: var(--space-3);
-    width: 100%;
-    min-height: 44px;
-    padding: 0 var(--space-3);
-    border-left: 0;
-    border-radius: var(--radius-sm);
-    font-size: var(--type-sm);
-    text-align: start;
-  }
-
-  .workspace-tools .op-rail__surface-icon {
+  /* One scroll for the whole sheet. */
+  .app-side__main {
     flex: none;
-    text-align: center;
+    overflow-y: visible;
   }
 
-  .workspace-tools .op-rail__surface-label {
+  .workspace-tools[data-sheet="tasks"] :is(.side-group, .app-tools, .app-side__pm) {
+    display: none;
+  }
+
+  .workspace-tools .app-head__item,
+  .side-row,
+  .side-fold {
+    gap: var(--space-3);
+    min-height: 44px;
+    padding-inline: var(--space-3);
     font-size: var(--type-sm);
   }
 
-  .workspace-tools .app-tools__label {
-    padding: 0 var(--space-3);
-    text-align: start;
+  .workspace-tools .app-head__item[data-destination="projects"] {
+    min-height: 44px;
+    font-size: var(--type-caption);
   }
 
-  .workspace-tools .app-head__count {
-    margin-inline-start: auto;
+  .side-heading {
+    padding-inline: var(--space-3);
   }
 
   .workspace-tools .op-theme-toggle {
-    align-self: flex-start;
     height: auto;
   }
 
@@ -978,9 +1053,24 @@ body {
     min-height: 44px;
   }
 
-  .app-side__pm {
-    align-items: stretch;
-    padding: var(--space-2);
+  .project-screens {
+    padding: 0;
+  }
+
+  .project-screens__tab {
+    flex: 1 1 auto;
+    justify-content: center;
+    height: 44px;
+    padding: 0 var(--space-1);
+  }
+
+  .project-screens__menu {
+    right: 0;
+    left: 0;
+  }
+
+  .project-screens__menu button {
+    min-height: 44px;
   }
 
   .app-tabs {
@@ -1016,10 +1106,27 @@ body {
     color: var(--color-text-disabled);
   }
 
-  .app-tabs .app-head__count {
+  /* The marks sit beside the icon's corners, so they never hide it. */
+  .app-tabs :is(.app-head__count, .app-head__error) {
     position: absolute;
     top: var(--space-1);
     left: calc(50% + 6px);
+  }
+
+  .app-tabs .app-head__error {
+    top: auto;
+    bottom: 22px;
+  }
+
+  .app-tabs [data-unread]:not([data-unread="0"]):has(.app-head__count[hidden] + .app-head__error[hidden])::after {
+    content: "";
+    position: absolute;
+    top: var(--space-2);
+    left: calc(50% + 8px);
+    width: var(--space-2);
+    height: var(--space-2);
+    border-radius: var(--radius-pill);
+    background: var(--color-accent);
   }
 }
 
@@ -1114,29 +1221,9 @@ body {
   }
 }
 
-/* The narrow rail has no room for the machine's name. */
-@media (min-width: 861px) and (max-width: 1023px) {
-  .app-head__device {
-    display: none;
-  }
-
-  /* One choice per line: three side by side are wider than the rail. */
-  .app-side__pm .op-theme-toggle {
-    flex-direction: column;
-    height: auto;
-    border-radius: var(--radius-md);
-  }
-
-  .app-side__pm .op-theme-toggle__option {
-    min-height: 24px;
-    padding: 0 var(--space-1);
-  }
-}
-
 @media (max-width: 860px) {
-  .app-head__project,
-  /* The tabs at the bottom already carry this entry and its count. */
-  .app-head [data-destination="decisions"] {
+  /* The tabs at the bottom already carry this entry. */
+  .app-head [data-destination="notifications"] {
     display: none;
   }
 }
@@ -1257,18 +1344,13 @@ body {
   text-align: center;
 }
 
-[data-destination$="decisions"] .app-head__count {
+[data-destination="tab-projects"] .app-head__count {
   background: var(--color-state-needs-input);
-}
-
-[data-destination$="decisions"] .app-head__count[data-unknown="true"] {
-  background: transparent;
-  color: var(--color-text-muted);
 }
 
 /* Issue 8522: on the bell the number is decisions, "!" is unread errors, and a
    small dot is any other unread notice. */
-#op-notifications-button .app-head__count {
+:is(#op-notifications-button, [data-destination="tab-notifications"]) .app-head__count {
   background: var(--color-state-needs-input);
 }
 
@@ -1379,49 +1461,6 @@ body {
     justify-content: center;
   }
 
-  /* The entry is its icon, and its marks sit beside the icon's corners, so no
-     number of unread notices pushes the buttons beside it off the screen. */
-  .app-head__nav .app-head__item {
-    position: relative;
-    padding: 0;
-  }
-
-  .app-head__nav .app-head__icon {
-    display: block;
-  }
-
-  .app-head__nav .app-head__label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .app-head__nav :is(.app-head__count, .app-head__error) {
-    position: absolute;
-    inset-inline-end: 0;
-  }
-
-  .app-head__nav .app-head__count {
-    top: var(--space-1);
-  }
-
-  .app-head__nav .app-head__error {
-    bottom: var(--space-1);
-  }
-
-  #op-notifications-button:not([data-unread="0"]):has(.app-head__count[hidden] + .app-head__error[hidden])::after {
-    content: "";
-    position: absolute;
-    top: var(--space-2);
-    inset-inline-start: calc(50% + 4px);
-    width: var(--space-2);
-    height: var(--space-2);
-    border-radius: var(--radius-pill);
-    background: var(--color-accent);
-  }
-
   .app-foot__info {
     min-height: 45px; /* 44px touch target plus the divider. */
     padding: 0 var(--space-2);
@@ -1450,7 +1489,8 @@ body {
     border-right: 1px solid CanvasText;
   }
 
-  .op-rail__item:focus-visible {
+  .workspace-tools :is(.app-head__item, .side-row, .side-fold):focus-visible,
+  .project-screens button:focus-visible {
     outline: 2px solid Highlight;
   }
 }
@@ -3659,7 +3699,6 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .op-status-strip__cell:focus-visible,
 :root[data-theme] .op-drawer__close:focus-visible,
 :root[data-theme] .arrange-button:focus-visible,
-:root[data-theme] .op-rail__item:focus-visible,
 :root[data-theme] .wizard-button:focus-visible,
 :root[data-theme] .icon-button:focus-visible,
 :root[data-theme] .text-button:focus-visible,
@@ -5600,13 +5639,13 @@ button.workspace-board-ref:focus-visible {
 
 /* Keep persistence diagnostics in the shell layout, above every workspace surface. */
 #app:has(> .react-island > .workspace-state-notice) {
-  grid-template-rows: 52px auto 1fr auto;
-  grid-template-areas: "rail projectbar" "rail notice" "rail surface" "rail appfoot";
+  grid-template-rows: 52px auto auto 1fr auto;
+  grid-template-areas: "rail projectbar" "rail notice" "rail projectscreens" "rail surface" "rail appfoot";
 }
 @media (max-width: 860px) {
   #app:has(> .react-island > .workspace-state-notice) {
-    grid-template-rows: 52px auto minmax(0, 1fr) auto auto;
-    grid-template-areas: "projectbar" "notice" "surface" "appfoot" "tabs";
+    grid-template-rows: 52px auto auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "projectbar" "notice" "projectscreens" "surface" "appfoot" "tabs";
   }
 }
 .react-island { display: contents; }

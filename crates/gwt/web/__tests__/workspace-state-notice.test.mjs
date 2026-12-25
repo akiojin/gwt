@@ -48,3 +48,20 @@ test("notice is embedded, dispatched, and styled with Operator tokens in the exi
   assert.match(rule, /var\(--color-/);
   assert.doesNotMatch(rule, /#[0-9a-f]{3,8}\b|rgba?\(|position:\s*(fixed|absolute)/i);
 });
+
+test("the notice adds a row to the frame and takes no part of it away", () => {
+  const css = readFileSync(new URL('../styles/components.css', import.meta.url), 'utf8');
+  const areas = selector => [...css.matchAll(/^( *)([^\n{}]+) \{\n([^{}]*)(?=\})/gm)]
+    .filter(([, , name, body]) => name === selector && body.includes("grid-template-areas"))
+    .map(([, indent, , body]) => ({ narrow: indent !== "",
+      names: new Set(body.split("grid-template-areas:")[1].split(";")[0].match(/[a-z]+/g)),
+      rows: body.match(/grid-template-rows: ([^;]+);/)[1].replace(/\([^)]*\)/g, "").split(" ").length,
+      lines: body.split("grid-template-areas:")[1].split(";")[0].match(/"/g).length / 2 }));
+  const frame = areas("#app"), withNotice = areas("#app:has(> .react-island > .workspace-state-notice)");
+  assert.deepEqual([frame.length, withNotice.length], [2, 2], "the desktop and the narrow frame");
+  for (const [index, { names, rows, lines, narrow }] of withNotice.entries()) {
+    assert.equal(narrow, frame[index].narrow);
+    assert.deepEqual([...names].filter(name => name !== "notice").sort(), [...frame[index].names].sort());
+    assert.equal(rows, lines, "each area has its row");
+  }
+});

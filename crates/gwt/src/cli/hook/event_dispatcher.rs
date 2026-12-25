@@ -3138,6 +3138,9 @@ mod tests {
         );
         let hook = |event: &str, worktree: &Path, session: &str, input: Value| {
             let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            // What travels is under test, not the 200 ms a prompt may take: a
+            // loaded runner used it up and the record was left out.
+            let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
             let output =
                 handle_with_input(event, &input.to_string(), worktree, Some(session)).unwrap();
             let mut text = Vec::new();

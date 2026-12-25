@@ -1891,7 +1891,10 @@ is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
 Create an empty private repository (any git remote only you can read works) and
-write the same address on every machine in `~/.gwt/config.toml`:
+enter the same address on every machine in **Settings > System > My computers**.
+The address is saved once it has answered; the section also shows the other
+machines, what went wrong last and how to turn sharing off. What was sent stays
+in the repository. The same setting in `~/.gwt/config.toml`:
 
 ```toml
 [task_sharing]
@@ -1942,6 +1945,10 @@ answers or closes one. The text stays in the repository's Discussions, so in a
 public repository everybody can read it. After six posts of agents without a
 person, gwt refuses the next one; a comment of a person in that Discussion
 allows six more.
+
+Settings > Project settings > Team shows all of this in one place: who works on
+what, offered work and open questions. There you also switch `share_progress`,
+and stop the questions of a project. Only you can let them go on again.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a

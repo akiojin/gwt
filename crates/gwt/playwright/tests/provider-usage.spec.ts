@@ -60,7 +60,7 @@ test.describe("Execution environments", () => {
     await page.screenshot({ path: info.outputPath("tool-sections-390.png") });
     await nav.getByText("Execution environments").click();
     await current("Execution environments");
-    await chooseInNavigation(page, '#op-rail [data-surface="agents"]');
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await expect(page.locator('.agents-surface[data-view="project"]')).toBeVisible();
     await expect(nav).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -70,7 +70,7 @@ test.describe("Execution environments", () => {
     const errors = captureUsageErrors(page);
     await open(page);
     await expect(page.locator("html")).toHaveAttribute("data-theme", info.project.name.includes("light") ? "light" : "dark");
-    const entry = page.locator(".workspace-tools").getByRole("button", { name: "Environments" });
+    const entry = page.locator('[data-destination="environments"]');
     await expect(entry).not.toHaveAttribute("aria-current", "page");
     await entry.click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();

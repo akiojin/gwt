@@ -24,6 +24,7 @@ const COPY = {
   replyWaiting: "Project Manager is replying",
   to: project => `to ${project}`,
   decisionWaiting: "Decision waiting",
+  nothingWaiting: "Nothing is waiting for you.",
   allDecisions: "View all decisions",
   waitingFor: label => `waiting since ${label}`,
   reply: "Reply to this topic",
@@ -365,11 +366,11 @@ export function HomeConversation({ store, actions, drafts }) {
   return (
     <section className="gwt-home" data-home aria-label={COPY.conversation}>
       <header className="gwt-home__head">
-        {view.decisionsOnly ? <a className="text-button" href="/">Back to Home</a> : null}
+        {view.decisionsOnly && !view.inProject ? <a className="text-button" href="/">Back to Home</a> : null}
         {view.channel ? <button type="button" className="text-button" data-home-back aria-label="Back to Channels" onClick={() => actions.openPlace("channels")}>‹ Channels</button> : null}
         <PmFace avatar={view.pm.avatar} />
         <div className="gwt-home__who">
-          <h1 className="gwt-home__name">{view.decisionsOnly ? "Decisions" : view.pm.name}</h1>
+          <h1 className="gwt-home__name">{view.decisionsOnly ? (view.inProject ? "Needs you" : "Decisions") : view.pm.name}</h1>
           <p className="gwt-home__sub">
             {view.pm.role}
             {" · "}
@@ -393,7 +394,7 @@ export function HomeConversation({ store, actions, drafts }) {
           <a className="text-button" data-home-project-link href={view.channel.url}>Open project</a>
           <a className="text-button" data-home-settings-link href={`${view.channel.url}?view=settings`}>Settings</a>
         </> : null}
-        {!view.decisionsOnly ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
+        {!view.decisionsOnly && !view.inProject ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
       </header>
 
       <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline}>
@@ -458,6 +459,8 @@ export function HomeConversation({ store, actions, drafts }) {
         </article> : null}
 
         {view.notices.map(notice => <p className="gwt-home__note gwt-home__note--error" role="alert" key={notice}>{notice}</p>)}
+
+        {view.decisionsOnly && view.waiting === 0 ? <p className="gwt-home__note" role="status">{COPY.nothingWaiting}</p> : null}
 
         {view.pmNote ? <p className="gwt-home__note" role="status" data-home-pm-note>{view.pmNote}</p> : null}
 

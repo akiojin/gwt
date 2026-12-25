@@ -555,7 +555,7 @@ test.describe("Environment variable sets", () => {
       await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
       await gotoLiveGwt(page, base!);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await chooseInNavigation(page, '.op-rail__item[data-cmd="open-profile"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="profile"]');
       const profile = page.locator('.workspace-window[data-preset="profile"]').first();
       await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible();
       await expect(profile.locator(".profile-row-meta").first()).toContainText("Assigned to 1 project");

@@ -76,7 +76,7 @@ test.describe("Closed Issue retirement (live backend)", () => {
       await expect(page.locator("#close-project-button")).toBeVisible();
       await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? []).some((entry: any) =>
         entry.payload.kind === "workspace_state"));
-      await page.locator(".op-rail").getByRole("button", { name: "Issues", exact: true }).click();
+      await page.locator('.project-screens [data-surface="issues"]').click();
       const windows = page.locator('.split-pane[data-surface="issues"] .workspace-window[data-preset="issue"]');
       await expect(windows.first()).toBeVisible();
       await expect(windows.first().locator(".issue-bridge-root")).toBeVisible();
