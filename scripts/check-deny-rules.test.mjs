@@ -62,14 +62,8 @@ test("Codex project hook denies direct forms without echoing input or blocking d
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
-  const flags = ["-f", "-df", "-fd"];
-  const denied = {
-    ENV: ["cat .env", "cat ./.env", "cat sub/.env", "cat .env.local", "cat sub/.env.production",
-      "cat 'sub/.env'", 'cat "folder name/.env"'],
-    RESET: ["git reset --hard", "git reset --hard HEAD"],
-    STASH: ["git stash drop", "git stash drop stash@{0}", "git stash drop 'stash@{0}'"],
-    CLEAN: flags.flatMap(flag => [`git clean ${flag}`, `git clean ${flag} -- trash`]),
-  };
+  // The gwt hook that takes this over is checked with the same examples.
+  const { denied, allowed } = JSON.parse(read("crates/gwt/tests/fixtures/codex_direct_bans.json"));
   for (const [id, commands] of Object.entries(denied)) {
     for (const command of commands) {
       const output = JSON.parse(invoke(command)).hookSpecificOutput;
@@ -78,10 +72,11 @@ test("Codex project hook denies direct forms without echoing input or blocking d
       assert.equal(output.permissionDecisionReason, `gwt DENY-${id} (AGENTS.md)`);
     }
   }
-  for (const command of [
-    "cat .env.example", "cat sub/not.env", "git reset", "git status", "git stash list",
-    "git clean -n", "echo git reset --hard", "git clean -f trash", "git clean -f --dry-run",
-    ...flags.map(flag => `git clean ${flag} -n`),
-  ]) assert.equal(invoke(command), "", command);
+  for (const command of allowed) assert.equal(invoke(command), "", command);
   assert.equal(invoke("cat .env", "other"), "");
+});
+
+test("the repository declares every shared ban for the gwt hook", () => {
+  const { bans } = JSON.parse(read(".codex/gwt-direct-bans.json"));
+  assert.deepEqual([...bans].sort(), Object.keys(approved).sort());
 });
