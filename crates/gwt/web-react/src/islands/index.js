@@ -61,6 +61,7 @@ import { MonitorView } from "../surfaces/MonitorViews.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { CrewSettings } from "../surfaces/CrewSettings.jsx";
 import { InitialSetup } from "../surfaces/InitialSetup.jsx";
+import { ProjectsFolder } from "../surfaces/ProjectsFolder.jsx";
 import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
@@ -68,6 +69,8 @@ import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
 import { GithubAppDialogs, GithubAppSetup, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
+import { OwnComputers } from "../surfaces/OwnComputers.jsx";
+import { TeamSettings } from "../surfaces/TeamSettings.jsx";
 
 const islands = Object.freeze({
   "update-modal": UpdateModal,
@@ -130,6 +133,7 @@ const islands = Object.freeze({
   "first-run-setup": FirstRunSetup,
   "crew-settings": CrewSettings,
   "initial-setup": InitialSetup,
+  "projects-folder": ProjectsFolder,
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
   "phone-connection": PhoneConnection,
@@ -138,6 +142,8 @@ const islands = Object.freeze({
   "github-apps": GithubApps,
   "github-identity": GithubIdentity,
   "developer-mode": DeveloperMode,
+  "own-computers": OwnComputers,
+  "team-settings": TeamSettings,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,

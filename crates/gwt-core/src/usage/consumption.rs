@@ -107,6 +107,27 @@ impl ProviderConsumption {
 /// A single timestamped consumption delta.
 pub type ConsumptionEvent = (UtcTimestamp, ConsumptionBreakdown);
 
+/// What a poll asks about all events of one conversation.
+#[derive(Clone, Copy)]
+pub(super) struct EventSpan {
+    first: Option<UtcTimestamp>,
+    last: Option<UtcTimestamp>,
+    /// Every event says how much of it was cached.
+    cache_known: bool,
+}
+
+impl EventSpan {
+    pub(super) fn of(events: &[ConsumptionEvent]) -> Self {
+        Self {
+            first: events.iter().map(|(at, _)| *at).min(),
+            last: events.iter().map(|(at, _)| *at).max(),
+            cache_known: events
+                .iter()
+                .all(|(_, tokens)| tokens.cache_read.is_some() && tokens.cache_creation.is_some()),
+        }
+    }
+}
+
 fn parse_ts(value: Option<&Value>) -> Option<UtcTimestamp> {
     let text = value?.as_str()?;
     UtcTimestamp::parse_rfc3339(text)
@@ -219,24 +240,25 @@ pub(super) fn claude_event(line: &Value) -> Option<ConsumptionEvent> {
 
 /// Project one conversation's existing measured events at an injected clock.
 /// An incomplete timestamp history cannot prove either an idle minute or a day total.
-pub fn session_telemetry(
+///
+/// `span` describes these `events`. The minutes are for an `active` session
+/// only: nothing shows them for one that ended.
+pub(super) fn session_telemetry(
     provider: UsageProvider,
     events: &[ConsumptionEvent],
+    span: EventSpan,
     observed_at: Option<UtcTimestamp>,
     incomplete: bool,
+    active: bool,
     now: UtcTimestamp,
 ) -> SessionTelemetry {
-    let first = events.iter().map(|(at, _)| *at).min();
+    let first = span.first;
     let complete = !incomplete
-        && first.is_some()
-        && events.iter().all(|(at, tokens)| {
-            *at <= now
-                && (provider == UsageProvider::Codex
-                    || (tokens.cache_read.is_some() && tokens.cache_creation.is_some()))
-        });
+        && span.last.is_some_and(|last| last <= now)
+        && (provider == UsageProvider::Codex || span.cache_known);
     let minute = UtcTimestamp::from_timestamp(now.timestamp().div_euclid(60) * 60, 0)
         .expect("rounding a valid timestamp to a minute stays in range");
-    let mut minute_buckets = (0..30)
+    let mut minute_buckets = (0..if active { 30 } else { 0 })
         .rev()
         .map(|offset| {
             let started_at = minute - Duration::minutes(offset);
@@ -250,13 +272,18 @@ pub fn session_telemetry(
         .collect::<Vec<_>>();
     let today_date = local_time_at(now.timestamp()).date();
     let mut today = ConsumptionBreakdown::default();
-    if complete {
+    let oldest = minute - Duration::minutes(29);
+    // Most conversations ended on an earlier day. A machine keeps thousands of
+    // them, and every poll comes through here for each (Issue #8121).
+    let recent = span
+        .last
+        .is_some_and(|last| last >= oldest || local_time_at(last.timestamp()).date() >= today_date);
+    if complete && recent {
         for (at, breakdown) in events {
             if local_time_at(at.timestamp()).date() == today_date {
                 today.add(breakdown);
             }
-            let oldest = minute_buckets[0].started_at;
-            if *at >= oldest && *at < minute + Duration::minutes(1) {
+            if active && *at >= oldest && *at < minute + Duration::minutes(1) {
                 let index = at.signed_duration_since(oldest).whole_seconds();
                 if let Some(tokens) = &mut minute_buckets[index as usize / 60].tokens {
                     *tokens += breakdown.total();

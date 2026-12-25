@@ -1,0 +1,130 @@
+use gwt_core::test_support::{fixture_git_command, ScopedGwtHome};
+
+use super::{super::tests::Fixture, *};
+
+fn unasked(_: &str) -> Result<bool, String> {
+    panic!("only a GitHub address is asked about")
+}
+
+fn connect_to(project: &Path, address: &str) -> Reply {
+    let address = address.into();
+    answer_with(project, &Request::Connect { address }, unasked)
+}
+
+/// A machine whose settings name no address yet.
+fn unset<T>(fixture: &Fixture, machine: &str, work: impl FnOnce(&Path) -> T) -> T {
+    let home = fixture.directory.path().join(machine);
+    let _home = ScopedGwtHome::set(&home);
+    work(&fixture.project())
+}
+
+#[test]
+fn an_address_is_used_once_it_answered_and_turned_off_again() {
+    let fixture = Fixture::new();
+    fixture.sync("laptop");
+    unset(&fixture, "desk", |project| {
+        let off = answer_with(project, &Request::Status, unasked);
+        assert_eq!((off.address, off.error), (None, None));
+        assert!(!root().exists(), "looking leaves nothing behind");
+
+        let missing = fixture.directory.path().join("missing.git");
+        let refused = connect_to(project, &missing.to_string_lossy());
+        assert_eq!(refused.address, None);
+        assert!(refused.error.unwrap().contains("nothing was changed"));
+
+        let on = connect_to(project, &format!(" {} ", fixture.remote()));
+        assert_eq!(on.address, Some(fixture.remote()));
+        assert_eq!((on.error, on.last_error), (None, None));
+        assert!(on.last_success.is_some());
+        assert_eq!(on.computers.len(), 1);
+        assert_eq!((on.computers[0].requests, on.computers[0].work), (0, 0));
+        assert!(!on.this_computer.is_empty());
+
+        let off = answer_with(project, &Request::TurnOff, unasked);
+        assert_eq!((off.address, off.computers.len()), (None, 0));
+    });
+    assert_eq!(
+        fixture.sync("laptop").machines.len(),
+        1,
+        "what was sent stays"
+    );
+}
+
+#[test]
+fn another_address_is_used_from_the_start_and_the_first_one_again() {
+    let fixture = Fixture::new();
+    let second = fixture.directory.path().join("second.git");
+    std::fs::create_dir_all(&second).unwrap();
+    assert!(fixture_git_command(&second)
+        .args(["init", "--bare", "--quiet", "."])
+        .status()
+        .unwrap()
+        .success());
+    unset(&fixture, "desk", |project| {
+        for address in [
+            fixture.remote(),
+            second.to_string_lossy().into(),
+            fixture.remote(),
+        ] {
+            let reply = connect_to(project, &address);
+            assert_eq!((reply.error, reply.last_error), (None, None), "{address}");
+            assert_eq!(reply.address, Some(address));
+        }
+    });
+    assert_eq!(fixture.sync("laptop").machines.len(), 1);
+}
+
+#[test]
+fn an_address_others_can_read_or_that_holds_a_secret_is_refused() {
+    let fixture = Fixture::new();
+    unset(&fixture, "desk", |project| {
+        for (address, reason) in [
+            ("", "Enter the address"),
+            ("--upload-pack=x", "Enter the address"),
+            (
+                "https://me:secret@example.com/me/shared.git",
+                "password or a token",
+            ),
+            (
+                "https://secret@example.com/me/shared.git",
+                "password or a token",
+            ),
+            (
+                "ssh://me:secret@example.com/me/shared.git",
+                "password or a token",
+            ),
+            // The fixture's own origin, written another way.
+            (
+                "git@example.com:me/app.git",
+                "repository of the open project",
+            ),
+        ] {
+            let reply = connect_to(project, address);
+            assert!(reply.error.unwrap().contains(reason), "{address}");
+            assert_eq!(reply.address, None);
+        }
+        let connect = Request::Connect {
+            address: "https://github.com/me/shared.git".into(),
+        };
+        for (answer, reason) in [
+            (Ok(false), "not private"),
+            (Err("signed out".to_string()), "signed out"),
+        ] {
+            let reply = answer_with(project, &connect, |_| answer);
+            assert!(reply.error.unwrap().contains(reason));
+            assert_eq!(reply.address, None);
+        }
+        assert!(!root().exists());
+    });
+}
+
+#[test]
+fn a_secret_written_in_the_settings_file_is_not_shown() {
+    let address = "https://me:secret@example.com/me/shared.git";
+    assert_eq!(
+        without_sign_in(&format!("git fetch {address}: refused"), address),
+        "git fetch https://example.com/me/shared.git: refused"
+    );
+    let ssh = "ssh://git@example.com/me/shared.git";
+    assert_eq!(without_sign_in(ssh, ssh), ssh);
+}

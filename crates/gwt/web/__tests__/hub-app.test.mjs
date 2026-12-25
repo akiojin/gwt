@@ -456,7 +456,7 @@ test("Hub reconnect recovers a lost repository search without duplicating its of
   draft.value = 'fixture';
   draft.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   sockets[2].open();
-  assert.deepEqual(sockets[2].sent, [{ kind: 'frontend_ready' }, { kind: 'github_repository_search', query: 'fixture' }, { kind: 'github_repository_search', query: 'other' }]);
+  assert.deepEqual(sockets[2].sent, [{ kind: 'frontend_ready' }, { kind: 'github_repository_search', query: 'fixture' }, { kind: 'get_machine_settings' }, { kind: 'github_repository_search', query: 'other' }]);
   sockets[2].deliver({ kind: 'github_repository_search_error', query: 'fixture', message: 'Unavailable' });
   sockets[2].readyState = 3;
   sockets[2].handlers.close();
@@ -636,7 +636,12 @@ test("tray Clone URL opens the existing accessible clone dialog without starting
   assert.equal(document.querySelector('#clone-project-modal').classList.contains("open"), true);
   assert.ok(document.querySelector('#clone-project-modal .modal-shell[role="dialog"][aria-modal="true"]'));
   sockets[0].open();
-  assert.deepEqual(sockets[0].sent, [{ kind: "frontend_ready" }]);
+  assert.deepEqual(sockets[0].sent, [{ kind: "frontend_ready" }, { kind: "get_machine_settings" }]);
+  const parent = () => document.querySelector("#clone-project-parent-input");
+  sockets[0].deliver({ kind: "machine_settings", projects_folder: "/home/example/Workspace" });
+  assert.equal(parent().value, "/home/example/Workspace", "a clone starts from where this computer puts projects");
+  sockets[0].deliver({ kind: "machine_settings", projects_folder: "/data/code" });
+  assert.equal(parent().value, "/home/example/Workspace", "a place that is filled in stays");
 });
 
 test("unknown Hub actions retain the ordinary picker", () => {

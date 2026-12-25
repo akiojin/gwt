@@ -400,6 +400,9 @@ pub struct Settings {
     /// Release channel the update check follows: `rc` or `stable`. None
     /// follows the channel of the running build (Issue #8213).
     pub update_channel: Option<String>,
+    /// Where this computer puts new projects. None follows the project used
+    /// last. A project that is already here never moves.
+    pub projects_folder: Option<PathBuf>,
     /// Branches that cannot be deleted.
     pub protected_branches: Vec<String>,
     /// Default base branch for new worktrees.
@@ -463,6 +466,7 @@ impl Default for Settings {
         Self {
             auto_apply_updates: None,
             update_channel: None,
+            projects_folder: None,
             protected_branches: vec![
                 "main".to_string(),
                 "master".to_string(),

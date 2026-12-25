@@ -242,6 +242,9 @@ test("clone progress batches frames while drafts and modal actions stay synchron
   // The existing shell installer also registers a global hotkey listener.
   controller.installProjectShellChrome();
   document.getElementById('picker-clone-project').click();
+  assert.deepEqual(sent.splice(0), [{ kind: 'get_machine_settings' }], 'it asks where new projects go');
+  controller.proposeCloneParent('/home/example/Workspace');
+  assert.equal(dialogEl.querySelector('#clone-project-parent-input').value, '/home/example/Workspace');
   dialogEl.querySelector('[data-clone-mode="search"]').click();
   const query = dialogEl.querySelector('#clone-project-search-input');
   query.value = ' fixture ';

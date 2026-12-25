@@ -116,7 +116,7 @@ fn a_ready_machine_has_nothing_to_do() {
     assert!(checks.iter().all(SetupCheck::is_ready), "{checks:?}");
     assert_eq!(checks[2].account.as_deref(), Some("octo"));
     assert_eq!(checks[3].email.as_deref(), Some("me@example.com"));
-    assert!(can_continue(&checks));
+    assert!(can_continue(&checks, true));
 }
 
 // AC-009: what is missing and what could not be checked are told apart, each
@@ -268,13 +268,23 @@ fn a_fine_grained_token_is_not_called_missing_a_scope() {
 #[test]
 fn one_tool_is_enough_and_github_and_git_are_not_optional() {
     let not_installed = Err(io::ErrorKind::NotFound);
-    assert!(can_continue(&with(&[("codex --version", not_installed)])));
-    assert!(!can_continue(&with(&[
-        ("codex --version", not_installed),
-        ("claude --version", not_installed),
-    ])));
-    assert!(!can_continue(&with(&[(GH_TOKEN, Ok((1, "")))])));
-    assert!(!can_continue(&with(&[("git --version", not_installed)])));
+    assert!(can_continue(
+        &with(&[("codex --version", not_installed)]),
+        true
+    ));
+    assert!(!can_continue(
+        &with(&[
+            ("codex --version", not_installed),
+            ("claude --version", not_installed),
+        ]),
+        true
+    ));
+    assert!(!can_continue(&with(&[(GH_TOKEN, Ok((1, "")))]), true));
+    assert!(!can_continue(
+        &with(&[("git --version", not_installed)]),
+        true
+    ));
+    assert!(!can_continue(&with(&[]), false), "gwt's GitHub App");
 }
 
 #[test]
@@ -289,7 +299,7 @@ fn a_check_that_panics_leaves_the_others_alone() {
         result(&checks, "codex"),
         (CheckState::Unknown, Some(CheckReason::CheckFailed))
     );
-    assert!(can_continue(&checks));
+    assert!(can_continue(&checks, true));
 }
 
 #[test]
@@ -400,7 +410,7 @@ fn an_empty_machine_lists_every_supported_tool() {
             .is_some_and(|plan| plan.source == "npm");
         assert_eq!(check.needs_first.is_some(), npm, "{}", check.id);
     }
-    assert!(!can_continue(&checks));
+    assert!(!can_continue(&checks, true));
 }
 
 // tools-and-accounts AC-005: the checks run nothing but version and status
@@ -473,7 +483,7 @@ fn a_tool_that_cannot_do_the_work_is_not_enough_to_start() {
     answers.push(("agy login --status", Ok((0, ""))));
     let checks = run(&["agy"], machine(&answers), Arc::new(Saved::default()));
     assert!(checks.iter().all(SetupCheck::is_ready), "{checks:?}");
-    assert!(!can_continue(&checks));
+    assert!(!can_continue(&checks, true));
 }
 
 #[test]

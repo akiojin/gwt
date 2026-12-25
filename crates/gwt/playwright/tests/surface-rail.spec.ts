@@ -800,7 +800,7 @@ test.describe("Surface rail", () => {
     test.use({ hasTouch: true });
     const settingsPanelIds = [
       "general", "pm", "work", "environment", "board", "metrics", "system",
-      "supported-agents", "custom-agents", "agent-backends", "usage", "issues", "hooks",
+      "supported-agents", "custom-agents", "agent-backends", "usage", "issues", "team", "hooks",
     ];
     // Issue #6476: a turned-on phone connection, so its buttons are measured too.
     // Registered after the embedded routes, which otherwise answer 404 first.
@@ -886,9 +886,15 @@ test.describe("Surface rail", () => {
           return { name: input.getAttribute("aria-label") || target.textContent!.trim().slice(0, 30) || input.name || input.type || node.tagName,
             width: box.width, height: box.height, minHeight: getComputedStyle(target).minHeight };
         }));
+      // Two panels draw their controls once gwt has answered.
+      const answered = async (index: number) => {
+        if (settingsPanelIds[index] === "system") await expect(settings.getByLabel("Repository address")).toBeVisible();
+        if (settingsPanelIds[index] === "team") await expect(settings.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
+      };
       const desktop: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
         await tabs.nth(index).click();
+        await answered(index);
         desktop.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
       expect(desktop.join("\n")).not.toContain(":44px");
@@ -896,6 +902,7 @@ test.describe("Surface rail", () => {
       const at601: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
         await tabs.nth(index).click();
+        await answered(index);
         at601.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
       expect(at601, "601px keeps each panel control's desktop size").toEqual(desktop);
@@ -903,6 +910,7 @@ test.describe("Surface rail", () => {
         await page.setViewportSize({ width, height: 844 });
         for (let index = 0; index < settingsPanelIds.length; index++) {
           await tabs.nth(index).tap();
+          await answered(index);
           const panel = (await tabs.nth(index).textContent())!.trim();
           for (const target of await targets()) {
             expect(target.width, `${panel} ${target.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -1398,6 +1406,12 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
           windows.push(surfaceWindow(windows.some(data => data.id === id) ? `${id}-${zCounter}` : id, { preset: message.preset, surface_owner: message.surface_owner, z_index: zCounter }));
           this.emit(workspaceState());
         }
+        // Their controls are drawn from gwt's answer.
+        const asked = message as any;
+        if (asked.kind === "team") this.emit({ kind: "team", request_id: asked.request_id, repository: "octo/app", visibility: "PRIVATE",
+          board_shared: true, share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
+        if (asked.kind === "own_machines") this.emit({ kind: "own_machines", request_id: asked.request_id, address: null,
+          this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null });
         if (message.kind === "close_window") {
           const index = windows.findIndex(data => data.id === message.id);
           if (index >= 0) windows.splice(index, 1);
