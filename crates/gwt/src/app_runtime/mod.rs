@@ -1284,6 +1284,7 @@ mod themes;
 pub(crate) use gui_slice::GuiSliceBudget;
 mod seat_wait;
 mod session_history;
+mod side_list;
 pub(crate) mod terminal_convergence;
 mod title_sync;
 mod ui_trace;
@@ -2353,6 +2354,8 @@ pub struct AppRuntime {
     pub(crate) _runtime_namespace_gc: Option<gwt::runtime_gc::RuntimeNamespaceGcTask>,
     pub(crate) project_states: HashMap<gwt_core::repo_hash::ProjectKey, ProjectRuntimeState>,
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
+    /// The navigation's list as every connected page has it.
+    sent_side_list: Option<side_list::SideList>,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,
@@ -5627,6 +5630,7 @@ impl AppRuntime {
             active_tab_id,
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
+            sent_side_list: None,
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             project_tab_incarnations,
@@ -12380,9 +12384,16 @@ impl AppRuntime {
             FrontendEvent::RefreshOrphanDaemons => self.start_orphan_observation(client_id, None),
             FrontendEvent::LoadHomeConversation {
                 request_id,
+                project_key,
                 history,
                 all_before,
-            } => self.load_home_conversation_events(client_id, request_id, history, all_before),
+            } => self.load_home_conversation_events(
+                client_id,
+                request_id,
+                project_key.as_deref(),
+                history,
+                all_before,
+            ),
             FrontendEvent::HomeMessageMove {
                 message_id,
                 project_keys,
@@ -14266,6 +14277,7 @@ impl AppRuntime {
                 hub: self.hub_state_view(),
             },
         )];
+        events.push(self.side_list_reply(client_id));
         if let Some(state) = &self.pending_update {
             events.push(OutboundEvent::reply(
                 client_id,
