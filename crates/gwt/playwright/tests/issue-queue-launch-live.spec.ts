@@ -331,7 +331,7 @@ test.describe("Issue queue real backend launch", () => {
     const preferences = async () => JSON.parse((await fixture.monitorPreferencesBytes()).toString());
     const intent = async (operation: string) => (await preferences()).agent_switch_intents?.[operation];
     const openPlans = async (memberId: string) => {
-      await chooseInNavigation(current, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(current, '.project-screens [data-surface="agents"]');
       const agents = current.getByRole("region", { name: "Main pane", exact: true })
         .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${memberId}"]`).click();
@@ -741,7 +741,7 @@ test.describe("Issue queue real backend launch", () => {
         expect(observation.inbox.find((row: any) => row.issue_number === 43)).toMatchObject({
           claim_id: replacement.claim, launched_window_id: replacement.confirmation.window_id });
       };
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       const agents = page.getByRole("region", { name: "Main pane", exact: true })
         .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
@@ -1522,7 +1522,7 @@ request.catch(() => {});
         expect(resumedNormal.current_hook_event).toMatchObject({ event: "Stop", outcome: "normal" });
         expect((await fixture.actorEvents()).some((entry: any) => entry.stage === "normal_n2_started"
           && entry.operation === waiting.operation)).toBe(false);
-        await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+        await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
         const resumedAgents = page.getByRole("region", { name: "Main pane", exact: true })
           .locator(".agents-surface");
         await resumedAgents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
@@ -2080,7 +2080,7 @@ request.catch(() => {});
     const owner = (snapshot: any) => snapshot.members.find((member: any) =>
       member.issues.some((issue: any) => issue.issue_number === fixture.issueNumber));
     const openMemberPlans = async (memberId: string) => {
-      await chooseInNavigation(current, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(current, '.project-screens [data-surface="agents"]');
       const main = current.getByRole("region", { name: "Main pane", exact: true });
       await expect(main).toHaveAttribute("data-surface", "agents");
       const agents = main.locator(".agents-surface");
@@ -2433,7 +2433,7 @@ request.catch(() => {});
       const currentSurface = info.outputPath(`current-agent-surface-${theme}.png`);
       await page.screenshot({ path: currentSurface });
       await info.attach(`current-agent-surface-${theme}`, { path: currentSurface, contentType: "image/png" });
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(issueWindow).toBeVisible();
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: agent.window_id, data: "GWT_FIXTURE_EXIT\r" });
       await expect.poll(() => {
@@ -2645,7 +2645,7 @@ request.catch(() => {});
       expect(selected).toBeTruthy();
       const selectedLaunch = launches.find(launch => launch.gwt_session_id === selected.assignment.session_id)!;
       const otherLaunch = launches.find(launch => launch.gwt_session_id !== selected.assignment.session_id)!;
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       const agents = page.getByRole("region", { name: "Main pane", exact: true })
         .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${automatic.agent_member_id}"]`).click();
@@ -3201,7 +3201,7 @@ request.catch(() => {});
       expect(await workerIssues()).toEqual([sourceIssue, otherIssue]);
       expect(await assignments(projectKey)).toEqual([]);
       expect(fixture.processAlive(other.pid)).toBe(true);
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       const agents = page.getByRole("region", { name: "Main pane", exact: true })
         .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();

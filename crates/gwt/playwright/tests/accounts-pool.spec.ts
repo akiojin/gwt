@@ -94,7 +94,7 @@ exit 1
     }, { timeout: 45_000 }).toHaveLength(1);
     const running = (await fixture.launches())[0];
 
-    await page.locator(".project-bar").getByRole("button", { name: "Environments" }).click();
+    await page.locator('[data-destination="environments"]').click();
     const surface = page.locator(".exec-env");
     const rows = surface.locator('[data-account^="codex"]');
     const defaultRow = surface.locator('[data-account="codex"]');

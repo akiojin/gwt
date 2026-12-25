@@ -60,7 +60,7 @@ if (process.argv.includes('--version') || process.argv.includes('-V')) {
     await gotoLiveGwt(page, fixture.url);
 
     const surface = page.locator(".exec-env");
-    const openEnvironments = () => page.locator(".project-bar").getByRole("button", { name: "Environments" }).click();
+    const openEnvironments = () => page.locator('[data-destination="environments"]').click();
     const grok = surface.locator('[data-account="grok"]');
     await openEnvironments();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);

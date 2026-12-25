@@ -18,7 +18,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createFocusTrap } from "/focus-trap.js";
       import {
         HUB_PROJECTS_URL_PATH,
-        HUB_DECISIONS_URL_PATH,
+        HUB_OPEN_URL_PATH,
         HUB_URL_PATH,
         PROJECT_SCREENS,
         keepLastProject,
@@ -53,6 +53,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createProjectThemes } from "/project-themes.js";
       import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
+      import { createProjectChat } from "/project-chat.js";
       import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
@@ -83,6 +84,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
       import { createDeveloperMode } from "/developer-mode.js";
+      import { createOwnComputers, createTeamSettings } from "/team-settings.js";
       import { createReleaseNotesWindow } from "/release-notes-window.js";
 
       import { createTerminalWheelScrollController } from "/terminal-wheel-scroll.js";
@@ -169,12 +171,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createTerminalOutputBatcher } from "/terminal-output-buffer.js";
 
 
-      // The project rail and App tools share window selection state.
-      import {
-        applySurfaceSelection,
-        installSurfaceRail,
-        surfaceForWindow,
-      } from "/surface-rail.js";
+      import { surfaceForWindow } from "/surface-rail.js";
       import { createSplitSurfaces } from "/split-surfaces.js";
       import { createAgentsSurface } from "/agents-surface.js";
       import { createBrowserEnv } from "/theme-manager.js";
@@ -187,7 +184,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { windowCommandErrorPresentation } from "/window-command-error.js";
       import { shouldSkipTerminalFocusActivation } from "/clone-modal-focus-guard.js";
       import { createUiTraceProfiler } from "/ui-trace-profiler.js";
-      import { bindControlExplanations, setControlExplanation } from "/control-explanations.js";
       import { UI_TRACE_EVENT, createUiTraceWiring } from "/ui-trace-wiring.js";
       // SPEC-3015 — window runtime state normalization extracted from app.js;
       // backed by the generated protocol enum contract (/protocol-enums.js).
@@ -236,12 +232,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       };
 
       const uiTraceProfiler = createUiTraceProfiler();
-      const rail = document.getElementById("workspace-tools");
-      for (const control of rail.querySelectorAll("button[title]")) {
-        setControlExplanation(control, control.title);
-      }
-      const railExplanations = bindControlExplanations({ document, root: rail, id: "rail-control-explanation", placement: "right", passThrough: true });
-
       // SPEC-3064 Phase 3 (E5): the other wizard chrome element refs
       // (dialog/title/meta/summary/body/error/back/cancel/submit) moved to
       // /launch-wizard-surface.js; app.js keeps wizardModal for the modal
@@ -258,29 +248,36 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         ? migrationModal.querySelector(".modal-shell")
         : null;
       const appVersionLabel = document.getElementById("app-version");
+      const routeProjectKey = parseFrontendRoute(window.location.pathname).projectKey;
       // Issue #7740: the shared header's destinations. A later slice adds a
       // screen by adding its row to /app-chrome.js and its handler here.
       const appChrome = createAppChrome({
         document,
+        currentKey: routeProjectKey,
         handlers: {
-          decisions: () => openHomeDecisions(),
           pm: () => window.location.assign(HUB_URL_PATH),
-          notifications: () => notificationCenter.toggle(),
           // Issue #7639: the project list is the Projects view of the page at `/`.
           projects: () => window.location.assign(HUB_PROJECTS_URL_PATH),
-          agents: () => openAgents("ledger"),
+          open: () => window.location.assign(HUB_OPEN_URL_PATH),
+          openTask: task => openTask(task),
+          notifications: () => notificationCenter.toggle(),
           environments: () => openExecutionEnvironments(),
-          updates: () => openSurface("updates"),
+          agents: () => openAgents("ledger"),
           bug: () => bugReport.open(),
-          settings: () => openSurface("settings"),
-          // The rail draws the project's screens; a phone's tabs reach two of them.
-          issues: () => openSurface("issues"),
-          works: () => openSurface("works"),
+          ...Object.fromEntries(["chat", "needs", "issues", "themes", "works", "board", "branches", "settings", "updates"]
+            .map(surface => [surface, () => openSurface(surface)])),
+          specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
+          history: () => openAgents("project"),
+          ...Object.fromEntries(["index", "logs", "profile"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
         },
       });
       appChrome.mountContext(document.getElementById("app-head-context"));
       appChrome.mountNav(document.getElementById("app-head-nav"));
+      appChrome.mountProjectScreens(document.getElementById("project-screens"));
       appChrome.mountFooterPm(document.getElementById("app-foot-pm"));
+      // The navigation takes each change whole; its own store draws the rows.
+      const sideListEvents = createUiStateStore(null);
+      sideListEvents.subscribe(event => event, event => { if (event) appChrome.receive(event); });
 
       const decoderMap = new Map();
       const pendingSnapshotMap = new Map();
@@ -491,7 +488,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // its `/p/<repo-hash>` URL. The Project WebSocket scope comes from the
       // route, never from in-page selection, so reconnects rebind the same
       // Project and workspace actions never change the URL.
-      const routeProjectKey = parseFrontendRoute(window.location.pathname).projectKey;
       if (routeProjectKey) keepLastProject(window, routeProjectKey);
       // Issue #7654: the last decision-count read sent, and the counts of the
       // newest reply: every open project's total, and this project's own.
@@ -1028,7 +1024,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
             ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew", "github_apps"].includes(message.kind) ||
-            message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || (message.kind === "set_project_autonomy" && message.force_stop) ||
+            message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
             (message.kind === "get_hook_doctor" && message.repair === true) || message.kind === "update_user_hooks") {
@@ -1552,7 +1548,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       function isHubNavigationResult(kind) {
-        return ["hub_state", "project_open_error", "project_opened",
+        return ["hub_state", "side_list", "project_open_error", "project_opened",
           "picker_started", "picker_selected", "picker_cancelled", "picker_error", "picker_busy",
           "clone_project_parent_selected", "github_repository_search_results",
           "github_repository_search_error", "clone_project_progress", "clone_project_done",
@@ -1569,8 +1565,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         hubSocket = connection;
         const dispatcher = createSocketReceiveDispatcher({
           receive: (event) => {
-            if (hubSocket === connection
-              && (socket === connection || isHubNavigationResult(event.kind))) receive(event);
+            if (hubSocket !== connection || projectChat?.receive(event)) return;
+            if (socket === connection || isHubNavigationResult(event.kind)) receive(event);
           },
           onTrace: traceUi,
           shouldTrace: uiTraceWiring.isTracing,
@@ -1594,6 +1590,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             if (message.kind === "github_repository_search") replayedCloneSearchQueries.push(message.query);
           }
           resyncCloneProjectSearch(replayedCloneSearchQueries);
+          projectChat?.connected();
         };
         connection.addEventListener("open", handleHubOpen);
         connection.addEventListener("message", (event) => {
@@ -1611,6 +1608,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           pendingHubMessages.splice(0, pendingHubMessages.length,
             ...pendingHubMessages.filter(({ kind }) => kind !== "clone_project_start"));
           hubConnectionLost();
+            projectChat?.connectionLost();
           if (socket === connection) handleSocketClose();
           if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
           hubReconnectTimer = null;
@@ -2723,9 +2721,23 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
       });
 
-      function openHomeDecisions() {
-        window.location.assign(HUB_DECISIONS_URL_PATH);
+      // A row of the navigation: its agent while there is one, else its Issue.
+      function openTask({ windowId, issue }) {
+        if (windowId && workspaceWindowById(windowId)) frameWindow(windowId, { wait: true });
+        else if (issue) runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
       }
+
+      // The PM and Needs you tabs. They speak over the page's Hub connection.
+      const projectChat = routeProjectKey ? createProjectChat({
+        document, window, projectKey: routeProjectKey,
+        send: message => {
+          if (hubSocket?.readyState !== WebSocket.OPEN) return "unavailable";
+          hubSocket.send(JSON.stringify(message));
+          return "sent";
+        },
+        onOpenThemes: () => openSurface("themes"),
+        onDecisionsChange: () => requestDecisionCounts(),
+      }) : null;
 
       function openPmMessage(messageId) {
         const query = new URLSearchParams({ project: activeProjectKey(), message: messageId });
@@ -3004,10 +3016,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       // Rail selection follows the active layout pane.
       function selectSurface(surface, preset) {
-        // Issue #7649: the header's Agents is the ledger and the rail's Agents
-        // is the project's agents screen; only the one showing is marked.
+        // Issue #7649: the agent roster and this project's agent history are one
+        // surface; only the one showing is marked.
         const ledger = surface === "agents" && agentsSurface?.view === "ledger";
-        applySurfaceSelection(document, ledger ? null : surface, preset);
         // Search, Logs and Env vars are screens of their own, not the surface that hosts them.
         appChrome.setActiveSurface(["index", "logs", "profile"].includes(preset) ? preset
           : surface === "agents" && !ledger ? "project-agents" : surface);
@@ -3996,7 +4007,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ category: "info", condition: true, target: ISSUES_SCREEN, ...notice, projectRoot: activeProjectTab()?.project_root }),
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
         openHome: () => window.location.assign(HUB_URL_PATH),
-        openDecisions: openHomeDecisions,
+        openDecisions: () => openSurface("needs"),
         askProjectManager: issue => {
           keepHomeQuote(window, { project: activeProjectKey(), ...issue });
           window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
@@ -4830,6 +4841,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const mountToolNavigation = parent => createToolNavigation(parent, toolActions);
       const developerModeReplyModel = createUiStateStore(null);
       const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
+      const teamReplyModel = createUiStateStore(null);
+      const teamSettings = createTeamSettings({ send, replies: teamReplyModel });
+      const ownComputersReplyModel = createUiStateStore(null);
+      const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
       const {
         applyHookDoctorEvent,
@@ -4888,6 +4903,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
         developerMode,
+        teamSettings,
+        ownComputers,
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
         // Issue #8511: the project execution state lives with the project
         // stop/start control, not on Agents.
@@ -5518,6 +5535,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             hubCatalogModel.update(() => event.hub);
             break;
           }
+          case "side_list":
+            sideListEvents.update(() => ({ ...event }));
+            break;
           case "project_not_found": {
             if (event.project_key === routeProjectKey) projectRouteNotFoundModel.update(() => true);
             break;
@@ -5930,6 +5950,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "developer_mode":
             developerModeReplyModel.update(() => event);
             break;
+          case "team":
+            teamReplyModel.update(() => event);
+            break;
+          case "own_machines":
+            ownComputersReplyModel.update(() => event);
+            break;
           case "hook_doctor":
             applyHookDoctorEvent(event);
             break;
@@ -5986,7 +6012,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         worksSurface?.dispose();
         agentsSurface?.dispose();
         agentKanbanSurface.disposeAll();
-        railExplanations.dispose();
         splitSurfaces?.dispose();
         windowCatalogModel.dispose();
         agentActivityModel.dispose();
@@ -6154,7 +6179,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         getIssuePanels: () => monitorIssuePanels(issueMonitorModel.read(), issueWaitingReason),
         scheduleModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onAnswer: openHomeDecisions,
+        onAnswer: () => openSurface("needs"),
         onTalkToPm: () => window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`),
         onOpenHistory: () => { requestAgentRoster(); requestAgentSchedule(); },
         onOpenAgents: () => openAgents("project"),
@@ -6318,6 +6343,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           total: known.length && known.length === projects.length ? atLeast : null,
           atLeast,
           own: own ? own.waiting_count : null,
+          byProject: Object.fromEntries(projects.map(project => [project.project_key, project.waiting_count ?? null])),
         };
       }
 
@@ -6330,6 +6356,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         send({ kind: "load_decision_counts", request_id: ++decisionCountsRequested });
       }
       decisionCountsModel.subscribe(state => `${state.total}|${state.atLeast}`, syncAppChromePm);
+      decisionCountsModel.subscribe(state => state.byProject, counts => appChrome.setWaiting(counts || {}));
       decisionCountsModel.subscribe(state => state.own, own => {
         applyPmDecisions("decision-queue", own == null ? null : { waiting: own });
       });
@@ -6572,6 +6599,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onBranchesHost: setBranchesHost,
         onSpecsHost: setSpecsHost,
         onNotificationsHost: host => notificationCenter.setHost(host),
+        onChatHost: (tab, host) => projectChat?.setHost(tab, host),
 
         openSurface: (surface) => {
           const preset = surface === "issues" ? "issue" : surface;
@@ -6595,11 +6623,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           if (splitSurfaces.containsWindow(id) || (worksHost && worksSurface.isVisible(id))) scheduleTerminalFit(id, true);
         }
       });
-      installSurfaceRail(document, { openSurface: surface => {
-        if (surface === "specs") projectSpecs.forgetIssue();
-        return surface === "agents" ? openAgents("project")
-          : surface === "notifications" && !notificationCenter.isOpen() ? notificationCenter.open() : openSurface(surface);
-      } });
       launchWizardVisibilityModel.subscribe(model => model.open, open => {
         if (open) openSurface("works");
       });
@@ -6627,6 +6650,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           if (target === "agents") openAgents("ledger");
           else if (target === "index") focusOrSpawnPreset("index");
           else if (target === "notifications") notificationCenter.open();
+          else if (target === "bug") bugReport.open();
           else if (target !== "settings") openSurface(target);
           else openSurface("settings");
         }

@@ -224,7 +224,7 @@ test("live Project view close, Continue, ACK reconciliation and Stop preserve th
       await reopened.setViewportSize({ width: 1440, height: 900 });
       // Issue #8511: the project execution line sits with the project
       // stop/start in Settings > Issues, not on Agents.
-      await chooseInNavigation(reopened, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(reopened, '.project-screens [data-surface="agents"]');
       await expect(reopened.locator('.agents-surface [data-project-execution-status]')).toHaveCount(0);
       await reopened.evaluate(() => document.dispatchEvent(new CustomEvent('settings:open', { detail: { section: 'issues' } })));
       await expect(reopened.locator('[data-settings-panel="issues"] [data-settings-launch-action="project-autonomy"] [data-project-execution-status]').first()).toContainText('Saved choice: Continue');

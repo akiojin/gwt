@@ -136,6 +136,7 @@ const TOOL_SETTINGS_TABS = [
 ];
 const PROJECT_SETTINGS_TABS = [
   ["issues", "This project"],
+  ["team", "Team"],
   ["hooks", "Hook Center"],
 ];
 
@@ -770,6 +771,8 @@ export function createSettingsSurface({
   mountGithubIdentity = null,
   // SPEC developer-mode: the detailed records, under Measurement.
   developerMode = null,
+  teamSettings = null,
+  ownComputers = null,
   scheduleFrame,
 }) {
       // Issue #2698 PR 4 — same guard applied to the System Settings
@@ -1459,6 +1462,10 @@ export function createSettingsSurface({
         body.releasePhoneConnection = null;
         body.releaseDeveloperMode?.();
         body.releaseDeveloperMode = null;
+        body.releaseTeamSettings?.();
+        body.releaseTeamSettings = null;
+        body.releaseOwnComputers?.();
+        body.releaseOwnComputers = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         settingsWindowBodies.delete(body);
@@ -1788,6 +1795,12 @@ export function createSettingsSurface({
           phone.dataset.settingsPhone = "";
           machinePanels.system.append(createNode("h3", "settings-card-title", "Phone connection"), phone);
         }
+        // What is shared belongs to a project, so gwt answers for the open one.
+        if (ownComputers && body.dataset.settingsProjectRoot) {
+          const computers = createDiv();
+          computers.dataset.settingsOwnComputers = "";
+          machinePanels.system.append(createNode("h3", "settings-card-title", "My computers"), computers);
+        }
 
         const panelSupportedAgents = document.createElement("section");
         panelSupportedAgents.className = "settings-panel hidden";
@@ -1828,6 +1841,13 @@ export function createSettingsSurface({
         panelIssues.dataset.settingsPanel = "issues";
         linkSettingsPanel(panelIssues, windowData.id, "issues");
         bodyEl.appendChild(panelIssues);
+        const panelTeam = document.createElement("section");
+        panelTeam.className = "settings-panel hidden";
+        panelTeam.setAttribute("role", "tabpanel");
+        panelTeam.dataset.settingsPanel = "team";
+        linkSettingsPanel(panelTeam, windowData.id, "team");
+        if (!body.dataset.settingsProjectRoot) panelTeam.appendChild(createNode("p", "settings-help", "Open a project first."));
+        bodyEl.appendChild(panelTeam);
         const panelHooks = document.createElement("section");
         panelHooks.className = "settings-panel hidden";
         panelHooks.setAttribute("role", "tabpanel");
@@ -1902,6 +1922,12 @@ export function createSettingsSurface({
           body.releaseDeveloperMode?.();
           body.releaseDeveloperMode = event.detail.section === "metrics"
             ? developerMode?.mount(developerHost) : null;
+          body.releaseTeamSettings?.();
+          body.releaseTeamSettings = event.detail.section === "team" && body.dataset.settingsProjectRoot
+            ? teamSettings?.mount(panelTeam) : null;
+          const computers = body.querySelector("[data-settings-own-computers]");
+          body.releaseOwnComputers?.();
+          body.releaseOwnComputers = event.detail.section === "system" && computers ? ownComputers.mount(computers) : null;
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
           if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
           if (event.detail.section === "general") body.githubApps ??= mountGithubApps?.(githubAppsHost) || null;

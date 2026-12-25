@@ -419,6 +419,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "ModelServer",
         "Add or change a local model on gwt's Accounts screen. The user chooses where the work is sent.",
     ),
+    (
+        "OwnMachines",
+        "Enter or turn off the address the user's own computers share through in gwt's Settings, under System.",
+    ),
     ("PoolAccountLoginInput", SIGN_IN),
     ("RenamePoolAccount", SIGN_IN_NAME),
     ("RepairPmRegistration", CHOOSE_PM),
@@ -451,6 +455,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Open the project in gwt and choose Migrate in the dialog that shows the backup.",
     ),
     ("StartToolSignIn", SIGN_IN),
+    (
+        "Team",
+        "Stop the questions between PMs or let them go on, and show or hide how far the work is, in gwt's Settings, under Team.",
+    ),
     ("TestAgentBackendConnection", ENTER_KEY),
     ("TestBackendConnection", ENTER_KEY),
     ("UpdateAgentBackend", ENTER_KEY),

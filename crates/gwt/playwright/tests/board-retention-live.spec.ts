@@ -23,7 +23,7 @@ test("ordinary reconnect recovers Board and Logs reads without losing drafts or 
   }
   const board = page.locator('.workspace-window[data-preset="board"]').last();
   const logs = page.locator('.workspace-window[data-preset="logs"]').last();
-  await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
+  await chooseInNavigation(page, '.project-screens [data-surface="board"]');
   await expect(board).toBeVisible();
   await expect(board.locator(".board-destination-text")).toHaveText("Local");
   const boardId = (await board.getAttribute("data-id"))!;

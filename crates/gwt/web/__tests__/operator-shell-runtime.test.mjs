@@ -233,7 +233,7 @@ test("Operator shell fails open when browser storage and media APIs are unavaila
   }
 });
 
-test("Operator shell keeps the Command Rail always visible with no reveal state (SPEC-3038)", async () => {
+test("Operator shell keeps no reveal state for the navigation (SPEC-3038)", async () => {
   // SPEC-3038 US-1: the rail is grid-docked, so init must not install any
   // hover-reveal machinery or reveal dataset attributes. The one-shot legacy
   // localStorage migration from SPEC-2356 Phase 9 stays.
@@ -288,8 +288,6 @@ test("Operator shell keeps the Command Rail always visible with no reveal state 
       null,
       "window controls peek 帯 stays retired",
     );
-    const rail = document.getElementById("op-rail");
-    assert.ok(rail, "fixture must include the Command Rail");
 
     // FR-032: legacy keys must be removed on init.
     assert.equal(storage.getItem("gwt:ui:sidebar-collapsed"), null);
@@ -298,10 +296,6 @@ test("Operator shell keeps the Command Rail always visible with no reveal state 
     // No reveal state: the rail needs no data-op-* attributes, ever.
     assert.equal(document.documentElement.dataset.opSidebar, undefined);
     assert.equal(document.documentElement.dataset.opWindowControls, undefined);
-
-    // Hovering the rail must not flip any reveal state either.
-    rail.dispatchEvent(new window.Event("pointerenter", { bubbles: true }));
-    assert.equal(document.documentElement.dataset.opSidebar, undefined);
 
     // Storage must remain untouched (no chrome persistence).
     assert.equal(storage.getItem("gwt:ui:sidebar-collapsed"), null);
