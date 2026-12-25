@@ -1392,10 +1392,22 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
     projection.title = "gwt-manage-pr".to_string();
     projection.owner = Some("SPEC-2359".to_string());
     projection.summary = Some("foreign summary".to_string());
+    projection.git_details = Some(gwt_core::workspace_projection::GitDetails {
+        branch: Some("work/foreign".to_string()),
+        worktree_path: Some(repo.join("work/foreign")),
+        base_branch: None,
+        pr_number: Some(901),
+        pr_state: Some("open".to_string()),
+        pr_url: Some("https://example.invalid/pull/901".to_string()),
+        pr_created_at: None,
+        created_by_start_work: false,
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
+    });
     projection.agents.push({
         let mut agent = workspace_agent_summary_for_test(&session_id, Some("work-paused"));
         agent.window_id = Some(pane.id.clone());
-        agent.branch = Some("work/paused".to_string());
+        agent.branch = None;
+        agent.worktree_path = None;
         agent.title_summary = None;
         agent.current_focus = None;
         agent
@@ -1449,6 +1461,13 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
     assert_eq!(
         paused.title, "own work title",
         "pause title falls back to the session's own work item, not the shared projection"
+    );
+    let container = &paused.execution_containers[0];
+    assert_eq!(container.branch.as_deref(), Some("work/paused"));
+    assert_eq!(
+        (container.pr_number, container.pr_url.as_deref()),
+        (None, None),
+        "another Work's PR must not be recorded on this one"
     );
 }
 
