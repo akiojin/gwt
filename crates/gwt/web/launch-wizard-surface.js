@@ -114,8 +114,8 @@ export function createLaunchWizardSurface({
             clearLaunchWizardOpening();
             if (deferred.wizard) {
               launchWizardOpenError = null;
+              resetWizardPromptForOpening();
             }
-            resetWizardPromptForOpening(deferred.wizard);
             launchWizard = deferred.wizard;
           } else if (deferred.kind === "launch_wizard_open_error") {
             clearLaunchWizardPendingAction();
@@ -910,8 +910,8 @@ export function createLaunchWizardSurface({
 
       // A wizard that opens starts without the text written in the last one:
       // that text would be shown here but never reach the new launch.
-      function resetWizardPromptForOpening(nextWizard) {
-        if (launchWizard || !nextWizard) return;
+      function resetWizardPromptForOpening() {
+        if (launchWizard) return;
         clearTimeout(wizardAdvisoryTimer);
         wizardAdvisoryTimer = 0;
         wizardAdvisoryRequestSeq += 1;
@@ -2454,8 +2454,8 @@ export function createLaunchWizardSurface({
         clearLaunchWizardOpening();
         if (event.wizard) {
           launchWizardOpenError = null;
+          resetWizardPromptForOpening();
         }
-        resetWizardPromptForOpening(event.wizard);
         launchWizard = event.wizard;
         publishLaunchWizardVisibility();
         renderLaunchWizard();
