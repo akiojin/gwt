@@ -26,6 +26,7 @@ use crate::timestamp::UtcTimestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::incremental::{sort_newest_first, ListedFile};
 use super::state::{apply_staleness, DEFAULT_STALE_AFTER_SECS};
 use super::types::{
     CodexCredits, ProviderUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind,
@@ -381,12 +382,12 @@ pub fn codex_home() -> Option<PathBuf> {
 /// Find the most recently modified `rollout-*.jsonl` under `<home>/sessions`.
 pub fn newest_rollout(home: &Path) -> Option<PathBuf> {
     let sessions = home.join("sessions");
-    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-    visit_rollouts(&sessions, &mut |path, mtime| match &newest {
-        Some((best, _)) if *best >= mtime => {}
-        _ => newest = Some((mtime, path)),
+    let mut newest: Option<ListedFile> = None;
+    visit_rollouts(&sessions, &mut |file| match &newest {
+        Some(best) if best.modified >= file.modified => {}
+        _ => newest = Some(file),
     });
-    newest.map(|(_, p)| p)
+    newest.map(|file| file.path)
 }
 
 /// Rollout paths under `<home>/sessions` modified at/after `cutoff`, newest
@@ -397,28 +398,27 @@ pub fn rollouts_modified_since(
     cutoff: std::time::SystemTime,
     limit: usize,
 ) -> Vec<PathBuf> {
-    let sessions = home.join("sessions");
-    let mut all: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    visit_rollouts(&sessions, &mut |path, mtime| {
-        if mtime >= cutoff {
-            all.push((mtime, path));
-        }
-    });
-    all.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-    all.into_iter().take(limit).map(|(_, p)| p).collect()
+    let mut all = listed_rollouts(home);
+    all.retain(|file| file.modified >= cutoff);
+    all.into_iter().take(limit).map(|file| file.path).collect()
 }
 
 /// Collect rollout paths under `<home>/sessions`, newest first, capped at
 /// `limit`.
 pub fn recent_rollouts(home: &Path, limit: usize) -> Vec<PathBuf> {
-    let sessions = home.join("sessions");
-    let mut all: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    visit_rollouts(&sessions, &mut |path, mtime| all.push((mtime, path)));
-    all.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-    all.into_iter().take(limit).map(|(_, p)| p).collect()
+    let listed = listed_rollouts(home).into_iter().take(limit);
+    listed.map(|file| file.path).collect()
 }
 
-fn visit_rollouts(dir: &Path, f: &mut impl FnMut(PathBuf, std::time::SystemTime)) {
+/// Every rollout under `<home>/sessions`, newest first.
+pub(super) fn listed_rollouts(home: &Path) -> Vec<ListedFile> {
+    let mut all = Vec::new();
+    visit_rollouts(&home.join("sessions"), &mut |file| all.push(file));
+    sort_newest_first(&mut all);
+    all
+}
+
+fn visit_rollouts(dir: &Path, f: &mut impl FnMut(ListedFile)) {
     visit_rollouts_below(dir, &directory_identity, &mut Vec::new(), f);
 }
 
@@ -439,7 +439,7 @@ fn visit_rollouts_below<Id: PartialEq>(
     dir: &Path,
     identify: &impl Fn(&Path) -> std::io::Result<Id>,
     ancestors: &mut Vec<Option<Id>>,
-    f: &mut impl FnMut(PathBuf, std::time::SystemTime),
+    f: &mut impl FnMut(ListedFile),
 ) {
     let identity = identify(dir).ok();
     if identity.is_some() && ancestors.contains(&identity) {
@@ -457,7 +457,12 @@ fn visit_rollouts_below<Id: PartialEq>(
     ancestors.push(identity);
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        // The listing itself names the kind; only a link needs a look.
+        let is_dir = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_dir {
             visit_rollouts_below(&path, identify, ancestors, f);
         } else if path
             .file_name()
@@ -465,8 +470,9 @@ fn visit_rollouts_below<Id: PartialEq>(
             .map(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
             .unwrap_or(false)
         {
-            if let Ok(mtime) = entry.metadata().and_then(|m| m.modified()) {
-                f(path, mtime);
+            let listed = entry.metadata().ok();
+            if let Some(file) = listed.and_then(|metadata| ListedFile::new(path, &metadata)) {
+                f(file);
             }
         }
     }
@@ -496,9 +502,9 @@ pub fn rollout_session_id(path: &Path) -> Option<&str> {
 pub fn rollout_for_session(home: &Path, session_id: &str) -> Option<PathBuf> {
     let sessions = home.join("sessions");
     let mut found = None;
-    visit_rollouts(&sessions, &mut |path, _| {
-        if found.is_none() && rollout_matches_session(&path, session_id) {
-            found = Some(path);
+    visit_rollouts(&sessions, &mut |file| {
+        if found.is_none() && rollout_matches_session(&file.path, session_id) {
+            found = Some(file.path);
         }
     });
     found
@@ -1201,7 +1207,7 @@ mod tests {
             &home.path().join("sessions"),
             &|_| Err::<PathBuf, _>(std::io::ErrorKind::Unsupported.into()),
             &mut Vec::new(),
-            &mut |path, _| found.push(path),
+            &mut |file| found.push(file.path),
         );
         assert_eq!(found, [day.join("rollout-day.jsonl")]);
     }
@@ -1229,7 +1235,7 @@ mod tests {
                         }
                     },
                     &mut Vec::new(),
-                    &mut |path, _| found.push(path),
+                    &mut |file| found.push(file.path),
                 );
                 assert_eq!(
                     found,

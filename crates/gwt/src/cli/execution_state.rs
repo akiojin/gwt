@@ -1640,9 +1640,33 @@ struct RecoveredOwnerLedger {
     /// A reaped generation is recovered only while its worktree still publishes
     /// it, so that verdict also rests on the worktree's pointer and projection.
     publication: Option<(PathBuf, [AuthorityFileStamp; 2])>,
+    /// When the stamps were last compared with the files.
+    seen_at: std::time::Instant,
 }
 
+/// Nobody has worked on an owner whose ledger is this old for a while. A host
+/// keeps thousands of them, so their stamps are compared less often than once
+/// per pass (Issue #8121).
+const RESTING_OWNER_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+const RESTING_OWNER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 impl RecoveredOwnerLedger {
+    /// Whether this owner can skip a pass without a look at its files.
+    fn rests(owner_dir: &Path, now: std::time::Instant) -> bool {
+        RECOVERED_OWNER_LEDGERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(owner_dir)
+            .is_some_and(|recovered| {
+                now.saturating_duration_since(recovered.seen_at) < RESTING_OWNER_INTERVAL
+                    && recovered
+                        .ledger
+                        .modified
+                        .elapsed()
+                        .is_ok_and(|age| age >= RESTING_OWNER_AGE)
+            })
+    }
+
     fn publication(
         worktree: &Path,
         owner: ExecutionOwnerKey,
@@ -1682,16 +1706,20 @@ impl RecoveredOwnerLedger {
         RECOVERED_OWNER_LEDGERS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(owner_dir)
+            .get_mut(owner_dir)
             .is_some_and(|recovered| {
-                recovered.ledger == *ledger
+                let holds = recovered.ledger == *ledger
                     && recovered
                         .publication
                         .as_ref()
                         .is_none_or(|(worktree, files)| {
                             worktrees.values().any(|known| known == worktree)
                                 && files.iter().all(AuthorityFileStamp::is_current)
-                        })
+                        });
+                if holds {
+                    recovered.seen_at = std::time::Instant::now();
+                }
+                holds
             })
     }
 }
@@ -1707,6 +1735,9 @@ pub fn inspect_startup_active_generation_ledgers(
     let mut scan = StartupActiveGenerationScan::default();
     let mut worktrees_by_owner_root =
         std::collections::BTreeMap::<PathBuf, std::collections::BTreeMap<String, PathBuf>>::new();
+    let pass_started = std::time::Instant::now();
+    // The worktrees of a repository share one trusted root.
+    let mut moves_by_root = std::collections::BTreeMap::new();
 
     for worktree in worktrees {
         let canonical = match dunce::canonicalize(worktree) {
@@ -1734,7 +1765,14 @@ pub fn inspect_startup_active_generation_ledgers(
             continue;
         };
         let owners_root = trusted_root.join("execution-owners");
-        let binding_hash = match relocation::binding(&trusted_dir, &canonical) {
+        let moves = moves_by_root
+            .entry(trusted_root.to_path_buf())
+            .or_insert_with(|| relocation::read_moves(trusted_root));
+        let binding = match moves {
+            Ok(moves) => relocation::binding_among(moves, &canonical).map_err(|e| e.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        let binding_hash = match binding {
             Ok(binding) => binding,
             Err(error) => {
                 push_startup_scan_failure(&mut scan, &canonical, error);
@@ -1805,6 +1843,9 @@ pub fn inspect_startup_active_generation_ledgers(
                 continue;
             };
             scan.owners_inspected += 1;
+            if RecoveredOwnerLedger::rests(&path, pass_started) {
+                continue;
+            }
             let stamp = AuthorityFileStamp::read(path.join(GENERATION_LEDGER_FILE));
             if stamp.as_ref().is_some_and(|stamp| {
                 RecoveredOwnerLedger::holds(&path, stamp, &worktrees_by_binding)
@@ -1877,6 +1918,7 @@ pub fn inspect_startup_active_generation_ledgers(
                     RecoveredOwnerLedger {
                         ledger,
                         publication: None,
+                        seen_at: std::time::Instant::now(),
                     }
                     .remember(&path);
                 }
@@ -1944,6 +1986,7 @@ pub fn inspect_startup_active_generation_ledgers(
                     RecoveredOwnerLedger {
                         ledger,
                         publication: Some(publication),
+                        seen_at: std::time::Instant::now(),
                     }
                     .remember(&path);
                 }
@@ -24479,6 +24522,50 @@ mod tests {
             "a lost publication is recovered though the ledger did not change"
         );
         assert!(validations > 0);
+    }
+
+    #[test]
+    fn issue_8121_an_owner_nobody_worked_on_for_a_day_skips_most_passes() {
+        let owners = tempfile::tempdir().unwrap();
+        let remember = |name: &str, age: std::time::Duration| {
+            let dir = owners.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(GENERATION_LEDGER_FILE);
+            let file = fs::File::create(&path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            RecoveredOwnerLedger {
+                ledger: AuthorityFileStamp::read(path).unwrap(),
+                publication: None,
+                seen_at: std::time::Instant::now(),
+            }
+            .remember(&dir);
+            dir
+        };
+        let resting = remember("owner-1", RESTING_OWNER_AGE * 2);
+        let recent = remember("owner-2", RESTING_OWNER_AGE / 2);
+        let seen_at = |dir: &Path| RECOVERED_OWNER_LEDGERS.lock().unwrap()[dir].seen_at;
+        let seen = seen_at(&resting);
+        assert!(RecoveredOwnerLedger::rests(&resting, seen));
+        assert!(!RecoveredOwnerLedger::rests(&recent, seen_at(&recent)));
+        assert!(!RecoveredOwnerLedger::rests(
+            &owners.path().join("owner-3"),
+            seen
+        ));
+
+        // Once a look is due, only an unchanged ledger renews the rest.
+        let due = seen + RESTING_OWNER_INTERVAL;
+        assert!(!RecoveredOwnerLedger::rests(&resting, due));
+        let path = resting.join(GENERATION_LEDGER_FILE);
+        let holds = || {
+            let stamp = AuthorityFileStamp::read(path.clone()).unwrap();
+            RecoveredOwnerLedger::holds(&resting, &stamp, &Default::default())
+        };
+        assert!(holds());
+        assert!(seen_at(&resting) >= seen);
+        assert!(RecoveredOwnerLedger::rests(&resting, seen_at(&resting)));
+        fs::write(&path, "changed").unwrap();
+        assert!(!holds());
     }
 
     /// The periodic readers of a seat share one decoding of its ledger until
