@@ -32,6 +32,46 @@ pub const SKILL_DESCRIPTION: &str = "Use in the resident PM agent session for pr
 /// Provider-required final response for a PM cycle with no conversation entry.
 pub const REPORTS_ONLY_RESPONSE: &str = "[gwt] Reports only";
 
+/// The project a PM works for, as far as its guidance differs (Issue #9171).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmGuidanceScope {
+    /// The branch pull requests land on, without `origin/`.
+    pub integration_branch: String,
+    /// gwt's own repository, whose development rules go to no other project.
+    pub is_gwt: bool,
+}
+
+impl PmGuidanceScope {
+    /// gwt's own repository, the only one that receives every rule.
+    pub fn gwt() -> Self {
+        Self {
+            integration_branch: "develop".into(),
+            is_gwt: true,
+        }
+    }
+}
+
+const GWT_ONLY_BEGIN: &str = "<!-- gwt only -->\n";
+const GWT_ONLY_END: &str = "<!-- /gwt only -->\n";
+const BASE_BRANCH: &str = "{{base}}";
+
+/// The contract one project's PM reads: the shared rules with that project's
+/// integration branch, and gwt's own development rules only for gwt.
+fn contract_for(scope: &PmGuidanceScope) -> String {
+    let mut parts = SKILL_BODY_EN.split(GWT_ONLY_BEGIN);
+    let mut contract = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (gwt_only, shared) = part
+            .split_once(GWT_ONLY_END)
+            .expect("a gwt-only passage is closed");
+        if scope.is_gwt {
+            contract.push_str(gwt_only);
+        }
+        contract.push_str(shared);
+    }
+    contract.replace(BASE_BRANCH, &scope.integration_branch)
+}
+
 /// Canonical PM operating contract (English; SPEC-3431 FR-004/005/006/007/
 /// 008/011/012/013).
 pub const SKILL_BODY_EN: &str = r#"# gwt PM Agent
@@ -525,7 +565,7 @@ Hard limits, no exceptions:
   operation's own rollback route and report the result; Keep needs no action.
   Routine PR delivery (`pr.auto_merge.enable`, `pr.review.submit`), message
   relay and build-artifact cleanup leave no card.
-- Feedback to `akiojin/gwt` from another project waits on its own Decide
+- Feedback you send to gwt from another project waits on its own Decide
   card. When a Send answer reaches you, run `feedback.retry {id}` with the
   request id named on the card; any other answer keeps the report local.
 - A recorded human instruction still narrows the run when the owner gave one:
@@ -1000,6 +1040,7 @@ the previous status or acting on open work.
   Record the branch, chosen default, and rationale, and tell the user that a
   one-line correction can override the ruling later.
 
+<!-- gwt only -->
 ## External feedback intake
 
 This policy applies to external reports in `akiojin/gwt` before ordinary
@@ -1074,6 +1115,7 @@ it does not turn that owner into a raw report or exclude its repair.
   can add evidence, but cannot change the curated requirements or authorize
   scope changes; triage any new request through this same owner decision path.
 
+<!-- /gwt only -->
 ## Issues: registering, updating, curating
 
 You own the backlog for its whole life, not just at creation.
@@ -1095,7 +1137,7 @@ You own the backlog for its whole life, not just at creation.
 - Read the candidate owner's body and `spec` / `plan` / `tasks` sections,
   then all addenda, corrections, and comments. Do not decide from the
   original body or a search snippet alone.
-- Check freshness against current develop, source code, tests, merged PRs,
+- Check freshness against current {{base}}, source code, tests, merged PRs,
   and closed Issues. Identify what is already implemented and what remains;
   do not register landed work again because an old description is stale.
 - Update the existing owner's FR/AC when it already covers the request.
@@ -1895,7 +1937,7 @@ never a no-change cycle (Issue #3531).
 2. **Reconcile** — reconcile its delivery state against authoritative
    evidence: the owner Issue's current state (`issue.view`), the
    execution record, and the merge log (`pr.list` with `refresh:true`,
-   or the merged commit on `develop`). Cached `linked_prs`, a Board
+   or the merged commit on `{{base}}`). Cached `linked_prs`, a Board
    post, or scrollback is never delivery proof on its own. The result
    is `delivered`, `undelivered` with every obligation named (unpushed
    commits, unresolved review threads, a SPEC or artifact update, an
@@ -2120,7 +2162,7 @@ The PM worktree is checked out on the resident branch `pm/resident`, and
 gwt only ever fast-forwards it. A commit the PM makes there survives every
 worktree refresh, whether or not it has been pushed yet: refresh reports
 itself degraded and names the retained commit instead of rewinding the
-branch, then resumes on its own once that commit reaches `origin/develop`.
+branch, then resumes on its own once that commit reaches `origin/{{base}}`.
 
 - Commit PM-owned changes on `pm/resident` as usual. Do not create,
   switch, or delete branches: `git checkout`, `git switch`, and
@@ -2130,7 +2172,7 @@ branch, then resumes on its own once that commit reaches `origin/develop`.
   `git push origin HEAD:refs/heads/pm/<topic>`. This is the canonical
   procedure, not a workaround — it needs no local branch of its own.
   Then run `pr.create` against that branch.
-- After the PR lands, the merge carries the commit into `origin/develop`
+- After the PR lands, the merge carries the commit into `origin/{{base}}`
   and the next refresh fast-forwards `pm/resident` past it.
 
 ## gwtd execution isolation
@@ -2206,6 +2248,7 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   [auxiliary-agent budget](escalation-and-reporting.md#auxiliary-agents);
   defer it while that slot is occupied or intake is queued, and continue
   snapshot reconciliation instead.
+<!-- gwt only -->
 - In `akiojin/gwt`, inspect retained external-feedback exclusions and fixed
   `gwt-feedback-triage` / `gwt-feedback-evidence` updates through existing
   canonical Issue reads/search (`search`, `issue.view`, `issue.comments`).
@@ -2218,6 +2261,7 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   execution queue. Track
   reviewed updates and pending owner decisions in PM scratch notes so later
   edits receive triage without repeating a settled decision or creating owners.
+<!-- /gwt only -->
 - Every cycle, call `errors.list` with `params.since` set to the timestamp
   of the last successful check. Triage every new launch failure, hook
   failure, operation refusal, and daemon fault. Do not rely on
@@ -2397,13 +2441,15 @@ regression gets an owner before a user has to report it.
   exists, add an `issue.comment` with the period, host, sample count, `p95`,
   `worst`, budget and violation count, and only when those numbers changed
   materially since your last comment on it.
+<!-- gwt only -->
 - In `akiojin/gwt`, when no open owner exists, register one Issue for the
   target through the existing intake rules. Put the same evidence in it, state
   which trigger applied (a recorded violation, or an over-budget `p95` on at
   least 20 samples), and give it the completion
   criteria that `docs/perf/README.md` requires. Then follow the PM review
   procedure in that file for the route inventory.
-- In every other project the overrun still belongs to gwt. Do not register a
+<!-- /gwt only -->
+- Outside gwt's own repository the overrun still belongs to gwt. Do not register a
   project Issue for it; report it once per target through `gwt-feedback` with
   the same evidence.
 - An over-budget route whose owner is open but neither queued nor running is unstarted work.
@@ -2647,12 +2693,14 @@ measure; never leave a column out and never guess one.
   a Draft `MERGE-CANDIDATE`. A row with no
   `default_action_operation` is advice you act on, not a call you make.
   Never invent an operation for a row that names none.
+<!-- gwt only -->
 - The User-owned repository `akiojin/gwt` cannot use merge queue (#4937).
   Its develop uses `strict=false` while keeping the required checks
   (Issue #5169). Do not synchronize a BEHIND PR merely because the base
   moved. Synchronize only for `CONFLICTED`, through the owning agent's
   conflict resolution. Let green PRs land through auto-merge; the combined
   develop tree is checked by post-merge CI rather than a merge queue.
+<!-- /gwt only -->
 - A `BEHIND` row with `required_status_checks_strict: false` needs no base
   synchronization. This field is measured from base branch protection,
   not assumed from the repository name. Its `default_action` starts with
@@ -2675,12 +2723,15 @@ measure; never leave a column out and never guess one.
   progress, and no unresolved review thread — update that one, and let
   the next cycle pick the next. Do not update a second PR in the same
   cycle, and never update every `BEHIND` row at once.
+<!-- gwt only -->
 - On a develop post-merge CI failure, inspect the automatic `bug` Issue
   from `post-merge-ci.yml` and its run URL, then promptly register a fix or
   deliberate revert Issue (or refine the existing notification Issue).
-  Do not automatically revert unrelated changes. Strict-policy, required-check
-  and merge-queue changes are repository administration; propose them to the
-  user when needed, rather than using a raw GitHub write.
+  Do not automatically revert unrelated changes.
+<!-- /gwt only -->
+- Strict-policy, required-check and merge-queue changes are repository
+  administration; propose them to the user when needed, rather than using a raw
+  GitHub write.
 - `pr.update_branch` refuses a PR whose base would conflict and reports
   `CONFLICTED` without pushing anything. That is the owner's work:
   relaunch the owner, and never resolve a conflict yourself.
@@ -2712,7 +2763,7 @@ measure; never leave a column out and never guess one.
 ## Unlanded branch stocktake
 
 `pr.list` also answers `unlanded_branches`: every remote `work/issue-*`
-branch with commits `origin/develop` does not have and no open PR
+branch with commits `origin/{{base}}` does not have and no open PR
 carrying them. Each row names the `branch`, its `owner_issue`, how many
 commits it is `ahead`, and its `last_commit_at`. It is read from local
 refs, so it costs no GitHub budget. `unlanded_branch_count` is the row count.
@@ -2723,7 +2774,7 @@ retry `pr.list` with `refresh:true` after the budget recovers. A snapshot
 inside the normal TTL still supports the stocktake.
 
 - Read it every cycle. A row is committed work with nothing carrying it
-  to `develop` — #3551 sat unlanded for ten days because no open PR
+  to `{{base}}` — #3551 sat unlanded for ten days because no open PR
   mentioned it and nothing else looked.
 - Resolve each row one of two ways: relaunch the owner Issue so the work
   reaches a PR, or rule the branch archived and say so in the digest. A
@@ -2760,6 +2811,7 @@ Register a new Issue only when the *work* is new: a different scope, a
 follow-up the owner Issue explicitly deferred, or a defect the owner
 never covered. "The record went terminal" is not new work.
 
+<!-- gwt only -->
 ## Interrupted release check
 
 `/release` bumps the version on `develop` and only then opens the
@@ -2792,6 +2844,7 @@ gap stays invisible until someone happens to look (Issue #3516).
   its first detection, recovery, or a change in state or required action;
   keep an unchanged recovery failure under supervision without another digest.
 
+<!-- /gwt only -->
 ## GitHub read budget
 
 Your own survey is the most likely cause of a shared-quota exhaustion
@@ -2810,9 +2863,12 @@ that then stalls the Issues scan and every agent's PR handoff.
 ## Heavy verification serialization
 
 Only canonical `verify.run` acquires the host-wide lease, in-process for
-its own run. Initial `cargo build -p gwt --bin gwtd`, ordinary Cargo / TDD /
-lint / coverage, direct headed browser checks, and pre-push checks do not require a verification lease.
+its own run. Ordinary builds, TDD, lint and coverage, direct headed browser
+checks, and pre-push checks do not require a verification lease.
 Do not ask agents to acquire a manual lease for these operations.
+<!-- gwt only -->
+The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among them.
+<!-- /gwt only -->
 
 - Inspect `verify.lease.status` when canonical verification is waiting.
   An agent with a `waiting` declaration is waiting, not stuck; do not stop
@@ -3122,19 +3178,17 @@ const REFERENCE_SECTIONS: &[(&str, &str)] = &[
     ("escalation-and-reporting.md", "## NeedsHuman"),
 ];
 
-fn reference_sections() -> impl Iterator<Item = (&'static str, &'static str)> {
+fn reference_sections(contract: &str) -> impl Iterator<Item = (&'static str, &str)> {
     REFERENCE_SECTIONS
         .iter()
         .enumerate()
-        .map(|(index, &(name, heading))| {
-            let start = SKILL_BODY_EN
-                .find(heading)
-                .expect("canonical reference heading");
+        .map(move |(index, &(name, heading))| {
+            let start = contract.find(heading).expect("canonical reference heading");
             let end = REFERENCE_SECTIONS
                 .get(index + 1)
-                .map(|&(_, next)| SKILL_BODY_EN.find(next).expect("next reference heading"))
-                .unwrap_or(SKILL_BODY_EN.len());
-            (name, &SKILL_BODY_EN[start..end])
+                .map(|&(_, next)| contract.find(next).expect("next reference heading"))
+                .unwrap_or(contract.len());
+            (name, &contract[start..end])
         })
 }
 
@@ -3173,14 +3227,20 @@ pub(crate) const GUIDANCE: Guidance<'static> = Guidance {
 ///
 /// Atomic and idempotent. User-edited content is overwritten by design: this
 /// is a gwt-managed asset.
-pub fn generate_pm_guidance_for(worktree: &Path, target: ManagedAssetTarget) -> io::Result<()> {
-    write_skill_md(&worktree.join(target.skills_root()), target)
+pub fn generate_pm_guidance_for(
+    worktree: &Path,
+    target: ManagedAssetTarget,
+    scope: &PmGuidanceScope,
+) -> io::Result<()> {
+    write_skill_md(&worktree.join(target.skills_root()), target, scope)
 }
 
-/// The Claude Code and Codex copies together, for standalone callers and tests.
+/// gwt's own Claude Code and Codex copies together, for standalone callers and
+/// tests.
 pub fn generate_pm_guidance(worktree: &Path) -> io::Result<()> {
-    generate_pm_guidance_for(worktree, ManagedAssetTarget::ClaudeCode)?;
-    generate_pm_guidance_for(worktree, ManagedAssetTarget::Codex)
+    let scope = PmGuidanceScope::gwt();
+    generate_pm_guidance_for(worktree, ManagedAssetTarget::ClaudeCode, &scope)?;
+    generate_pm_guidance_for(worktree, ManagedAssetTarget::Codex, &scope)
 }
 
 /// Path of the generated guidance within a provider's skills root.
@@ -3188,9 +3248,14 @@ pub fn skill_path(skills_root: &Path) -> PathBuf {
     skills_root.join(SKILL_NAME).join("SKILL.md")
 }
 
-fn write_skill_md(skills_root: &Path, provider: ManagedAssetTarget) -> io::Result<()> {
+fn write_skill_md(
+    skills_root: &Path,
+    provider: ManagedAssetTarget,
+    scope: &PmGuidanceScope,
+) -> io::Result<()> {
     let leaf = skills_root.join(SKILL_NAME);
-    for (name, body) in reference_sections() {
+    let contract = contract_for(scope);
+    for (name, body) in reference_sections(&contract) {
         write_text_atomically(
             &leaf.join("references").join(name),
             &format!("{}\n", body.trim_end()),
@@ -3210,8 +3275,9 @@ pub fn generate_pm_guidance_with_policy(
     skills_root: &Path,
     provider: ManagedAssetTarget,
     policy: &str,
+    scope: &PmGuidanceScope,
 ) -> io::Result<()> {
-    write_skill_md(skills_root, provider)?;
+    write_skill_md(skills_root, provider, scope)?;
     let policy_path = skills_root
         .join(SKILL_NAME)
         .join("references/project-policy.md");
@@ -3227,6 +3293,79 @@ pub fn generate_pm_guidance_with_policy(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// What gwt's own PM reads.
+    fn gwt_contract() -> &'static str {
+        static CONTRACT: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| contract_for(&PmGuidanceScope::gwt()));
+        &CONTRACT
+    }
+
+    fn for_project(branch: &str) -> String {
+        let dir = TempDir::new().unwrap();
+        let scope = PmGuidanceScope {
+            integration_branch: branch.into(),
+            is_gwt: false,
+        };
+        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::ClaudeCode, &scope).unwrap();
+        read_contract(skill_path(&dir.path().join(".claude/skills"))).unwrap()
+    }
+
+    /// Issue #9171 AC-1: another project's PM gets no rule about developing
+    /// gwt, and is sent to no branch that its project does not use.
+    #[test]
+    fn another_projects_pm_gets_no_rule_about_developing_gwt() {
+        let contract = for_project("main");
+        for gwt_only in [
+            "akiojin",
+            "post-merge-ci.yml",
+            "cargo build -p gwt",
+            "origin/develop",
+            "`/release`",
+            "release.status",
+            "gwt-feedback-triage",
+            "gwt only -->",
+            "{{",
+        ] {
+            assert!(!contract.contains(gwt_only), "leaked {gwt_only}");
+        }
+        for (_, heading) in REFERENCE_SECTIONS {
+            assert!(contract.contains(heading), "lost {heading}");
+        }
+    }
+
+    /// AC-2: gwt's own PM still reads every line of the contract.
+    #[test]
+    fn gwts_own_pm_keeps_every_rule() {
+        let expected = SKILL_BODY_EN
+            .replace(GWT_ONLY_BEGIN, "")
+            .replace(GWT_ONLY_END, "")
+            .replace(BASE_BRANCH, "develop");
+        assert_eq!(gwt_contract(), expected);
+        for rule in [
+            "This policy applies to external reports in `akiojin/gwt`",
+            "`post-merge-ci.yml`",
+            "`cargo build -p gwt --bin gwtd`",
+            "reaches `origin/develop`",
+            "`develop -> main` Release PR",
+            "`akiojin/gwt` cannot use merge queue",
+        ] {
+            assert!(expected.contains(rule), "lost {rule}");
+        }
+    }
+
+    /// AC-3: the branch the project's pull requests land on is the one named.
+    #[test]
+    fn the_projects_own_integration_branch_is_named() {
+        let contract = unwrapped(&for_project("trunk"));
+        for rule in [
+            "resumes on its own once that commit reaches `origin/trunk`",
+            "carries the commit into `origin/trunk`",
+            "commits `origin/trunk` does not have",
+        ] {
+            assert!(contract.contains(rule), "missing {rule}");
+        }
+    }
 
     fn read_contract(path: impl AsRef<Path>) -> io::Result<String> {
         let path = path.as_ref();
@@ -3285,7 +3424,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join(".codex/skills");
         let policy = "Explicit project rule.\n".repeat(200);
-        generate_pm_guidance_with_policy(&root, ManagedAssetTarget::Codex, &policy).unwrap();
+        generate_pm_guidance_with_policy(
+            &root,
+            ManagedAssetTarget::Codex,
+            &policy,
+            &PmGuidanceScope::gwt(),
+        )
+        .unwrap();
         let path = skill_path(&root);
         let router = std::fs::read_to_string(&path).unwrap();
         assert!(router.len() < 2500);
@@ -3298,7 +3443,12 @@ mod tests {
         );
         assert!(managed_paths(&root).contains(&path));
         assert!(read_contract(&path).unwrap().contains(&policy));
-        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::Codex).unwrap();
+        generate_pm_guidance_for(
+            dir.path(),
+            ManagedAssetTarget::Codex,
+            &PmGuidanceScope::gwt(),
+        )
+        .unwrap();
         assert!(
             !root
                 .join(SKILL_NAME)
@@ -3312,7 +3462,12 @@ mod tests {
     #[test]
     fn pm_policy_cleanup_rejects_symlink_mutation() {
         let root = TempDir::new().unwrap();
-        generate_pm_guidance_for(root.path(), ManagedAssetTarget::Codex).unwrap();
+        generate_pm_guidance_for(
+            root.path(),
+            ManagedAssetTarget::Codex,
+            &PmGuidanceScope::gwt(),
+        )
+        .unwrap();
         let external = TempDir::new().unwrap();
         let sentinel = external.path().join("policy.md");
         std::fs::write(&sentinel, "sentinel").unwrap();
@@ -3335,7 +3490,12 @@ mod tests {
             assert!(output.status.success(), "{output:?}");
         }
 
-        let error = generate_pm_guidance_for(root.path(), ManagedAssetTarget::Codex).unwrap_err();
+        let error = generate_pm_guidance_for(
+            root.path(),
+            ManagedAssetTarget::Codex,
+            &PmGuidanceScope::gwt(),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("delete"), "{error}");
         assert!(
             error.to_string().contains(&target.display().to_string()),
@@ -3365,7 +3525,7 @@ mod tests {
                 "router must stay small: {} bytes",
                 root.len()
             );
-            assert!(root.len() * 3 < SKILL_BODY_EN.len());
+            assert!(root.len() * 3 < gwt_contract().len());
             let startup =
                 std::fs::read_to_string(leaf.join("references/role-and-boundaries.md")).unwrap();
             assert!(
@@ -3434,7 +3594,8 @@ mod tests {
                 );
             }
             assert_eq!(
-                contract, SKILL_BODY_EN,
+                contract,
+                gwt_contract(),
                 "every responsibility must survive, in order"
             );
             assert!(contract.contains("issue.monitor.recovery.record"));
@@ -3515,7 +3676,7 @@ mod tests {
     }
 
     fn body() -> String {
-        unwrapped(SKILL_BODY_EN)
+        unwrapped(gwt_contract())
     }
 
     fn markdown_bullets(section: &str) -> Vec<String> {
@@ -3957,7 +4118,7 @@ mod tests {
 
     #[test]
     fn contract_puts_quality_first_when_minimizing_user_intervention() {
-        let (_, decision) = SKILL_BODY_EN
+        let (_, decision) = gwt_contract()
             .split_once("## Decide instead of asking")
             .expect("decision policy section");
         let first_paragraph = decision
@@ -3989,7 +4150,7 @@ mod tests {
         }
         let current = section("## Current PM status");
         assert!(current.contains("assigned agent name"));
-        let references = reference_sections()
+        let references = reference_sections(gwt_contract())
             .find(|(name, _)| *name == "escalation-and-reporting.md")
             .unwrap()
             .1;
@@ -4242,7 +4403,7 @@ mod tests {
         assert!(body().contains(
             "No intermediate confirmation questions except for the intake questions explicitly allowed below"
         ));
-        let request_intake = SKILL_BODY_EN
+        let request_intake = gwt_contract()
             .split_once("## Request intake via sub-agents")
             .map(|(_, remainder)| remainder)
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
@@ -4289,7 +4450,7 @@ mod tests {
     /// work while suppressing duplicate Reports for an unchanged waiting episode.
     #[test]
     fn contract_reports_unresolved_waits_concisely_and_drives_each_cycle() {
-        let observation = SKILL_BODY_EN
+        let observation = gwt_contract()
             .split_once("## Observing the running agents")
             .map(|(_, remainder)| remainder)
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
@@ -4314,7 +4475,7 @@ mod tests {
         );
         assert!(observation.contains("Reconcile the wait every resident cycle"));
 
-        let reporting = SKILL_BODY_EN
+        let reporting = gwt_contract()
             .split_once("## Reporting cadence")
             .map(|(_, remainder)| remainder)
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
@@ -4433,7 +4594,7 @@ mod tests {
 
     /// Bounded body of one `## heading` section, whitespace-collapsed.
     fn section(heading: &str) -> String {
-        let text = SKILL_BODY_EN
+        let text = gwt_contract()
             .split_once(heading)
             .map(|(_, remainder)| remainder)
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
@@ -4456,7 +4617,7 @@ mod tests {
                 "missing ruling contract: {phrase}"
             );
         }
-        let guidance = unwrapped(SKILL_BODY_EN);
+        let guidance = unwrapped(gwt_contract());
         assert!(guidance.contains("**unverified** means the pane input was committed"));
         assert!(guidance.contains("Treat the input as sent and do not resend it"));
     }
@@ -4543,7 +4704,7 @@ mod tests {
     /// incomplete second policy.
     #[test]
     fn contract_isolates_gwtd_execution_from_the_pm_turn() {
-        let execution = SKILL_BODY_EN
+        let execution = gwt_contract()
             .split_once("## gwtd execution isolation")
             .map(|(_, remainder)| remainder)
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
@@ -4585,7 +4746,7 @@ mod tests {
     /// `git checkout` / `git switch` it is forbidden to run.
     #[test]
     fn contract_documents_the_resident_pm_branch_and_its_pr_push() {
-        let section = SKILL_BODY_EN
+        let section = gwt_contract()
             .split_once("## PM worktree branch and PR branches")
             .map(|(_, remainder)| remainder)
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
@@ -4683,7 +4844,7 @@ mod tests {
 
     #[test]
     fn reporting_cadence_reports_non_fresh_worktrees_immediately() {
-        let reporting = SKILL_BODY_EN
+        let reporting = gwt_contract()
             .split_once("## Reporting cadence")
             .map(|(_, remainder)| remainder)
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
@@ -4703,7 +4864,7 @@ mod tests {
 
     #[test]
     fn reporting_cadence_milestone_rule_acknowledges_freshness_exception() {
-        let reporting = SKILL_BODY_EN
+        let reporting = gwt_contract()
             .split_once("## Reporting cadence")
             .map(|(_, remainder)| remainder)
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
@@ -5038,7 +5199,7 @@ mod tests {
     fn contract_bounds_the_existing_pull_request_close_operation() {
         for forbidden in ["pr.merge", "gh pr close", "gh pr merge"] {
             assert!(
-                !SKILL_BODY_EN.contains(forbidden),
+                !gwt_contract().contains(forbidden),
                 "the PM contract must not name `{forbidden}`"
             );
         }
@@ -5730,12 +5891,22 @@ This paragraph says it is reported immediately and never held for a digest.\n\
     #[test]
     fn single_target_generators_write_only_their_mirror() {
         let dir = TempDir::new().expect("tempdir");
-        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::ClaudeCode).expect("claude only");
+        generate_pm_guidance_for(
+            dir.path(),
+            ManagedAssetTarget::ClaudeCode,
+            &PmGuidanceScope::gwt(),
+        )
+        .expect("claude only");
         assert!(dir.path().join(".claude/skills/gwt-pm/SKILL.md").exists());
         assert!(!dir.path().join(".codex/skills/gwt-pm/SKILL.md").exists());
 
         let dir = TempDir::new().expect("tempdir");
-        generate_pm_guidance_for(dir.path(), ManagedAssetTarget::Codex).expect("codex only");
+        generate_pm_guidance_for(
+            dir.path(),
+            ManagedAssetTarget::Codex,
+            &PmGuidanceScope::gwt(),
+        )
+        .expect("codex only");
         assert!(!dir.path().join(".claude/skills/gwt-pm/SKILL.md").exists());
         assert!(dir.path().join(".codex/skills/gwt-pm/SKILL.md").exists());
     }

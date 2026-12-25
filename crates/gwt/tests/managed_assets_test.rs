@@ -1033,6 +1033,53 @@ fn pm_worktree_gwt_pm_guidance_is_regenerated_when_absent_or_tampered() {
     );
 }
 
+/// Issue #9171: what a PM receives fits the repository it works for. The rules
+/// for developing gwt go to gwt's own PM only, and every other project's PM is
+/// told the branch its pull requests land on.
+#[test]
+fn pm_guidance_follows_the_repository_of_the_project() {
+    let received = |origin: &str, default_branch: &str| {
+        let home = tempdir().expect("tempdir");
+        let worktree = materialize_into_pm_worktree(home.path(), &AgentId::ClaudeCode, |pm| {
+            run_git(pm, &["remote", "add", "origin", origin]);
+            run_git(
+                pm,
+                &[
+                    "-c",
+                    "user.name=gwt",
+                    "-c",
+                    "user.email=gwt@example.invalid",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "base",
+                ],
+            );
+            let tracked = format!("refs/remotes/origin/{default_branch}");
+            run_git(pm, &["update-ref", &tracked, "HEAD"]);
+            run_git(pm, &["symbolic-ref", "refs/remotes/origin/HEAD", &tracked]);
+        });
+        read_skill_contract(
+            &worktree
+                .parent()
+                .unwrap()
+                .join("runtime/.claude/skills/gwt-pm/SKILL.md"),
+        )
+    };
+
+    let other = received("https://github.com/example/shop.git", "trunk");
+    assert!(other.contains("`origin/trunk`"));
+    for gwt_only in ["origin/develop", "akiojin/gwt", "post-merge-ci.yml"] {
+        assert!(!other.contains(gwt_only), "leaked {gwt_only}");
+    }
+
+    let own = received("git@github.com:akiojin/gwt.git", "develop");
+    for rule in ["origin/develop", "akiojin/gwt", "post-merge-ci.yml"] {
+        assert!(own.contains(rule), "lost {rule}");
+    }
+}
+
 /// Issue #3825 AC-5: both generated mirrors must be the canonical
 /// `pm_guidance` source verbatim, and both must carry the nonblocking resident
 /// loop. `.codex` was only ever asserted to exist, so a Codex PM could have
