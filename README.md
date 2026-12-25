@@ -1113,7 +1113,7 @@ Common windows include:
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `Issues execution settings` for Autonomous, Monitoring, queue refill, and allowed
+  `Issues execution settings` for Autonomous, Monitoring, and allowed
   labels. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
@@ -1200,7 +1200,7 @@ Backlog, Queued, Active, and Done. Each row preserves its execution state and
 actions. Drag Backlog items into Queued to schedule them, drag them back to remove
 them, or reorder items within Queued. Selecting multiple items sends one queue
 change. Active and Done follow the execution lifecycle and cannot be changed by
-dragging. Queued items show who added them, including `auto-refill`.
+dragging. Queued items show who added them.
 
 Move an Issue to Backlog to exclude it from this host's automatic launch queue.
 The `hold` label has no effect on queue admission, readiness, dependencies, or
@@ -1209,7 +1209,7 @@ triage; their rows show **Needs triage** with the exclusion reason.
 
 For maintenance, `issue.monitor.queue.remove` with `all_terminals:true` removes
 the requested `numbers` from every terminal queue saved in this machine's project
-store and preserves their manual auto-refill exclusions. Omit the option to affect
+store and records the removal. Omit the option to affect
 only this host. It does not change another machine's independent project store.
 
 On macOS, CLI and Monitor use `scutil --get LocalHostName` for the host ID,
@@ -1230,20 +1230,18 @@ claim is marked **Claimed elsewhere**; neither proves a local live agent.
 
 Search and the Kanban / Split switch share one row. A compact summary shows
 Running, Waiting (Full, Hold or Empty), Stopped, or Error, plus Active/Queue counts,
-a linked capacity notice, Auto-refill beside Autonomous, Start / Stop, and
+a linked capacity notice, Autonomous, Start / Stop, and
 **Issues settings**. The switches show the server-confirmed On / Off state.
 Only current failures appear red; error details and history stay in the notification center.
 Use **Issues settings** to open **Settings → Project → Issues execution settings**.
-It contains **Launch control** (Autonomous, Monitoring), **Refill**
-(Auto-refill and its limit), and **Target** (Allowed labels). The PM decides who takes
+It contains **Launch control** (Autonomous, Monitoring) and **Target** (Allowed labels). The PM decides who takes
 a new Issue; the order of members in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
 in Split view, preserving Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
 Machine safety limits still govern new launches, and changing registration does
-not stop existing agents. Auto-refill is
-**off by default**; enabling it adds eligible open Issues up to the configured
-queue limit. An empty queue starts no new work; already-running work continues.
+not stop existing agents. Only the PM and
+people add Issues to the queue. An empty queue starts no new work; already-running work continues.
 
 To wait for prerequisite Issues, add a line such as `Blocked-by: #123 #456` to
 the Issue body. The Monitor keeps that Issue in its queue position, shows
@@ -1309,8 +1307,7 @@ cancelling running agents. Automation can set the same list with `issue.monitor.
 and `{"allowed_labels":["agent:mac"]}`; `issue.monitor.status` reports
 `allowed_labels`, `label_excluded_count`, and `label_excluded_issues`.
 
-Open GitHub Issues remain in Backlog until explicitly queued, added by enabled
-auto-refill, or admitted with an `urgent` label. Queue membership authorizes the monitor to consider an Issue; normal
+Open GitHub Issues remain in Backlog until the PM or a person queues them. Queue membership authorizes the monitor to consider an Issue; normal
 readiness, claim, and capacity checks still apply. `Launch now` on a row opens the
 launch flow, which creates the `work/issue-N` branch/worktree at launch time and
 starts the agent with `gwt-execute #N`. Failed launches remain visible on their
@@ -1335,28 +1332,19 @@ Peer `pane.close` reports `closed` only after its process tree has terminated.
 A timeout or a restored Session without its captured PTY reports unconfirmed
 exit. Self-close reports `close requested` before the calling agent is terminated.
 
-Anyone can apply `urgent`. Eligible urgent Issues enter the queue automatically,
-even with Auto-refill off; an explicit queue removal still wins. Up to two urgent
-Issues lead the queue in assignment order by default, without changing the saved
-normal order or `max_active`. Set the head limit with
-`issue.monitor.queue.urgent_limit` (`limit: 0` disables priority, not membership).
-Before changing the limit, read `saved_config` and `config_token` from
-`issue.monitor.status`, then pass that token as `expected_config_token`.
-The saved observation includes `urgent_queue_limit`. A conflict leaves preferences
-unchanged: re-read status and reconsider the change before retrying. The reply
-retains the queue fields and includes `saved_config` and `config_token` from the
-saved snapshot. Omitting the guard retains legacy behavior; this value comparison
-does not detect ABA history.
-Overflow follows normal order. `issue.monitor.queue.demote` (`number`) persistently
-returns an Issue to normal priority, overriding its urgent label across scans and
-restarts. Before demoting, read `issue.monitor.queue.list` and pass its
+Anyone can apply `urgent`. The label neither queues an Issue nor moves it: an
+urgent Issue that is not queued yet appears in `urgent_waiting_for_pm` of
+`issue.monitor.queue.list` and `issue.monitor.status`, and the PM decides who
+takes it and where it goes.
+`issue.monitor.queue.demote` (`number`) takes an Issue
+off the urgent lists across scans and restarts without moving it. Before demoting, read `issue.monitor.queue.list` and pass its
 `urgent_queue_token` as `expected_urgent_queue_token`. This token covers the saved
-urgent limit, grants, and demotions, independently of normal queue order and runtime.
+grants and demotions, independently of normal queue order and runtime.
 A mismatch leaves preferences unchanged: re-read the list and reconsider the change.
 The successful reply's queue fields and new token describe the same saved snapshot.
 Omitting the guard retains legacy behavior; `null`, empty strings, and other types
 are invalid. This value comparison does not detect ABA history or guard other controls.
-Queue cards and details distinguish urgent, overflow, and demotion;
+Queue cards and details distinguish urgent and demotion;
 `issue.monitor.queue.list` and `issue.monitor.status` include the reason and
 observed GitHub label actor/time. Missing audit data is shown as unknown.
 
@@ -1379,16 +1367,7 @@ A mismatch rejects the change without modifying preferences; read the list again
 and reconsider, then read back a successful change. An explicit `[]` matches only
 an empty saved queue, `null` is rejected, and omitting the guard keeps existing
 behavior. This compares queue order values, without tracking intervening history,
-urgent metadata, priority-only changes, or other configuration changes. The
-`issue.monitor.queue.auto_refill` operation sets opt-in refill and its limit.
-Before changing refill settings, read `saved_config` and `config_token` from
-`issue.monitor.status` and pass that token as `expected_config_token`. The saved
-observation includes `terminal_queue_auto_refill` and `terminal_queue_auto_refill_limit`.
-A mismatch rejects the update without changing preferences; read status again and
-reconsider. A successful reply includes the saved observation and new token for
-readback. Omission retains existing behavior; `null`, empty strings and other types
-are rejected. This value comparison does not track intervening history or protect
-other control operations.
+urgent metadata, priority-only changes, or other configuration changes. 
 `issue.monitor.launch_now` explicitly adds the Issue at the front of the terminal
 queue and requests a scan. Also read the current terminal's saved `queue_order`
 from `issue.monitor.queue.list` and pass it as `expected_queue_order` to
@@ -1940,6 +1919,24 @@ digest causes no capture and remains degraded. Capture does not reset an
 unreadable Task store, create a Task or grant instruction or execution authority.
 The PM reads pending sources before using existing `decompose` or
 `classify_non_task`; questions are not execution Tasks.
+
+Request Tasks can be shared between your own machines. It is off by default.
+Create an empty private repository (any git remote only you can read works) and
+write the same address on every machine in `~/.gwt/config.toml`:
+
+```toml
+[task_sharing]
+remote = "https://github.com/<you>/<private-repository>.git"
+```
+
+Each machine then sends the title, purpose, completion conditions, state,
+assignee and Issue numbers of its Request Tasks, at most once a minute and only
+after a change. What you originally wrote and the change history stay on the
+machine. A GitHub repository is used only while GitHub confirms that it is
+private. The PM reads the others with `selector:{kind:"shared"}` and asks for a
+change with `pm.request_tasks.request_change`; the machine that holds the Task
+applies it once, or refuses it if the Task has changed since it was read.
+`pm.request_tasks.sync` exchanges immediately.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a

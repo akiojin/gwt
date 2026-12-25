@@ -1470,26 +1470,6 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             number: required_u64(params, "number")?,
             position: required_usize(params, "position")?,
         }),
-        "issue.monitor.queue.auto_refill" => {
-            CliCommand::Issue(IssueCommand::MonitorQueueAutoRefill {
-                project_root: optional_path(params, "project_root")?,
-                expected_config_token: lookup(params, "expected_config_token")
-                    .map(|_| required_string(params, "expected_config_token"))
-                    .transpose()?,
-                enabled: optional_bool(params, "enabled")?
-                    .ok_or(CliParseError::MissingFlag("enabled"))?,
-                limit: required_usize(params, "limit")?,
-            })
-        }
-        "issue.monitor.queue.urgent_limit" => {
-            CliCommand::Issue(IssueCommand::MonitorQueueUrgentLimit {
-                project_root: optional_path(params, "project_root")?,
-                expected_config_token: lookup(params, "expected_config_token")
-                    .map(|_| required_string(params, "expected_config_token"))
-                    .transpose()?,
-                limit: required_usize(params, "limit")?,
-            })
-        }
         "issue.monitor.queue.demote" => CliCommand::Issue(IssueCommand::MonitorQueueDemote {
             project_root: optional_path(params, "project_root")?,
             expected_urgent_queue_token: lookup(params, "expected_urgent_queue_token")
@@ -2467,6 +2447,23 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .validate()
                 .map_err(|error| CliParseError::InvalidJson(error.into()))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRead { selector })
+        }
+        "pm.request_tasks.sync" => {
+            reject_unknown_params(params, &[], "pm.request_tasks.sync")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksSync)
+        }
+        "pm.request_tasks.request_change" => {
+            reject_unknown_params(
+                params,
+                &["item", "seen", "action"],
+                "pm.request_tasks.request_change",
+            )?;
+            let request: crate::cli::pm::SharedChangeRequest =
+                serde_json::from_value(Value::Object(params.clone()))
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRequestChange {
+                request: Box::new(request),
+            })
         }
         "pm.request_tasks.capture" => {
             reject_unknown_params(
@@ -7512,6 +7509,23 @@ mod tests {
         ));
     }
 
+    /// Issue #8526: only a person or the PM queues an Issue and orders it.
+    #[test]
+    fn the_queue_neither_fills_itself_nor_bounds_urgent_work() {
+        for (operation, params) in [
+            (
+                "issue.monitor.queue.auto_refill",
+                json!({"enabled": true, "limit": 3}),
+            ),
+            ("issue.monitor.queue.urgent_limit", json!({"limit": 2})),
+        ] {
+            assert!(matches!(
+                err(operation, params),
+                CliParseError::UnknownSubcommand(_)
+            ));
+        }
+    }
+
     #[test]
     fn issue_monitor_queue_demote_guard_parses() {
         let CliCommand::Issue(IssueCommand::MonitorQueueDemote { .. }) = ok(
@@ -7533,126 +7547,6 @@ mod tests {
                 json!({"number": 2, "expected_urgent_queue_token": invalid}),
             );
         }
-    }
-
-    #[test]
-    fn issue_monitor_queue_urgent_limit_config_guard_parses() {
-        let CliCommand::Issue(IssueCommand::MonitorQueueUrgentLimit { .. }) = ok(
-            "issue.monitor.queue.urgent_limit",
-            json!({"limit": 0, "expected_config_token": "observed-config"}),
-        ) else {
-            panic!("urgent limit command")
-        };
-        for invalid in [
-            json!(null),
-            json!(false),
-            json!(2),
-            json!([]),
-            json!(""),
-            json!(" "),
-        ] {
-            err(
-                "issue.monitor.queue.urgent_limit",
-                json!({"limit": 0, "expected_config_token": invalid}),
-            );
-        }
-    }
-
-    #[test]
-    fn issue_monitor_queue_auto_refill_persists_without_changing_other_preferences() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).expect("repo dir");
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
-            &path,
-            &crate::IssueMonitorPrefs {
-                enabled: true,
-                priority_order: vec![7, 42],
-                ..Default::default()
-            },
-        )
-        .expect("seed prefs");
-        let mut env = TestEnv::new(repo);
-        let command = ok(
-            "issue.monitor.queue.auto_refill",
-            json!({"enabled": true, "limit": 0}),
-        );
-        let CliCommand::Issue(command) = command else {
-            panic!("issue command")
-        };
-        let mut out = String::new();
-        crate::cli::issue::run(&mut env, command, &mut out).expect("auto refill config");
-        let prefs = crate::load_issue_monitor_prefs(&path).expect("prefs");
-        let reply: Value = serde_json::from_str(&out).expect("auto refill reply");
-        assert!(prefs.terminal_queue_auto_refill);
-        assert_eq!(prefs.terminal_queue_auto_refill_limit, 3);
-        assert_eq!(reply["saved_config"]["terminal_queue_auto_refill"], true);
-        assert_eq!(reply["saved_config"]["terminal_queue_auto_refill_limit"], 3);
-        assert!(prefs.enabled);
-        assert_eq!(prefs.priority_order, vec![7, 42]);
-
-        let mut invoke = |params| {
-            let CliCommand::Issue(command) = ok("issue.monitor.queue.auto_refill", params) else {
-                panic!("issue command")
-            };
-            let mut out = String::new();
-            crate::cli::issue::run(&mut env, command, &mut out).map(|_| out)
-        };
-        let token = prefs.config_token();
-        // An intervening writer changes only the observed refill limit.
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-            prefs.terminal_queue_auto_refill_limit = 4;
-            Ok(())
-        })
-        .unwrap();
-        let before = std::fs::read(&path).unwrap();
-        let error = invoke(json!({
-            "enabled": false, "limit": 0, "expected_config_token": token
-        }))
-        .expect_err("stale refill configuration must be refused");
-        assert!(error.to_string().contains("config changed"), "{error}");
-        assert!(
-            error.to_string().contains("issue.monitor.status"),
-            "{error}"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        let token = crate::load_issue_monitor_prefs(&path)
-            .unwrap()
-            .config_token();
-        let reply: Value = serde_json::from_str(
-            &invoke(json!({
-                "enabled": false, "limit": 0, "expected_config_token": token
-            }))
-            .expect("fresh observation must succeed"),
-        )
-        .unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert!(!saved.terminal_queue_auto_refill);
-        assert_eq!(saved.terminal_queue_auto_refill_limit, 0);
-        assert!(saved.enabled);
-        assert_eq!(saved.priority_order, vec![7, 42]);
-        assert_eq!(reply["enabled"], false);
-        assert_eq!(reply["limit"], 0);
-        assert_eq!(reply["saved_config"], saved.config_observation());
-        assert_eq!(reply["config_token"], saved.config_token());
-        assert_ne!(reply["config_token"], token);
-        for invalid in [
-            json!(null),
-            json!(false),
-            json!(2),
-            json!([]),
-            json!(""),
-            json!(" "),
-        ] {
-            err(
-                "issue.monitor.queue.auto_refill",
-                json!({"enabled": true, "limit": 3, "expected_config_token": invalid}),
-            );
-        }
-        let _ = err("issue.monitor.queue.auto_refill", json!({"enabled": true}));
-        let _ = err("issue.monitor.queue.auto_refill", json!({"limit": 3}));
     }
 
     // SPEC-3431 T-020 (FR-006): launch_now is the PM's launch instruction —
@@ -9893,6 +9787,24 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.request_tasks.read", json!({"selector":selector})),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        ok("pm.request_tasks.sync", json!({}));
+        let change = json!({"item":"request-task:desk:task-1","seen":{"term":1,"seq":3},
+            "action":{"kind":"reopen","task_id":"task-1"}});
+        ok("pm.request_tasks.request_change", change.clone());
+        for (operation, params) in [
+            ("pm.request_tasks.sync", json!({"remote":"forged"})),
+            ("pm.request_tasks.request_change", json!({"item":"x"})),
+            ("pm.request_tasks.request_change", {
+                let mut forged = change;
+                forged["actor"] = json!("forged");
+                forged
+            }),
+        ] {
+            assert!(matches!(
+                err(operation, params),
                 CliParseError::InvalidJson(_)
             ));
         }

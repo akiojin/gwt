@@ -399,6 +399,20 @@ fn consolidated_environment_helpers_use_the_shared_core_lock() {
 }
 
 /// The `test:` job body: from its header up to the next top-level job.
+/// A module-wide filter must fail when tests disappear or are ignored, but a
+/// new test must not hold back a release candidate.
+fn assert_passed_floor(run: &str, log: &str, floor: u32) {
+    let count = format!(
+        r#"passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/{log}")""#
+    );
+    let gate = format!(r#"[[ "${{passed:-0}}" -ge {floor} ]]"#);
+    assert!(run.contains(&count), "{log}: {run}");
+    assert_eq!(
+        run.trim_end().lines().last().map(str::trim),
+        Some(gate.as_str())
+    );
+}
+
 fn rust_job(workflow: &str) -> &str {
     let start = workflow
         .find(RUST_JOB)
@@ -1156,7 +1170,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             assert!(feedback["continue-on-error"].is_null());
             let feedback_run = feedback["run"].as_str().unwrap();
             assert!(feedback_run.contains("node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::feedback -- --test-threads=1 --nocapture | tee \"$RUNNER_TEMP/feedback-ownership.log\""));
-            assert!(feedback_run.contains("grep -Fq 'test result: ok. 41 passed; 0 failed; 0 ignored;' \"$RUNNER_TEMP/feedback-ownership.log\""));
+            assert_passed_floor(feedback_run, "feedback-ownership.log", 43);
             assert_eq!(
                 steps[build + 3]["name"].as_str(),
                 Some("Run native fleet orphan process handle contracts"),
@@ -1187,7 +1201,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             assert!(issuer["continue-on-error"].is_null());
             let issuer_run = issuer["run"].as_str().unwrap();
             assert!(issuer_run.contains("node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::actions::diagnostic::tests:: -- --test-threads=1 --nocapture | tee \"$RUNNER_TEMP/diagnostic-issuer.log\""));
-            assert!(issuer_run.contains("grep -Fq 'test result: ok. 7 passed; 0 failed; 0 ignored;' \"$RUNNER_TEMP/diagnostic-issuer.log\""));
+            assert_passed_floor(issuer_run, "diagnostic-issuer.log", 7);
         }
         for (index, step) in steps.iter().enumerate() {
             if step["uses"].as_str() == Some("Swatinem/rust-cache@v2") {

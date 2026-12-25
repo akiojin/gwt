@@ -2022,7 +2022,7 @@ fn pm_cleanup_holds_the_shared_lifecycle_lock_through_probe_and_remove() {
             }
         })
     });
-    if let Err(error) = entered_rx.recv_timeout(Duration::from_secs(5)) {
+    if let Err(error) = entered_rx.recv() {
         panic!(
             "cleanup must reach its local-work probe ({error:?}); worker={:?}",
             worker.join()

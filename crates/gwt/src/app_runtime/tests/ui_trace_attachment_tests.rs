@@ -1309,6 +1309,7 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                switch_halt: None,
                 cancelled_claim_phase: None,
             }],
             ..gwt::IssueMonitorPrefs::default()

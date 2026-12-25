@@ -2938,6 +2938,7 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,
+        switch_halt: None,
         cancelled_claim_phase: None,
     });
     let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);

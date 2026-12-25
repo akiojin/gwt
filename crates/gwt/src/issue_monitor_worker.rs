@@ -2647,20 +2647,18 @@ fn load_open_pr_launch_observations(
         .iter()
         .filter(|issue| {
             // Queue labels alone are observations, not local launch admission.
-            // Retain candidates that refill or settlement recovery may
-            // admit during this scan, even before they have local membership.
+            // Retain candidates that settlement recovery may admit during this
+            // scan, even before they have local membership.
             issue.state == IssueMonitorIssueState::Open
-                && (prefs.terminal_queue_auto_refill
-                    || local.is_some_and(|queue| {
-                        queue
-                            .entries
-                            .iter()
-                            .any(|entry| entry.number == issue.number)
-                    })
-                    || prefs
-                        .merged_issue_settlements
+                && (local.is_some_and(|queue| {
+                    queue
+                        .entries
                         .iter()
-                        .any(|settlement| settlement.issue_number == issue.number))
+                        .any(|entry| entry.number == issue.number)
+                }) || prefs
+                    .merged_issue_settlements
+                    .iter()
+                    .any(|settlement| settlement.issue_number == issue.number))
         })
         .collect();
     if candidates.is_empty() {
@@ -6638,27 +6636,6 @@ pub(crate) mod tests {
             .unwrap()
             .replace('"', "")
             .contains("pr view 8 "));
-
-        prefs.terminal_queue_auto_refill = true;
-        let (_, _, refill) = load_open_pr_launch_observations(
-            &repo_path,
-            "issue6877",
-            "launch-frontier",
-            &issues,
-            &prefs,
-            &mut |_| {},
-        );
-        assert_eq!(
-            refill.keys().copied().collect::<Vec<_>>(),
-            (42..=47).collect::<Vec<_>>()
-        );
-        assert!(
-            std::fs::read_to_string(&calls)
-                .unwrap()
-                .replace('"', "")
-                .contains("pr view 8 "),
-            "refill refreshes the formerly unselected hold"
-        );
     }
 
     #[test]
@@ -9353,7 +9330,6 @@ pub(crate) mod tests {
             assert_eq!(committed.active_count(), 0, "{case}");
             let mut restored =
                 test_monitor_with_prefs(IssueMonitorConfig::default(), committed.prefs());
-            restored.set_terminal_queue_auto_refill(true, 1);
             scan_loaded_issue_monitor_candidates_for_project_tab(
                 &mut restored,
                 &loaded,

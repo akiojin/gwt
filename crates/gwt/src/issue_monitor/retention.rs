@@ -27,7 +27,8 @@ impl IssueMonitorEffectPayload {
             | Self::ArmAutoMerge { issue_number, .. }
             | Self::RerunFailedCi { issue_number, .. }
             | Self::DisarmAutoMerge { issue_number, .. }
-            | Self::SettleMergedIssue { issue_number, .. } => *issue_number,
+            | Self::SettleMergedIssue { issue_number, .. }
+            | Self::Unreadable { issue_number, .. } => *issue_number,
         }
     }
 }

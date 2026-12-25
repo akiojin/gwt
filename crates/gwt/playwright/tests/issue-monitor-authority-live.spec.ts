@@ -202,7 +202,7 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
       // real durable outbox, IPC, preparation, process spawn and ACK transport;
       // remote claim/requeue policy stays covered by the existing Rust tests.
       Object.assign(prefs, {
-        launch_auto: false, terminal_queue_auto_refill: false,
+        launch_auto: false,
         launch_profile: { agent_id: "monitor-delivery-fixture", runtime_target: "Host", skip_permissions: true },
         launch_profiles: [{ agent_id: "monitor-delivery-fixture", runtime_target: "Host", skip_permissions: true }],
         launching_issues: numbers.map(issue_number => ({ issue_number, claimed_at: now })),

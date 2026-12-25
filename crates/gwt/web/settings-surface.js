@@ -299,16 +299,6 @@ function renderIssuesSettingsPanel(panel, options) {
     section.appendChild(label);
     return label;
   };
-  const field = (section, name, type, value) => {
-    const input = document.createElement("input");
-    input.type = type;
-    input.className = type === "checkbox" ? "settings-checkbox" : "settings-input";
-    input.setAttribute("aria-label", name);
-    if (type === "checkbox") input.checked = value === true;
-    else input.value = String(value ?? "");
-    row(section, name, input);
-    return input;
-  };
   const launch = group("Launch control");
   // Issue #7728: monitoring has no switch of its own. It follows the one
   // project stop/start, shared with the Hub project list.
@@ -346,19 +336,6 @@ function renderIssuesSettingsPanel(panel, options) {
     slot.appendChild(control);
     row(launch, name, slot).dataset.settingsLaunchAction = action;
   }
-  const replenishment = group("Refill");
-  const refill = field(replenishment, "Auto-refill", "checkbox", status?.terminal_queue_auto_refill);
-  const limit = field(replenishment, "Refill limit", "number", status?.terminal_queue_auto_refill_limit ?? 0);
-  setControlExplanation(refill, "Automatically add eligible issues to the launch queue when it has fewer issues than the refill limit.", "settings-auto-refill");
-  setControlExplanation(limit, "Target number of eligible issues kept in the launch queue by Auto-refill. Turning Auto-refill on with 0 uses the default limit of 3.", "settings-refill-limit");
-  limit.min = "0";
-  limit.step = "1";
-  const saveRefill = () => {
-    const value = Number(limit.value);
-    if (Number.isInteger(value) && value >= 0) send({ kind: "set_issue_monitor_auto_refill", enabled: refill.checked, limit: value });
-  };
-  refill.addEventListener("change", saveRefill);
-  limit.addEventListener("change", saveRefill);
   const target = group("Target");
   const labels = document.createElement("div");
   labels.className = "settings-label-options";
