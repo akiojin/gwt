@@ -1388,13 +1388,16 @@ pub enum FrontendEvent {
     StartToolSignIn {
         tool: String,
     },
-    /// The agents' own GitHub Apps (github-identity-separation FR-032).
+    /// gwt's GitHub App (github-identity-separation FR-032).
     /// Response is [`BackendEvent::GithubApps`]. A Hub connection names an
     /// open project; a project's connection uses its own.
     GithubApps {
         action: crate::github_apps::GithubAppsAction,
         #[serde(default)]
         project_key: Option<String>,
+        /// About the App of the person's own account, not of the project's.
+        #[serde(default)]
+        person: bool,
     },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is
@@ -3698,7 +3701,7 @@ pub enum BackendEvent {
         checks: Vec<crate::setup_checks::SetupCheck>,
         can_continue: bool,
     },
-    /// The agents' GitHub Apps after a request. `open` is the page the browser
+    /// gwt's GitHub App after a request. `open` is the page the browser
     /// opens next: a path of gwt itself or a GitHub address.
     GithubApps {
         #[serde(default, skip_serializing_if = "Option::is_none")]
