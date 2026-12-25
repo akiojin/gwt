@@ -822,7 +822,7 @@ export function createSettingsSurface({
         };
       }
 
-      const SAVED_SYSTEM_SETTINGS = ["language", "worksPreviewLines", "codexTrustManagedHooks", "boardProvider", "agentResource"];
+      const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvider", "agentResource"];
       // What the backend last said is saved. A refused save goes back to it, so
       // the screen never keeps showing a choice that is not in effect.
       let savedSystemSettings = {};

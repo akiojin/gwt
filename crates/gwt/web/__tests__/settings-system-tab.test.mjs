@@ -1780,7 +1780,7 @@ test("the number of Monitor output lines is not a setting (settings-and-profiles
 test("a refused save goes back to the saved values and says why", () => {
   const { surface, body, window, flush } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  surface.applySystemSettingsEvent({ kind: "system_settings", language: "en", works_preview_lines: 5,
+  surface.applySystemSettingsEvent({ kind: "system_settings", language: "en",
     agent_resource: { enabled: true, preset: "custom", priority: "idle", cpu_limit_percent: 35, build_jobs: 2 } });
   flush();
   const language = body.querySelector('[id$="-settings-system-language"]');
