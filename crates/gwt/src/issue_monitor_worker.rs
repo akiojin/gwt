@@ -15,7 +15,7 @@ use crate::{
     IssueReadinessFailure, MonitorInboxState,
 };
 use gwt_github::client::{IssueClient, LabelAssignment, OwnerMutationResult};
-use gwt_github::issue_auto_claim::{renew_claim_mutation, ClaimRenewOutcome};
+use gwt_github::issue_auto_claim::{renew_claim_with_work_mutation, ClaimRenewOutcome};
 use gwt_github::{Cache, CacheEntry, IssueNumber, IssueState, SectionName};
 
 pub(crate) const ISSUE_MONITOR_TARGETED_REFRESH_LIMIT: usize = 20;
@@ -520,13 +520,14 @@ pub fn execute_claim_renewal<C: IssueClient + ?Sized>(
         time::Duration::seconds((*ttl_secs).min(i64::MAX as u64) as i64),
     )
     .unwrap_or_else(|| now.to_string());
-    renew_claim_mutation(
+    renew_claim_with_work_mutation(
         client,
         IssueNumber(*issue_number),
         claim_id,
         owner,
         now,
         &expires_at,
+        crate::request_task_sharing::team::progress(project_root, claim_id).as_ref(),
     )
 }
 

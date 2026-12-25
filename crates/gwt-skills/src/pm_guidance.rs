@@ -880,6 +880,12 @@ the previous status or acting on open work.
   start the Issue there the usual way. `not_taken_in` names work of another
   machine that the holder had not seen: look at its branch, and use `take_in`
   only once that work is covered.
+- `pm.team_work` lists who works on which open Issue of the repository, by
+  GitHub account, on any machine. Read it when the person asks how the others
+  are doing, or before you suggest an Issue that somebody may have. Name the
+  person and the Issue, never an agent. An entry without `work` means that the
+  person does not show how far they are, not that nothing happens. Issues under
+  `not_fresh` are shown as this machine last saw them: say so.
 - Pending sources are unclassified: read their original before `decompose`
   or justified `classify_non_task`; questions, chat and automatic ticks are
   not execution tasks. Never use `Capture` or claim an Intake actor to
@@ -1203,7 +1209,13 @@ You own the backlog for its whole life, not just at creation.
 - Update a plain Issue with `issue.edit`: `params.number` plus any of
   `params.title`, `params.body`, `params.labels` — only the fields you
   pass are updated. `params.body` replaces the whole body, so read it
-  with `issue.view` first and write it back in full. `issue.edit`
+  with `issue.view` first and write it back in full. To change one place,
+  pass `params.body_replace` `{"old": "...", "new": "..."}` instead: the
+  passage must stand in the body exactly once. With either one, always pass
+  the `body_version` that `issue.view` showed as
+  `params.expected_body_version`. When somebody changed the body since, the
+  answer is `conflict` and nothing is written: read it again and redo your
+  change on that text. `issue.edit`
   refuses a body update on a SPEC Issue and points you at
   `issue.spec.edit`; title and labels stay editable either way. The
   `auto-merge` acceptance-block guard of `issue.create` applies to the
@@ -1727,6 +1739,14 @@ things:
   GitHub Issue remains open. Otherwise the reply returns `status: "stopped"`
   and holds the Issue in `needs_human`, including when its ECR is Blocked.
   It spends no retry attempt and puts nothing back in the queue.
+
+  When the work so far is worth keeping, let the seat save it first: pass
+  `params.number`, `params.reason` and `params.wait_for_save: true`, and
+  nothing else. The reply is `save_requested` with an `operation_id`. The
+  seat is asked once, when its turn ends, and ends only after its commit and
+  records were verified. Read the state and `saved_head` with
+  `issue.monitor.switch.read`. A seat that gives no answer keeps running and
+  the request ends as `failed`; then decide whether to stop it at once.
 
   Send the identity exactly as the snapshot reports it. Naming a
   different window or delivery than the one the Monitor holds — or

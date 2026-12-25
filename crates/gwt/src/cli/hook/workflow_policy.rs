@@ -1021,6 +1021,7 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "pm.overall.status"
             | "pm.projects"
             | "pm.plan.status"
+            | "pm.team_work"
             | "pm.request_tasks.read"
             | "pm.status"
             | "project.execution.status"
@@ -2546,6 +2547,7 @@ JSON"#;
             ("pm.request_tasks.sync", false),
             ("pm.request_tasks.request_change", false),
             ("pm.shared_work.change", false),
+            ("pm.team_work", true),
         ] {
             let event = HookEvent {
                 tool_name: Some("Bash".to_string()),

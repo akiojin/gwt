@@ -1357,6 +1357,25 @@ mod store_consolidation {
     }
 
     #[test]
+    fn an_unwritable_quarantine_manifest_leaves_the_store_in_place() {
+        let fixture =
+            SplitStoreFixture::new("https://example.invalid/acme/unwritable-manifest.git");
+        let plan = plan_store_consolidation(&fixture.layout_root).unwrap();
+        let reviewed = review(&plan);
+        // A directory refuses the write on every platform without permissions.
+        let quarantine = fixture.canonical_store().join("quarantine");
+        let source_hash = &plan.orphans[0].source_hash;
+        std::fs::create_dir_all(quarantine.join(format!("{source_hash}.json"))).unwrap();
+
+        let error = apply_store_consolidation(&fixture.layout_root, &reviewed, TEST_SESSION)
+            .expect_err("the manifest cannot be written");
+
+        assert_eq!(error.refusal, StoreConsolidationRefusal::CorruptInput);
+        assert!(fixture.orphan_store.join("project-state").exists());
+        assert!(!quarantine.join(source_hash).exists());
+    }
+
+    #[test]
     fn unreadable_canonical_snapshot_refuses_before_quarantine() {
         let fixture =
             SplitStoreFixture::new("https://example.invalid/acme/unreadable-snapshot.git");
