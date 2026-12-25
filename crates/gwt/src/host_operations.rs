@@ -410,7 +410,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("GetPmRepair", CHOOSE_PM),
     (
         "GithubApps",
-        "Set up or remove an agent's GitHub App in gwt's agent settings. GitHub asks the user to confirm it.",
+        "Set up, use or remove gwt's GitHub App in gwt's settings. GitHub asks the user to confirm it.",
     ),
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),
@@ -421,6 +421,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Repository",
         "Choose what happens to the worktrees of completed tasks on gwt's Branches screen.",
     ),
+    ("SaveApiKeyAccount", SIGN_IN),
     ("SaveCopilotAccount", SIGN_IN),
     ("SaveFirstRunSetup", CHOOSE_PM),
     (

@@ -2479,6 +2479,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
@@ -3401,7 +3402,11 @@ mod tests {
             assert_eq!(drawn_row(line), inside, "row {line}");
             assert_eq!(drawn_column(line), inside, "column {line}");
         }
-        assert_eq!(alpha(&normal, 12, 10), 0, "the app-icon plate is not filled");
+        assert_eq!(
+            alpha(&normal, 12, 10),
+            0,
+            "the app-icon plate is not filled"
+        );
         // The badge is a disc with the mark and a surrounding gap cut out.
         assert_eq!(alpha(&error, 26, 24), 0, "exclamation mark");
         assert_eq!(alpha(&error, 23, 27), 255, "disc");
@@ -3696,6 +3701,7 @@ mod tests {
         assert!(hub_frontend_event_allowed(&FrontendEvent::GithubApps {
             action: gwt::github_apps::GithubAppsAction::Read,
             project_key: None,
+            person: true,
         }));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
@@ -12077,9 +12083,7 @@ fn main() -> std::io::Result<()> {
                     ready.set_usage_refresh(usage_refresh.clone());
                     gwt::github_apps::identity::install_for_window();
                     // A removal that the last run did not finish goes on.
-                    let _ = std::thread::Builder::new()
-                        .name("gwt-github-app-startup".into())
-                        .spawn(gwt::github_apps::follow_deleted_agents);
+                    gwt::github_apps::worker::continue_removals();
                     if let Ok(mut roots) = capacity_projects.write() {
                         *roots = ready.capacity_observation_contexts();
                     }

@@ -1,7 +1,7 @@
 //! Which GitHub account this process writes with.
 //!
 //! Normally that is the person's signed-in `gh`, and nothing here acts. In a
-//! project whose agents have their own GitHub Apps
+//! project that writes with gwt's own GitHub App
 //! (the spec github-identity-separation), `gwtd` installs a source, and
 //! every `gh` it starts — the `gh auth token` of the HTTP client included —
 //! gets that App's short-lived token. A token that cannot be had stops the
@@ -24,7 +24,7 @@ pub struct GitHubCall {
     /// The repository the call names, as `owner/name`. `None` means the one
     /// of the working directory.
     pub repository: Option<String>,
-    /// Reads what GitHub shows only to an owner. No agent's App may have that
+    /// Reads what GitHub shows only to an owner. The App may not have that
     /// right (FR-016), so the person's login reads it.
     pub reads_as_owner: bool,
 }
@@ -93,6 +93,11 @@ pub fn current() -> Option<Arc<dyn GitHubIdentity>> {
         .or_else(|| INSTALLED.get().cloned())
 }
 
+/// Whether this process writes with gwt's own App here.
+pub fn writes_with_app() -> bool {
+    current().is_some_and(|identity| identity.account().is_some())
+}
+
 /// Use `identity` on this thread while `run` runs.
 pub fn with_identity<T>(identity: Arc<dyn GitHubIdentity>, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<Arc<dyn GitHubIdentity>>);
@@ -108,7 +113,7 @@ pub fn with_identity<T>(identity: Arc<dyn GitHubIdentity>, run: impl FnOnce() ->
 /// The variables `gh` reads a github.com token from.
 pub const TOKEN_VARIABLES: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
 
-/// Stands in those variables for an agent that has an identity of its own.
+/// Stands in those variables for an agent of a project that uses the App.
 /// GitHub refuses it, so a `gh` started past gwt cannot use the person's
 /// login. `gwtd` drops it when it starts.
 pub const SEAT_TOKEN: &str = "use-gwt-for-github";
@@ -162,7 +167,7 @@ pub fn budget_dir(base: &Path) -> std::path::PathBuf {
     }
 }
 
-/// The part of the Apps' record (`gwt::github_apps`) that says who wrote.
+/// The part of the App's record (`gwt::github_apps`) that says who wrote.
 #[derive(Default, serde::Deserialize)]
 struct OwnApps {
     #[serde(default)]

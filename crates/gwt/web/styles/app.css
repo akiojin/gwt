@@ -2782,7 +2782,7 @@ body {
   box-shadow: 0 1px 0 var(--color-border);
 }
 
-.settings-row-control > a.wizard-button {
+:is(.settings-row-control, .gwt-ghapp__actions) > a.wizard-button {
   display: inline-flex;
   align-items: center;
   text-decoration: none;
@@ -7265,9 +7265,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial__card .gwt-initial__lead { margin-top: var(--space-1); color: var(--color-text-muted); }
 .gwt-initial__card .gwt-initial__notice { margin-top: var(--space-4); padding: var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); }
 .gwt-initial__card .gwt-initial__note { margin-top: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.7; text-wrap: pretty; }
-.gwt-initial__consent { display: flex; align-items: flex-start; gap: var(--space-3); margin-top: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-md); cursor: pointer; }
-.gwt-initial__consent > span { display: flex; flex-direction: column; gap: var(--space-0-5); }
-.gwt-initial__consent > span > span { color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-initial__error { color: var(--color-state-blocked); }
 .gwt-initial__card .gwt-initial__group { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); margin: var(--space-5) 0 var(--space-2); font-size: var(--type-xs); font-weight: 600; }
 .gwt-initial__group span { color: var(--color-text-muted); font-weight: 400; }
@@ -7276,6 +7273,9 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial__row { display: flex; align-items: center; gap: var(--space-3); min-height: 48px; padding: var(--space-3) var(--space-4); }
 .gwt-initial__text { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .gwt-initial__text b { font-weight: 600; }
+/* The buttons make room before a tool's name breaks inside a word. */
+.gwt-initial__check .gwt-initial__text { min-width: min-content; }
+.gwt-initial__check .gwt-initial__text b { overflow-wrap: break-word; }
 .gwt-initial__text span { color: var(--color-text-muted); font-size: var(--type-xs); }
 [data-setup-person] .gwt-initial__text span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .gwt-initial__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
@@ -7293,6 +7293,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-agent-editor__field { display: flex; flex-direction: column; gap: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
 :is(.gwt-initial__identity, .gwt-agent-editor__field) :is(input, textarea) { width: 100%; box-sizing: border-box; min-height: 36px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-canvas); color: var(--color-text); font: 400 var(--type-sm) var(--font-body); }
 .gwt-initial__identity button { justify-self: start; }
+.gwt-initial__identity [data-setup-key-save] { align-self: end; }
 .gwt-initial__nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-top: var(--space-6); }
 .gwt-initial__nav p { flex: 1 1 200px; color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-initial__nav [data-setup-back] { margin-right: auto; }
@@ -8620,4 +8621,70 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
   .repo-screen__tree { max-height: 260px; border-right: 0; border-bottom: 1px solid var(--color-border); }
   .repo-screen__file { min-height: 44px; font-size: 13px; }
   .repo-screen__code { max-height: 60vh; }
+}
+
+/* gwt's GitHub App: the dialogs, its row, what is left on GitHub and whose
+   name a project writes with. */
+.modal-backdrop.gwt-ghapp { position: fixed; }
+/* The body scrolls between the title and the buttons, however low the window is. */
+.gwt-ghapp .modal-shell { max-height: calc(100dvh - var(--space-8)); overflow: hidden; }
+.gwt-ghapp :is(.modal-header, .modal-footer) { flex: none; }
+.gwt-ghapp .modal-footer { flex-wrap: wrap; gap: var(--space-2) var(--space-3); margin-top: 0; }
+.gwt-ghapp .modal-body { display: flex; flex: 0 1 auto; flex-direction: column; gap: var(--space-3); margin: 0 calc(-1 * var(--space-1)); padding: var(--space-1); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.gwt-ghapp .modal-body > * { flex: none; min-width: 0; max-width: 100%; }
+.gwt-ghapp :is(p, h3, dl, ol, ul) { margin: 0; }
+.gwt-ghapp h3 { margin-bottom: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
+.gwt-ghapp .modal-body > [role="status"]:empty { display: none; }
+.gwt-ghapp__done { display: flex; align-items: center; gap: var(--space-2); }
+.gwt-ghapp__done .state-icon { flex: none; color: var(--color-state-success); }
+.gwt-ghapp__state { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-canvas); }
+.gwt-ghapp__status { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--type-xs); }
+.gwt-ghapp__status .state-icon { flex: none; color: var(--color-text-muted); }
+.gwt-ghapp__status[data-tone="done"] .state-icon { color: var(--color-state-success); }
+.gwt-ghapp__status[data-tone="waiting"] .state-icon { color: var(--color-warning); }
+.gwt-ghapp__status[data-tone="error"] .state-icon { color: var(--color-state-blocked); }
+.gwt-ghapp__facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-4); font-size: var(--type-xs); }
+.gwt-ghapp__facts dt { color: var(--color-text-muted); }
+.gwt-ghapp__facts dd { margin: 0; overflow-wrap: anywhere; }
+.gwt-ghapp__presses { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); }
+.gwt-ghapp__presses span { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
+:is(p, span).gwt-ghapp__note { margin: 0; color: var(--color-text-muted); font-size: var(--type-xs); }
+p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-warning); border-radius: var(--radius-sm); background: var(--color-warning-soft); font-size: var(--type-xs); overflow-wrap: anywhere; }
+.gwt-ghapp__link { color: var(--color-text); font-size: var(--type-xs); text-underline-offset: 2px; }
+.gwt-ghapp__link:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.gwt-ghapp__look figure { margin: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-canvas); }
+.gwt-ghapp__look figcaption { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--color-border); font-size: var(--type-xs); overflow-wrap: anywhere; }
+.gwt-ghapp__look figcaption span { padding: 0 var(--space-1); border: 1px solid var(--color-border); border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.gwt-ghapp__look figure > p { padding: var(--space-2) var(--space-3); }
+.gwt-ghapp__notes { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); }
+.gwt-ghapp__presses li:not([aria-current]) > b { font-weight: 400; }
+.gwt-ghapp__presses .gwt-ghapp__actions { margin-top: var(--space-2); }
+.gwt-ghapp__setup { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.gwt-ghapp__setup-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.gwt-ghapp__setup-text { display: flex; flex: 1 1 16rem; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.gwt-ghapp__setup-text > span { color: var(--color-text-muted); font-size: var(--type-xs); }
+.gwt-ghapp__textbutton { padding: 0; border: 0; background: none; color: var(--color-text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.gwt-ghapp__textbutton:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.gwt-ghapp__apps { margin-top: var(--space-4); }
+.gwt-ghapp__apps .settings-help { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.gwt-ghapp__list { margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); list-style: none; }
+.gwt-ghapp__list > li { padding: var(--space-3) var(--space-4); }
+.gwt-ghapp__list > li + li { border-top: 1px solid var(--color-border); }
+.gwt-ghapp__left { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-6); }
+.gwt-ghapp__left h4 { margin: 0; font-size: var(--type-sm); }
+.gwt-ghapp__left h4 span { margin-left: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 400; }
+.gwt-ghapp__left .gwt-ghapp__list { background: var(--color-surface); }
+.gwt-ghapp__left .gwt-ghapp__list > li { display: flex; flex-direction: column; gap: var(--space-2); }
+.gwt-ghapp__stages { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; padding: 0; color: var(--color-text-muted); font-size: var(--type-xs); list-style: none; }
+.gwt-ghapp__stages li { display: inline-flex; align-items: center; gap: var(--space-1); }
+.gwt-ghapp__stages li:is([data-state="yours"], [data-state="running"], [data-state="failed"]) { color: var(--color-text); }
+.gwt-ghapp__stages [data-state="done"] .state-icon { color: var(--color-state-success); }
+.gwt-ghapp__stages [data-state="failed"] .state-icon { color: var(--color-state-blocked); }
+.gwt-ghapp__stages [data-state="yours"] .state-icon { color: var(--color-warning); }
+.gwt-ghapp__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.gwt-ghapp__identity .settings-card-title { margin-top: var(--space-6); }
+.gwt-ghapp__identity .gwt-ghapp__problem { margin-top: var(--space-2); }
+@media (max-width: 600px) {
+  .gwt-ghapp__list button, .gwt-ghapp__link, .gwt-ghapp__textbutton, .gwt-ghapp__actions .wizard-button { min-height: 44px; }
+  .gwt-ghapp__link { display: inline-flex; align-items: center; }
 }

@@ -16,7 +16,7 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
     const checks = [
       { id: "claude", state: "ready", account: "dev@example.com",
         tool: tool("Claude Code", { accounts: ["dev@example.com", "team@example.com"], add_account: "new" }) },
-      { id: "codex", state: "missing", reason: "not_signed_in", tool: tool("Codex") },
+      { id: "codex", state: "missing", reason: "not_signed_in", tool: tool("Codex", { api_key: { service: "OpenAI" } }) },
       { id: "hermes", state: "missing", reason: "not_installed", tool: tool("Hermes Agent", { install: {
         command: "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive",
         source: "hermesagent.com", also_installs: "Python and Node.js", may_edit_shell_startup: true } }) },
@@ -101,6 +101,11 @@ test.describe("The first setup in two steps", () => {
     await expect(setup.getByText(/It also installs Python and Node\.js/)).toBeVisible();
     await expect(setup.getByRole("button", { name: "Install now: Hermes Agent" })).toBeVisible();
     await picture(page, info, "setup-install");
+    // tools-and-accounts FR-023: what an API key costs stands where it is chosen.
+    await setup.getByRole("button", { name: "Use an API key: Codex" }).click();
+    await expect(setup.getByText(/OpenAI bills you for what gwt uses with this key/)).toBeVisible();
+    await expect(setup.getByLabel("OpenAI API key")).toHaveAttribute("type", "password");
+    await picture(page, info, "setup-api-key");
     const installs = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "maintain_supported_agent"));
     expect(installs).toEqual([]);
     await setup.getByRole("button", { name: "Next" }).click();

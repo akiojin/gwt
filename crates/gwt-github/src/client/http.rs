@@ -875,6 +875,8 @@ pub struct HttpIssueClient<T: HttpTransport = ReqwestTransport> {
     )>,
 }
 
+/// How GitHub starts the token of an App's installation.
+const APP_TOKEN_PREFIX: &str = "ghs_";
 /// The argv shape the budget classifies this client's GraphQL calls as.
 const GRAPHQL_BUDGET_ARGS: [&str; 2] = ["api", "graphql"];
 /// The argv shape the budget classifies this client's REST mutations as.
@@ -1869,6 +1871,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 )
             }
             "pr.review.submit" => {
+                // The person could otherwise approve their own pull request
+                // with their own App (github-identity-separation FR-049). The
+                // token counts too: this client keeps the one it started with
+                // when the project goes back to the person's login.
+                let with_app = self.token.starts_with(APP_TOKEN_PREFIX)
+                    || gwt_core::github_identity::writes_with_app();
+                if params["event"] == "APPROVE" && with_app {
+                    return Err(ApiError::PermissionDenied {
+                        message: "gwt's GitHub App does not approve pull requests. Approve it on \
+                                  GitHub yourself, or send REQUEST_CHANGES or COMMENT."
+                            .into(),
+                    });
+                }
                 let mut patch = params.clone();
                 patch
                     .as_object_mut()
