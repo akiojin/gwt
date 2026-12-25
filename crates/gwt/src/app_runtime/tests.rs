@@ -2858,6 +2858,7 @@ fn issue_monitor_autonomous_record(
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,
+        switch_halt: None,
         cancelled_claim_phase: None,
     }
 }
