@@ -2,9 +2,13 @@
  * settings at every width, with the embedded frontend and a stub backend.
  * Nothing here reaches GitHub. */
 import { expect, test } from "@playwright/test";
-import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 
 type Message = Record<string, any>;
+
+// The setup starts only on the computer gwt runs on. Nothing listens here:
+// every request is answered by the fixture.
+const THIS_COMPUTER = "http://127.0.0.1:18080/";
 
 const WIDTHS = [[1440, 1000], [1024, 900], [390, 844], [360, 800]] as const;
 const MADE = { record_id: "r0", name: "gwt-octo", bot_login: "gwt-octo[bot]", settings_url: "https://github.com/settings/apps/gwt-octo/" };
@@ -22,7 +26,7 @@ async function openSettings(page: any, info: any) {
   const errors: string[] = [];
   page.on("console", (message: any) => { if (message.type() === "error") errors.push(message.text()); });
   page.on("pageerror", (error: Error) => errors.push(error.message));
-  await installEmbeddedRoutes(page);
+  await installEmbeddedRoutes(page, THIS_COMPUTER);
   await page.addInitScript((value: string) => {
     localStorage.setItem("gwt:ui:theme", value);
     // The tab a press reserves for GitHub.
@@ -59,7 +63,7 @@ async function openSettings(page: any, info: any) {
       } }],
     } });
   });
-  await page.goto(APP_URL);
+  await page.goto(`${THIS_COMPUTER}p/${APP_PROJECT_KEY}`);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const tab = (name: string) => page.locator(`.settings-root [data-settings-tab="${name}"]`).click();
   await tab("general");
