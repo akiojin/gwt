@@ -728,6 +728,13 @@ impl AppRuntime {
             && !config.suppress_execution_control
             && config.session_mode == gwt_agent::SessionMode::Normal
             && options.continuation.is_none()
+            // The owner refuses the launch of an Issues delivery itself and
+            // settles that delivery with the refusal as its reason. A refusal
+            // here would leave it starting until its deadline, as a timeout.
+            && options
+                .launch_feedback_context
+                .as_ref()
+                .is_none_or(|feedback| feedback.issue_monitor_delivery_id.is_none())
         {
             if let Some(number) = config.linked_issue_number {
                 // Pure display-side screening. Only the fixed owner may

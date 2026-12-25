@@ -709,6 +709,8 @@ pub(crate) struct LegacyFocusPublication {
 }
 
 pub(crate) enum OwnerMessage {
+    /// The registry was busy at a projection refresh and is free again.
+    RegistryReleased,
     ExitReaped {
         id: String,
         incarnation: u64,
@@ -1490,6 +1492,8 @@ pub(crate) struct OwnerState {
     agent_registry: Result<super::agent_dispatch::OwnerWindowRegistry, String>,
     shared_registry_initialization: Option<Result<(), String>>,
     registry_projection: crate::persistence::PersistedWindowRegistry,
+    /// A worker is waiting for the registry on behalf of `registry_projection`.
+    registry_refresh_waiting: bool,
     pty_writers: super::agent_dispatch::PtyWriterRegistry,
     monitor_runtime_scan:
         Arc<std::sync::OnceLock<crate::monitor_duplicate_runtime::MonitorRuntimeScan>>,
@@ -1581,6 +1585,7 @@ impl OwnerState {
             agent_registry,
             shared_registry_initialization: None,
             registry_projection,
+            registry_refresh_waiting: false,
             pty_writers: Arc::new(std::sync::RwLock::new(HashMap::new())),
             monitor_runtime_scan: Arc::clone(&monitor_runtime_scan),
             agent_dispatch_jobs: 0,
@@ -2227,6 +2232,11 @@ impl OwnerState {
                 OwnerMessage::AgentSelfCloseFinished(ticket) => {
                     self.pending_agent_self_closes.remove(ticket.id());
                     self.issuer.finish_self_close(&ticket);
+                }
+                OwnerMessage::RegistryReleased => {
+                    self.registry_refresh_waiting = false;
+                    self.refresh_registry_projection();
+                    self.resume_agent_transport();
                 }
                 OwnerMessage::NativeWorkClosed { result, reply } => {
                     self.agent_dispatch_jobs -= 1;
@@ -10221,8 +10231,20 @@ impl OwnerState {
 
     fn refresh_registry_projection(&mut self) {
         if let Ok(registry) = &self.agent_registry {
-            if let Ok(registry) = registry.try_lock() {
-                self.registry_projection = registry.persisted().clone();
+            match registry.try_lock() {
+                Ok(registry) => self.registry_projection = registry.persisted().clone(),
+                // This thread must not wait for a save. Read again once the
+                // holder is done, or a close would be judged by the old rows.
+                Err(std::sync::TryLockError::WouldBlock) if !self.registry_refresh_waiting => {
+                    self.registry_refresh_waiting = true;
+                    let registry = registry.clone();
+                    let sender = self.sender.clone();
+                    spawn_owner_worker(move || {
+                        drop(registry.lock());
+                        let _ = sender.send(OwnerMessage::RegistryReleased);
+                    });
+                }
+                Err(_) => {}
             }
         }
     }
@@ -14594,6 +14616,7 @@ fn owner_fixture(
         agent_registry: super::agent_dispatch::load_owner_registry(root),
         shared_registry_initialization: None,
         registry_projection: crate::persistence::empty_workspace_state(),
+            registry_refresh_waiting: false,
         pty_writers: Arc::new(std::sync::RwLock::new(HashMap::new())),
         monitor_runtime_scan: Default::default(),
         agent_dispatch_jobs: 0,
@@ -15195,6 +15218,53 @@ mod tests {
         .unwrap();
         (session, pane)
     }
+    #[test]
+    fn registry_projection_catches_up_when_a_refresh_met_a_busy_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (mut state, receiver, _handle) = owner_fixture(root.path());
+        state.project_key = gwt_core::paths::project_scope_hash(root.path()).to_string();
+        let snapshot = gwt_agent::Session::new(
+            root.path(),
+            "main",
+            gwt_agent::AgentId::Custom("fixture".into()),
+        );
+        let id = format!("{}::pane", state.project_key);
+        let registry = state.agent_registry.as_ref().unwrap().clone();
+        let row = super::super::agent_dispatch::owned_process_window_state(
+            root.path(),
+            &id,
+            Some(&snapshot),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        super::super::agent_dispatch::publish_owned_process_window(
+            &registry,
+            root.path(),
+            &id,
+            None,
+            row,
+            &AtomicBool::new(true),
+        )
+        .map_err(|error| error.detail)
+        .unwrap();
+        let busy = registry.lock().unwrap();
+        state.refresh_registry_projection();
+        state.refresh_registry_projection();
+        assert!(state.registry_projection.windows.is_empty());
+        drop(busy);
+        // test-hygiene: allow-wall-clock-deadline hang guard; the worker's message is the event waited for.
+        let released = receiver.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
+        let released = released.expect("the refresh is taken up again");
+        assert!(matches!(released, OwnerMessage::RegistryReleased));
+        state.registry_refresh_waiting = false;
+        state.refresh_registry_projection();
+        assert_eq!(state.registry_projection.windows.len(), 1);
+        assert!(receiver.try_recv().is_err(), "one worker per busy spell");
+    }
+
     #[tokio::test]
     async fn dispatch_close_without_writer_tears_down_runtime_and_drains_owner() {
         let root = tempfile::tempdir().unwrap();
@@ -17770,6 +17840,7 @@ mod tests {
             agent_registry: super::super::agent_dispatch::load_owner_registry(root.path()),
             shared_registry_initialization: None,
             registry_projection: crate::persistence::empty_workspace_state(),
+            registry_refresh_waiting: false,
             pty_writers: Arc::new(std::sync::RwLock::new(HashMap::new())),
             monitor_runtime_scan: Default::default(),
             agent_dispatch_jobs: 0,

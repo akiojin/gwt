@@ -1786,6 +1786,10 @@ pub fn update_issue_branch_link_with_cache_dir(
     let path = cache_dir
         .join("issue-links")
         .join(format!("{}.json", repo_hash.as_str()));
+    // Two launches record their own branch in this one file. Without the lock
+    // the later write would put back the map it read before the earlier one.
+    let _lock = lock_issue_branch_links(&path)
+        .map_err(|error| format!("failed to lock issue linkage store: {error}"))?;
 
     let mut store = match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice::<IssueBranchLinkStore>(&bytes)
@@ -1810,6 +1814,19 @@ pub fn update_issue_branch_link_with_cache_dir(
         .map_err(|error| format!("failed to serialize issue linkage store: {error}"))?;
     gwt_github::cache::write_atomic(&path, &bytes)
         .map_err(|error| format!("failed to write issue linkage store: {error}"))
+}
+
+fn lock_issue_branch_links(store: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = store.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(store.with_extension("lock"))?;
+    gwt_core::operation_deadline::lock_exclusive(&lock)?;
+    Ok(lock)
 }
 
 #[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
@@ -5237,6 +5254,56 @@ pub(super) fn issue_monitor_delivery_marker_matches(
             && delivery.materialized_window_id.as_deref() == Some(window_id)
             && marker == Some(window_id)
     })
+}
+
+#[cfg(test)]
+mod issue_branch_link_tests {
+    use super::*;
+
+    #[test]
+    fn launches_at_the_same_time_all_keep_their_branch_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/example/links.git"][..],
+        ] {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let cache = temp.path().join("cache");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for launch in 0..8_u64 {
+                let (repo, cache, start) = (&repo, &cache, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for step in 0..10 {
+                        let issue = launch * 10 + step + 1;
+                        record_issue_branch_link_with_cache_dir(
+                            repo,
+                            &format!("work/issue-{issue}"),
+                            issue,
+                            cache,
+                        )
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        let hash = crate::index_worker::detect_repo_hash(&repo).unwrap();
+        let store: IssueBranchLinkStore = serde_json::from_slice(
+            &std::fs::read(cache.join("issue-links").join(format!("{}.json", hash.as_str())))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store.branches.len(), 80);
+    }
 }
 
 #[cfg(test)]

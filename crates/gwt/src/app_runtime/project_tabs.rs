@@ -786,10 +786,21 @@ impl AppRuntime {
                 }
                 self.pending_project_navigation = None;
                 let project_key = open.project_key.clone();
-                let events = self.commit_prepared_project_open(open, prepared.request.source);
-                self.record_project_open_route(prepared.request.id);
-                self.settle_project_open_waiter(prepared.request.id, Ok(project_key));
-                events
+                match self.commit_prepared_project_open(open, &prepared.request.source) {
+                    Ok(events) => {
+                        self.record_project_open_route(prepared.request.id);
+                        self.settle_project_open_waiter(prepared.request.id, Ok(project_key));
+                        events
+                    }
+                    Err(error) => {
+                        tracing::warn!(request_id = prepared.request.id, %error, "project open failed");
+                        self.settle_project_open_waiter(
+                            prepared.request.id,
+                            Err(ProjectOpenControlFailure::Rejected(error.clone())),
+                        );
+                        self.project_open_error_events(&prepared.request.source, error)
+                    }
+                }
             }
             #[cfg(test)]
             Ok(ProjectNavigationPayload::Switch(switch)) => {
@@ -822,15 +833,14 @@ impl AppRuntime {
     fn commit_prepared_project_open(
         &mut self,
         prepared: PreparedProjectOpen,
-        source: ProjectNavigationSource,
-    ) -> Vec<OutboundEvent> {
-        if let Err(error) = gwt::profile_dispatch::register_environment_project(
+        source: &ProjectNavigationSource,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        gwt::profile_dispatch::register_environment_project(
             &gwt_core::paths::gwt_config_path(),
             &prepared.target.project_root,
-        ) {
-            return self.project_open_error_events(&source, error.to_string());
-        }
-        let overall_pm = source == ProjectNavigationSource::OverallPm;
+        )
+        .map_err(|error| error.to_string())?;
+        let overall_pm = *source == ProjectNavigationSource::OverallPm;
         if !overall_pm {
             self.remember_prepared_recent_project(&prepared);
         }
@@ -898,7 +908,7 @@ impl AppRuntime {
         self.register_project_log_scope(&tab_id);
         let project_scope = self.project_log_scope_for_tab(&tab_id).cloned();
         let _project_scope = project_scope.as_ref().map(|scope| scope.enter());
-        if let ProjectNavigationSource::Clone { workspace_home, .. } = &source {
+        if let ProjectNavigationSource::Clone { workspace_home, .. } = source {
             self.remember_recent_clone_workspace_home(workspace_home);
         }
         let _ = self.persist();
@@ -906,12 +916,12 @@ impl AppRuntime {
         let opened = BackendEvent::ProjectOpened {
             project_key: prepared.project_key.to_string(),
             title: prepared.target.title.clone(),
-            request_id: match &source {
+            request_id: match source {
                 ProjectNavigationSource::Open { request_id } => request_id.clone(),
                 _ => None,
             },
         };
-        let opened = match &source {
+        let opened = match source {
             ProjectNavigationSource::Clone { client_id, .. } => {
                 OutboundEvent::reply(client_id, opened)
             }
@@ -982,7 +992,7 @@ impl AppRuntime {
                 },
             ));
         }
-        events
+        Ok(events)
     }
 
     /// Issue #2867: Recent Projects は同一プロジェクトの worktree で埋め尽く

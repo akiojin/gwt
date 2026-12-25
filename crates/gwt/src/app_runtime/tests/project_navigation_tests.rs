@@ -637,6 +637,38 @@ fn project_prepare_open_loads_window_restore_plan_in_the_worker() {
     );
 }
 
+/// `gwt open` reads this answer, so a project that did not open must say so.
+#[test]
+fn project_open_that_cannot_commit_answers_its_caller_with_the_error() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    let (mut runtime, recorded_events) = sample_runtime_with_events(temp.path(), Vec::new(), None);
+    let (blocking_tasks, queued_tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = blocking_tasks;
+    let config = gwt_core::paths::gwt_config_path();
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "not = [valid").unwrap();
+
+    let (reply, mut answer) = super::super::ProjectOpenReply::channel();
+    assert!(runtime
+        .control_project_open_events(project, reply)
+        .is_empty());
+    drain_queued_blocking_tasks(&queued_tasks);
+    let prepared = take_project_navigation_completion(&recorded_events);
+    let events = runtime.handle_project_navigation_prepared(prepared);
+
+    assert!(runtime.tabs.is_empty(), "nothing was opened: {events:?}");
+    assert!(
+        matches!(
+            answer.try_recv(),
+            Ok(Err(super::super::ProjectOpenControlFailure::Rejected(_)))
+        ),
+        "the caller must not hear that the project opened"
+    );
+}
+
 #[test]
 fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
     let temp = tempdir().expect("tempdir");

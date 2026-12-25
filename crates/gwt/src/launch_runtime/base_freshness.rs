@@ -85,12 +85,15 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
     let manager = gwt_git::WorktreeManager::new(repo);
     manager.fetch_origin().map_err(|error| error.to_string())?;
     // One read settles it where `develop` exists; only a repository without it
-    // needs a look at its default branch.
+    // needs a look at its default branch. The branch's own remote ref comes with
+    // the same read: a glob prints nothing for a branch that is not published.
+    let own_ref = format!("origin/{branch}");
+    let own_glob = exact_ref_glob(&format!("refs/remotes/{own_ref}"));
     let read = |base_ref: &str| {
-        git_text(
-            worktree,
-            &["rev-parse", "HEAD", &format!("{base_ref}^{{commit}}")],
-        )
+        let base = format!("{base_ref}^{{commit}}");
+        let mut args = vec!["rev-parse", "HEAD", base.as_str()];
+        args.extend(own_glob.as_deref());
+        git_text(worktree, &args)
     };
     let mut base_ref = "origin/develop".to_string();
     let refs = match read(&base_ref) {
@@ -103,56 +106,116 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
             read(&base_ref)?
         }
     };
-    let (before, base) = refs
-        .split_once('\n')
-        .ok_or("git did not return both launch refs")?;
-    let divergence = if before == base {
+    let mut refs = refs.lines();
+    let (Some(before), Some(base), own) = (refs.next(), refs.next(), refs.next()) else {
+        return Err("git did not return both launch refs".to_string());
+    };
+    let mut head = before.to_string();
+    // The branch may have moved on GitHub alone, as `pr.update_branch` does.
+    let own_report = match own {
+        Some(own) if own != head => {
+            let lag = gwt_git::git_divergence(worktree, &head, own)
+                .map_err(|error| error.to_string())?;
+            if lag.behind == 0 {
+                None
+            } else {
+                let decision = if lag.ahead > 0 {
+                    "diverged: 手元だけの commit があるため、取り込まずに保全しました".to_string()
+                } else if let Some(reason) = checkout_hold(worktree)? {
+                    reason.to_string()
+                } else {
+                    let decision = fast_forward(worktree, own, "push 済みの commit");
+                    head = git_text(worktree, &["rev-parse", "HEAD"])?;
+                    decision
+                };
+                Some(format!(
+                    "\nこの branch の push 済みの先端: {own_ref} ahead={} behind={}\nown_sha={own}\n判断: {decision}",
+                    lag.ahead, lag.behind,
+                ))
+            }
+        }
+        _ => None,
+    }
+    .unwrap_or_default();
+    let divergence = if head == base {
         gwt_git::DivergenceInfo {
             ahead: 0,
             behind: 0,
         }
     } else {
-        gwt_git::git_divergence(worktree, before, base).map_err(|error| error.to_string())?
+        gwt_git::git_divergence(worktree, &head, base).map_err(|error| error.to_string())?
     };
-    let mut after = before.to_string();
     let decision = if divergence.ahead > 0 {
         "unique_commits: 固有 commit を保全しました".to_string()
     } else if divergence.behind == 0 {
         "up_to_date: base からの遅れはありません".to_string()
-    } else if has_agent_changes(worktree)? {
-        "agent_changes: 担当の未コミット変更を保全しました".to_string()
-    } else if super::live_session_holding_worktree(&gwt_core::paths::gwt_sessions_dir(), worktree)
-        .is_some()
-    {
-        "live_session: 稼働中の担当の checkout を保全しました".to_string()
+    } else if let Some(reason) = checkout_hold(worktree)? {
+        reason.to_string()
     } else {
         // Pin the observed SHA; another worktree may fetch while we hold this
-        // branch's lock. merge updates HEAD, index and files together and
-        // refuses collisions with untracked shards without removing them.
-        // `merge` normally permits overwriting ignored files. An agent may
-        // have put work there before the base began tracking that path.
-        let decision = match git_output(
-            worktree,
-            &[
-                "merge",
-                "--ff-only",
-                "--no-overwrite-ignore",
-                "--quiet",
-                base,
-            ],
-        ) {
-            Ok(_) => "fast-forward: 観測した base へ更新しました".to_string(),
-            Err(error) => format!("fast_forward_failed: {error}"),
-        };
-        // Only our merge can change HEAD under the branch materialization lock.
+        // branch's lock. Only our merge can change HEAD under that lock.
         // Preserve the actual post-attempt observation even when merge fails.
-        after = git_text(worktree, &["rev-parse", "HEAD"])?;
+        let decision = fast_forward(worktree, base, "観測した base");
+        head = git_text(worktree, &["rev-parse", "HEAD"])?;
         decision
     };
     Ok(format!(
-        "起動時の base 確認: branch={branch} base={base_ref} ahead={} behind={}\nhead_before={before}\nhead_after={after}\nbase_sha={base}\n判断: {decision}",
+        "起動時の base 確認: branch={branch} base={base_ref} ahead={} behind={}\nhead_before={before}\nhead_after={head}\nbase_sha={base}\n判断: {decision}{own_report}",
         divergence.ahead, divergence.behind,
     ))
+}
+
+/// Why this checkout must stay as it is, if it must.
+fn checkout_hold(worktree: &Path) -> Result<Option<&'static str>, String> {
+    if has_agent_changes(worktree)? {
+        return Ok(Some(
+            "agent_changes: 担当の未コミット変更を保全しました",
+        ));
+    }
+    Ok(
+        super::live_session_holding_worktree(&gwt_core::paths::gwt_sessions_dir(), worktree)
+            .is_some()
+            .then_some("live_session: 稼働中の担当の checkout を保全しました"),
+    )
+}
+
+fn fast_forward(worktree: &Path, target: &str, what: &str) -> String {
+    match merge_fast_forward(worktree, target) {
+        Ok(()) => format!("fast-forward: {what}へ更新しました"),
+        Err(error) => format!("fast_forward_failed: {error}"),
+    }
+}
+
+/// merge updates HEAD, index and files together and refuses collisions with
+/// untracked shards without removing them. It normally permits overwriting
+/// ignored files, where an agent may have put work before the target began
+/// tracking that path.
+fn merge_fast_forward(worktree: &Path, target: &str) -> Result<(), String> {
+    git_output(
+        worktree,
+        &[
+            "-c",
+            // The launch must not wait for the repository's own hooks.
+            "core.hooksPath=/dev/null",
+            "merge",
+            "--ff-only",
+            // `branch.<name>.mergeOptions` may ask for a squash, which
+            // would stage the pushed work and leave the branch behind.
+            "--no-squash",
+            "--no-overwrite-ignore",
+            "--quiet",
+            target,
+        ],
+    )
+    .map(drop)
+}
+
+/// A `--glob` that matches one ref alone. Git reads a pattern without a glob
+/// character as a directory, so the last character becomes a one-letter set.
+fn exact_ref_glob(full_ref: &str) -> Option<String> {
+    let last = full_ref.chars().last().filter(char::is_ascii_alphanumeric)?;
+    let rest = &full_ref[..full_ref.len() - 1];
+    Some(format!("--glob={rest}[{last}]"))
 }
 
 /// Bring a checkout nobody has changes in up to `target`, when that is a
@@ -162,23 +225,7 @@ pub(super) fn fast_forward_clean_checkout(worktree: &Path, target: &str) {
         if changed {
             return Err("it has uncommitted changes".to_string());
         }
-        git_output(
-            worktree,
-            &[
-                "-c",
-                // The launch must not wait for the repository's own hooks.
-                "core.hooksPath=/dev/null",
-                "merge",
-                "--ff-only",
-                // `branch.<name>.mergeOptions` may ask for a squash, which
-                // would stage the pushed work and leave the branch behind.
-                "--no-squash",
-                "--no-overwrite-ignore",
-                "--quiet",
-                target,
-            ],
-        )
-        .map(drop)
+        merge_fast_forward(worktree, target)
     });
     if let Err(error) = result {
         tracing::info!(worktree = %worktree.display(), target, %error, "launch did not bring the checkout up to date");
@@ -400,6 +447,72 @@ mod tests {
             "{evidence}"
         );
         assert!(evidence.contains("unique_commits"), "{evidence}");
+    }
+
+    /// What `pr.update_branch` leaves: the branch moved on GitHub alone.
+    fn advance_on_origin(repo: &Path, worktree: &Path) -> String {
+        fs::write(worktree.join("agent.txt"), "one\n").unwrap();
+        run_git(worktree, &["add", "agent.txt"]);
+        run_git(worktree, &["commit", "-m", "agent work"]);
+        run_git(worktree, &["push", "origin", BRANCH]);
+        let local = head(worktree);
+        run_git(
+            worktree,
+            &["merge", "--no-edit", "-m", "update branch", "origin/develop"],
+        );
+        run_git(worktree, &["push", "origin", BRANCH]);
+        let pushed = head(worktree);
+        run_git(worktree, &["reset", "--keep", &local]);
+        run_git(
+            repo,
+            &["update-ref", &format!("refs/remotes/origin/{BRANCH}"), &local],
+        );
+        pushed
+    }
+
+    #[test]
+    fn a_branch_that_moved_on_github_alone_is_brought_up_before_the_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, worktree) = stale_worktree(temp.path());
+        let pushed = advance_on_origin(&repo, &worktree);
+        assert_ne!(head(&worktree), pushed);
+
+        launch(&repo, None);
+
+        assert_eq!(head(&worktree), pushed);
+        run_git(&worktree, &["diff", "--exit-code", "HEAD"]);
+        let evidence = report(&worktree);
+        assert!(
+            evidence.contains(&format!("origin/{BRANCH} ahead=0 behind="))
+                && evidence.contains("fast-forward"),
+            "{evidence}"
+        );
+        assert!(evidence.contains("behind=0"), "{evidence}");
+    }
+
+    #[test]
+    fn a_checkout_that_cannot_take_its_pushed_commits_tells_the_agent() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, worktree) = stale_worktree(temp.path());
+        advance_on_origin(&repo, &worktree);
+        fs::write(worktree.join("agent.txt"), "uncommitted\n").unwrap();
+        let before = head(&worktree);
+
+        launch(&repo, None);
+
+        assert_eq!(head(&worktree), before);
+        assert_eq!(
+            fs::read_to_string(worktree.join("agent.txt")).unwrap(),
+            "uncommitted\n"
+        );
+        let evidence = report(&worktree);
+        assert!(
+            evidence.contains(&format!("origin/{BRANCH} ahead=0 behind="))
+                && evidence.contains("agent_changes"),
+            "{evidence}"
+        );
     }
 
     #[test]
