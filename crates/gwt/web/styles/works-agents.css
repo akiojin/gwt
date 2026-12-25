@@ -571,6 +571,7 @@
 .monitor-panel li:first-child { border-top: 0; }
 .monitor-panel li > small,
 .monitor-note { color: var(--color-text-muted); font-size: var(--type-xs); overflow-wrap: anywhere; }
+.works-panels > .monitor-note { grid-column: 1 / -1; }
 .monitor-panel p { margin: var(--space-1) 0 0; color: var(--color-text-muted); }
 .monitor-panel-line { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-width: 0; }
 .works-surface button.monitor-panel-line { padding: var(--space-1) 0; border: 0; background: transparent; text-align: start; }

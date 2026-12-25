@@ -5961,8 +5961,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "knowledge_entries":
           case "knowledge_search_results":
           case "knowledge_detail":
-          case "terminal_preview":
             applyKnowledgeReceiveEvent(event);
+            break;
+          // The Monitor draws terminal_output; no desktop view reads the short tail.
+          case "terminal_preview":
             break;
           // SPEC-3064 Phase 3 (E6e): profile state and rendering live in
           // the profile window surface.

@@ -687,7 +687,7 @@ test.describe("Surface rail", () => {
     const issueView = page.locator('.workspace-window[data-preset="issue"]');
     await page.locator('.op-rail__surface[data-surface="agents"]').hover();
     await expect(railPopup).toBeVisible();
-    await issueView.locator(".knowledge-monitor-pill").focus();
+    await issueView.locator('[data-action="monitor-autonomous"]').focus();
     await expect(railPopup).toBeHidden();
     await expect(page.locator('.issue-control-explanation[role="tooltip"]:visible')).toHaveCount(1);
     await issueView.getByRole("button", {name:"Issues settings",exact:true}).click();

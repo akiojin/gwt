@@ -1764,10 +1764,6 @@ button.op-status-strip__cell {
 }
 
 /* SPEC-4777 T-7a explanations */
-.knowledge-monitor-bar .knowledge-monitor-pill[aria-disabled="true"] {
-  cursor: default;
-}
-
 .issue-control-explanation {
   width: min(360px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);

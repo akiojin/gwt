@@ -1195,14 +1195,15 @@ macOS); the terminal's hover hint also shows these modifiers.
 
 ## Issue surface and Issues
 
-Open **Issues** from the rail to browse cached GitHub Issues in four columns:
-Backlog, Queued, Active, and Done. Each row preserves its execution state and
-actions. Drag Backlog items into Queued to schedule them, drag them back to remove
-them, or reorder items within Queued. Selecting multiple items sends one queue
-change. Active and Done follow the execution lifecycle and cannot be changed by
-dragging. Queued items show who added them.
+Open **Issues** from the rail to browse cached GitHub Issues in one list, grouped
+by what each one waits for. Each row preserves its execution state and actions.
+Select issues and choose **Add to queue**, **Move to front**, or **Remove from
+queue**; the whole selection goes in one queue change. **Move up** and **Move
+down** in the menu of a queued issue change its place. Running and finished
+issues follow the execution lifecycle and are not moved by hand. Queued issues
+show who added them.
 
-Move an Issue to Backlog to exclude it from this host's automatic launch queue.
+Remove an Issue from the queue to exclude it from this host's automatic launch queue.
 The `hold` label has no effect on queue admission, readiness, dependencies, or
 launches. Raw feedback and Issues from untrusted authors still require source
 triage; their rows show **Needs triage** with the exclusion reason.
@@ -1222,17 +1223,15 @@ To recover a retired host's queued work, call `issue.monitor.queue.adopt` with
 their old schedule reservations for replanning; work already claiming, launching,
 or running stays with its existing owner. Other host queues are left alone.
 
-Active cards have an agent process observed on this terminal. The Active badge
-counts agents, including PM, and separately shows distinct Issue and PM counts;
-two agents on one Issue produce one card. `Active —` means runtime observation
-is pending. Historical activity is marked **Recorded work**, and a foreign
+Issues under **Running** have an agent process observed on this terminal;
+two agents on one Issue produce one row. The bottom strip counts the running agents. Historical activity is marked **Recorded work**, and a foreign
 claim is marked **Claimed elsewhere**; neither proves a local live agent.
 
-Search and the Kanban / Split switch share one row. A compact summary shows
-Running, Waiting (Full, Hold or Empty), Stopped, or Error, plus Active/Queue counts,
-a linked capacity notice, Autonomous, Start / Stop, and
-**Issues settings**. The switches show the server-confirmed On / Off state.
-Only current failures appear red; error details and history stay in the notification center.
+Search and the Kanban / Split switch share one row. The row above it
+holds Autonomous, **Issues settings**, whether gwt assigns queued issues, the time of the
+last scan, and a linked capacity notice. The bottom strip shows the state, the queue and
+the agent slots, and Monitor shows what holds new work. The switches show the server-confirmed On / Off state.
+A current failure adds **Issues details**, which opens it in the notification center.
 Use **Issues settings** to open **Settings → Project → This project**.
 **How work runs** holds Start / Stop, Autonomous,
 and the allowed labels. The PM decides who takes a new Issue; the order of members
@@ -2969,9 +2968,9 @@ into the implementation base branch during the host's local day when a fresh, co
 observation is available; otherwise it shows **—**. Cost is omitted until its data source
 is connected.
 
-Issues shows host-wide **Verification slots** as running, capacity, and available counts.
+Monitor shows how many host-wide verification slots are running, out of the capacity.
 `issue.monitor.status` exposes the same observation as `verification_capacity`.
-Unavailable observations display **Unavailable** rather than zero.
+An unavailable observation is left out rather than shown as zero.
 
 The Issues status strip displays **Needs human** from the Monitor's
 `needs_human_count`. The Monitor counts distinct Issues requiring a human
