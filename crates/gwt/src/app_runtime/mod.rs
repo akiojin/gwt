@@ -1248,6 +1248,7 @@ mod knowledge;
 mod launch;
 pub(crate) use launch::LaunchPermissionChecked;
 mod first_run_setup;
+mod github_apps;
 use first_run_setup::SetupSave;
 mod gui_slice;
 mod home_conversation;
@@ -12643,6 +12644,10 @@ impl AppRuntime {
             FrontendEvent::StartToolSignIn { tool } => {
                 self.start_tool_sign_in_events(&client_id, &tool)
             }
+            FrontendEvent::GithubApps {
+                action,
+                project_key,
+            } => self.github_apps_events(&client_id, None, project_key, action),
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
@@ -13297,6 +13302,12 @@ impl AppRuntime {
                     )]
                 }
             }
+            FrontendEvent::GithubApps { action, .. } => self.github_apps_events(
+                &client_id,
+                Some(context.project_root.clone()),
+                Some(context.project_key.to_string()),
+                action,
+            ),
             FrontendEvent::AgentSchedule { action } => {
                 self.agent_schedule_events(context, &client_id, action)
             }
