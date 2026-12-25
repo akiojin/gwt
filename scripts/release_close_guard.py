@@ -24,12 +24,14 @@ CommandRunner = Callable[[Sequence[str]], str]
 GUARD_MARKER_PREFIX = "<!-- gwt-release-close-guard v1"
 
 CLOSED_ISSUES_QUERY = """
-query($owner: String!, $name: String!) {
+query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
-    issues(states: CLOSED, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    issues(states: CLOSED, first: 100, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
       nodes {
         number
         title
+        updatedAt
         closedAt
         timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
           nodes {
@@ -98,25 +100,44 @@ def find_release_pr(merge_sha: str, repo_slug: str, runner: CommandRunner) -> tu
     return None
 
 
-def fetch_closed_issues(repo_slug: str, runner: CommandRunner) -> list[dict]:
+def fetch_closed_issues(repo_slug: str, merged_at: str, runner: CommandRunner) -> list[dict]:
+    """Closed Issues updated since the merge, however many there are.
+
+    Closing an Issue updates it, and the list is newest update first, so the
+    first Issue last updated before the merge ends the search.
+    """
     owner, name = repo_slug.split("/", 1)
-    payload = json.loads(
-        runner(
-            [
-                "gh",
-                "api",
-                "graphql",
-                "-f",
-                f"query={CLOSED_ISSUES_QUERY}",
-                "-F",
-                f"owner={owner}",
-                "-F",
-                f"name={name}",
-            ]
-        )
-        or "{}"
-    )
-    return payload.get("data", {}).get("repository", {}).get("issues", {}).get("nodes", []) or []
+    merged = parse_timestamp(merged_at)
+    issues: list[dict] = []
+    cursor: str | None = None
+    while True:
+        args = [
+            "gh",
+            "api",
+            "graphql",
+            "-f",
+            f"query={CLOSED_ISSUES_QUERY}",
+            "-F",
+            f"owner={owner}",
+            "-F",
+            f"name={name}",
+        ]
+        if cursor is not None:
+            args += ["-f", f"after={cursor}"]
+        payload = json.loads(runner(args) or "{}")
+        page = payload.get("data", {}).get("repository", {}).get("issues", {})
+        nodes = page.get("nodes", []) or []
+        issues.extend(nodes)
+        info = page.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return issues
+        updated_at = nodes[-1].get("updatedAt") if nodes else None
+        if updated_at and parse_timestamp(updated_at) < merged:
+            return issues
+        following = info.get("endCursor")
+        if not following or following == cursor:
+            raise CommandError("the list of closed Issues is incomplete: another page has no cursor")
+        cursor = following
 
 
 def describe_closer(closer: dict | None) -> str | None:
@@ -186,7 +207,7 @@ def run_guard(merge_sha: str, repo_slug: str | None, dry_run: bool, runner: Comm
         return report
     report.release_pr, report.merged_at = release
 
-    issues = fetch_closed_issues(repo, runner)
+    issues = fetch_closed_issues(repo, report.merged_at, runner)
     report.detected = detect_release_closures(issues, report.release_pr, report.merged_at)
     if dry_run:
         return report

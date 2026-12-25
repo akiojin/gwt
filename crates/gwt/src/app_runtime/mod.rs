@@ -2552,6 +2552,8 @@ pub struct AppRuntime {
     pub(crate) terminal_convergence_scan_in_flight: bool,
     pub(crate) update_drain_scan_in_flight: bool,
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
+    /// The GitHub limit the pages were last told about.
+    pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
     /// Grace applied to terminal close candidates; refreshed from Agent
     /// settings by every observer scan.
     pub(crate) terminal_close_grace: std::time::Duration,
@@ -5710,6 +5712,7 @@ impl AppRuntime {
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
             update_drain_host_blockers: None,
+            github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(
                 gwt_config::agent_config::DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
             ),
@@ -10499,6 +10502,31 @@ impl AppRuntime {
         changed.then(|| self.hub_state_broadcast())
     }
 
+    /// Read GitHub's refusals again. `true` when the pages have to hear of it.
+    fn refresh_github_limit(&self) -> bool {
+        let refusal = gwt_core::github_budget::BudgetLedger::global()
+            .refusal(gwt_core::timestamp::UtcTimestamp::now());
+        self.github_limit.replace(refusal.clone()) != refusal
+    }
+
+    /// Whether a daemon's status tells of a GitHub limit the pages do not know,
+    /// or of the end of one. The ledger is read only then: it settles statuses
+    /// that several projects took at different moments.
+    fn github_limit_changed(&self, status: &gwt::IssueMonitorStatusView) -> bool {
+        let Some(budget) = status.github_budget.as_ref() else {
+            return false;
+        };
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let until = budget
+            .values()
+            .filter(|resource| resource.consecutive_refusals > 0)
+            .filter_map(|resource| resource.backoff_until)
+            .filter(|until| *until > now)
+            .max();
+        let known = self.github_limit.borrow().as_ref().map(|limit| limit.until);
+        until != known && self.refresh_github_limit()
+    }
+
     fn enrich_update_drain_blockers(&self, drain: &mut gwt::IssueMonitorUpdateDrain) {
         drain.blocking.retain(|blocker| {
             !matches!(blocker, gwt::update_drain::UpdateBlocker::ActivePane { .. })
@@ -10553,6 +10581,7 @@ impl AppRuntime {
                 .is_some_and(|last| last.enabled != status.enabled)
                 || cached.as_ref().and_then(|last| last.drain.as_ref()) != status.drain.as_ref()
         });
+        let github_limit_changed = self.github_limit_changed(&status);
         self.remember_issue_monitor_status(Some(project_root), &status);
         let mut events = self.project_attention_events(
             project_root,
@@ -10563,7 +10592,7 @@ impl AppRuntime {
             context.project_key.clone(),
             BackendEvent::IssueMonitorStatus { status },
         ));
-        if autonomy_changed {
+        if autonomy_changed || github_limit_changed {
             events.push(self.hub_state_broadcast());
         }
         events.extend(self.retry_pm_wake_for_cached_inbox_events(project_root));
@@ -14220,12 +14249,33 @@ impl AppRuntime {
             FrontendEvent::IssueMonitorLaunchNow {
                 issue_number,
                 linked_issue_kind,
-            } => self.open_issue_monitor_launch_wizard_events(
-                context,
-                &client_id,
-                issue_number,
-                linked_issue_kind.unwrap_or(gwt::LinkedIssueKind::Issue),
-            ),
+            } => {
+                let mut events = self.open_issue_monitor_launch_wizard_events(
+                    context,
+                    &client_id,
+                    issue_number,
+                    linked_issue_kind.unwrap_or(gwt::LinkedIssueKind::Issue),
+                );
+                // github-api-budget FR-006: the same answer `launch_now` gives
+                // the PM. When it resets stands in the Hub state.
+                if self.refresh_github_limit() {
+                    events.push(self.hub_state_broadcast());
+                }
+                if self.github_limit.borrow().is_some() {
+                    events.push(OutboundEvent::reply(
+                        client_id,
+                        BackendEvent::IssueMonitorToast {
+                            host_notice: false,
+                            notification_transition: None,
+                            notification_transition_id: None,
+                            level: "warn".to_string(),
+                            message: "GitHub's request limit is reached. This issue may not start until it resets.".to_string(),
+                            issue_number: Some(issue_number),
+                        },
+                    ));
+                }
+                events
+            }
             // Issue #3628 (AC-3): the recovery Launch Now never was. The wizard
             // path only ever offered "start an agent", so an operator who
             // wanted the row back in the queue had to edit the state file.
@@ -14498,6 +14548,7 @@ impl AppRuntime {
     }
 
     pub(crate) fn frontend_sync_events(&mut self, client_id: &str) -> Vec<OutboundEvent> {
+        self.refresh_github_limit();
         let mut events = vec![OutboundEvent::reply(
             client_id,
             BackendEvent::HubState {
@@ -15295,6 +15346,11 @@ impl AppRuntime {
                         .map(ToString::to_string),
                 })
                 .collect(),
+            github_limit: self
+                .github_limit
+                .borrow()
+                .clone()
+                .filter(|limit| limit.until > gwt_core::timestamp::UtcTimestamp::now()),
         }
     }
 
