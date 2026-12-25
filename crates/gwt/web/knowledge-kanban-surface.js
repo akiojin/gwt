@@ -3300,6 +3300,8 @@ export function createKnowledgeKanbanSurface({
           const status = issuePreviewStatusView(target);
           return { tiers, preview: {
             windowId: target.id, number: state.selectedNumber,
+            // The Monitor may hold the terminal while it is open.
+            elsewhere: Boolean(isAgentsSurfaceMounted()),
             title: windowDisplayTitle?.(target) || target.title || target.id,
             meta: windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             status: status.status,
