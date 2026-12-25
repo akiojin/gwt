@@ -57,7 +57,7 @@ import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
-import { GithubAppDialogs, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
+import { GithubAppDialogs, GithubAppSetup, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
 
 const islands = Object.freeze({
@@ -117,6 +117,7 @@ const islands = Object.freeze({
   "project-autonomy": ProjectAutonomy,
   "phone-connection": PhoneConnection,
   "github-app-dialogs": GithubAppDialogs,
+  "github-app-setup": GithubAppSetup,
   "github-apps": GithubApps,
   "github-identity": GithubIdentity,
   "developer-mode": DeveloperMode,

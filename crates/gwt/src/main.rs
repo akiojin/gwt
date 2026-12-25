@@ -3696,6 +3696,7 @@ mod tests {
         assert!(hub_frontend_event_allowed(&FrontendEvent::GithubApps {
             action: gwt::github_apps::GithubAppsAction::Read,
             project_key: None,
+            person: true,
         }));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {

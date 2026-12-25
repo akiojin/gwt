@@ -15,7 +15,7 @@ use crate::issue_monitor_review_check::key_fingerprint;
 use super::{
     app_permissions,
     github::{AppCredentials, GitHubApps, GitHubError, Installation},
-    install_url,
+    has_name, install_url,
     keys::SecretStore,
     load, save, AppLedger, AppRecord, AppRemoval, KeyState, PendingRegistration, RegisteredApp,
     RemovalStage, RepositoryCheck, SetupStatus, APP_NAME_MAX,
@@ -35,6 +35,10 @@ pub struct RegistrationForm {
     /// One-time value GitHub hands back. Only its hash is recorded.
     pub state: String,
     pub manifest: Value,
+    /// The repository the person installs the App on next. Without one, that
+    /// waits until a project is opened (FR-051).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 /// Where the person continues after [`Engine::begin`].
@@ -51,6 +55,7 @@ pub enum NextStep {
     Ready,
 }
 
+const NO_REPOSITORY: &str = "The project has no GitHub repository.";
 /// FR-015: gwt cannot sign as an App.
 pub(super) const SIGNATURES_REQUIRED: &str =
     "This repository accepts only signed commits, which a GitHub App cannot make.";
@@ -155,12 +160,44 @@ impl Engine<'_> {
         save(&self.ledger_path, ledger).map_err(|error| error.to_string())
     }
 
-    /// Start or continue the setup of the App for `repository`. `project`
-    /// writes with the App as soon as it is ready.
+    /// What an empty `repository` stands for: the account of the person's own
+    /// login, so the App can be made before any project is open (FR-051).
+    fn target(&self, ledger: &mut AppLedger, repository: &str) -> Result<String, String> {
+        if !repository.is_empty() {
+            let known = ledger.person.as_deref() == Some(repository);
+            return if has_name(repository) || known {
+                Ok(repository.to_string())
+            } else {
+                Err(NO_REPOSITORY.to_string())
+            };
+        }
+        let login = (self.login)().ok_or("Sign in to GitHub first.")?;
+        let person = self
+            .github
+            .person(&login)
+            .map_err(|error| error.to_string())?;
+        account_of(&person)?;
+        if ledger.person.as_deref() != Some(&person) {
+            ledger.person = Some(person.clone());
+            self.save(ledger)?;
+        }
+        Ok(person)
+    }
+
+    /// Start or continue the setup of the App for `repository`, or without one
+    /// for the person's own account. `project` writes with the App as soon as
+    /// it is ready.
     pub fn begin(&self, repository: &str, project: Option<&str>) -> Result<NextStep, String> {
-        let account = repository_account(repository)?;
+        // Only a repository can be set up from a project.
+        if repository.is_empty() && project.is_some() {
+            return Err(NO_REPOSITORY.to_string());
+        }
         let _lock = self.exclusive()?;
         let mut ledger = self.load()?;
+        let target = self.target(&mut ledger, repository)?;
+        let repository = target.as_str();
+        let account = account_of(repository)?;
+        let named = has_name(repository);
         let wanted = ledger
             .active(repository)
             .map(|record| record.record_id.clone());
@@ -170,9 +207,16 @@ impl Engine<'_> {
         }
         if let Some(record) = ledger.active(repository) {
             match record.status(repository, self.now) {
-                SetupStatus::Ready | SetupStatus::WriteStopped => return Ok(NextStep::Ready),
+                SetupStatus::Ready | SetupStatus::WriteStopped | SetupStatus::Created => {
+                    return Ok(NextStep::Ready)
+                }
                 status @ (SetupStatus::NotInstalled | SetupStatus::PermissionsMissing) => {
                     if let Some(url) = record.repair_url(status) {
+                        // GitHub's return names only the App.
+                        let record_id = record.record_id.clone();
+                        let record = ledger.record_mut(&record_id).expect("active record");
+                        record.repository = repository.to_string();
+                        self.save(&ledger)?;
                         return Ok(NextStep::Open { url });
                     }
                 }
@@ -221,7 +265,9 @@ impl Engine<'_> {
         };
         let record = ledger.record_mut(&record_id).expect("active record");
         record.organization = organization;
-        record.repository = repository.to_string();
+        if named {
+            record.repository = repository.to_string();
+        }
         record.proposed_name = name.clone();
         // An earlier page for the same account can no longer return.
         record.pending = Some(pending);
@@ -238,6 +284,7 @@ impl Engine<'_> {
             },
             state,
             manifest: manifest(&name),
+            repository: named.then(|| repository.to_string()),
         }))
     }
 
@@ -246,14 +293,15 @@ impl Engine<'_> {
     pub fn find(&self, repository: &str) -> Result<(), String> {
         let _lock = self.exclusive()?;
         let mut ledger = self.load()?;
-        match self.adopt(&mut ledger, repository)? {
+        let target = self.target(&mut ledger, repository)?;
+        match self.adopt(&mut ledger, &target)? {
             Some(_) => self.save(&ledger),
             None => Ok(()),
         }
     }
 
     fn adopt(&self, ledger: &mut AppLedger, repository: &str) -> Result<Option<String>, String> {
-        let account = repository_account(repository)?;
+        let account = account_of(repository)?;
         if ledger.active(repository).is_some_and(|record| {
             match record.status(repository, self.now) {
                 SetupStatus::NotCreated | SetupStatus::NotReturned => false,
@@ -328,6 +376,9 @@ impl Engine<'_> {
             if self.github.name_is_taken(&app.slug).unwrap_or(true) {
                 return Ok(Some(app));
             }
+        }
+        if !has_name(repository) {
+            return Ok(None);
         }
         self.github
             .app_that_wrote(login.as_deref(), account, repository)
@@ -413,6 +464,8 @@ impl Engine<'_> {
         let record_id = record.record_id.clone();
         let key_name = record.key_name().to_string();
         let slug = app.slug.clone();
+        // Without a project there is no repository to install it on yet.
+        let installs = has_name(&record.repository);
         let account_matches = app.owner.login.eq_ignore_ascii_case(&record.account);
         record.pending = None;
         record.app = Some(RegisteredApp {
@@ -439,8 +492,12 @@ impl Engine<'_> {
                     .to_string(),
             );
         }
-        Ok(NextStep::Open {
-            url: install_url(&slug),
+        Ok(if installs {
+            NextStep::Open {
+                url: install_url(&slug),
+            }
+        } else {
+            NextStep::Ready
         })
     }
 
@@ -454,10 +511,13 @@ impl Engine<'_> {
         app_id: u64,
         key: &str,
     ) -> Result<NextStep, String> {
-        let account = repository_account(repository)?;
+        let target;
         let record_id = {
             let _lock = self.exclusive()?;
             let mut ledger = self.load()?;
+            target = self.target(&mut ledger, repository)?;
+            let repository = target.as_str();
+            let account = account_of(repository)?;
             let known = ledger.active(repository).cloned();
             if known
                 .as_ref()
@@ -510,6 +570,7 @@ impl Engine<'_> {
             self.save(&ledger)?;
             record_id
         };
+        let repository = target.as_str();
         self.check(&record_id, Some(repository))?;
         let next = self.begin(repository, project)?;
         self.start_projects(&record_id)?;
@@ -541,7 +602,8 @@ impl Engine<'_> {
         kept
     }
 
-    /// Ask GitHub whether the App can write to `repository`.
+    /// Ask GitHub whether the App can write to `repository`. For an account
+    /// it asks only whether this computer's key still belongs to the App.
     pub fn check(&self, record_id: &str, repository: Option<&str>) -> Result<(), String> {
         let _lock = self.exclusive()?;
         let mut ledger = self.load()?;
@@ -549,8 +611,11 @@ impl Engine<'_> {
             .record_mut(record_id)
             .filter(|record| record.removal.is_none())
             .ok_or("This App is not in use.")?;
-        let repository = repository.unwrap_or(&record.repository).to_string();
-        repository_account(&repository)?;
+        let repository = match repository.unwrap_or(&record.repository) {
+            "" => record.account.clone(),
+            named => named.to_string(),
+        };
+        account_of(&repository)?;
         if matches!(
             record.status(&repository, self.now),
             SetupStatus::NotCreated
@@ -565,10 +630,8 @@ impl Engine<'_> {
             return self.save(&ledger);
         };
         record.key = KeyState::Stored;
-        let installation = match self
-            .github
-            .repository_installation(&credentials, &repository)
-        {
+        // The person can rename the App on GitHub.
+        let app = match self.github.app(&credentials) {
             // The person deleted this computer's key on GitHub. Another key
             // of the same App repairs it.
             Err(error) if error.status == Some(401) => {
@@ -577,16 +640,18 @@ impl Engine<'_> {
             }
             answer => answer.map_err(|error| error.to_string())?,
         };
-        // The person can rename the App on GitHub.
-        let app = self
-            .github
-            .app(&credentials)
-            .map_err(|error| error.to_string())?;
         let slug = app.slug.clone();
         if record.app.as_ref() != Some(&app) || !record.noted {
             record.noted = self.note(&app, true);
             record.app = Some(app);
         }
+        if !has_name(&repository) {
+            return self.save(&ledger);
+        }
+        let installation = self
+            .github
+            .repository_installation(&credentials, &repository)
+            .map_err(|error| error.to_string())?;
         let check = match &installation {
             Some(installation) if !installation.suspended => RepositoryCheck {
                 installed: true,
@@ -701,7 +766,7 @@ impl Engine<'_> {
 
     /// Let the project write with the App (FR-029). GitHub confirms it first.
     pub fn use_app(&self, project_key: &str, repository: &str) -> Result<(), String> {
-        repository_account(repository)?;
+        account_of(repository)?;
         let record_id = self
             .load()?
             .active(repository)
@@ -1100,8 +1165,9 @@ fn missing_permissions(installation: &Installation) -> Vec<String> {
         .collect()
 }
 
-/// `owner` of `owner/name`. Both parts end up in GitHub addresses.
-fn repository_account(repository: &str) -> Result<&str, String> {
+/// `owner` of `owner/name`, or an account by itself. Both parts end up in
+/// GitHub addresses.
+fn account_of(repository: &str) -> Result<&str, String> {
     let valid = |part: &str| {
         !part.is_empty()
             && part != "."
@@ -1110,9 +1176,11 @@ fn repository_account(repository: &str) -> Result<&str, String> {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
     };
-    match repository.split_once('/') {
-        Some((owner, name)) if valid(owner) && valid(name) => Ok(owner),
-        _ => Err("The project has no GitHub repository.".to_string()),
+    let (owner, name) = repository.split_once('/').unwrap_or((repository, "-"));
+    if valid(owner) && valid(name) {
+        Ok(owner)
+    } else {
+        Err(NO_REPOSITORY.to_string())
     }
 }
 
@@ -1124,6 +1192,7 @@ fn is_code(code: &str) -> bool {
 }
 
 fn new_record(record_id: &str, account: &str, organization: bool, repository: &str) -> AppRecord {
+    let repository = if has_name(repository) { repository } else { "" };
     AppRecord {
         record_id: record_id.to_string(),
         account: account.to_string(),

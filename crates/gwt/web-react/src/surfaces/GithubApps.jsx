@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { StateIcon } from "../components/StateIcon.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -43,13 +43,45 @@ function Look({ copy, name }) {
   );
 }
 
+/** The three steps that let this computer use an App made on another one. */
+function GiveKey({ view, row, cannot, actions }) {
+  const words = view.copy.giveKey;
+  const file = useRef(null);
+  const at = view.sheet.step;
+  const button = { type: "button", className: "wizard-button primary", disabled: view.busy || Boolean(cannot) };
+  const open = label => <a className="wizard-button" data-github-app-make-key href={row.settingsUrl} target="_blank" rel="noopener noreferrer" onClick={() => actions.openedKeys(row.key)}>{label}</a>;
+  const controls = [
+    cannot ? null : open(words.open),
+    <>
+      <input
+        ref={file} type="file" accept=".pem" hidden data-github-app-file
+        onChange={event => actions.giveKey(row.key, event.currentTarget.files[0])}
+      />
+      <button {...button} data-github-app-choose onClick={() => file.current.click()}>{words.choose}</button>
+      {open(words.again)}
+    </>,
+    <span className="gwt-ghapp__status" role="status"><StateIcon name="activity" />{view.copy.busy}</span>,
+  ];
+  return (
+    <ol className="gwt-ghapp__presses" data-github-app-steps={at}>
+      {words.steps.map(([title, help], index) => (
+        <li key={title} aria-current={index + 1 === at ? "step" : undefined} data-done={index + 1 < at || undefined}>
+          <b>{title}</b><span>{help}</span>
+          {index + 1 === at && controls[index] ? <div className="gwt-ghapp__actions">{controls[index]}</div> : null}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function Sheet({ view, actions }) {
   const { copy, sheet } = view;
   const { row } = sheet;
   const start = row?.status === "not_created";
-  const ready = row?.status === "ready";
+  const ready = Boolean(row?.done);
+  const mine = row?.key === "mine";
   // An installed App needs neither a browser on this computer nor a new page.
-  const cannot = row?.pressesHere ? view.cannot : "";
+  const cannot = row?.pressesHere || row?.needsKey ? view.cannot : "";
   return (
     <Dialog
       title={sheet.title} onClose={actions.closeSheet} data-github-app-sheet={row?.status || "loading"}
@@ -63,7 +95,8 @@ function Sheet({ view, actions }) {
     >
       {!row ? <p role="status">{copy.loading}</p> : (
         <>
-          {start ? <p>{copy.why}</p> : ready ? <p className="gwt-ghapp__done"><StateIcon name="done" />{copy.approve}</p> : (
+          {sheet.given ? <p className="gwt-ghapp__done" role="status"><StateIcon name="done" />{copy.giveKey.done}</p> : null}
+          {start ? <p>{copy.why}</p> : row.needsKey ? <p>{copy.giveKey.lead}</p> : ready ? <p className="gwt-ghapp__done"><StateIcon name="done" />{copy.approve}</p> : (
             <div className="gwt-ghapp__state">
               <Status row={row} />
               {row.detail ? <p>{row.detail}</p> : null}
@@ -75,22 +108,24 @@ function Sheet({ view, actions }) {
           <dl className="gwt-ghapp__facts">
             {row.bot ? <Fact title={copy.name}><code>{row.bot}</code></Fact> : null}
             {row.missing ? <Fact title={copy.missing}>{row.missing}</Fact> : null}
-            {row.made && row.repository ? <Fact title={copy.repository}><code>{row.repository}</code></Fact> : null}
-            {ready ? <Fact title={copy.key[0]}>{copy.key[1]}{row.fingerprint ? <><br /><code>{row.fingerprint}</code></> : null}</Fact> : (
+            {row.made && !mine && row.repository ? <Fact title={copy.repository}><code>{row.repository}</code></Fact> : null}
+            {mine && ready ? <Fact title={copy.installed}>{row.installedOn.length ? row.installedOn.map(name => <div key={name}><code>{name}</code></div>) : copy.nowhere}</Fact> : null}
+            {row.needsKey ? <Fact title={copy.giveKey.own[0]}>{copy.giveKey.own[1]}</Fact> : ready ? <Fact title={copy.key[0]}>{copy.key[1]}{row.fingerprint ? <><br /><code>{row.fingerprint}</code></> : null}</Fact> : (
               <>
                 <Fact title={copy.writes[0]}>{copy.writes[1]}</Fact>
                 <Fact title={copy.where}>{sheet.where}</Fact>
               </>
             )}
           </dl>
+          {row.needsKey ? <GiveKey view={view} row={row} cannot={view.cannot} actions={actions} /> : null}
           {start ? (
             <section>
               <h3>{copy.stepsTitle}</h3>
-              <ol className="gwt-ghapp__presses">{copy.steps.map(([press, help]) => <li key={press}><b>{press}</b><span>{help}</span></li>)}</ol>
+              <ol className="gwt-ghapp__presses">{copy.steps.slice(0, mine ? 1 : 2).map(([press, help]) => <li key={press}><b>{press}</b><span>{help}</span></li>)}</ol>
             </section>
           ) : null}
           {ready && row.keysUrl ? <p className="gwt-ghapp__note"><b>{copy.lostKey[0]}</b> {copy.lostKey[1]} <Outside href={row.keysUrl}>{copy.lostKey[2]}</Outside></p> : null}
-          {start ? <p className="gwt-ghapp__note">{copy.once} {copy.gist}</p> : null}
+          {start ? <p className="gwt-ghapp__note">{copy.once} {mine ? copy.thenInstall : ""} {copy.gist}</p> : null}
           {sheet.start && !ready ? <p className="gwt-ghapp__note">{sheet.start}</p> : null}
           {start ? (
             <p className="gwt-ghapp__note">
@@ -100,7 +135,7 @@ function Sheet({ view, actions }) {
           ) : null}
         </>
       )}
-      <p className="gwt-ghapp__note" role="status">{view.busy ? copy.busy : ""}</p>
+      <p className="gwt-ghapp__note" role="status">{view.busy && !row?.needsKey ? copy.busy : ""}</p>
       {view.tab ? <p className="gwt-ghapp__problem" role="alert">{copy.blocked} <Outside href={view.tab}>{copy.openGithub}</Outside></p> : null}
       <Problem text={view.error} />
     </Dialog>
@@ -193,8 +228,7 @@ function Leftover({ left, copy, busy, actions }) {
 
 export function GithubApps({ store, actions }) {
   const view = useStoreSelector(store, all);
-  const { copy, here, others, leftovers } = view;
-  const rows = [here, ...others].filter(Boolean);
+  const { copy, apps: rows, leftovers } = view;
   const error = view.sheet || view.asking ? "" : view.error;
   return (
     <section className="gwt-ghapp__apps" aria-label={copy.app} data-github-apps>
@@ -203,7 +237,7 @@ export function GithubApps({ store, actions }) {
         {rows.length ? null : (
           <div className="settings-row"><div className="settings-row-text">
             <span className="settings-row-title">{copy.app}</span>
-            <p className="settings-help">{view.loaded ? copy.noRepository : copy.loading}</p>
+            <p className="settings-help">{copy.loading}</p>
           </div></div>
         )}
       </div>
@@ -231,10 +265,10 @@ export function GithubIdentity({ store, actions }) {
         <div className="settings-row">
           <div className="settings-row-text">
             <span className="settings-row-title">{uses ? words.app : words.own}</span>
-            <p className="settings-help">{uses && here?.bot ? <><code>{here.bot}</code> </> : null}{none ? words.noRepository : uses ? words.appHelp : words.ownHelp}</p>
+            <p className="settings-help">{uses && here?.bot ? <><code>{here.bot}</code> </> : null}{none ? words.noRepository : view.otherOwner ? view.otherOwner : uses ? words.appHelp : words.ownHelp}</p>
             <Problem text={view.stopped || (view.sheet || view.asking ? "" : view.error)} />
           </div>
-          {here ? (
+          {here && !view.otherOwner ? (
             <div className="settings-row-control">
               {here.status === "ready" ? null : <button type="button" className="wizard-button" onClick={() => actions.open(here.key)}>{here.open}</button>}
               {uses
@@ -245,5 +279,28 @@ export function GithubIdentity({ store, actions }) {
         </div>
       </div>
     </section>
+  );
+}
+
+/** The App's line of the first setup; the setup draws the number before it. */
+export function GithubAppSetup({ store, actions }) {
+  const view = useStoreSelector(store, all);
+  const { copy, setup } = view;
+  return (
+    <div className="gwt-ghapp__setup" data-github-app-setup={setup.ready ? "ready" : setup.looking ? "looking" : "open"}>
+      <div className="gwt-ghapp__setup-row">
+        <span className="gwt-ghapp__setup-text"><b>{copy.app}</b><span role="status">{setup.text}</span></span>
+        {setup.button ? (
+          <button type="button" className={`wizard-button${setup.disabled ? "" : " primary"}`} data-github-app-start aria-label={`${setup.button}: ${copy.app}`} disabled={setup.disabled} onClick={() => actions.open("mine")}>{setup.button}</button>
+        ) : null}
+      </div>
+      {setup.byId ? (
+        <p className="gwt-ghapp__note">
+          {copy.setup.known}{" "}
+          <button type="button" className="gwt-ghapp__textbutton" data-github-app-by-id disabled={view.busy} onClick={() => actions.addKey("mine")}>{copy.setup.byId}</button>
+        </p>
+      ) : null}
+      <Problem text={setup.error} />
+    </div>
   );
 }

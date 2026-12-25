@@ -1394,6 +1394,9 @@ pub enum FrontendEvent {
         action: crate::github_apps::GithubAppsAction,
         #[serde(default)]
         project_key: Option<String>,
+        /// About the App of the person's own account, not of the project's.
+        #[serde(default)]
+        person: bool,
     },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is

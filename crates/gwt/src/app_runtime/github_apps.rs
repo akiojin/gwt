@@ -9,12 +9,14 @@ use super::*;
 
 impl AppRuntime {
     /// Answer one request. `project` is the connection's own project; a
-    /// connection without one names an open project instead.
+    /// connection without one names an open project instead. `person` asks
+    /// about the App of the person's own account.
     pub(super) fn github_apps_events(
         &self,
         client_id: &ClientId,
         project: Option<PathBuf>,
         project_key: Option<String>,
+        person: bool,
         action: GithubAppsAction,
     ) -> Vec<OutboundEvent> {
         let root = project.or_else(|| {
@@ -29,7 +31,7 @@ impl AppRuntime {
         let answer_key = project_key.clone();
         // GitHub and the credential store answer in their own time.
         match self.blocking_tasks.try_spawn(move || {
-            let event = github_apps_event(root.as_deref(), answer_key, action);
+            let event = github_apps_event(root.as_deref(), answer_key, person, action);
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 reply_to, event,
             )]));
@@ -51,6 +53,7 @@ impl AppRuntime {
 fn github_apps_event(
     root: Option<&Path>,
     project_key: Option<String>,
+    person: bool,
     action: GithubAppsAction,
 ) -> BackendEvent {
     let repository = root
@@ -58,7 +61,12 @@ fn github_apps_event(
         .map(|(owner, name)| format!("{owner}/{name}"))
         .unwrap_or_default();
     let scope = root.map(|root| gwt_core::paths::project_scope_hash(root).to_string());
-    let (open, error) = match perform(action, &repository, scope.as_deref()) {
+    // The worker takes no repository as the person's own account.
+    let answer = match person {
+        true => perform(action, None, None),
+        false => perform(action, Some(&repository), scope.as_deref()),
+    };
+    let (open, error) = match answer {
         Ok(open) => (open, None),
         Err(error) => (None, Some(error)),
     };
@@ -84,12 +92,23 @@ fn github_apps_event(
     }
 }
 
-/// Run `action` and return the page the browser opens next, if any.
+/// Run `action` for the project's `repository`, or without one for the person's
+/// own account. Returns the page the browser opens next, if any.
 fn perform(
     action: GithubAppsAction,
-    repository: &str,
+    repository: Option<&str>,
     project: Option<&str>,
 ) -> Result<Option<String>, String> {
+    if repository == Some("") {
+        match action {
+            GithubAppsAction::SetUp | GithubAppsAction::AddKey => {
+                return Err("The project has no GitHub repository.".to_string())
+            }
+            GithubAppsAction::Find => return Ok(None),
+            _ => {}
+        }
+    }
+    let repository = repository.unwrap_or_default();
     let request = match action {
         GithubAppsAction::Read => return Ok(None),
         GithubAppsAction::SetUp => {
@@ -99,19 +118,16 @@ fn perform(
                 project_key: project.map(str::to_string),
             }
         }
-        GithubAppsAction::Find if repository.is_empty() => return Ok(None),
         GithubAppsAction::Find => worker::Request::Find {
             repository: repository.to_string(),
         },
         GithubAppsAction::AddKey => {
             key_store()?;
-            if repository.is_empty() {
-                return Err("The project has no GitHub repository.".to_string());
-            }
             return open_key(repository, project).map(Some);
         }
         GithubAppsAction::Check { record_id } => {
             let ledger = apps::load(&apps::ledger_path()).map_err(|error| error.to_string())?;
+            let repository = or_person(&ledger, repository);
             let here = ledger.active(repository).map(|record| &record.record_id);
             match record_id.as_ref().or(here) {
                 Some(record_id) => worker::Request::Check {
@@ -157,8 +173,16 @@ fn perform(
     }
 }
 
+fn or_person<'a>(ledger: &'a apps::AppLedger, repository: &'a str) -> &'a str {
+    match repository {
+        "" => ledger.person.as_deref().unwrap_or_default(),
+        named => named,
+    }
+}
+
 fn open_key(repository: &str, project: Option<&str>) -> Result<String, String> {
     let ledger = apps::load(&apps::ledger_path()).map_err(|error| error.to_string())?;
+    let repository = or_person(&ledger, repository);
     let known = ledger.active(repository).and_then(|record| {
         let app = record.app.as_ref()?;
         Some(web::KnownApp {

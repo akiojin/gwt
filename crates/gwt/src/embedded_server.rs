@@ -702,6 +702,9 @@ fn github_app_response(reply: gwt::github_apps::web::Reply) -> Response {
         )
             .into_response(),
         Reply::Redirect(url) => axum::response::Redirect::to(&url).into_response(),
+        Reply::Answer { error } => {
+            axum::Json(serde_json::json!({ "error": error })).into_response()
+        }
     };
     for (name, value) in [
         ("referrer-policy", "no-referrer"),

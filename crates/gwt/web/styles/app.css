@@ -2873,7 +2873,7 @@ body {
   box-shadow: 0 1px 0 var(--color-border);
 }
 
-.settings-row-control > a.wizard-button {
+:is(.settings-row-control, .gwt-ghapp__actions) > a.wizard-button {
   display: inline-flex;
   align-items: center;
   text-decoration: none;
@@ -8741,6 +8741,14 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 .gwt-ghapp__look figcaption span { padding: 0 var(--space-1); border: 1px solid var(--color-border); border-radius: var(--radius-sm); color: var(--color-text-muted); }
 .gwt-ghapp__look figure > p { padding: var(--space-2) var(--space-3); }
 .gwt-ghapp__notes { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); }
+.gwt-ghapp__presses li:not([aria-current]) > b { font-weight: 400; }
+.gwt-ghapp__presses .gwt-ghapp__actions { margin-top: var(--space-2); }
+.gwt-ghapp__setup { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.gwt-ghapp__setup-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.gwt-ghapp__setup-text { display: flex; flex: 1 1 16rem; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.gwt-ghapp__setup-text > span { color: var(--color-text-muted); font-size: var(--type-xs); }
+.gwt-ghapp__textbutton { padding: 0; border: 0; background: none; color: var(--color-text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.gwt-ghapp__textbutton:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .gwt-ghapp__apps { margin-top: var(--space-4); }
 .gwt-ghapp__apps .settings-help { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 .gwt-ghapp__list { margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); list-style: none; }
@@ -8761,6 +8769,6 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 .gwt-ghapp__identity .settings-card-title { margin-top: var(--space-6); }
 .gwt-ghapp__identity .gwt-ghapp__problem { margin-top: var(--space-2); }
 @media (max-width: 600px) {
-  .gwt-ghapp__list button, .gwt-ghapp__link { min-height: 44px; }
+  .gwt-ghapp__list button, .gwt-ghapp__link, .gwt-ghapp__textbutton, .gwt-ghapp__actions .wizard-button { min-height: 44px; }
   .gwt-ghapp__link { display: inline-flex; align-items: center; }
 }

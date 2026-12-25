@@ -173,6 +173,7 @@ impl World {
                 self.gist = None;
                 (204, Value::Null)
             }
+            ("GET", "/user") => (200, json!({ "login": "octo" })),
             ("GET", "/users/octo" | "/users/someone") => (
                 200,
                 json!({ "type": if self.organization { "Organization" } else { "User" } }),
@@ -510,6 +511,164 @@ fn an_app_of_another_account_is_not_used() {
     assert_eq!(bench.status(), SetupStatus::WrongAccount);
     // Its key is here, so it is cleared away like any other App.
     assert_eq!(bench.ledger().apps[0].key, KeyState::Stored);
+}
+
+/// AC-024: the first setup makes the App before any project is open, and the
+/// person installs it when one is.
+#[test]
+fn the_app_is_made_before_a_project_is_open() {
+    let bench = Bench::new();
+    let mine = |bench: &Bench| {
+        let view = GithubAppsView::build(&bench.ledger(), "", None, None, bench.now);
+        assert!(view.app.is_none() && view.others.is_empty());
+        view.mine
+    };
+    bench.engine().find("").unwrap();
+    assert_eq!(mine(&bench).status, SetupStatus::NotCreated);
+    assert_eq!(
+        mine(&bench).account,
+        "octo",
+        "GitHub said whose login it is"
+    );
+    assert!(!bench.ledger().set_up());
+
+    let NextStep::Register(form) = bench.engine().begin("", None).unwrap() else {
+        panic!("the registration page opens")
+    };
+    assert_eq!(form.action, "https://github.com/settings/apps/new");
+    assert_eq!(form.repository, None);
+    assert_eq!(form.manifest["public"], false);
+    assert_eq!(mine(&bench).status, SetupStatus::Waiting);
+    let page = web::open(form.clone()).unwrap();
+    let ticket = page.split_once("ticket=").unwrap().1;
+    let web::Reply::Page { html, .. } = web::new_app(local(), Some("localhost:1"), Some(ticket))
+    else {
+        panic!("a page")
+    };
+    assert!(html.contains("Create GitHub App") && !html.contains("Install"));
+
+    let created = web::created(
+        local(),
+        Some("localhost:1"),
+        Some(form.state),
+        Some(CODE.into()),
+        |request| worker::run(&bench.engine(), request),
+    );
+    let web::Reply::Page { html, .. } = created else {
+        panic!("no repository to install it on yet")
+    };
+    assert!(html.contains("The App was created"));
+    assert_eq!(mine(&bench).status, SetupStatus::Created);
+    assert!(bench.ledger().set_up());
+    assert_eq!(bench.engine().begin("", None), Ok(NextStep::Ready));
+
+    // A project of the same account opens: the same App, only to be installed.
+    let NextStep::Open { url } = bench.begin() else {
+        panic!("the installation page opens")
+    };
+    assert_eq!(url, "https://github.com/apps/gwt-octo/installations/new");
+    bench.github.world().installed.push(5);
+    let record_id = mine(&bench).record_id.unwrap();
+    let engine = bench.engine();
+    let checked = worker::run(
+        &engine,
+        worker::Request::Check {
+            record_id,
+            repository: None,
+        },
+    );
+    assert_eq!(checked, worker::Answer::default());
+    assert_eq!(bench.status(), SetupStatus::Ready);
+    assert!(bench.uses_app());
+    let view = bench.view();
+    assert_eq!(view.mine.installed_on, [REPOSITORY]);
+    assert_eq!(view.mine.status, SetupStatus::Created);
+    assert_eq!(bench.github.requests("/app-manifests/"), 1);
+    bench.assert_no_secret();
+}
+
+/// AC-024: on a second computer the App is found and only a key is added.
+#[test]
+fn a_second_computer_uses_the_same_app_before_a_project_is_open() {
+    let first = Bench::new();
+    let NextStep::Register(form) = first.engine().begin("", None).unwrap() else {
+        panic!("the registration page opens")
+    };
+    first.engine().complete(&form.state, CODE).unwrap();
+    assert!(first.ledger().apps[0].noted);
+
+    let second = Bench {
+        github: FakeGitHub {
+            base: first.github.base.clone(),
+            world: first.github.world.clone(),
+        },
+        ..Bench::new()
+    };
+    second.engine().find("").unwrap();
+    let mine = |bench: &Bench| {
+        GithubAppsView::build(&bench.ledger(), "", None, None, bench.now)
+            .mine
+            .status
+    };
+    assert_eq!(mine(&second), SetupStatus::KeyMissing);
+    assert_eq!(second.engine().begin("", None), Ok(NextStep::AddKey));
+    // gwt's own screen sends the file, and shows the outcome itself.
+    let app = web::KnownApp {
+        app_id: 77,
+        name: "gwt-octo".into(),
+        url: "https://github.com/settings/apps/gwt-octo/".into(),
+    };
+    let path = web::open_key("octo", None, Some(app)).unwrap();
+    let ticket = path.split_once("ticket=").unwrap().1;
+    let send = |key: &str| {
+        let part = |name: &str, value: &str| {
+            format!("--mark\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+        };
+        let body = [
+            part("ticket", ticket),
+            part("answer", "json"),
+            part("key", key),
+        ]
+        .concat();
+        web::key_sent(
+            local(),
+            Some("127.0.0.1:1"),
+            Some("multipart/form-data; boundary=mark"),
+            format!("{body}--mark--\r\n").as_bytes(),
+            |request| worker::run(&second.engine(), request),
+        )
+    };
+    let web::Reply::Answer { error: Some(error) } = send("hello") else {
+        panic!("a wrong file is refused")
+    };
+    assert!(error.contains("not a private key"));
+    assert!(!second.ledger().set_up());
+    assert_eq!(send(&pem()), web::Reply::Answer { error: None });
+    assert!(second.ledger().set_up());
+    assert_eq!(second.github.requests("/app-manifests/"), 1);
+
+    // The key of this computer is deleted on GitHub: only its key is missing.
+    second.github.world().key_refused = true;
+    let record_id = second.ledger().apps[0].record_id.clone();
+    second.engine().check(&record_id, Some("octo")).unwrap();
+    assert_eq!(mine(&second), SetupStatus::KeyMissing);
+    assert!(!second.ledger().set_up());
+}
+
+/// AC-024: without a login there is no account to make the App under.
+#[test]
+fn the_first_setup_needs_the_github_login() {
+    let bench = Bench::new();
+    let signed_out = Engine {
+        login: || None,
+        ..bench.engine()
+    };
+    assert_eq!(
+        signed_out.begin("", None),
+        Err("Sign in to GitHub first.".to_string())
+    );
+    assert_eq!(bench.ledger(), AppLedger::default());
+    assert!(bench.github.world().seen.is_empty());
 }
 
 #[test]
@@ -905,6 +1064,7 @@ fn the_pages_answer_only_this_computer() {
     let html = |reply: web::Reply| match reply {
         web::Reply::Page { html, .. } => html,
         web::Reply::Redirect(url) => panic!("redirected to {url}"),
+        web::Reply::Answer { .. } => panic!("a page"),
     };
     let sent = html(web::new_app(local(), host, Some(&ticket)));
     assert!(sent.contains("action=\"https://github.com/settings/apps/new?state="));
@@ -951,6 +1111,7 @@ fn the_key_page_takes_one_key_from_this_computer() {
     let html = |reply: web::Reply| match reply {
         web::Reply::Page { html, .. } => html,
         web::Reply::Redirect(url) => panic!("redirected to {url}"),
+        web::Reply::Answer { .. } => panic!("a page"),
     };
     // A known App needs no number, only the file.
     let known = web::KnownApp {

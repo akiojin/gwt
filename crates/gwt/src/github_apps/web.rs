@@ -39,12 +39,17 @@ pub enum Reply {
         content_security_policy: &'static str,
     },
     Redirect(String),
+    /// For gwt's own screen, which shows the outcome itself.
+    Answer {
+        error: Option<String>,
+    },
 }
 
 /// What a one-time address stands for.
 enum Purpose {
     Register(RegistrationForm),
-    /// Take a key for the App of this repository's owner.
+    /// Take a key for the App of this repository's owner, or of this account.
+    /// Empty stands for the person's own, before gwt knows its name.
     AddKey {
         repository: String,
         project_key: Option<String>,
@@ -153,6 +158,11 @@ pub fn new_app(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> Re
     else {
         return page("GitHub App setup", NO_LONGER_VALID);
     };
+    let next = if form.repository.is_some() {
+        ", then choose the repository and press <b>Install</b>"
+    } else {
+        ""
+    };
     let mut manifest = form.manifest.clone();
     manifest["redirect_url"] = format!("{base}{CREATED_PATH}").into();
     manifest["setup_url"] = format!("{base}{INSTALLED_PATH}?app={}", form.record_id).into();
@@ -161,7 +171,7 @@ pub fn new_app(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> Re
             "GitHub App setup",
             &format!(
                 "<p>gwt filled in the name and the permissions. On GitHub, press \
-                 <b>Create GitHub App</b>, then choose the repository and press <b>Install</b>.</p>\
+                 <b>Create GitHub App</b>{next}.</p>\
                  <form id=\"app\" method=\"post\" action=\"{action}?state={state}\">\
                  <input type=\"hidden\" name=\"manifest\" value=\"{manifest}\">\
                  <button type=\"submit\">Continue on GitHub</button></form>\
@@ -197,6 +207,13 @@ pub fn created(
             next: Some(NextStep::Open { url }),
             error: None,
         } => Reply::Redirect(url),
+        Answer {
+            next: Some(NextStep::Ready),
+            error: None,
+        } => page(
+            "The App was created",
+            "Return to gwt. You install the App on a repository from its project's settings.",
+        ),
         Answer { error, .. } => page(
             "The App was not set up",
             error
@@ -248,11 +265,15 @@ pub fn key_form(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> R
                 .to_string(),
         ),
     };
+    let whose = match repository.as_str() {
+        "" => String::new(),
+        repository => format!(" for <b>{}</b>", escape(repository)),
+    };
     Reply::Page {
         html: document(
             KEY_TITLE,
             &format!(
-                "<p>Use the GitHub App you already have for <b>{repository}</b>. Every computer \
+                "<p>Use the GitHub App you already have{whose}. Every computer \
                  has its own key, so a lost computer costs you only that key.</p>\
                  <ol>{steps}</ol>\
                  <form method=\"post\" enctype=\"multipart/form-data\" action=\"{KEY_PATH}\">\
@@ -260,7 +281,6 @@ pub fn key_form(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> R
                  <p><label>Private key file (.pem)<br><input type=\"file\" name=\"key\" \
                  accept=\".pem\" required></label></p>\
                  <button type=\"submit\">Add the key</button></form>",
-                repository = escape(repository),
                 ticket = escape(ticket),
             ),
         ),
@@ -268,7 +288,8 @@ pub fn key_form(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> R
     }
 }
 
-/// The person sent a key. The one-time value is used up only by a key GitHub
+/// The person sent a key, from the key page or from gwt's own screen
+/// (`answer=json`). The one-time value is used up only by a key GitHub
 /// accepted, so a wrong file can be corrected on the same page.
 pub fn key_sent(
     peer: SocketAddr,
@@ -281,52 +302,15 @@ pub fn key_sent(
         return page(KEY_TITLE, NOT_THIS_COMPUTER);
     }
     let fields = content_type.map_or_else(HashMap::new, |kind| form_fields(kind, body));
-    let field = |name: &str| fields.get(name).map(|value| value.trim());
-    let Some((ticket, repository, project_key, known)) = field("ticket").and_then(|ticket| {
-        let pages = pages();
-        let opened = pages.get(ticket).filter(|opened| !opened.expired())?;
-        match &opened.purpose {
-            Purpose::AddKey {
-                repository,
-                project_key,
-                app,
-            } => Some((
-                ticket.to_string(),
-                repository.clone(),
-                project_key.clone(),
-                app.as_ref().map(|app| app.app_id),
-            )),
-            Purpose::Register(_) => None,
-        }
-    }) else {
-        return page(KEY_TITLE, NO_LONGER_VALID);
-    };
-    let (Some(app_id), Some(key)) = (
-        known.or_else(|| field("app_id")?.parse().ok()),
-        field("key").filter(|key| is_private_key(key)),
-    ) else {
-        return page(
-            KEY_TITLE,
-            if known.is_some() {
-                "This is not a private key. Go back and choose the .pem file GitHub saved."
-            } else {
-                "The App ID or the file is not right. Go back, enter the number shown as App ID \
-                 and choose the .pem file GitHub saved."
-            },
-        );
-    };
-    let answer = call(Request::AddKey {
-        repository,
-        project_key,
-        app_id,
-        key: format!("{key}\n"),
-    });
-    if let Some(error) = answer.error {
-        return page("The key was not added", &error);
+    let outcome = take_key(&fields, call);
+    if fields.get("answer").is_some_and(|kind| kind == "json") {
+        return Reply::Answer {
+            error: outcome.err().map(|(_, message)| message),
+        };
     }
-    pages().remove(&ticket);
-    match answer.next {
-        Some(NextStep::Open { url }) => Reply::Page {
+    match outcome {
+        Err((title, message)) => page(title, &message),
+        Ok(Some(NextStep::Open { url })) => Reply::Page {
             html: document(
                 "The key was added",
                 &format!(
@@ -337,12 +321,62 @@ pub fn key_sent(
             ),
             content_security_policy: CONTENT_SECURITY_POLICY,
         },
-        _ => page(
+        Ok(_) => page(
             "The key was added",
             "Delete the file GitHub saved; gwt keeps the key in this computer's credential \
              store. Then return to gwt.",
         ),
     }
+}
+
+/// What follows once GitHub accepted the key, or a title and the reason.
+fn take_key(
+    fields: &HashMap<String, String>,
+    call: impl FnOnce(Request) -> Answer,
+) -> Result<Option<NextStep>, (&'static str, String)> {
+    let field = |name: &str| fields.get(name).map(|value| value.trim());
+    let (ticket, repository, project_key, known) = field("ticket")
+        .and_then(|ticket| {
+            let pages = pages();
+            let opened = pages.get(ticket).filter(|opened| !opened.expired())?;
+            match &opened.purpose {
+                Purpose::AddKey {
+                    repository,
+                    project_key,
+                    app,
+                } => Some((
+                    ticket.to_string(),
+                    repository.clone(),
+                    project_key.clone(),
+                    app.as_ref().map(|app| app.app_id),
+                )),
+                Purpose::Register(_) => None,
+            }
+        })
+        .ok_or((KEY_TITLE, NO_LONGER_VALID.to_string()))?;
+    let (Some(app_id), Some(key)) = (
+        known.or_else(|| field("app_id")?.parse().ok()),
+        field("key").filter(|key| is_private_key(key)),
+    ) else {
+        let message = if known.is_some() {
+            "This is not a private key. Choose the .pem file GitHub saved."
+        } else {
+            "The App ID or the file is not right. Go back, enter the number shown as App ID \
+             and choose the .pem file GitHub saved."
+        };
+        return Err((KEY_TITLE, message.to_string()));
+    };
+    let answer = call(Request::AddKey {
+        repository,
+        project_key,
+        app_id,
+        key: format!("{key}\n"),
+    });
+    if let Some(error) = answer.error {
+        return Err(("The key was not added", error));
+    }
+    pages().remove(&ticket);
+    Ok(answer.next)
 }
 
 fn is_private_key(text: &str) -> bool {

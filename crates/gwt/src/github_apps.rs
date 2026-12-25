@@ -140,7 +140,8 @@ pub struct AppRecord {
     pub account: String,
     #[serde(default)]
     pub organization: bool,
-    /// The repository the setup was started for, as `owner/name`.
+    /// The repository the setup was started for, as `owner/name`. Empty while
+    /// only the first setup asked for it.
     pub repository: String,
     pub proposed_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,6 +210,9 @@ pub enum SetupStatus {
     KeyMissing,
     /// The App belongs to another account than the repository.
     WrongAccount,
+    /// The App and its key are here. Whether it is installed is asked for
+    /// each repository.
+    Created,
     NotInstalled,
     PermissionsMissing,
     /// GitHub gives no token right now.
@@ -217,6 +221,7 @@ pub enum SetupStatus {
 }
 
 impl AppRecord {
+    /// Where it stands for `repository`, or for an account by itself.
     pub fn status(&self, repository: &str, now: u64) -> SetupStatus {
         let Some(app) = &self.app else {
             return match &self.pending {
@@ -230,6 +235,9 @@ impl AppRecord {
         }
         if self.key != KeyState::Stored {
             return SetupStatus::KeyMissing;
+        }
+        if !has_name(repository) {
+            return SetupStatus::Created;
         }
         match self.repositories.get(repository) {
             Some(check) if check.installed && check.missing_permissions.is_empty() => {
@@ -287,6 +295,11 @@ fn owner_of(repository: &str) -> &str {
     repository.split('/').next().unwrap_or_default()
 }
 
+/// Whether this names a repository, not only the account.
+fn has_name(repository: &str) -> bool {
+    repository.contains('/')
+}
+
 pub(crate) fn install_url(slug: &str) -> String {
     format!("https://github.com/apps/{slug}/installations/new")
 }
@@ -305,6 +318,10 @@ pub struct AppLedger {
     /// writes with the person's login.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub projects: BTreeMap<String, AppProject>,
+    /// The account of the person's own login, when gwt last asked GitHub. The
+    /// first setup makes the App there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 impl Default for AppLedger {
@@ -314,6 +331,7 @@ impl Default for AppLedger {
             apps: Vec::new(),
             written_by_removed_apps: BTreeMap::new(),
             projects: BTreeMap::new(),
+            person: None,
         }
     }
 }
@@ -340,6 +358,13 @@ impl AppLedger {
         used.into_iter().collect()
     }
 
+    fn set_up(&self) -> bool {
+        self.person.as_deref().is_some_and(|person| {
+            self.active(person)
+                .is_some_and(|record| record.status(person, 0) == SetupStatus::Created)
+        })
+    }
+
     fn record_mut(&mut self, record_id: &str) -> Option<&mut AppRecord> {
         self.apps
             .iter_mut()
@@ -349,6 +374,12 @@ impl AppLedger {
 
 pub fn ledger_path() -> PathBuf {
     gwt_core::paths::gwt_home().join("machine-state/github-apps.json")
+}
+
+/// Whether this computer can use the person's App. Asks GitHub nothing, so the
+/// first setup can wait for it (FR-051).
+pub fn set_up_here() -> bool {
+    load(&ledger_path()).is_ok_and(|ledger| ledger.set_up())
 }
 
 /// A missing record means that no App was ever set up. An unreadable one is
@@ -383,8 +414,8 @@ fn save(path: &Path, ledger: &AppLedger) -> io::Result<()> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GithubAppsAction {
     Read,
-    /// Start or continue the setup for this project's repository. The answer
-    /// names the page to open.
+    /// Start or continue the setup for this project's repository, or for the
+    /// person's own account. The answer names the page to open.
     SetUp,
     /// Look whether another computer made the App already.
     Find,
@@ -440,6 +471,9 @@ pub struct AppView {
     /// The GitHub page that repairs the status, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair_url: Option<String>,
+    /// The repositories where gwt saw it installed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installed_on: Vec<String>,
     /// The repositories of the projects that write with it on this computer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub used_by: Vec<String>,
@@ -479,10 +513,13 @@ pub struct GithubAppsView {
     pub repository: String,
     /// Who the project writes to GitHub as.
     pub identity: Identity,
+    /// The App of the person's own account, whatever project is open. Its
+    /// `account` is empty until gwt asked GitHub whose login this is.
+    pub mine: AppView,
     /// The App for `repository`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<AppView>,
-    /// The Apps of other accounts on this computer.
+    /// The Apps of further accounts on this computer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub others: Vec<AppView>,
     pub leftovers: Vec<LeftoverAppView>,
@@ -498,7 +535,10 @@ impl GithubAppsView {
         now: u64,
     ) -> Self {
         let here = ledger.active(repository);
+        let person = ledger.person.as_deref().unwrap_or_default();
+        let mine = ledger.active(person);
         Self {
+            mine: app_view(ledger, mine, person, now),
             unavailable,
             repository: repository.to_string(),
             identity: match project_key {
@@ -510,7 +550,7 @@ impl GithubAppsView {
                 .apps
                 .iter()
                 .filter(|record| record.removal.is_none())
-                .filter(|record| here.is_none_or(|here| here.record_id != record.record_id))
+                .filter(|record| [here, mine].iter().flatten().all(|shown| *shown != *record))
                 .map(|record| app_view(ledger, Some(record), &record.repository, now))
                 .collect(),
             leftovers: ledger
@@ -558,6 +598,13 @@ fn app_view(ledger: &AppLedger, record: Option<&AppRecord>, repository: &str, no
             .and_then(|record| record.write_stop.as_ref())
             .map(|stop| stop.reason.clone()),
         repair_url: record.and_then(|record| record.repair_url(status)),
+        installed_on: record.map_or_else(Vec::new, |record| {
+            let checks = record.repositories.iter();
+            checks
+                .filter(|(_, check)| check.installed)
+                .map(|(repository, _)| repository.clone())
+                .collect()
+        }),
         used_by: ledger.used_by(account),
         key_fingerprint: record
             .filter(|record| record.key == KeyState::Stored)

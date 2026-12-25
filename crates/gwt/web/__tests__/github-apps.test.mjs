@@ -7,7 +7,14 @@ const app = (status = "not_created", extra = {}) => ({
   record_id: status === "not_created" ? null : "r0", account: "octo", repository: "octo/tool", status,
   missing_permissions: [], used_by: [], ...extra,
 });
-const view = (status, extra, more) => ({ repository: "octo/tool", identity: { kind: "login" }, app: app(status, extra), others: [], leftovers: [], ...more });
+const mine = (status, extra) => app(status, { repository: "octo", ...extra });
+/** For the project; the person's own App is made, unless the project has none. */
+const view = (status, extra, more) => ({
+  repository: "octo/tool", identity: { kind: "login" }, app: app(status, extra), others: [], leftovers: [],
+  mine: status && status !== "not_created" ? mine("created", extra) : mine(), ...more,
+});
+/** Without a project. */
+const own = (status, extra, more) => ({ repository: "", identity: { kind: "login" }, mine: mine(status, extra), others: [], leftovers: [], ...more });
 const VIEW = view();
 const MADE = { name: "gwt-octo", bot_login: "gwt-octo[bot]" };
 const READY = view("ready", MADE);
@@ -16,7 +23,7 @@ const LEFT = {
   installation_may_remain: false, delete_url: "https://github.com/settings/apps/gwt-octo/advanced", can_keep: true,
 };
 
-function page({ hostname = "127.0.0.1", send = () => "sent", popup = true } = {}) {
+function page({ hostname = "127.0.0.1", send = () => "sent", popup = true, post } = {}) {
   const { document, window } = parseHTML("<!doctype html><html><body><main></main></body></html>");
   const previous = { document: globalThis.document, window: globalThis.window };
   Object.assign(globalThis, { document, window });
@@ -38,6 +45,7 @@ function page({ hostname = "127.0.0.1", send = () => "sent", popup = true } = {}
         return tab;
       },
     },
+    post,
     send: message => { const result = send(message); if (result !== "unavailable") sent.push(message); return result; },
   });
   document.body.append(apps.element);
@@ -47,6 +55,7 @@ function page({ hostname = "127.0.0.1", send = () => "sent", popup = true } = {}
     document, apps, sent, tabs, timers, settle, find,
     main: document.querySelector("main"),
     actions: () => sent.splice(0).map(message => message.action),
+    messages: () => sent.splice(0).map(({ action, person }) => [action.kind, Boolean(person)]),
     text: () => document.body.textContent,
     focus: () => listeners.focus(),
     press: async label => {
@@ -61,13 +70,29 @@ function page({ hostname = "127.0.0.1", send = () => "sent", popup = true } = {}
   };
 }
 
+const settled = async (at, answer) => {
+  await at.answer(answer);
+  // gwt looks for an App of another computer: in the account, then in the repository.
+  while (at.messages().some(([kind]) => kind === "find")) await at.answer(answer);
+};
+
 /** A page whose sheet for this project's App is open. */
 async function opened(answer = VIEW, options) {
   const at = page(options);
+  at.apps.mountIdentity(at.main);
+  await settled(at, answer);
+  at.find(".settings-row-control button").click();
+  await at.settle();
+  at.actions();
+  return at;
+}
+
+/** A page whose sheet for the person's own App is open from the settings. */
+async function openedMine(answer = own(), options) {
+  const at = page(options);
   at.apps.mountApps(at.main);
-  await at.answer(answer);
-  if (answer.app?.status === "not_created") await at.answer(answer);
-  at.find('[data-github-app="here"] button').click();
+  await settled(at, answer);
+  at.find('[data-github-app="mine"] button').click();
   await at.settle();
   at.actions();
   return at;
@@ -76,24 +101,115 @@ async function opened(answer = VIEW, options) {
 test("one App stands for everyone, and later is one press away", async () => {
   const at = page();
   at.apps.mountApps(at.main);
-  assert.deepEqual(at.actions(), [{ kind: "read" }]);
+  assert.deepEqual(at.messages(), [["read", false]]);
   await at.answer();
   assert.equal(at.document.querySelectorAll("[data-github-app]").length, 1);
-  assert.deepEqual(at.actions(), [{ kind: "find" }], "another computer may have made it");
+  assert.deepEqual(at.messages(), [["find", true]], "another computer may have made it");
+  await at.answer();
+  assert.deepEqual(at.messages(), [["find", false]], "or it wrote in this repository");
   await at.answer();
   assert.deepEqual(at.actions(), [], "asked once");
   await at.press("Create: gwt's GitHub App");
   await at.answer();
   assert.match(at.text(), /name and number in a secret gist of yours/);
   assert.match(at.text(), /does not let you approve your own/);
-  assert.match(at.text(), /Create GitHub App.*Install/s);
+  assert.match(at.text(), /Create GitHub App/);
+  assert.match(at.text(), /install it on a repository from its project's settings/);
   assert.match(at.text(), /Only under octo/);
-  assert.match(at.text(), /Once it is ready, gwt writes to octo\/tool with it/);
   assert.equal(at.find(".modal-footer button").textContent, "Later");
   at.actions();
   await at.press("Later");
   assert.equal(at.find("[role=dialog]"), null);
   assert.deepEqual(at.actions(), [], "nothing was started");
+  at.restore();
+});
+
+test("AC-024: the App is made without a project, from the first setup", async () => {
+  const at = page();
+  const ready = [];
+  at.apps.setSignedIn(false);
+  at.apps.mountSetup(at.main, { onReady: value => ready.push(value) });
+  await at.answer(own("not_created", { account: "" }));
+  assert.match(at.main.textContent, /Once you sign in to GitHub, gwt looks for one/);
+  assert.equal(at.find("[data-github-app-start]").disabled, true);
+  assert.deepEqual(at.messages(), [["read", false]], "nobody is signed in yet");
+  at.apps.setSignedIn(true);
+  await at.settle();
+  assert.deepEqual(at.messages(), [["find", true]]);
+  assert.match(at.main.textContent, /Looking on GitHub/);
+  assert.equal(at.find("[data-github-app-start]"), null);
+  await at.answer(own());
+  assert.match(at.main.textContent, /None from another computer was found.*Find it by its App ID/s);
+  await at.press("Create: gwt's GitHub App");
+  await at.answer(own());
+  assert.equal(at.document.querySelectorAll(".gwt-ghapp__presses li").length, 1, "there is no repository to install it on");
+  at.messages();
+  await at.press("Create on GitHub");
+  assert.deepEqual(at.messages(), [["set_up", true]]);
+  await at.answer(own("waiting"), { open: "/github-app/new?ticket=t" });
+  assert.equal(at.tabs[0].location.href, "http://127.0.0.1:1234/github-app/new?ticket=t");
+  await at.answer(own("created", MADE));
+  assert.match(at.find("[role=dialog]").textContent, /gwt-octo\[bot\].*No repository yet/s);
+  await at.press("Close");
+  assert.match(at.main.textContent, /gwt writes as gwt-octo\[bot\]/);
+  assert.equal(at.find("[data-github-app-start]"), null);
+  assert.deepEqual(ready, [false, true]);
+  at.restore();
+});
+
+test("FR-048: a second computer finds the App and takes only a key of its own", async () => {
+  const posted = [];
+  let refuse = "GitHub does not accept this key for this App ID.";
+  const at = page({ post: async (path, fields) => { posted.push([path, fields]); return { error: refuse }; } });
+  at.apps.mountSetup(at.main);
+  const found = own("key_missing", { ...MADE, settings_url: "https://github.com/settings/apps/gwt-octo/" });
+  await at.answer(found);
+  assert.match(at.main.textContent, /Found gwt-octo\[bot\], which you made on another computer/);
+  await at.press("Use it here: gwt's GitHub App");
+  await at.answer(found);
+  assert.match(at.text(), /never copies one from another computer/);
+  assert.equal(at.find("[data-github-app-go]"), null, "no second App");
+  assert.equal(at.find("[data-github-app-make-key]").getAttribute("href"), "https://github.com/settings/apps/gwt-octo/");
+  const choose = async file => {
+    const input = at.find("[data-github-app-file]");
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    input.dispatchEvent(new at.document.defaultView.Event("change", { bubbles: true }));
+    await at.settle();
+  };
+  at.find("[data-github-app-make-key]").click();
+  await at.settle();
+  assert.equal(at.find("[data-github-app-steps]").dataset.githubAppSteps, "2");
+  at.actions();
+  await choose({ size: 1_000_000, text: async () => "" });
+  assert.match(at.find("[role=dialog] [role=alert]").textContent, /not a private key/);
+  assert.deepEqual(at.messages(), [], "a file that cannot be a key goes nowhere");
+
+  await choose({ size: 1700, text: async () => "PEM" });
+  assert.deepEqual(at.messages(), [["add_key", true]]);
+  assert.equal(at.find("[data-github-app-steps]").dataset.githubAppSteps, "3");
+  await at.answer(found, { open: "/github-app/key?ticket=t1" });
+  assert.deepEqual(posted, [["/github-app/key", { ticket: "t1", answer: "json", key: "PEM" }]]);
+  await at.answer(found);
+  assert.match(at.find("[role=dialog] [role=alert]").textContent, /does not accept this key/);
+  assert.equal(at.find("[data-github-app-steps]").dataset.githubAppSteps, "2", "another file can be chosen");
+  assert.equal(at.tabs.length, 0);
+
+  refuse = null;
+  await choose({ size: 1700, text: async () => "PEM" });
+  await at.answer(found, { open: "/github-app/key?ticket=t2" });
+  await at.answer(own("created", { ...MADE, key_fingerprint: "SHA256:abc=", settings_url: "https://github.com/settings/apps/gwt-octo/" }));
+  assert.match(at.text(), /can use the App on this computer now\. Delete the file.*SHA256:abc=.*Lost a computer\?/s);
+  assert.ok(!JSON.stringify(at.sent).includes("PEM"), "the key goes only to the address that takes it");
+  at.restore();
+});
+
+test("an App is made only under the person's own account", async () => {
+  const at = page();
+  at.apps.mountIdentity(at.main);
+  const answer = view("not_created", { account: "acme", repository: "acme/site" });
+  await settled(at, answer);
+  assert.match(at.main.textContent, /belongs to acme.*writes here with your own login/);
+  assert.equal(at.main.querySelector("button"), null);
   at.restore();
 });
 
@@ -118,27 +234,14 @@ test("setting up opens GitHub in the tab the press reserved, and follows it", as
   at.restore();
 });
 
-test("FR-048: a second computer adds a key instead of making a second App", async () => {
-  const at = await opened();
-  await at.answer();
+test("the App can be named by hand when it was not found", async () => {
+  const at = await openedMine();
+  await at.answer(own());
   await at.press("Add a key for this computer");
-  assert.deepEqual(at.actions(), [{ kind: "add_key" }]);
-  await at.answer(VIEW, { open: "/github-app/key?ticket=t" });
+  assert.deepEqual(at.messages(), [["add_key", true]]);
+  await at.answer(own(), { open: "/github-app/key?ticket=t" });
   assert.equal(at.tabs[0].location.href, "http://127.0.0.1:1234/github-app/key?ticket=t");
   assert.equal(at.timers.length, 1, "the key is sent from the other tab");
-  at.restore();
-});
-
-test("FR-050: the App another computer made is found, and one lost key can be told apart", async () => {
-  const at = await opened();
-  await at.answer(view("key_missing", MADE));
-  assert.match(at.text(), /gwt-octo\[bot\]/);
-  assert.match(at.text(), /Every computer has its own key/);
-  await at.press("Add a key");
-  assert.deepEqual(at.actions(), [{ kind: "set_up" }]);
-  await at.answer(view("ready", { ...MADE, key_fingerprint: "SHA256:abc=", settings_url: "https://github.com/settings/apps/gwt-octo/" }));
-  assert.match(at.text(), /SHA256:abc=.*Lost a computer\?/s);
-  assert.equal(at.find(".gwt-ghapp__link").getAttribute("href"), "https://github.com/settings/apps/gwt-octo/");
   at.restore();
 });
 
@@ -176,18 +279,12 @@ test("AC-018: nothing starts away from this computer, or without a place for the
     assert.equal(at.find("[data-github-app-key]").disabled, true);
     at.restore();
   }
-  const none = page();
-  none.apps.mountApps(none.main);
-  await none.answer({ repository: "", identity: { kind: "login" }, app: null, others: [], leftovers: [] });
-  assert.match(none.main.textContent, /Open a project with a GitHub repository/);
-  none.restore();
 });
 
 test("AC-014: every state has its own words and one way on", async () => {
   for (const [status, words, action, extra = {}] of [
     ["waiting", /Continue on GitHub/, "Open GitHub again"],
     ["not_returned", /did not come back/, "Start again", { repair_url: "https://github.com/settings/apps" }],
-    ["key_missing", /has no key/, "Add a key"],
     ["wrong_account", /another account/, "Make a new App"],
     ["not_installed", /Not installed/, "Install on GitHub"],
     ["permissions_missing", /Missing\s*issues/, "Review on GitHub", { missing_permissions: ["issues"] }],
@@ -211,8 +308,9 @@ test("a stopped App is tried again without a new tab", async () => {
 });
 
 test("AC-019: the warning names the App and what cannot be undone, and starts on keeping it", async () => {
-  const at = await opened(view("ready", { ...MADE, used_by: ["octo/tool", "octo/other"] }, { identity: { kind: "app" } }));
-  await at.answer(view("ready", { ...MADE, used_by: ["octo/tool", "octo/other"] }, { identity: { kind: "app" } }));
+  const answer = own("created", { ...MADE, used_by: ["octo/tool", "octo/other"] });
+  const at = await openedMine(answer);
+  await at.answer(answer);
   await at.press("Remove the App…");
   assert.equal(at.find("[role=dialog] h2").textContent, "Remove the GitHub App gwt-octo?");
   assert.match(at.find("[role=dialog]").textContent,
@@ -220,7 +318,7 @@ test("AC-019: the warning names the App and what cannot be undone, and starts on
   assert.equal(at.find(".modal-footer button").textContent, "Keep it");
   assert.deepEqual(at.actions(), [], "the warning asks first");
   await at.press("Keep it");
-  assert.ok(at.find('[data-github-app-sheet="ready"]'));
+  assert.ok(at.find('[data-github-app-sheet="created"]'));
   await at.press("Remove the App…");
   await at.press("Remove the App");
   assert.deepEqual(at.actions(), [{ kind: "remove", record_id: "r0" }]);
@@ -231,7 +329,7 @@ test("AC-019: the warning names the App and what cannot be undone, and starts on
 test("a project goes back to the person's login only after a question", async () => {
   const at = page();
   at.apps.mountIdentity(at.main);
-  await at.answer();
+  await settled(at, VIEW);
   assert.match(at.main.textContent, /Your own login.*cannot approve/);
   assert.equal(at.find("[data-github-identity-on]"), null, "there is no App to use yet");
   await at.answer(READY);
@@ -264,6 +362,7 @@ test("FR-013: a project whose App stopped says that nobody writes instead", asyn
 test("the App of another account is listed beside this project's", async () => {
   const at = page();
   at.apps.mountApps(at.main);
+  await settled(at, VIEW);
   await at.answer({ ...VIEW, others: [app("ready", { ...MADE, record_id: "r9", account: "acme", repository: "acme/site", used_by: ["acme/site"] })] });
   assert.match(at.find('[data-github-app="r9"]').textContent, /gwt's GitHub App for acme.*used by 1 project/);
   await at.press("Details: gwt's GitHub App for acme");
@@ -281,7 +380,7 @@ test("the App of another account is listed beside this project's", async () => {
 test("AC-016: an App stays listed until the person says what became of it", async () => {
   const at = page();
   at.apps.mountApps(at.main);
-  await at.answer();
+  await settled(at, VIEW);
   assert.equal(at.find("[data-github-app-leftovers]"), null);
   const running = { ...LEFT, stage: "uninstall", can_keep: false };
   await at.answer({ ...VIEW, leftovers: [running] });

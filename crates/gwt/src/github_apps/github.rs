@@ -181,6 +181,14 @@ impl GitHubApps {
         .map_err(|_| GitHubError::new(Some(401), "the App's key cannot be used"))
     }
 
+    /// The account `login`, a token of the person, belongs to.
+    pub fn person(&self, login: &str) -> Result<String> {
+        self.get("/user", Some(login))?["login"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| GitHubError::new(None, "GitHub did not say whose login this is"))
+    }
+
     /// Whether `login` is an organization.
     pub fn is_organization(&self, login: &str) -> Result<bool> {
         Ok(self.get(&format!("/users/{login}"), None)?["type"] == "Organization")

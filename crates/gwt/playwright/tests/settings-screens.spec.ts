@@ -95,7 +95,8 @@ test.describe("Machine settings", () => {
             { agent_member_id: "m2", name: "Sora", traits: {} },
           ] } }),
         github_apps: () => ({ kind: "github_apps", view: { repository: "octo/tool", identity: { kind: "login" },
-          app: { account: "octo", repository: "octo/tool", status: "not_created" }, leftovers: [] } }),
+          app: { account: "octo", repository: "octo/tool", status: "not_created" },
+          mine: { account: "octo", repository: "octo", status: "not_created" }, leftovers: [] } }),
         load_profile: message => ({ kind: "profile_snapshot", id: message.id, snapshot: {
           active_profile: "default", selected_profile: "review", profiles,
           os_env: [{ key: "HTTP_PROXY", value: secret }, { key: "PATH", value: secret }], merged_preview: [] } }),

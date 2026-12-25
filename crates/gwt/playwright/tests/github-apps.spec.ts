@@ -1,4 +1,4 @@
-/* SPEC github-identity-separation FR-028 to FR-048: gwt's GitHub App in the
+/* SPEC github-identity-separation FR-028 to FR-051: gwt's GitHub App in the
  * settings at every width, with the embedded frontend and a stub backend.
  * Nothing here reaches GitHub. */
 import { expect, test } from "@playwright/test";
@@ -14,10 +14,14 @@ const WIDTHS = [[1440, 1000], [1024, 900], [390, 844], [360, 800]] as const;
 const MADE = { record_id: "r0", name: "gwt-octo", bot_login: "gwt-octo[bot]", settings_url: "https://github.com/settings/apps/gwt-octo/" };
 const app = (status: string, extra: Message = {}) => ({
   record_id: null, account: "octo", repository: "octo/tool", status, missing_permissions: [], used_by: [], ...extra });
-const view = (status: string, extra: Message = {}, more: Message = {}) => ({
-  repository: "octo/tool", identity: { kind: "login" }, app: app(status, extra), others: [], leftovers: [], ...more });
-const READY = view("ready", { ...MADE, used_by: ["octo/tool"], key_fingerprint: "SHA256:+sin9SgRJfTh3r3E6535oEb8Q11WkZQ9w93wQJxVtPY=" },
-  { identity: { kind: "app" } });
+// The project's App and the person's own are the same one. `own` is how the
+// person's stands without a repository.
+const view = (status: string, extra: Message = {}, more: Message = {}, own = MADE_HERE.includes(status) ? "created" : status) => ({
+  repository: "octo/tool", identity: { kind: "login" }, app: app(status, extra), others: [], leftovers: [],
+  mine: app(own, { ...extra, repository: "octo" }), ...more });
+const MADE_HERE = ["ready", "not_installed", "write_stopped"];
+const READY = view("ready", { ...MADE, used_by: ["octo/tool"], installed_on: ["octo/tool"],
+  key_fingerprint: "SHA256:+sin9SgRJfTh3r3E6535oEb8Q11WkZQ9w93wQJxVtPY=" }, { identity: { kind: "app" } });
 const left = (extra: Message) => ({ record_id: "r1", name: "gwt-octo", stage: "delete_registration", unconfirmed: false,
   installation_may_remain: false, can_keep: true, delete_url: "https://github.com/settings/apps/gwt-octo/advanced", ...extra });
 
@@ -67,7 +71,7 @@ async function openSettings(page: any, info: any) {
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const tab = (name: string) => page.locator(`.settings-root [data-settings-tab="${name}"]`).click();
   await tab("general");
-  const row = page.locator('[data-github-app="here"]');
+  const row = page.locator('[data-github-app="mine"]');
   await expect(row).toBeVisible();
   /** The next answer, read as when the person comes back to the window. */
   const answer = async (next: Message) => {
@@ -97,7 +101,7 @@ test("the App is made on GitHub, and is ready once GitHub says so", async ({ pag
   await row.getByRole("button").click();
   await expect(sheet).toHaveAttribute("data-github-app-sheet", "not_created");
   await expect(sheet.locator("[data-github-app-go]")).toBeEnabled();
-  expect(actions.splice(0), "gwt looks for the App once by itself").toEqual([{ kind: "find" }]);
+  expect(actions.splice(0), "gwt looks for the App by itself").toEqual([{ kind: "find" }, { kind: "find" }]);
   await shoot("create", sheet);
 
   host.view = view("waiting");
@@ -110,39 +114,69 @@ test("the App is made on GitHub, and is ready once GitHub says so", async ({ pag
   await shoot("waiting", sheet);
 
   await answer(view("not_installed", MADE));
-  await expect(sheet).toHaveAttribute("data-github-app-sheet", "not_installed");
+  await expect(sheet).toHaveAttribute("data-github-app-sheet", "created");
+  await expect(sheet).toContainText("No repository yet");
   await answer(READY);
-  await expect(sheet).toHaveAttribute("data-github-app-sheet", "ready");
+  await expect(sheet).toContainText("octo/tool");
   await expect(sheet).toContainText("SHA256:");
   await shoot("ready", sheet);
   expect(errors).toEqual([]);
 });
 
 test("another computer's App asks only for a key", async ({ page }, info) => {
-  const { actions, answer, errors, row, shoot, sheet } = await openSettings(page, info);
+  const { actions, answer, errors, host, row, shoot, sheet } = await openSettings(page, info);
   await answer(view("key_missing", MADE));
   await expect(row).toHaveAttribute("data-status", "key_missing");
   await row.getByRole("button").click();
   await expect(sheet).toHaveAttribute("data-github-app-sheet", "key_missing");
   await expect(sheet).toContainText("gwt-octo[bot]");
-  await expect(sheet.locator("[data-github-app-go]")).toHaveText("Add a key");
-  expect(actions).toEqual([{ kind: "find" }]);
+  await expect(sheet.locator("[data-github-app-go]"), "no second App").toHaveCount(0);
   await shoot("add-key", sheet);
+
+  // The key goes to its own address and nowhere else.
+  const pem = "-----BEGIN RSA PRIVATE KEY-----\nTEST\n-----END RSA PRIVATE KEY-----\n";
+  const posted: string[] = [];
+  let refuse: string | null = "GitHub does not accept this key for this App ID.";
+  await page.route("**/github-app/key", route => {
+    posted.push(route.request().postData() || "");
+    return route.fulfill({ json: { error: refuse } });
+  });
+  await sheet.locator("[data-github-app-make-key]").evaluate((link: HTMLElement) => {
+    link.addEventListener("click", event => event.preventDefault());
+    link.click();
+  });
+  await expect(sheet.locator("[data-github-app-steps]")).toHaveAttribute("data-github-app-steps", "2");
+  actions.length = 0;
+  host.open = "/github-app/key?ticket=t";
+  const choose = () => sheet.locator("[data-github-app-file]").setInputFiles({ name: "gwt.pem", mimeType: "application/x-pem-file", buffer: Buffer.from(pem) });
+  await choose();
+  await expect(sheet.getByRole("alert")).toContainText("does not accept this key");
+  await shoot("add-key-refused", sheet);
+  refuse = null;
+  host.view = READY;
+  await choose();
+  await expect(sheet).toHaveAttribute("data-github-app-sheet", "created");
+  await expect(sheet).toContainText("Delete the file you downloaded");
+  await shoot("add-key-done", sheet);
+  expect(posted).toHaveLength(2);
+  expect(posted[0]).toContain("TEST");
+  expect(JSON.stringify(actions)).toBe(JSON.stringify([{ kind: "add_key" }, { kind: "add_key" }]));
   expect(errors).toEqual([]);
 });
 
 test("removing starts on keeping the App, and lists what is left on GitHub", async ({ page }, info) => {
   const { actions, answer, errors, host, row, shoot, sheet } = await openSettings(page, info);
   await answer(READY);
-  await expect(row).toHaveAttribute("data-status", "ready");
+  await expect(row).toHaveAttribute("data-status", "created");
+  actions.length = 0;
   await row.getByRole("button").click();
   await sheet.locator("[data-github-app-remove]").click();
   await expect(sheet.locator("[data-github-app-keep]")).toBeFocused();
   await expect(sheet).toContainText("Other computers that use this App can no longer write with it.");
   await shoot("remove", sheet);
   await page.keyboard.press("Enter");
-  await expect(sheet).toHaveAttribute("data-github-app-sheet", "ready");
-  expect(actions.splice(0)).toEqual([{ kind: "find" }]);
+  await expect(sheet).toHaveAttribute("data-github-app-sheet", "created");
+  expect(actions).toEqual([]);
 
   host.view = view("not_created", {}, { leftovers: [
     left({}), left({ record_id: "r2", name: "gwt-octo-7c1e", stage: "uninstall", can_keep: false, error: "GitHub answered 500." }),
