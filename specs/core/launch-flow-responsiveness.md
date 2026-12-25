@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on: []
@@ -111,7 +111,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - FR-039: initiating clientへinteraction_id、revision、scope、outcome、canonical deltaを持つnavigation_resultをtargeted・PreserveOrder・non-coalescedで返す。workspace_stateのLatestWins coalescingへack責務を持たせない。
 - FR-040: frontendはauthoritative baseとordered pending reducersを分離し、stale revisionを無視する。accept/reject/target missing/disconnect/reconnectでpending lifecycleを決定論的に解消する。
 - FR-041: project tabとgrouped Agent/window tabのrender/input activationはlocal-firstとし、backend persistence、projection、full workspace broadcastを可視切替の前提にしない。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- FR-042: canvas focus/cameraはper-viewer localを維持する。共有navigation deltaはcanonical target/z-orderだけを扱い、remote result/full stateはcameraを移動しない。switching経路の固定180ms tweenを除く。
+- FR-042: canvas focus/cameraはper-viewer localを維持する。共有navigation deltaはcanonical target/z-orderだけを扱い、remote result/full stateはcameraを移動しない。switching経路の固定180ms tweenを除く。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。canvas focus、camera、z-order は当てはまらない。切り替えに固定 180ms の動きを付けないこと、ほかの閲覧者の操作で自分の見ている場所を動かさないことは有効。削除せず明記して残す）
 - FR-043: navigation backendはin-memory authoritative mutationとnavigation_resultを先行し、disk persistence、Active Work projection、improvement refresh、full workspace stateをqueued/background follow-upへ分離する。
 - FR-044: RepoActivitySnapshot refreshはsingle-flight、同一worktree当たりrefreshごとに最大1 status、root/common-dir/worktree-list/bulk refsの集約、concurrency 2以下、10秒cacheを基本契約とし、projection hot pathをprocess-freeにする。
 - FR-045: FrontendReadyはlightweight client bootstrapを先に返し、terminal snapshot/projection/improvement/migration補完をclient generation付きbackground follow-upにする。古いgeneration/instance/tab completionはdropする。
@@ -220,7 +220,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-016:（原典 AS-9.3／US-9）Given input latency traceを有効にする、When 通常input/echoを行う、Then WebSocket receive、PTY fast-path write、output queue、xterm write completion、next paintをcontent-free markerで分類でき、typed text/base64/output bytesをlogへ保存しない。
 - AC-017:（原典 AS-10.1／US-10）Given 複数project tabs、When click/switcher/keyboardで切り替える、Then active marker、workspace visibility、入力routingを次のpaintまでに変更し、30 sampleのp95を50ms未満にする。
 - AC-018:（原典 AS-10.2／US-10）Given grouped Agent windows、When Agent/window tabを選ぶ、Then stable xterm DOMを維持したままactive/aria-current/visibility/input targetを次のpaintまでに変更し、hidden output revealとPTY fit契約を維持する。
-- AC-019:（原典 AS-10.3／US-10）Given canvas click/cycle/Windows list/minimap、When windowを選ぶ、Then local focus、z-order、入力routing、必要なcamera repositionを次のpaintまでに確定し、switchingに180ms固定animationを使わない。remote stateは別viewerのcameraを動かさない。
+- AC-019:（原典 AS-10.3／US-10）Given canvas click/cycle/Windows list/minimap、When windowを選ぶ、Then local focus、z-order、入力routing、必要なcamera repositionを次のpaintまでに確定し、switchingに180ms固定animationを使わない。remote stateは別viewerのcameraを動かさない。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。canvas click、Windows list、minimap、z-order、camera は当てはまらない。選んだものへの focus と入力の届け先を次の paint までに確定すること、固定 180ms の動きを使わないことは有効。削除せず明記して残す）
 - AC-020:（原典 AS-10.4／US-10）Given 別clientのworkspace update、cross-project Windows selection、hidden grouped member、When stateをapply/selectする、Then viewer-local focus/inputを奪わず、targetを可視化してlocal-first activateし、fixed 180ms tweenと全window max-z scanを使わない。
 - AC-021:（原典 AS-11.1／US-11）Given A→B→Aのrapid switchと遅延result/full state、When 順序が入れ替わって到着する、Then stale revisionはauthoritative baseを巻き戻さず、pending reducersをinteraction順に再適用して最新local intentを保つ。
 - AC-022:（原典 AS-11.2／US-11）Given 複数client、target removal/reject、disconnect/reconnect、When navigation resultsが到着する、Then 各clientはcamera localityを保ち、accepted canonical deltaへ収束し、reject/target missingでは該当pendingだけを解消し、reconnectではpendingを破棄してfresh FrontendReadyを正本化する。
@@ -279,7 +279,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-075:（原典 2026-07-19 Addendum 成功基準追加）cleanup failureはwindowを復元せずexactly one sticky alertを出し、id / stage / `process_may_remain`を確認できる。
 - AC-076:（原典 2026-07-19 Addendum 成功基準追加）focused frontend/Rust、full relevant Rust/frontend suite、Playwright、fresh GUI User Verification ResultがPASSする。
 - AC-077:（原典 2026-07-22 Addendum 成功基準）Terminal active inputからvisible echoまで30 sample p95 50ms未満、max 100ms未満。WebSocket receiveからPTY fast-path writeまでp95 30ms未満、通常path fallback率0。
-- AC-078:（原典 2026-07-22 Addendum 成功基準）Project tab、grouped Agent/window tab、canvas switchingの最初の可視反応は次のpaint、30 sample p95 50ms未満。
+- AC-078:（原典 2026-07-22 Addendum 成功基準）Project tab、grouped Agent/window tab、canvas switchingの最初の可視反応は次のpaint、30 sample p95 50ms未満。（読み替え、2026-12-25：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。「window tab」と「canvas switching」は、画面とセッションの切り替えと読む。時間の上限は変わらない）
 - AC-079:（原典 2026-07-22 Addendum 成功基準）FrontendReady、SelectProjectTab、ActivateWindowTab、FocusWindowのcontrolled backend dispatchは各30ms未満で、gwt.frontend.timing slow warning 0件。
 - AC-080:（原典 2026-07-22 Addendum 成功基準）50ms超browser long task 0件、100ms超requestAnimationFrame gap 0件。
 - AC-081:（原典 2026-07-22 Addendum 成功基準）8 busy + active 9th、10+ windows、rapid switch、multi-client、reconnect、combined FrontendReady/projection loadを含むfocused/full/browser-check verificationとUser Verification Resultを各段階PRで確定する。
@@ -369,3 +369,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 - v6 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-037。文面は変えていない。
 - v7 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-041。文面は変えていない。
 - v8 r1（2026-12-25、#3170）：始めてから動き出すまでの段階の知らせ方（FR-106〜FR-109、AC-111〜AC-113）を足した。FR-006〜FR-008、AC-068、`docker-devcontainer-ui` の FR-001・FR-014、`launch-wizard` の FR-091〜FR-093 を、いまの作り（窓の一覧と `launch_progress`）で満たすための具体化である。任された範囲での決定であり、後から変えられる。
+- v9 r1（2026-12-25、#7007）：意味変更。キャンバスの視点と窓の切り替えを定めた FR-042・AC-019・AC-078 に、廃止された部分を明記した。元の文面は変えていない。

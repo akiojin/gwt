@@ -1,0 +1,135 @@
+import { useEffect, useRef } from "react";
+import { focusElement } from "../hosts/focus.js";
+import { useStoreSelector } from "../store/useStoreSelector.js";
+
+// Opening a project for the first time. The host (crates/gwt/web/open-project.js)
+// derives everything shown here; this surface only draws it.
+const selectModel = state => state;
+
+function Pick({ view, actions, titleRef }) {
+  const label = { github: view.query, folder: view.path, url: view.url }[view.source];
+  const placeholder = { github: view.queryHint, folder: view.pathPlaceholder, url: view.urlPlaceholder }[view.source];
+  const submit = view.source === "github" ? (view.busy ? view.searchingLabel : view.search) : view.go;
+  return (
+    <>
+      <h2 tabIndex={-1} ref={titleRef}>{view.title}</h2>
+      <p className="gwt-initial__lead">{view.lead}</p>
+      <div className="gwt-open__sources" role="group" aria-label={view.title}>
+        {view.tabs.map(tab => (
+          <button key={tab.id} type="button" data-open-source={tab.id} aria-pressed={tab.id === view.source} onClick={() => actions.source(tab.id)}>{tab.label}</button>
+        ))}
+      </div>
+      <form className="gwt-open__form" key={view.source} onSubmit={event => { event.preventDefault(); actions.submit(); }}>
+        <label>
+          {label}
+          <input type="text" data-open-input autoComplete="off" spellCheck={false} placeholder={placeholder} defaultValue={view.value} onInput={event => actions.type(event.currentTarget.value)} />
+        </label>
+        <button type="submit" className="wizard-button primary" data-open-submit disabled={!view.value.trim() || view.busy}>{submit}</button>
+        {view.source === "folder" ? (
+          <button type="button" className="wizard-button" data-open-choose disabled={view.choosing} onClick={actions.choose}>{view.choosing ? view.choosingLabel : view.choose}</button>
+        ) : null}
+      </form>
+      {view.source === "github" && view.results ? (
+        <ul className="gwt-initial__list" data-open-results>
+          {view.results.length ? view.results.map(result => (
+            <li key={result.id}>
+              <button type="button" className="gwt-open__result" onClick={() => actions.select(result.id)}><b>{result.name}</b><span>{result.detail}</span></button>
+            </li>
+          )) : <li className="gwt-initial__row">{view.none}</li>}
+        </ul>
+      ) : null}
+    </>
+  );
+}
+
+// More than one tool or sign-in: the ones this project may use are chosen
+// here, before anything starts in it.
+function Environments({ view, opening, actions }) {
+  return (
+    <fieldset className="gwt-open__environments" data-open-environments disabled={opening}>
+      <legend>{view.title}</legend>
+      <p className="gwt-initial__lead">{view.lead}</p>
+      <ul className="gwt-initial__list">
+        {view.rows.map(row => (
+          <li key={row.id}>
+            <label className="gwt-initial__row" data-open-environment={row.id}>
+              <span className="gwt-initial__text"><b>{row.name}</b>{row.detail ? <span>{row.detail}</span> : null}</span>
+              <input type="checkbox" role="switch" className="settings-checkbox settings-switch" checked={row.on} onChange={() => actions.useEnvironment(row.id, !row.on)} />
+            </label>
+          </li>
+        ))}
+        <li>
+          <label className="gwt-initial__row" data-open-later>
+            <span className="gwt-initial__text"><b>{view.later}</b><span>{view.laterHint}</span></span>
+            <input type="checkbox" role="switch" className="settings-checkbox settings-switch" checked={view.laterOn} onChange={() => actions.useLater(!view.laterOn)} />
+          </label>
+        </li>
+      </ul>
+      {view.warning ? <p className="gwt-initial__notice gwt-initial__error" role="alert">{view.warning}</p> : null}
+    </fieldset>
+  );
+}
+
+function Confirm({ view, actions, titleRef }) {
+  return (
+    <>
+      <h2 tabIndex={-1} ref={titleRef}>{view.title}</h2>
+      <p className="gwt-initial__lead">{view.lead}</p>
+      {view.note ? <p className="gwt-initial__notice">{view.note}</p> : null}
+      {view.warning ? <p className="gwt-initial__notice gwt-initial__error" role="alert" data-open-warning>{view.warning}</p> : null}
+      {view.rows.length ? (
+        <ul className="gwt-initial__list gwt-open__rows">
+          {view.rows.map(row => (
+            <li className="gwt-initial__row" key={row.id} data-open-row={row.id}>
+              <span className="gwt-initial__text"><b>{row.label}</b><span data-mono={row.mono || undefined}>{row.value}</span></span>
+              {row.action ? <button type="button" className="wizard-button" aria-label={`${row.action}: ${row.label}`} disabled={view.opening || view.choosing} onClick={actions.choose}>{row.action}</button> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {view.environments ? <Environments view={view.environments} opening={view.opening} actions={actions} /> : null}
+      {view.facts.length ? (
+        <details className="gwt-open__facts">
+          <summary>{view.factsTitle}</summary>
+          <dl>{view.facts.map(fact => <div key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}</dl>
+        </details>
+      ) : null}
+      <div className="gwt-initial__nav">
+        <button type="button" className="wizard-button" data-setup-back disabled={view.opening} onClick={actions.back}>{view.back}</button>
+        {view.again ? <button type="button" className="wizard-button" data-open-again onClick={actions.again}>{view.again}</button> : null}
+        {view.showStart ? <button type="button" className="wizard-button primary" data-open-start disabled={!view.canStart} onClick={actions.start}>{view.start}</button> : null}
+      </div>
+    </>
+  );
+}
+
+export function OpenProject({ store, actions }) {
+  const view = useStoreSelector(store, selectModel);
+  const titleRef = useRef(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    if (mounted.current) focusElement(titleRef.current);
+    mounted.current = true;
+  }, [view.step]);
+  return (
+    <section className="gwt-initial" data-open-project data-open-step={view.step} aria-labelledby="gwt-open-heading">
+      <h1 className="gwt-open__heading" id="gwt-open-heading">{view.heading}</h1>
+      <div className="gwt-initial__card">
+        <p className="gwt-initial__status" role="status">{view.status}</p>
+        {view.error ? (
+          <p className="gwt-initial__error gwt-open__error" role="alert" data-open-error>
+            {view.error}{view.existingUrl ? <> <a href={view.existingUrl}>Open it</a></> : null}
+          </p>
+        ) : null}
+        {view.step === "confirm" ? <Confirm view={view.confirm} actions={actions} titleRef={titleRef} />
+          : view.step === "check" ? (
+            <>
+              <h2 tabIndex={-1} ref={titleRef}>{view.check.title}</h2>
+              <p className="gwt-initial__lead" role="status">{view.check.lead}</p>
+              <div className="gwt-initial__nav"><button type="button" className="wizard-button" data-open-cancel onClick={actions.back}>{view.check.cancel}</button></div>
+            </>
+          ) : <Pick view={view.pick} actions={actions} titleRef={titleRef} />}
+      </div>
+    </section>
+  );
+}

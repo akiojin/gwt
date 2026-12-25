@@ -83,6 +83,9 @@ const fn read(
 
 const SYSTEM_SETTINGS: &[&str] = &["system_settings_updated", "system_settings_error"];
 
+const MACHINE_SETTINGS: &[&str] = &["machine_settings"];
+const NOTIFICATION_SETTINGS: &[&str] = &["notification_settings"];
+
 /// Sorted by name, like the operation catalog.
 pub const TABLE: &[HostOperation] = &[
     HostOperation {
@@ -262,11 +265,32 @@ pub const TABLE: &[HostOperation] = &[
         effect: "Changes where Board posts are written. Slack and Teams send them outside this machine.",
     },
     read(
+        "settings.machine.read",
+        "GetMachineSettings",
+        Reach::Machine,
+        &[],
+        MACHINE_SETTINGS,
+    ),
+    HostOperation {
+        name: "settings.machine.set",
+        event: "UpdateMachineSettings",
+        access: Access::Confirm,
+        reach: Reach::Machine,
+        params: &[
+            "terminal_shell",
+            "measurement_enabled",
+            "measurement_retention_days",
+        ],
+        replies: MACHINE_SETTINGS,
+        snapshot: Some("settings.machine.read"),
+        effect: "Changes the shell of new terminals, or whether gwt measures itself and how long it keeps the results.",
+    },
+    read(
         "settings.notifications.read",
         "GetNotificationSettings",
         Reach::Machine,
         &[],
-        &["notification_settings"],
+        NOTIFICATION_SETTINGS,
     ),
     HostOperation {
         name: "settings.notifications.set",
@@ -274,9 +298,9 @@ pub const TABLE: &[HostOperation] = &[
         access: Access::Confirm,
         reach: Reach::Machine,
         params: &["settings"],
-        replies: &["notification_settings"],
+        replies: NOTIFICATION_SETTINGS,
         snapshot: Some("settings.notifications.read"),
-        effect: "Changes which notices reach you as notifications of this machine, and when they stay quiet.",
+        effect: "Changes which notices this machine shows, their sound and the quiet hours.",
     },
     read(
         "settings.system.read",
@@ -375,6 +399,8 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     ("BoardProviderSignIn", BOARD),
     ("BoardProviderSignOut", BOARD),
+    ("ChangeCrew", AGENTS),
+    ("ChangeProjectCrew", PROJECT_AGENTS),
     ("ClosePoolAccountLogin", SIGN_IN),
     ("DeletePoolAccount", SIGN_IN),
     ("GetPmRepair", CHOOSE_PM),
@@ -385,22 +411,28 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),
     ("PoolAccountLoginInput", SIGN_IN),
+    ("RenamePoolAccount", SIGN_IN_NAME),
     ("RepairPmRegistration", CHOOSE_PM),
+    (
+        "Repository",
+        "Choose what happens to the worktrees of completed tasks on gwt's Branches screen.",
+    ),
     ("SaveCopilotAccount", SIGN_IN),
     ("SaveFirstRunSetup", CHOOSE_PM),
+    ("SetProjectSignIn", PROJECT_SIGN_INS),
+    ("SetProjectTakesLater", PROJECT_SIGN_INS),
     (
         "SaveGitIdentity",
-        "Set the name and email address Git records on this computer: git config --global user.name and user.email.",
+        "Set the name and email Git records in gwt's settings, under General.",
     ),
     ("SignInPoolAccount", SIGN_IN),
-    (
-        "StartGithubSignIn",
-        "Sign in to GitHub on this computer: gh auth login.",
-    ),
+    ("StartFirstRunSetup", CHOOSE_PM),
+    ("StartGithubSignIn", SIGN_IN),
     (
         "StartMigration",
         "Open the project in gwt and choose Migrate in the dialog that shows the backup.",
     ),
+    ("StartToolSignIn", SIGN_IN),
     ("TestAgentBackendConnection", ENTER_KEY),
     ("TestBackendConnection", ENTER_KEY),
     ("UpdateAgentBackend", ENTER_KEY),
@@ -411,11 +443,17 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateBoardOauthPort", BOARD),
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),
+    ("UseComputerEnvironments", PROJECT_SIGN_INS),
 ];
 const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
 const ENTER_KEY: &str =
     "Enter the connection and its key in gwt's settings. Keys never go through the PM.";
 const CHOOSE_PM: &str = "Choose who the PM is in gwt's PM settings.";
+const AGENTS: &str = "Change the agents and the PM on gwt's Agents page.";
+const PROJECT_AGENTS: &str = "Change this project's agents in gwt's Settings, under This project.";
+const PROJECT_SIGN_INS: &str =
+    "Choose the environments and sign-ins this project uses in gwt's Settings, under This project.";
+const SIGN_IN_NAME: &str = "Rename the sign-in on gwt's Environments screen.";
 const HOME_MESSAGE: &str = "Correct or cancel what you sent on Home, on the message itself.";
 const BOARD: &str = "Change the Slack or Teams connection in gwt's settings.";
 
@@ -549,6 +587,9 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
     match operation.name {
         "settings.system.set" if params.is_empty() => {
             return Err("set language, works_preview_lines, or both".into())
+        }
+        "settings.machine.set" if params.is_empty() => {
+            return Err(format!("set at least one of {:?}", operation.params))
         }
         "settings.agent_resource.set" if !params.contains_key("agent_resource") => {
             return Err("agent_resource is required".into())
@@ -971,8 +1012,9 @@ mod tests {
             "settings.agent_resource.set" => json!({"agent_resource":{
                 "enabled":true,"preset":"custom","priority":"idle","build_jobs":2}}),
             "settings.board_provider.set" => json!({"board_provider":"local"}),
+            "settings.machine.set" => json!({"measurement_retention_days":30}),
             "settings.notifications.set" => json!({"settings":{
-                "decision":true,"report":false,"info":false,"sound":true,
+                "decision":true,"report":true,"info":false,"sound":true,
                 "quiet_hours":{"enabled":true,"start":"22:00","end":"07:00"}}}),
             "settings.system.set" => json!({"works_preview_lines":5}),
             "update.apply_when_idle" | "update.download" | "update.download.cancel" => {

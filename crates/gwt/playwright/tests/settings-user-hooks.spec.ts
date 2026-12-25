@@ -146,9 +146,17 @@ test.describe("Hook Center — your hooks", () => {
     await page.screenshot({ path: screenshot });
     await info.attach(`user-hooks-${theme}`, { path: screenshot, contentType: "image/png" });
 
-    await rows.nth(0).getByRole("button", { name: "Remove /gone/setup.sh at Session start", exact: true }).click();
+    // Removing asks once, and names what stops and what stays.
+    const remove = rows.nth(0).getByRole("button", { name: "Remove /gone/setup.sh at Session start", exact: true });
+    page.once("dialog", dialog => dialog.dismiss());
+    await remove.click();
+    await expect(rows).toHaveCount(2);
+    let question = "";
+    page.once("dialog", dialog => { question = dialog.message(); return dialog.accept(); });
+    await remove.click();
     await expect(rows).toHaveCount(1);
     await expect(rows.nth(0)).toContainText("notify.sh");
+    expect(question).toContain("The script file stays.");
     expect(errors, "zero console and page errors").toEqual([]);
   });
 
