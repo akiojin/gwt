@@ -12,7 +12,7 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
-    engine::{proposed_names, Engine, NextStep, RegistrationForm},
+    engine::{proposed_names, Engine, NextStep, RegistrationForm, TokenUse},
     github::GitHubApps,
     keys::SecretStore,
     web, worker, AppHolder, AppLedger, GithubAppsView, KeyState, RemovalStage, SetupStatus,
@@ -20,6 +20,7 @@ use super::{
 };
 
 const REPOSITORY: &str = "octo/tool";
+const PROJECT: &str = "0123456789abcdef";
 const NOW: u64 = 1_800_000_000;
 /// Marks that must never leave the key store or GitHub (AC-017).
 const CLIENT_SECRET: &str = "mark-client-secret";
@@ -48,6 +49,7 @@ struct World {
     fail: Option<(&'static str, u16)>,
     /// GitHub no longer accepts the key.
     key_refused: bool,
+    signed_commits: bool,
     seen: Vec<String>,
 }
 
@@ -171,6 +173,15 @@ impl World {
             ("GET", "/app/installations") => {
                 (200, self.installed.iter().map(installation).collect())
             }
+            ("GET", "/repos/octo/tool") => (200, json!({ "default_branch": "main" })),
+            ("GET", path) if path.starts_with("/repos/octo/tool/rules/branches/") => (
+                200,
+                if self.signed_commits {
+                    json!([{ "type": "required_signatures" }])
+                } else {
+                    json!([{ "type": "deletion" }])
+                },
+            ),
             ("GET", "/repos/octo/tool/installation") => self
                 .installed
                 .first()
@@ -281,6 +292,7 @@ impl Bench {
         GithubAppsView::build(
             &self.ledger(),
             REPOSITORY,
+            Some(PROJECT),
             &[(sage(), "Sage".into())],
             None,
             self.now,
@@ -719,4 +731,139 @@ fn an_unreadable_record_is_not_replaced() {
         std::fs::read_to_string(&bench.path).unwrap(),
         "{\"schema_version\":9}"
     );
+}
+
+/// AC-005, AC-008, NF-001: one token serves every write for 50 minutes; when
+/// GitHub gives none, the write stops and says why.
+#[test]
+fn a_token_is_reused_and_a_refusal_stops_the_write() {
+    const ISSUED: &str = "POST /app/installations/5/access_tokens";
+    let mut bench = Bench::new();
+    let token = |bench: &Bench, use_| bench.engine().token(&sage(), REPOSITORY, use_);
+    assert!(token(&bench, TokenUse::Operate)
+        .unwrap_err()
+        .contains("no GitHub App"));
+
+    bench.ready();
+    let before = bench.github.requests(ISSUED);
+    for _ in 0..3 {
+        assert_eq!(token(&bench, TokenUse::Operate).unwrap(), TOKEN);
+    }
+    assert_eq!(bench.github.requests(ISSUED), before + 1);
+    token(&bench, TokenUse::Push).unwrap();
+    assert_eq!(bench.github.requests(ISSUED), before + 2);
+    bench.assert_no_secret();
+
+    bench.now += 50 * 60;
+    bench.github.world().fail = Some(("access_tokens", 503));
+    let refusal = token(&bench, TokenUse::Operate).unwrap_err();
+    assert!(
+        refusal.contains("as Sage") && refusal.contains("503"),
+        "{refusal}"
+    );
+    assert_eq!(bench.status(), SetupStatus::WriteStopped);
+    let asked = bench.github.requests(ISSUED);
+    let refusal = token(&bench, TokenUse::Operate).unwrap_err();
+    assert!(refusal.contains("tries again in 1 min"), "{refusal}");
+    assert_eq!(
+        bench.github.requests(ISSUED),
+        asked,
+        "no request while it waits"
+    );
+
+    bench.now += 60;
+    assert_eq!(token(&bench, TokenUse::Operate).unwrap(), TOKEN);
+    assert_eq!(bench.status(), SetupStatus::Ready);
+}
+
+/// AC-016: an App that is being removed gives no token, not even a saved one.
+#[test]
+fn a_removed_app_leaves_no_token() {
+    let bench = Bench::new();
+    bench.ready();
+    bench
+        .engine()
+        .token(&sage(), REPOSITORY, TokenUse::Operate)
+        .unwrap();
+    bench.delete_agent();
+    let left: Vec<_> = bench.keys.saved.borrow().keys().cloned().collect();
+    assert!(left.is_empty(), "{left:?} {:?}", bench.ledger().apps);
+    assert!(bench
+        .engine()
+        .token(&sage(), REPOSITORY, TokenUse::Operate)
+        .is_err());
+}
+
+/// FR-006 to FR-008, FR-012: each use asks for no more than it needs.
+#[test]
+fn a_token_carries_only_the_permissions_of_its_use() {
+    let operate = TokenUse::Operate.permissions(&sage());
+    assert_eq!(operate.get("issues"), Some(&"write"));
+    assert_eq!(operate.get("discussions"), None);
+    assert_eq!(
+        TokenUse::Operate
+            .permissions(&AppHolder::Gwtd)
+            .get("discussions"),
+        Some(&"write")
+    );
+    assert_eq!(
+        TokenUse::Push.permissions(&sage()),
+        BTreeMap::from([
+            ("contents", "write"),
+            ("metadata", "read"),
+            ("workflows", "write")
+        ])
+    );
+    assert_eq!(
+        TokenUse::Discuss.permissions(&sage()),
+        BTreeMap::from([("discussions", "write"), ("metadata", "read")])
+    );
+    assert!(TokenUse::Read
+        .permissions(&sage())
+        .values()
+        .all(|level| *level == "read"));
+}
+
+/// AC-009, FR-015, FR-029, FR-031: a project is switched only when GitHub
+/// confirms everyone, and goes back at once.
+#[test]
+fn a_project_is_switched_only_when_everyone_is_ready() {
+    let mut bench = Bench::new();
+    bench.ready();
+    let everyone = [
+        (sage(), "Sage".to_string()),
+        (AppHolder::Gwtd, "gwtd".to_string()),
+    ];
+    let separate = |bench: &Bench| bench.engine().separate(PROJECT, REPOSITORY, &everyone);
+    let refusal = separate(&bench).unwrap_err();
+    assert!(refusal.ends_with(": gwtd."), "{refusal}");
+    assert!(!bench.view().separate);
+
+    let NextStep::Register(form) = bench
+        .engine()
+        .begin(&AppHolder::Gwtd, "gwtd", REPOSITORY)
+        .unwrap()
+    else {
+        panic!("gwtd has no App yet");
+    };
+    bench.engine().complete(&form.state, CODE).unwrap();
+    bench.github.world().signed_commits = true;
+    assert!(separate(&bench).unwrap_err().contains("signed commits"));
+    bench.github.world().signed_commits = false;
+    separate(&bench).unwrap();
+    assert!(bench.view().separate);
+
+    // GitHub's word counts, not the last record.
+    bench.engine().rejoin(PROJECT).unwrap();
+    assert!(!bench.view().separate);
+    bench.github.world().installed.clear();
+    assert!(separate(&bench).unwrap_err().contains("Sage, gwtd"));
+
+    // Going back needs neither GitHub nor a key.
+    bench.github.world().installed = vec![5];
+    separate(&bench).unwrap();
+    bench.keys.broken = true;
+    bench.github.world().key_refused = true;
+    bench.engine().rejoin(PROJECT).unwrap();
+    assert!(!bench.view().separate);
 }

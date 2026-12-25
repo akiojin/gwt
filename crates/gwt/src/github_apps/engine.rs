@@ -46,6 +46,83 @@ pub enum NextStep {
     Ready,
 }
 
+/// FR-015: gwt cannot sign as an App.
+pub(super) const SIGNATURES_REQUIRED: &str =
+    "This repository accepts only signed commits, which an agent's GitHub App cannot make.";
+/// How long a token is used. GitHub ends it after an hour.
+const TOKEN_USED_SECS: u64 = 50 * 60;
+/// Waiting time after GitHub gave no token.
+const TOKEN_RETRY_SECS: u64 = 60;
+
+/// What a token is for. Each use gets only the permissions it needs (FR-008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenUse {
+    /// Issues, pull requests, comments and CI, through gwt's own commands.
+    Operate,
+    /// `git push`.
+    Push,
+    /// The agent's own `gh`, which can only read.
+    Read,
+    /// One agent's Board post. Only gwtd asks for it (FR-007).
+    Discuss,
+}
+
+impl TokenUse {
+    const ALL: [Self; 4] = [Self::Operate, Self::Push, Self::Read, Self::Discuss];
+
+    pub fn permissions(
+        self,
+        holder: &AppHolder,
+    ) -> std::collections::BTreeMap<&'static str, &'static str> {
+        holder
+            .permissions()
+            .into_iter()
+            .filter(|(name, _)| match self {
+                // Only gwtd writes Discussions (FR-007).
+                Self::Operate => *name != "discussions" || *holder == AppHolder::Gwtd,
+                Self::Push => ["contents", "metadata", "workflows"].contains(name),
+                Self::Discuss => ["discussions", "metadata"].contains(name),
+                // GitHub has no read level for changing CI definitions.
+                Self::Read => *name != "workflows",
+            })
+            .map(|(name, level)| (name, if self == Self::Read { "read" } else { level }))
+            .collect()
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Operate => "operate",
+            Self::Push => "push",
+            Self::Read => "read",
+            Self::Discuss => "discuss",
+        }
+    }
+}
+
+/// A token as the credential store holds it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedToken {
+    token: String,
+    until: u64,
+}
+
+fn token_name(record: &AppRecord, repository: &str, use_: TokenUse) -> String {
+    let repository = sha256(&repository.to_ascii_lowercase());
+    format!(
+        "{}-{}-{}",
+        record.key_name(),
+        use_.name(),
+        &repository[..16]
+    )
+}
+
+fn no_token(label: &str, reason: &str) -> String {
+    format!(
+        "Nothing was written to GitHub as {label}: {}. gwt does not use your own login instead.",
+        reason.trim_end_matches('.')
+    )
+}
+
 pub struct Engine<'a> {
     pub ledger_path: PathBuf,
     pub keys: &'a dyn SecretStore,
@@ -85,7 +162,7 @@ impl Engine<'_> {
         let mut ledger = self.load()?;
         if let Some(record) = ledger.active(holder) {
             match record.status(repository, self.now) {
-                SetupStatus::Ready => return Ok(NextStep::Ready),
+                SetupStatus::Ready | SetupStatus::WriteStopped => return Ok(NextStep::Ready),
                 status @ (SetupStatus::NotInstalled | SetupStatus::PermissionsMissing) => {
                     if let Some(url) = record.repair_url(status) {
                         return Ok(NextStep::Open { url });
@@ -129,6 +206,7 @@ impl Engine<'_> {
                     key: KeyState::None,
                     bot_user_id: None,
                     repositories: Default::default(),
+                    write_stop: None,
                     removal: None,
                 });
                 record_id
@@ -298,7 +376,199 @@ impl Engine<'_> {
             );
         }
         record.repositories.insert(repository, check);
+        // GitHub answered, so the next write starts with a new token.
+        record.write_stop = None;
+        let record = record.clone();
+        self.forget_tokens(&record)?;
         self.save(&ledger)
+    }
+
+    /// A token of `holder`'s App for `repository`, for one kind of use. The
+    /// same token serves for 50 minutes, so an agent asks GitHub for at most
+    /// one in that time (NF-001).
+    pub fn token(
+        &self,
+        holder: &AppHolder,
+        repository: &str,
+        use_: TokenUse,
+    ) -> Result<String, String> {
+        let usable = |ledger: &AppLedger| {
+            let record = ledger
+                .active(holder)
+                .ok_or_else(|| no_token(holder.default_label(), "it has no GitHub App"))?;
+            match record.status(repository, self.now) {
+                SetupStatus::Ready => {}
+                SetupStatus::WriteStopped => {
+                    let stop = record.write_stop.as_ref().expect("stopped App");
+                    if stop.retry_at > self.now {
+                        let wait = (stop.retry_at - self.now).div_ceil(60);
+                        return Err(no_token(
+                            &record.label,
+                            &format!("{} gwt tries again in {wait} min", stop.reason),
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(no_token(
+                        &record.label,
+                        "its GitHub App is not ready for this repository",
+                    ))
+                }
+            }
+            Ok(record.clone())
+        };
+        let name = |record: &AppRecord| token_name(record, repository, use_);
+        let record = usable(&self.load()?)?;
+        if let Some(token) = self.saved_token(&name(&record))? {
+            return Ok(token);
+        }
+        // Another gwtd may have asked GitHub while this one waited.
+        let _lock = self.exclusive()?;
+        let mut ledger = self.load()?;
+        let record = usable(&ledger)?;
+        if let Some(token) = self.saved_token(&name(&record))? {
+            return Ok(token);
+        }
+        match self.new_token(&record, repository, use_) {
+            Ok(token) => {
+                let saved = SavedToken {
+                    token: token.clone(),
+                    until: self.now + TOKEN_USED_SECS,
+                };
+                self.keys.put(
+                    &name(&record),
+                    &serde_json::to_string(&saved).map_err(|_| "a token could not be saved")?,
+                )?;
+                if record.write_stop.is_some() {
+                    ledger
+                        .record_mut(&record.record_id)
+                        .expect("active App")
+                        .write_stop = None;
+                    self.save(&ledger)?;
+                }
+                Ok(token)
+            }
+            Err(error) => {
+                let reason = format!("{error}.");
+                ledger
+                    .record_mut(&record.record_id)
+                    .expect("active App")
+                    .write_stop = Some(super::WriteStop {
+                    reason: reason.clone(),
+                    retry_at: self.now + TOKEN_RETRY_SECS,
+                });
+                self.save(&ledger)?;
+                Err(no_token(&record.label, &reason))
+            }
+        }
+    }
+
+    /// Let the project write with one identity for each agent (FR-029).
+    /// GitHub confirms every one of `holders` first; nobody is switched alone.
+    pub fn separate(
+        &self,
+        project_key: &str,
+        repository: &str,
+        holders: &[(AppHolder, String)],
+    ) -> Result<(), String> {
+        repository_account(repository)?;
+        let mut missing = Vec::new();
+        for (holder, label) in holders {
+            let record_id = self
+                .load()?
+                .active(holder)
+                .map(|record| record.record_id.clone());
+            if let Some(record_id) = &record_id {
+                self.check(record_id, Some(repository))?;
+            }
+            let ready = self
+                .load()?
+                .active(holder)
+                .is_some_and(|record| record.status(repository, self.now) == SetupStatus::Ready);
+            if !ready {
+                missing.push(label.as_str());
+            }
+        }
+        if !missing.is_empty() || holders.is_empty() {
+            return Err(format!(
+                "Not everyone has a working GitHub App for this repository yet: {}.",
+                missing.join(", ")
+            ));
+        }
+        let token = self.token(&AppHolder::Gwtd, repository, TokenUse::Operate)?;
+        if self
+            .github
+            .requires_signed_commits(&token, repository)
+            .map_err(|error| error.to_string())?
+        {
+            return Err(SIGNATURES_REQUIRED.to_string());
+        }
+        let _lock = self.exclusive()?;
+        let mut ledger = self.load()?;
+        ledger.projects.insert(
+            project_key.to_string(),
+            super::SeparatedProject {
+                repository: repository.to_string(),
+            },
+        );
+        self.save(&ledger)
+    }
+
+    /// Let the project write with the person's login again (FR-031). Needs
+    /// nothing from GitHub, so it works whatever is broken.
+    pub fn rejoin(&self, project_key: &str) -> Result<(), String> {
+        let _lock = self.exclusive()?;
+        let mut ledger = self.load()?;
+        if ledger.projects.remove(project_key).is_some() {
+            self.save(&ledger)?;
+        }
+        Ok(())
+    }
+
+    fn new_token(
+        &self,
+        record: &AppRecord,
+        repository: &str,
+        use_: TokenUse,
+    ) -> Result<String, GitHubError> {
+        let missing = |message: &str| GitHubError {
+            status: None,
+            message: message.to_string(),
+        };
+        let credentials = self
+            .credentials(record)
+            .map_err(|message| missing(&message))?
+            .ok_or_else(|| missing("the App's key is not on this computer"))?;
+        let installation = self
+            .github
+            .repository_installation(&credentials, repository)?
+            .filter(|installation| !installation.suspended)
+            .ok_or_else(|| missing("the App is not installed on this repository"))?;
+        self.github.token(
+            &credentials,
+            installation.id,
+            Some(repository),
+            &json!(use_.permissions(&record.holder)),
+        )
+    }
+
+    fn saved_token(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .keys
+            .get(name)?
+            .and_then(|saved| serde_json::from_str::<SavedToken>(&saved).ok())
+            .filter(|saved| saved.until > self.now)
+            .map(|saved| saved.token))
+    }
+
+    /// Forget the tokens of an App that is being removed (FR-042).
+    fn forget_tokens(&self, record: &AppRecord) -> Result<(), String> {
+        for repository in record.repositories.keys() {
+            for use_ in TokenUse::ALL {
+                self.keys.delete(&token_name(record, repository, use_))?;
+            }
+        }
+        Ok(())
     }
 
     fn credentials(&self, record: &AppRecord) -> Result<Option<AppCredentials>, String> {
@@ -379,6 +649,11 @@ impl Engine<'_> {
             match removal.stage {
                 RemovalStage::Uninstall => match self.uninstall(&record, &mut ledger) {
                     Ok(Uninstalled::Confirmed) => {
+                        ledger
+                            .record_mut(record_id)
+                            .expect("listed App")
+                            .repositories
+                            .clear();
                         let removal = removal_mut(&mut ledger, record_id);
                         removal.stage = RemovalStage::DeleteKey;
                         removal.installation_may_remain = false;
@@ -442,10 +717,13 @@ impl Engine<'_> {
         record: &AppRecord,
         ledger: &mut AppLedger,
     ) -> Result<Uninstalled, GitHubError> {
-        let credentials = self.credentials(record).map_err(|message| GitHubError {
-            status: None,
-            message,
-        })?;
+        let credentials = self
+            .forget_tokens(record)
+            .and_then(|()| self.credentials(record))
+            .map_err(|message| GitHubError {
+                status: None,
+                message,
+            })?;
         let (Some(credentials), Some(app)) = (credentials, &record.app) else {
             return Ok(Uninstalled::NoKey);
         };
@@ -559,7 +837,7 @@ enum Uninstalled {
 fn request_removal(ledger: &mut AppLedger, record_id: &str, now: u64) {
     if let Some(record) = ledger.record_mut(record_id) {
         record.pending = None;
-        record.repositories.clear();
+        // `repositories` stays: it tells which tokens to forget.
         record.removal.get_or_insert(AppRemoval {
             stage: RemovalStage::Uninstall,
             requested_at: now,

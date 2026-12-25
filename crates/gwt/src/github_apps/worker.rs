@@ -18,7 +18,7 @@ use super::{
     engine::{path_or_default, Engine, NextStep},
     github::{GitHubApps, GITHUB_API},
     keys::OsSecretStore,
-    AppHolder, RemovalStage,
+    seat, AppHolder, RemovalStage,
 };
 
 /// `gwtd __internal github-app`.
@@ -56,6 +56,16 @@ pub enum Request {
     },
     KeepRegistration {
         record_id: String,
+    },
+    /// The project writes with one identity for each agent from now on.
+    Separate {
+        project_key: String,
+        repository: String,
+        holders: Vec<(AppHolder, String)>,
+    },
+    /// The project writes with the person's login again.
+    Rejoin {
+        project_key: String,
     },
 }
 
@@ -105,6 +115,14 @@ pub fn run(engine: &Engine<'_>, request: Request) -> Answer {
         Request::KeepRegistration { record_id } => {
             engine.keep_registration(&record_id).map(|()| None)
         }
+        Request::Separate {
+            project_key,
+            repository,
+            holders,
+        } => engine
+            .separate(&project_key, &repository, &holders)
+            .map(|()| None),
+        Request::Rejoin { project_key } => engine.rejoin(&project_key).map(|()| None),
     }
     .into()
 }
@@ -129,6 +147,11 @@ pub fn answer(input: &str) -> Answer {
     let Ok(request) = serde_json::from_str(input) else {
         return refuse("The request could not be read.");
     };
+    if let Request::Separate { repository, .. } = &request {
+        if let Err(reason) = seat::usable_here(repository) {
+            return refuse(&reason);
+        }
+    }
     let github = match GitHubApps::new(GITHUB_API) {
         Ok(github) => github,
         Err(error) => return refuse(&error),
@@ -146,14 +169,23 @@ pub fn answer(input: &str) -> Answer {
 
 /// `gwtd __internal …`: run the command when it is one of this module's.
 pub fn dispatch<E: crate::cli::CliEnv>(env: &mut E, args: &[String]) -> Option<i32> {
-    if args.first().map(String::as_str) != Some(COMMAND) {
-        return None;
-    }
-    let sent = env.read_stdin().ok().and_then(|input| {
-        let answer = serde_json::to_string(&answer(&input)).ok()?;
-        writeln!(env.stdout(), "{answer}").ok()
-    });
-    Some(i32::from(sent.is_none()))
+    let (command, rest) = args.split_first()?;
+    Some(match command.as_str() {
+        COMMAND => {
+            let sent = env.read_stdin().ok().and_then(|input| {
+                let answer = serde_json::to_string(&answer(&input)).ok()?;
+                writeln!(env.stdout(), "{answer}").ok()
+            });
+            i32::from(sent.is_none())
+        }
+        // These two write to the caller's own streams.
+        seat::GH_COMMAND => seat::run_gh(rest, env.repo_path()),
+        seat::CREDENTIAL_COMMAND => {
+            let verb = rest.first().map_or("", String::as_str);
+            seat::answer_git(verb, env.repo_path())
+        }
+        _ => return None,
+    })
 }
 
 /// Run `request` in `gwtd`. Blocks until GitHub answered or timed out.
@@ -167,14 +199,18 @@ pub fn call(request: &Request) -> Answer {
     }
 }
 
-fn call_child(request: &Request) -> Result<Answer, String> {
-    const FAILED: &str = "gwt could not start its background program for GitHub Apps.";
-    let program = std::env::current_exe()
+/// The `gwtd` that belongs to this gwt.
+pub(super) fn gwtd() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
         .ok()
         .map(|path| crate::cli::gwtd_resolver::gwtd_companion_path(&path))
         .filter(|path| path.is_file())
         .or_else(crate::cli::gwtd_resolver::resolve_gwtd_path)
-        .ok_or(FAILED)?;
+}
+
+fn call_child(request: &Request) -> Result<Answer, String> {
+    const FAILED: &str = "gwt could not start its background program for GitHub Apps.";
+    let program = gwtd().ok_or(FAILED)?;
     let body = serde_json::to_vec(request).map_err(|_| FAILED)?;
     let mut child = gwt_core::process::hidden_command(program)
         .args(["__internal", COMMAND])

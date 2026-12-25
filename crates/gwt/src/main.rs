@@ -12018,6 +12018,7 @@ fn main() -> std::io::Result<()> {
                     ready.set_agent_capability_issuer(server.agent_capability_issuer());
                     ready.set_server_url(browser_url.clone());
                     ready.set_usage_refresh(usage_refresh.clone());
+                    gwt::github_apps::identity::install_for_window();
                     // A removal that the last run did not finish goes on.
                     let _ = std::thread::Builder::new()
                         .name("gwt-github-app-startup".into())
