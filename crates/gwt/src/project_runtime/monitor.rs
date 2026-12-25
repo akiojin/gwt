@@ -172,11 +172,7 @@ pub(crate) fn reject_preflight_launch(
                 || expected.materialized_window_id.is_some()
                 || expected.workspace_durable_window_id.is_some()
                 || request.expected_profile_readset.is_some()
-                || prefs
-                    .effective_launch_tiers()
-                    .first()
-                    .and_then(|tier| tier.first())
-                    != request.expected_profile.as_ref()
+                || prefs.effective_launch_profiles().first() != request.expected_profile.as_ref()
             {
                 return Err("Monitor preflight delivery, claim or profile changed".into());
             }

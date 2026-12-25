@@ -619,35 +619,6 @@ pub(super) fn run_with_data<E: CliEnv>(
             update_drain,
             out,
         )?,
-        IssueCommand::MonitorTiers { project_root } => {
-            run_monitor_tiers(env, project_root.as_deref(), out)?
-        }
-        IssueCommand::MonitorTiersSet {
-            project_root,
-            expected_config_token,
-            auto,
-            tiers,
-        } => run_monitor_tiers_set(
-            env,
-            project_root.as_deref(),
-            expected_config_token.as_deref(),
-            auto,
-            tiers,
-            out,
-        )?,
-        IssueCommand::MonitorTierSet {
-            project_root,
-            expected_config_token,
-            number,
-            tier,
-        } => run_monitor_tier_set(
-            env,
-            project_root.as_deref(),
-            expected_config_token.as_deref(),
-            number,
-            tier,
-            out,
-        )?,
         IssueCommand::MonitorProfiles { project_root } => {
             run_monitor_profiles(env, project_root.as_deref(), out)?
         }
@@ -6183,101 +6154,6 @@ fn run_monitor_config_set<E: CliEnv>(
     Ok(0)
 }
 
-fn monitor_tiers_projection(prefs: &crate::IssueMonitorPrefs) -> serde_json::Value {
-    serde_json::json!({
-        "auto": prefs.launch_auto,
-        "tiers": prefs.effective_launch_tiers(),
-        "configured_tiers": prefs.launch_tiers,
-        "tier_overrides": prefs.tier_overrides,
-        "issue_tiers": prefs.issue_tiers,
-        "landing_stats": prefs.tier_landing_stats(),
-        "saved_config": prefs.config_observation(),
-        "config_token": prefs.config_token(),
-    })
-}
-
-fn run_monitor_tiers<E: CliEnv>(
-    env: &E,
-    project_root: Option<&std::path::Path>,
-    out: &mut String,
-) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
-            .map_err(io_as_api_error)?;
-    out.push_str(&monitor_tiers_projection(&prefs).to_string());
-    out.push('\n');
-    Ok(0)
-}
-
-fn apply_monitor_tiers_set(
-    prefs: &mut crate::IssueMonitorPrefs,
-    auto: bool,
-    tiers: Option<Vec<Vec<crate::IssueMonitorLaunchProfile>>>,
-) -> io::Result<()> {
-    if let Some(tiers) = &tiers {
-        if !(1..=255).contains(&tiers.len()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "tiers must contain between 1 and 255 tiers",
-            ));
-        }
-        for tier in tiers {
-            validate_monitor_profiles_set(tier, None)?;
-        }
-    }
-    prefs
-        .advance_effect_authority_epoch()
-        .ok_or_else(|| io::Error::other("Issues authority epoch overflow"))?;
-    let mut monitor =
-        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
-    monitor.set_launch_tiers(auto, tiers.unwrap_or_default());
-    *prefs = monitor.prefs();
-    Ok(())
-}
-
-fn run_monitor_tiers_set<E: CliEnv>(
-    env: &E,
-    project_root: Option<&std::path::Path>,
-    expected_config_token: Option<&str>,
-    auto: bool,
-    tiers: Option<Vec<Vec<crate::IssueMonitorLaunchProfile>>>,
-    out: &mut String,
-) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-    let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-        crate::issue_monitor::check_expected_issue_monitor_config_token(
-            prefs,
-            expected_config_token,
-        )?;
-        apply_monitor_tiers_set(prefs, auto, tiers)
-    })
-    .map_err(io_as_api_error)?;
-    out.push_str(&monitor_tiers_projection(&prefs).to_string());
-    out.push('\n');
-    Ok(0)
-}
-
-fn run_monitor_tier_set<E: CliEnv>(
-    env: &E,
-    project_root: Option<&std::path::Path>,
-    expected_config_token: Option<&str>,
-    number: u64,
-    tier: u8,
-    out: &mut String,
-) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-    let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-        prefs.apply_issue_minimum_launch_tier(number, tier, expected_config_token)
-    })
-    .map_err(io_as_api_error)?;
-    out.push_str(&monitor_tiers_projection(&prefs).to_string());
-    out.push('\n');
-    Ok(0)
-}
-
 /// SPEC #3914 FR-011: the pool projection shared by `issue.monitor.profiles`
 /// and the `profiles.set` reply: every candidate with its pool index, summary
 /// and current hold, plus the provider holds.
@@ -9511,10 +9387,7 @@ mod tests {
             start_waits: Vec::new(),
             needs_human_reason: None,
             dependency: None,
-            launch_tier: None,
-            landing_tier: None,
             non_agent_attempts: 0,
-            tier_input: 0,
             issue_number,
             state,
             github_state: crate::IssueMonitorIssueState::Open,
@@ -12658,7 +12531,10 @@ mod tests {
             gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-10-22T00:00:10Z").unwrap();
         let prefs = crate::IssueMonitorPrefs {
             enabled: true,
-            launch_auto: true,
+            launch_profiles: vec![serde_json::from_value(
+                serde_json::json!({"agent_id": "claude"}),
+            )
+            .unwrap()],
             ..Default::default()
         };
         let mut monitor = crate::IssueMonitorState::with_prefs(Default::default(), prefs.clone());
@@ -12839,7 +12715,8 @@ mod tests {
         let without_profile: serde_json::Value =
             serde_json::from_str(out.trim()).expect("without-profile result");
         let mut prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
-        prefs.launch_auto = true;
+        prefs.launch_profiles =
+            vec![serde_json::from_value(serde_json::json!({"agent_id": "claude"})).unwrap()];
         prefs.enabled = false;
         crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
         out.clear();
@@ -16470,10 +16347,7 @@ mod tests {
                 start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,
-                launch_tier: None,
-                landing_tier: None,
                 non_agent_attempts: 0,
-                tier_input: 0,
                 issue_number: 2338,
                 state: crate::MonitorInboxState::Queued,
                 github_state: crate::IssueMonitorIssueState::Open,
@@ -16633,10 +16507,7 @@ mod tests {
                     start_waits: Vec::new(),
                     needs_human_reason: None,
                     dependency: None,
-                    launch_tier: None,
-                    landing_tier: None,
                     non_agent_attempts: 0,
-                    tier_input: 0,
                     issue_number: 2338,
                     state: crate::MonitorInboxState::Queued,
                     github_state: crate::IssueMonitorIssueState::Open,
@@ -17219,7 +17090,6 @@ mod tests {
                         "readiness": "not_applicable",
                         "recoverable_merged": false,
                         "non_agent_attempts": 0,
-                        "tier_input": 0,
                         "claim_diagnostics": expected_unclaimed_claim,
                     },
                     {
@@ -17231,7 +17101,6 @@ mod tests {
                         "readiness": "not_applicable",
                         "recoverable_merged": false,
                         "non_agent_attempts": 0,
-                        "tier_input": 0,
                         "claim_diagnostics": expected_unclaimed_claim,
                     },
                     {
@@ -17241,7 +17110,6 @@ mod tests {
                         "readiness": "not_applicable",
                         "recoverable_merged": false,
                         "non_agent_attempts": 0,
-                        "tier_input": 0,
                         "claim_diagnostics": expected_unclaimed_claim,
                     },
                 ],
@@ -19044,237 +18912,6 @@ mod tests {
     /// sends when it is not relying on Issue #4079 inheritance.
     fn pool_patch(agent_id: &str, prefer_for: &[&str]) -> crate::IssueMonitorLaunchProfilePatch {
         crate::IssueMonitorLaunchProfilePatch::complete(pool_profile(agent_id, prefer_for))
-    }
-
-    #[test]
-    fn monitor_tiers_settings_preserve_pool_and_override_across_reload() {
-        let tmp = TempDir::new().expect("tempdir");
-        let _home = ScopedGwtHome::set(tmp.path().join("home"));
-        let repo = tmp.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        prefs.set_launch_profile_pool(vec![pool_profile("claude", &[])]);
-        let saved_pool = prefs.launch_profile_pool();
-        // All three claims were confirmed on the supported manual profile.
-        // The cold settings writer must use each delivery's saved Issue kind.
-        for (number, kind) in [(42, "issue"), (43, "spec"), (44, "issue")] {
-            prefs
-                .launching_issues
-                .push(crate::issue_monitor::IssueMonitorLaunchingIssue {
-                    issue_number: number,
-                    claimed_at: Some("2026-07-02T00:00:10Z".into()),
-                });
-            prefs.pending_launch_deliveries.push(
-                serde_json::from_value(serde_json::json!({
-                    "delivery_id": format!("pending-{number}"), "issue_number": number,
-                    "branch_name": format!("work/issue-{number}"), "linked_issue_kind": kind,
-                    "claim_id": format!("claim-{number}"), "claim_owner": "host:1",
-                    "materializer_id": (number == 44).then_some("gui"),
-                    "created_at": "2026-07-02T00:00:10Z"
-                }))
-                .unwrap(),
-            );
-        }
-        let initial_prefs = prefs.clone();
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
-        let env = crate::cli::TestEnv::new(repo);
-        let mut out = String::new();
-        run_monitor_tiers_set(
-            &env,
-            None,
-            None,
-            true,
-            Some(vec![
-                vec![
-                    pool_profile("codex", &[]),
-                    pool_profile("openclaw", &["kind:issue"]),
-                ],
-                vec![
-                    pool_profile("openclaw", &[]),
-                    pool_profile("claude", &["kind:spec"]),
-                ],
-            ]),
-            &mut out,
-        )
-        .unwrap();
-        run_monitor_tier_set(&env, None, None, 4774, 1, &mut out).unwrap();
-        run_monitor_tier_set(&env, None, None, 4774, 0, &mut out).unwrap();
-        let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert_eq!(prefs.launch_profile_pool(), saved_pool);
-        assert!(prefs.launch_auto);
-        assert_eq!(prefs.tier_overrides[&4774], 1);
-        assert_eq!(prefs.effective_launch_tiers().len(), 2);
-        assert_eq!(
-            prefs
-                .pending_launch_deliveries
-                .iter()
-                .map(|delivery| delivery.issue_number)
-                .collect::<Vec<_>>(),
-            vec![42, 43, 44],
-            "skip the unsupported candidate and keep deliveries with a supported fallback"
-        );
-        assert_eq!(
-            prefs
-                .launching_issues
-                .iter()
-                .map(|launch| launch.issue_number)
-                .collect::<Vec<_>>(),
-            vec![42, 43, 44]
-        );
-        assert!(prefs.pending_effects.is_empty());
-        let mut restored = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
-        assert!(restored.inbox_item(43).is_none());
-        assert!(restored
-            .take_pending_launch_requests()
-            .iter()
-            .all(|request| request.issue_number != 42));
-        assert!(!restored.claim_launch_delivery(
-            42,
-            "pending-42",
-            "gui",
-            123,
-            "tab::agent-42",
-            |_| true
-        ));
-        let before = fs::read(&path).unwrap();
-        assert!(run_monitor_tier_set(&env, None, None, 4774, 2, &mut out).is_err());
-        assert!(run_monitor_tiers_set(&env, None, None, true, Some(vec![]), &mut out).is_err());
-        assert!(
-            run_monitor_tiers_set(&env, None, None, true, Some(vec![vec![]]), &mut out).is_err()
-        );
-        assert_eq!(fs::read(&path).unwrap(), before);
-        out.clear();
-        run_monitor_tiers(&env, None, &mut out).unwrap();
-        let projection: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(projection["tier_overrides"]["4774"], 1);
-        assert!(projection.get("landing_stats").is_some());
-        run_monitor_tiers_set(&env, None, None, true, None, &mut out).unwrap();
-        let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert!(prefs.launch_tiers.is_empty());
-        assert_eq!(prefs.tier_overrides[&4774], 1);
-
-        // An Issue-only override skips an unsupported tier and keeps the
-        // delivery when a later tier provides a supported fallback.
-        let mut override_prefs = initial_prefs.clone();
-        override_prefs.launch_auto = true;
-        override_prefs.launch_tiers = vec![
-            vec![pool_profile("claude", &[])],
-            vec![pool_profile("openclaw", &[])],
-            vec![pool_profile("claude", &[])],
-        ];
-        override_prefs.tier_overrides.insert(43, 2);
-        crate::save_issue_monitor_prefs(&path, &override_prefs).unwrap();
-        run_monitor_tier_set(&env, None, None, 42, 1, &mut out).unwrap();
-        run_monitor_tier_set(&env, None, None, 44, 1, &mut out).unwrap();
-        run_monitor_tier_set(&env, None, None, 42, 0, &mut out).unwrap();
-        let override_prefs = crate::load_issue_monitor_prefs(&path).unwrap();
-        assert_eq!(override_prefs.tier_overrides[&42], 1);
-        assert_eq!(
-            override_prefs.pending_launch_deliveries, prefs.pending_launch_deliveries,
-            "the Issue override must keep deliveries with a supported later tier"
-        );
-        assert_eq!(override_prefs.launching_issues, prefs.launching_issues);
-        assert!(override_prefs.pending_effects.is_empty());
-        let mut restored = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            override_prefs,
-        );
-        assert!(restored
-            .take_pending_launch_requests()
-            .iter()
-            .all(|request| request.issue_number != 42));
-        assert!(!restored.claim_launch_delivery(
-            42,
-            "pending-42",
-            "gui",
-            123,
-            "tab::agent-42",
-            |_| true
-        ));
-
-        // A policy save can also leave no eligible provider, without a
-        // permission refusal. Both cold writers must release that delivery.
-        for issue_override in [false, true] {
-            let mut held_prefs = initial_prefs.clone();
-            held_prefs
-                .provider_quota_holds
-                .insert("codex".into(), "2999-01-01T00:00:00Z".into());
-            held_prefs.autonomous_records.push(
-                serde_json::from_value(serde_json::json!({
-                    "issue_number": 42, "attempts": 1, "non_agent_attempts": 1
-                }))
-                .unwrap(),
-            );
-            held_prefs.pending_launch_deliveries[0].launch_session_strategy =
-                crate::issue_monitor::IssueMonitorLaunchSessionStrategy::FreshRequired;
-            held_prefs.tier_overrides.insert(44, 2);
-            if issue_override {
-                held_prefs.launch_auto = true;
-                held_prefs.launch_tiers = vec![
-                    vec![pool_profile("claude", &[])],
-                    vec![pool_profile("claude", &[])],
-                    vec![pool_profile("codex", &[])],
-                ];
-            } else {
-                held_prefs.tier_overrides.insert(42, 2);
-            }
-            crate::save_issue_monitor_prefs(&path, &held_prefs).unwrap();
-            if issue_override {
-                run_monitor_tier_set(&env, None, None, 42, 2, &mut out).unwrap();
-            } else {
-                run_monitor_tiers_set(
-                    &env,
-                    None,
-                    None,
-                    true,
-                    Some(vec![
-                        vec![pool_profile("claude", &[])],
-                        vec![pool_profile("claude", &[])],
-                        vec![pool_profile("codex", &[])],
-                    ]),
-                    &mut out,
-                )
-                .unwrap();
-            }
-            let saved = crate::load_issue_monitor_prefs(&path).unwrap();
-            assert_eq!(
-                saved.pending_launch_deliveries,
-                initial_prefs.pending_launch_deliveries[1..].to_vec(),
-                "release only the unowned delivery with no eligible candidate"
-            );
-            assert_eq!(
-                saved.launching_issues,
-                initial_prefs.launching_issues[1..].to_vec()
-            );
-            assert_eq!(saved.pending_effects.len(), 1);
-            assert!(matches!(&saved.pending_effects[0].payload,
-                crate::IssueMonitorEffectPayload::ReleaseClaim { issue_number: 42, claim_id, owner }
-                    if claim_id == "claim-42" && owner == "host:1"));
-            assert_eq!(
-                saved.queued_launch_session_strategies[&42],
-                crate::issue_monitor::IssueMonitorLaunchSessionStrategy::FreshRequired
-            );
-            let mut restored =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), saved);
-            assert_eq!(restored.attempt_count(42), 1);
-            assert!(!restored.active_issue_numbers().contains(&42));
-            assert!(restored
-                .take_pending_launch_requests()
-                .iter()
-                .all(|request| request.issue_number != 42));
-            assert!(!restored.claim_launch_delivery(
-                42,
-                "pending-42",
-                "gui",
-                123,
-                "tab::agent-42",
-                |_| true
-            ));
-        }
     }
 
     /// SPEC #3914 FR-011 / AC-8 / SC-6: the pool is written whole, mirrored
@@ -21828,10 +21465,7 @@ command = "my-agent-cli"
                 start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,
-                launch_tier: None,
-                landing_tier: None,
                 non_agent_attempts: 0,
-                tier_input: 0,
                 issue_number: 4077,
                 state: crate::MonitorInboxState::BlockedByClaim,
                 github_state: crate::IssueMonitorIssueState::Open,
