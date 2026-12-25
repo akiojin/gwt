@@ -2265,6 +2265,10 @@ fn run_monitor_queue_push<E: CliEnv>(
             &root,
             "issue.monitor.queue.push with kind, level, reasoning or tool",
         )?;
+        // Refuse before any GitHub claim is written for the Issues.
+        settings
+            .check()
+            .map_err(|error| io_as_api_error(io::Error::other(error)))?;
     }
     if let Some(member) = agent_member_id {
         guard_assignment_authority(&root, "issue.monitor.queue.push with agent_member_id")?;
@@ -14289,6 +14293,20 @@ mod tests {
         assert!(run(&mut env, push(&member), &mut String::new()).is_err());
         assert_eq!(env.client.call_log(), calls);
         crate::save_issue_monitor_prefs(&path, &saved).unwrap();
+        // So is a tool that does not exist.
+        let mut unknown_tool = push(&member);
+        let IssueCommand::MonitorQueuePush {
+            settings,
+            agent_member_id,
+            ..
+        } = &mut unknown_tool
+        else {
+            unreachable!()
+        };
+        settings.tool = Some("no-such-tool".into());
+        *agent_member_id = None;
+        assert!(run(&mut env, unknown_tool, &mut String::new()).is_err());
+        assert_eq!(env.client.call_log(), calls);
         assert_eq!(
             serde_json::to_value(saved.issue_work_settings(42)).unwrap(),
             serde_json::json!({
