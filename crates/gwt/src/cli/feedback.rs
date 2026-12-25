@@ -178,7 +178,7 @@ pub fn run<E: super::CliEnv>(
                     && !matches!(command, FeedbackCommand::Status { .. }) =>
             {
                 return Err(super::io_as_api_error(io::Error::other(
-                    "a person wrote this report at the GUI; only they can send it, in Report a bug > History",
+                    "a person wrote this report at the GUI; only they can send it, in Report a gwt bug > History",
                 )));
             }
             StoredFeedback::Manual(_) => {}

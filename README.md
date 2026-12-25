@@ -2390,7 +2390,7 @@ setting. Restore policy or report a recognized operation to recover a withheld
 report; never add raw details to bypass the safe schema.
 An uncertain delivery is retained for inspection and is not automatically resent.
 
-**Report a bug** in the left navigation is where you write a report yourself. It
+**Report a gwt bug** in the left navigation is where you write a report yourself. It
 shows the masked title and body exactly as they will appear on `akiojin/gwt`, and
 sends nothing until you press **Send this report**, in Manual and Autonomous mode
 alike. **History** lists your own, agents' and automatic reports. A report whose

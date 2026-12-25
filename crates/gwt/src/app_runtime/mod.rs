@@ -12811,7 +12811,7 @@ impl AppRuntime {
                 BackendEvent::BugReport {
                     request_id,
                     reply: gwt::cli::user_report::BugReportReply::Failed {
-                        reason: "Open a project to report a bug.".into(),
+                        reason: "Open a project to report a gwt bug.".into(),
                     },
                 },
             )],
