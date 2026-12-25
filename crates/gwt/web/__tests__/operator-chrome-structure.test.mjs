@@ -1888,11 +1888,6 @@ test("shared overlays use semantic z-index tokens in interaction order", () => {
       token: "--z-system-context-menu",
     },
     {
-      name: "Board destination popover",
-      rule: inlineStyle.match(/\.board-destination-popover\s*\{[^}]*\}/)?.[0],
-      token: "--z-system-popover",
-    },
-    {
       name: "global surface window",
       rule: componentsStyle.match(/\.op-global-window\s*\{[^}]*\}/)?.[0],
       token: "--z-system-window",

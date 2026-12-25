@@ -2927,9 +2927,6 @@ pub struct AgentAssignmentHistoryView {
     /// no registered environment stays unknown.
     #[serde(default)]
     pub environment: Option<String>,
-    /// That environment's own model, shown when the Session recorded none.
-    #[serde(default)]
-    pub environment_model: Option<String>,
     pub issue_number: Option<u64>,
     pub title: Option<String>,
     pub result: Option<String>,

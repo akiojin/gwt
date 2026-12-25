@@ -134,13 +134,13 @@ pub fn run_maintenance(
                     ));
                 }
                 checked_target = Some(latest_semver);
+                let executable = detected.as_ref().map(|agent| agent.path.as_path());
                 if descriptor.id == AgentId::Antigravity {
                     ("agy".into(), vec!["update".into()])
                 } else if descriptor.id == AgentId::GrokBuild {
                     // Issue #7819: update through the route that owns the
                     // installed binary; npm must not overwrite another
                     // installer's binary or symlink.
-                    let executable = detected.as_ref().map(|agent| agent.path.as_path());
                     let package = descriptor.distribution.npm_package().unwrap_or_default();
                     let source = executable.map_or(GrokInstallSource::Other, |path| {
                         grok_install_source(
@@ -160,16 +160,10 @@ pub fn run_maintenance(
                             vec!["install".into(), "-g".into(), format!("{package}@{latest}")],
                         ),
                         GrokInstallSource::Other => {
-                            return Err(format!(
-                                "Cannot update {}: {} was not installed by npm or the Grok installer (~/.grok), so gwt will not overwrite it. Update it with the tool that installed it.",
-                                descriptor.display_name,
-                                executable.map_or_else(
-                                    || descriptor.command.to_string(),
-                                    |path| std::fs::canonicalize(path)
-                                        .unwrap_or_else(|_| path.to_path_buf())
-                                        .display()
-                                        .to_string(),
-                                ),
+                            return Err(foreign_install_refusal(
+                                descriptor,
+                                executable,
+                                "npm or the Grok installer (~/.grok)",
                             ));
                         }
                     }
@@ -178,6 +172,11 @@ pub fn run_maintenance(
                         .distribution
                         .npm_package()
                         .ok_or_else(|| "No supported updater is available".to_string())?;
+                    // npm would add a second copy beside, say, Homebrew's, and
+                    // PATH would keep finding the old one.
+                    if !executable.is_some_and(|path| npm_owns(path, package)) {
+                        return Err(foreign_install_refusal(descriptor, executable, "npm"));
+                    }
                     (
                         "npm".into(),
                         vec!["install".into(), "-g".into(), format!("{package}@{latest}")],
@@ -350,20 +349,43 @@ fn home_directory(environment: &HashMap<String, String>) -> Option<std::path::Pa
         .map(std::path::PathBuf::from)
 }
 
-fn grok_install_source(executable: &Path, package: &str, home: Option<&Path>) -> GrokInstallSource {
+fn foreign_install_refusal(
+    descriptor: &BuiltinAgentDescriptor,
+    executable: Option<&Path>,
+    supported: &str,
+) -> String {
+    format!(
+        "Cannot update {}: {} was not installed by {supported}, so gwt will not overwrite it. Update it with the tool that installed it.",
+        descriptor.display_name,
+        executable.map_or_else(
+            || descriptor.command.to_string(),
+            |path| std::fs::canonicalize(path)
+                .unwrap_or_else(|_| path.to_path_buf())
+                .display()
+                .to_string(),
+        ),
+    )
+}
+
+/// Whether npm installed `executable` as part of `package`.
+fn npm_owns(executable: &Path, package: &str) -> bool {
     let resolved = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
     let package_directory = Path::new("node_modules").join(package);
     // Unix npm links resolve into `node_modules/<package>`; Windows npm shims
     // sit next to `node_modules/<package>` in the npm prefix.
-    if resolved
+    resolved
         .ancestors()
         .any(|ancestor| ancestor.ends_with(&package_directory))
         || executable
             .parent()
             .is_some_and(|directory| directory.join(&package_directory).is_dir())
-    {
+}
+
+fn grok_install_source(executable: &Path, package: &str, home: Option<&Path>) -> GrokInstallSource {
+    if npm_owns(executable, package) {
         return GrokInstallSource::NpmGlobal;
     }
+    let resolved = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
     if let Some(home) = home {
         let installer_root = home.join(".grok");
         let canonical_root =
@@ -911,6 +933,8 @@ mod tests {
             std::fs::write(&npm, format!("#!/bin/sh\n{npm_script}\n")).unwrap();
             std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
             if let Some(script) = installed {
+                // npm keeps the package beside the command it links.
+                std::fs::create_dir_all(root.path().join("node_modules/@openai/codex")).unwrap();
                 let codex = root.path().join("codex");
                 std::fs::write(&codex, format!("#!/bin/sh\n{script}\n")).unwrap();
                 std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1466,11 +1490,16 @@ INSTALLER"#,
         assert!(!fixture.calls().contains("install"));
     }
 
-    /// Issue #7819: a Grok build at `<home>/<layout>` reached through
-    /// `<home>/bin/grok`, the way Homebrew's prefix links the official
-    /// installer's binary. npm and the Grok binary log every call to `calls`.
     #[cfg(unix)]
     fn grok_fixture(layout: &str, grok_script: &str) -> Fixture {
+        linked_fixture("grok", layout, grok_script)
+    }
+
+    /// Issue #7819: a CLI at `<home>/<layout>` reached through
+    /// `<home>/bin/<command>`, the way Homebrew's prefix links the official
+    /// Grok installer's binary. npm and the scripts log to `calls`.
+    #[cfg(unix)]
+    fn linked_fixture(command: &str, layout: &str, script: &str) -> Fixture {
         let fixture = Fixture::new(
             "printf 'npm %s\\n' \"$*\" >> \"$HOME/calls\"\nif [ \"$1\" = view ]; then printf '\"1.0.92\"\\n'; fi",
             None,
@@ -1478,13 +1507,13 @@ INSTALLER"#,
         let home = fixture.root.path();
         let binary = home.join(layout);
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        std::fs::write(&binary, format!("#!/bin/sh\n{grok_script}\n")).unwrap();
+        std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         std::fs::create_dir_all(home.join("bin")).unwrap();
-        std::os::unix::fs::symlink(&binary, home.join("bin/grok")).unwrap();
+        std::os::unix::fs::symlink(&binary, home.join("bin").join(command)).unwrap();
         let mut settings = gwt_config::Settings::load_from_path(&fixture.config).unwrap();
         settings.profiles.profiles[0].env_vars.extend([
             ("HOME".into(), home.display().to_string()),
@@ -1575,6 +1604,49 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
             "{}",
             result.message
         );
+    }
+
+    /// The other npm-distributed CLIs keep the same promise as Grok: npm only
+    /// updates what npm installed.
+    #[cfg(unix)]
+    #[test]
+    fn npm_updates_only_the_clis_that_npm_installed() {
+        for (command, package) in [
+            ("codex", "@openai/codex"),
+            ("opencode", "opencode-ai"),
+            ("openclaw", "openclaw"),
+            ("qwen", "@qwen-code/qwen-code"),
+        ] {
+            let brewed = format!("opt/homebrew/Caskroom/{command}/1.0.77/{command}");
+            let npm = format!("lib/node_modules/{package}/bin/{command}");
+            for (layout, owned) in [(brewed, false), (npm, true)] {
+                let fixture = linked_fixture(command, &layout, "printf '1.0.77\\n'");
+                let result = run_maintenance(
+                    command,
+                    MaintenanceAction::Update,
+                    &fixture.config,
+                    fixture.root.path(),
+                );
+                assert!(!result.success, "fixture npm never upgrades the binary");
+                assert_eq!(result.before_version.as_deref(), Some("1.0.77"));
+                assert_eq!(result.after_version, result.before_version);
+                assert_eq!(
+                    fixture
+                        .calls()
+                        .contains(&format!("npm install -g {package}@1.0.92")),
+                    owned,
+                    "{layout}: {}",
+                    fixture.calls()
+                );
+                assert_eq!(
+                    result.message.contains(&layout)
+                        && result.message.contains("tool that installed it"),
+                    !owned,
+                    "{}",
+                    result.message
+                );
+            }
+        }
     }
 
     // Issue #7819 AC-3: a failed update names the source, the command and the

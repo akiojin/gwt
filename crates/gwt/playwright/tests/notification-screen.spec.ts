@@ -85,7 +85,7 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
   await screen.getByRole("button", { name: "Show details" }).first().click();
   await screen.getByRole("button", { name: "Choose what notifies you" }).click();
   await expect(screen.getByRole("switch")).toHaveCount(5);
-  for (const width of [1440, 1024, 390, 360]) {
+  for (const width of [1440, 1024, 390, 360, 320]) {
     await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
     await screen.evaluate(node => { node.scrollTop = 0; });
     await page.screenshot({ path: info.outputPath(`notifications-${width}.png`) });
@@ -94,6 +94,12 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `page at ${width}px`).toBeLessThanOrEqual(0);
     expect(await screen.evaluate(node => node.scrollWidth - node.clientWidth), `screen at ${width}px`).toBeLessThanOrEqual(0);
     if (width > 600) continue;
+    // Both marks are on the bell: a decision and a failure.
+    await expect(page.locator("#op-notifications-button .app-head__count")).toBeVisible();
+    await expect(page.locator("#op-notifications-button .app-head__error")).toBeVisible();
+    await expect(page.locator("#split-view-button")).toBeInViewport({ ratio: 1 });
+    await expect(page.locator("#close-project-button")).toBeInViewport({ ratio: 1 });
+    expect(await page.locator(".app-head__row").evaluate(row => row.scrollWidth - row.clientWidth), `header at ${width}px`).toBeLessThanOrEqual(0);
     const short = await screen.locator("button:visible, label.notification-settings__switch, input[type=time]").evaluateAll(nodes => nodes
       .map(node => [node.getAttribute("aria-label") || node.textContent, node.getBoundingClientRect().height] as const)
       .filter(([, height]) => height < 44));

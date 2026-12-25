@@ -205,11 +205,11 @@ supersedes_issues:
 - **AC-063**（T-26）: Project settings の Autonomous 切替と Monitoring の開始/停止は既存の正規操作・保存・再読込で動作し、両者の状態を互いに変更しない（検証方法：原典 AC-63）。
 - **AC-064**（T-26）: 人数変更は既存Agents名簿の正規操作に集約され、Project settingsのopen/remount/status受信では名簿やmachine容量の書込みを発生させない。既存登録者・保存人数・live Session・安全admission境界を保持する。（検証方法：原典 AC-64）。
 - **AC-065**（T-26）: 実appのheaded Chromiumでdark/light、約400px、同時hostと再読込を確認し、撤去箇所・残す二操作・Agents人数操作の実状態整合、console/page errorゼロを示す。既存制御回帰を残し、旧UIを前提としたtestだけを新契約へ整合する。（検証方法：原典 AC-65）。
-- **AC-066**（T-27）: Agents 画面と登録名簿は gwt 全体で共通となり、project A/B 切替・同時表示・再読込/再起動でも同一 UUID の人物・保存設定・enabled 状態が一致する。project 未選択でも共通名簿を管理できる（検証方法：原典 AC-66。原典では未チェック）。
+- **AC-066**（T-27）: Agents 画面と登録名簿は gwt 全体で共通となり、project A/B 切替・同時表示・再読込/再起動でも同一 UUID の人物・保存設定・enabled 状態が一致する。project 未選択でも共通名簿を管理できる（検証方法：原典 AC-66。原典では未チェック）。（#4777、2026-12-25 改訂：プロジェクトを選んでいない Home では、Agent roster が、最後に見たプロジェクトか、開いているプロジェクトの画面で共通名簿を開く。開いているプロジェクトが無いときは Projects を表示する。#7646 AC-7 による）
 - **AC-067**（T-27）: 人数/登録の操作は共通Agentsに集約され、Project settingsの重複Auto/Manual・数値・APPLYはT-26どおり撤去される。Autonomous/Monitoringはprojectごとの既存状態を維持する。（検証方法：原典 AC-67。原典では未チェック）。
 - **AC-068**（T-27）: （2026-11-10 改訂）二つのproject/GUI/Monitorから同時にadmissionしても端末共通上限を超えない。同じ名前のmemberが複数projectで同時に担当を持つことは許可し、二重割当を理由に起動を止めない。busy/live/unknownの既存identity・安全判定とPM/review予約を維持し、project closeや古いreceiptが他projectのactive割当を解放しない。（旧文: 同じmemberの二重割当を防ぐ）（検証方法：原典 AC-68、2026-11-10 改訂後の文面。旧文は「同じ member の二重割当を防ぐ」）。
 - **AC-069**（T-27）: 共通Agentsの担当project/owner/作業状態と、各projectの担当Agents表示が同じ確定assignmentを表し、開始・終了・移動時に一致して更新される。リンクはexact project/work/Sessionへ到達する。（検証方法：原典 AC-69。原典では未チェック）。
-- **AC-070**（T-27）: 担当履歴/Pastはproject名とrepository-qualified ownerを含めて保持し、共通一覧とproject絞込みを往復できる。取得不能を0や架空の担当で埋めず、表示名/Issue番号だけで履歴を混同しない。（検証方法：原典 AC-70。原典では未チェック）。
+- **AC-070**（T-27）: 担当履歴/Pastはproject名とrepository-qualified ownerを含めて保持し、共通一覧とproject絞込みを往復できる。取得不能を0や架空の担当で埋めず、表示名/Issue番号だけで履歴を混同しない。（検証方法：原典 AC-70。原典では未チェック）。（#4777、2026-12-25 改訂：担当履歴は台帳に置かず、プロジェクトごとの Agent history に置く（agent-registry FR-005）。このため、共通一覧と絞り込みの往復は対象外とする。モデルは、セッションに記録された値だけを示す。記録が無ければ「Tool default」とし、今の実行環境に保存されているモデルで補わない）
 - **AC-071**（T-27）: 既存project名簿の移行は冪等・再開可能で、登録/保存profile/履歴/旧identity対応を失わない。同名/UUID衝突、途中失敗、live/unknown割当を含む回帰で誤統合・強制再bind・他owner解放が起きないことを示す。（検証方法：原典 AC-71。原典では未チェック）。
 - **AC-072**（T-27）: 共通登録・二project同時admission・共通上限・両向き担当表示・project切替/閉じる/再起動・移行を既存unit/native回帰と実headed dark/light・約400pxで検証し、console/page error0と実画像比較を記録する。現在は全て未実装とし、旧project-local PASSを新契約の証明に転用しない。（検証方法：原典 AC-72。原典では未チェック）。
 - **AC-073**（T-27 追補）: Agents explicitly shows the PM role and assigned project, and edits PM and implementation tool/model/reasoning through the same editor component/shared view model while preserving different per-Agent values.（検証方法：原典 AC-73、2026-10-31。原典では未チェック）。
@@ -371,6 +371,7 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v11 r1（2026-12-19、#4777 PM 裁定） #7775 / PR #7818 に合わせて個別休止と復帰の要件を廃止し、AC-083・AC-83a〜AC-83c を旧定義として残した。FR-023 に旧データの移行、AC-085 に現行の検証範囲、AC-105 に自動復帰とプロジェクト単位のドレイン停止を明記した。
 - v12 r1（2026-12-20、#4777 PM 裁定） #7775 / PR #7818 に合わせ、AC-078 で登録ツールの候補がない場合と一般候補から本人の設定を使える場合を区別した。
 - v13 r1（2026-12-20、#4777 PM 裁定） #7027 / PR #7039 で、先頭候補とツールが違う空き担当も自動予約の対象になった。`schedule.rs:2089` で通常予約も本人のツールを使うことを検証している。 旧 FR-PA2「queue_order/unreserved のprimary/provider条件は維持する。」と旧 AC-080「旧不適合予約を削除・自動再割当せず、通常予約のprimary不一致と明示予約先の登録provider/profile不一致またはprofile不足の原因を表示する。fresh 3 CAS付きの既存schedule.reassignを利用でき、正常な明示操作で回復する。」を改訂した。
+- v24 r1（2026-12-25、#4777）AC-066 と AC-070 に、後の決定で置き換わった部分を明記した。AC-070 に、担当履歴のモデルをセッションの記録だけで示すことを追加した。
 - v23 r1（2026-12-24、#4777）Candidates 欄の廃止を AC-085 に、`prefer_for` を使わないことを AC-078 に反映し、起動候補に入っているメンバーの削除と PM 選定を AC-107 に追加した。
 - v20 r1（2026-12-24、#8526）意味変更。自動の割当が無くなったことに合わせ、AC-080 に、担当の決まっていない課題の表示と、人による割当を加えた。
 - v21 r1（2026-12-24、#7007、モック v4 の反映）：Works 面の画面での名前を、モック v4 に合わせて「Monitor」にした。レールの入口もこの名前で置く。表示する内容は変えていない。

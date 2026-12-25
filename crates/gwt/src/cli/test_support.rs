@@ -223,10 +223,18 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [pr, checks, _, json_flag, fields] if pr == "pr" && checks == "checks" && json_flag == "--json" => {
-            if (mode == "checks-fallback" || mode == "checks-pending-fallback") && !fields.contains("bucket") {
-                eprintln!("unknown JSON field\nAvailable fields:\n  name\n  state\n  bucket\n  link\n  startedAt\n  completedAt\n  workflow");
+            // The fields of the real `gh pr checks`, and an older one that
+            // lacks `workflow`.
+            let mut known = vec!["bucket", "completedAt", "description", "event", "link", "name", "startedAt", "state"];
+            if mode != "checks-fallback" && mode != "checks-pending-fallback" {
+                known.push("workflow");
+            }
+            if let Some(unknown) = fields.split(',').find(|field| !known.contains(field)) {
+                eprintln!("Unknown JSON field: {unknown:?}\nAvailable fields:\n  {}", known.join("\n  "));
                 return ExitCode::from(1);
             }
+            // `isRequired` below is not a field `gh pr checks` has. It stays so
+            // that the required count keeps its coverage.
             if mode == "checks-pending-partial-required" {
                 println!("{}", r#"[{"name":"passed","state":"SUCCESS","bucket":"pass","isRequired":false},{"name":"Build","state":"QUEUED","bucket":"pending"}]"#);
                 return ExitCode::SUCCESS;
@@ -244,11 +252,7 @@ fn main() -> ExitCode {
                 ]"#);
                 return if mode == "checks-pending-fallback" { ExitCode::from(8) } else { ExitCode::SUCCESS };
             }
-            if fields.contains("bucket") {
-                println!("[{{\"name\":\"CI\",\"state\":\"COMPLETED\",\"bucket\":\"pass\",\"link\":\"https://example.test/checks/12\",\"startedAt\":\"2026-04-20T00:00:00Z\",\"completedAt\":\"2026-04-20T00:01:00Z\",\"workflow\":\"coverage\"}}]");
-            } else {
-                println!("[{{\"name\":\"CI\",\"state\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"detailsUrl\":\"https://example.test/checks/12\",\"startedAt\":\"2026-04-20T00:00:00Z\",\"completedAt\":\"2026-04-20T00:01:00Z\"}}]");
-            }
+            println!("[{{\"name\":\"CI\",\"state\":\"COMPLETED\",\"bucket\":\"pass\",\"link\":\"https://example.test/checks/12\",\"startedAt\":\"2026-04-20T00:00:00Z\",\"completedAt\":\"2026-04-20T00:01:00Z\",\"workflow\":\"coverage\"}}]");
             return ExitCode::SUCCESS;
         }
         [run, view, run_id, log_flag, ..] if run == "run" && view == "view" && log_flag == "--log" => {

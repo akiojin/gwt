@@ -478,6 +478,15 @@ test.describe("Surface rail", () => {
     await expect(left).toHaveAttribute("data-surface", "settings");
     const splitGeometry = await geometry();
     for (const [id, value] of Object.entries(original)) expect(splitGeometry[id]).toEqual(value);
+    expect(await page.locator(".workspace-tools").evaluate(rail => {
+      const edge = rail.getBoundingClientRect();
+      return [...rail.querySelectorAll(".op-rail__surface-label, .app-head__label")].filter(label => {
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const text = range.getBoundingClientRect();
+        return text.left < edge.left || text.right > edge.right;
+      }).map(label => label.textContent);
+    }), "the narrow navigation shows every name whole").toEqual([]);
     await page.screenshot({ path: testInfo.outputPath("split-surfaces.png") });
     await clearMessages(page);
     await page.getByRole("button", { name: "Close split", exact: true }).click();
@@ -1148,7 +1157,7 @@ test.describe("Surface rail", () => {
     await board.locator(".board-all-filter").click();
     await expect(board.locator(".board-all-filter")).toHaveAttribute("aria-pressed", "true");
     await expect(draft).toHaveValue("Unsent draft");
-    const controls = ".board-root:visible :is(.board-toolbar button, .board-destination-chip, .board-composer-bar :is(button, input, select, textarea)):visible";
+    const controls = ".board-root:visible :is(.board-toolbar button, .board-composer-bar :is(button, input, select, textarea)):visible";
     const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
       const box = node.getBoundingClientRect();
       return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 30) || node.className, width: box.width, height: box.height };
@@ -1164,7 +1173,7 @@ test.describe("Surface rail", () => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const measured = await sizes();
-      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["For you", "Questions", "Refresh board", "Board destination settings, currently Not set", "Send to", "Post"]));
+      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["For you", "Questions", "Refresh board", "Send to", "Post"]));
       for (const control of measured) {
         expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -1176,6 +1185,15 @@ test.describe("Surface rail", () => {
       expect(works.y, "the Works select sits below the filters, not over them").toBeGreaterThanOrEqual(toolbar.y + toolbar.height - 1);
       expect(await board.evaluate(element => element.scrollWidth - element.clientWidth),
         "the Board itself must not scroll sideways").toBeLessThanOrEqual(0);
+      await page.evaluate(issue => (window as any).__surfaceRailSocket().emit({
+        kind: "issue_monitor_toast", level: "warn", issue_number: issue,
+        notification_transition: "needs_human", notice_category: "decision", message: `Issue #${issue} needs an answer.`,
+      }), width);
+      const card = page.locator(".toast-alerts__item").last();
+      await expect(card).toBeVisible();
+      const composer = (await board.locator(".board-composer-bar").boundingBox())!;
+      await expect.poll(async () => { const box = (await card.boundingBox())!; return box.y + box.height; },
+        { message: `the notice card leaves the composer free at ${width}px` }).toBeLessThanOrEqual(composer.y);
       await page.screenshot({ path: info.outputPath(`board-controls-${width}.png`) });
     }
     expect(errors, "zero console/page errors").toEqual([]);
@@ -1286,6 +1304,10 @@ test.describe("Surface rail", () => {
         }
         expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
           "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
+        expect(await logs.locator(".logs-process-kind-select").evaluate(node => node.scrollWidth - node.clientWidth),
+          `the process name is whole at ${width}px`).toBeLessThanOrEqual(0);
+        expect((await logs.locator(".logs-search-input").boundingBox())!.width,
+          `the search has its own row at ${width}px`).toBeGreaterThanOrEqual(width - 48);
         const scan = logs.locator(".logs-entry", { hasText: "Scan finished" });
         await scan.locator(".logs-entry-main").tap();
         await expect(scan.locator(".logs-entry-more")).toContainText('"count": 3');

@@ -1215,6 +1215,11 @@ body {
   flex: none;
 }
 
+/* The header names its entries; only a phone draws their icons instead. */
+.app-head__nav .app-head__icon {
+  display: none;
+}
+
 /* An auto margin, unlike end alignment, keeps the start reachable. */
 .app-head__nav {
   margin-inline-start: auto;
@@ -1424,6 +1429,49 @@ body {
     justify-content: center;
   }
 
+  /* The entry is its icon, and its marks sit on the icon's corners, so no
+     number of unread notices pushes the buttons beside it off the screen. */
+  .app-head__nav .app-head__item {
+    position: relative;
+    padding: 0;
+  }
+
+  .app-head__nav .app-head__icon {
+    display: block;
+  }
+
+  .app-head__nav .app-head__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .app-head__nav :is(.app-head__count, .app-head__error) {
+    position: absolute;
+    inset-inline-start: calc(50% + 2px);
+  }
+
+  .app-head__nav .app-head__count {
+    top: var(--space-1);
+  }
+
+  .app-head__nav .app-head__error {
+    bottom: var(--space-1);
+  }
+
+  #op-notifications-button:not([data-unread="0"]):has(.app-head__count[hidden] + .app-head__error[hidden])::after {
+    content: "";
+    position: absolute;
+    top: var(--space-2);
+    inset-inline-start: calc(50% + 4px);
+    width: var(--space-2);
+    height: var(--space-2);
+    border-radius: var(--radius-pill);
+    background: var(--color-accent);
+  }
+
   .app-foot__info {
     min-height: 45px; /* 44px touch target plus the divider. */
     padding: 0 var(--space-2);
@@ -1432,6 +1480,10 @@ body {
 
 /* Issue #6476: keep every top-bar action reachable on phone-sized screens. */
 @media (max-width: 600px) {
+  .app-head__row {
+    gap: var(--space-2);
+  }
+
   .project-bar .project-actions {
     gap: var(--space-1);
   }
@@ -1439,6 +1491,7 @@ body {
   .project-actions > .arrange-button {
     min-width: 44px;
     min-height: 44px;
+    padding: 0 var(--space-2);
   }
 }
 
@@ -4838,14 +4891,6 @@ button.workspace-board-ref:focus-visible {
   border-color: var(--color-accent);
 }
 
-/* SPEC-2963: remote Board provider config form (client id / channel / secret). */
-:root[data-theme] .board-config-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
-}
-
 :root[data-theme] .settings-field {
   display: grid;
   grid-template-columns: minmax(130px, 1fr) auto minmax(0, 2fr);
@@ -4962,13 +5007,6 @@ button.workspace-board-ref:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
   border-color: var(--color-accent);
-}
-
-:root[data-theme] .board-auth-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
 }
 
 :root[data-theme] .settings-checkbox-label {

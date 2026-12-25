@@ -4987,7 +4987,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyAgentBackendsReceiveEvent,
         systemSettingsInteractionGuard,
         applySystemSettingsEvent,
-        applyBoardAuthStatus,
         applyAutostartStatus,
         applyAutostartError,
         applyCustomAgentsReceiveEvent,
@@ -6118,9 +6117,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "agent_backend_deleted":
           case "agent_backend_error":
             applyAgentBackendsReceiveEvent(event);
-            break;
-          case "board_auth_status":
-            applyBoardAuthStatus(event);
             break;
           case "update_settings":
             applyGlobalUpdateSettings(event);

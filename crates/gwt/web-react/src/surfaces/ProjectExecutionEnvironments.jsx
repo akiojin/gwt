@@ -304,29 +304,27 @@ function Row({ entry, index, ids, onSave }) {
 
 function Add({ view, ids, onSave }) {
   const addable = addableEnvironments(view);
-  const first = addable[0] || null;
+  const first = addable[0];
   const [picked, setPicked] = useState(null);
   // A pick that left the list falls back to the first choice.
   const chosen = addable.some(candidate => candidate.id === picked) ? picked : first?.id;
+  if (!first) return <p className="settings-help project-environments__reason">Every execution environment is already on the list.</p>;
   return (
-    <>
-      <form
-        className="project-environments__add"
-        onSubmit={event => {
-          event.preventDefault();
-          if (chosen) onSave([...ids, chosen]);
-        }}
-      >
-        <label className="settings-field">
-          <span>Add an execution environment</span>
-          <select className="settings-select" value={chosen || ""} disabled={!first} onChange={event => setPicked(event.target.value)}>
-            {addable.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
-          </select>
-        </label>
-        <button type="submit" className="wizard-button" disabled={!first}>Add to the end</button>
-      </form>
-      {first ? null : <p className="settings-help project-environments__reason">Every execution environment is already on the list.</p>}
-    </>
+    <form
+      className="project-environments__add"
+      onSubmit={event => {
+        event.preventDefault();
+        onSave([...ids, chosen]);
+      }}
+    >
+      <label className="settings-field">
+        <span>Add an execution environment</span>
+        <select className="settings-select" value={chosen} onChange={event => setPicked(event.target.value)}>
+          {addable.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+        </select>
+      </label>
+      <button type="submit" className="wizard-button">Add to the end</button>
+    </form>
   );
 }
 

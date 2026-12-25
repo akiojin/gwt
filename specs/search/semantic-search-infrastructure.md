@@ -82,7 +82,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-011**: `gwt-project-search` が正規スタンドアロンスキル名である。
 - **FR-012**: `gwt-file-search` は公開アセットとして配布されない。
 - **FR-013**: `index-files` はコードコレクションとドキュメントコレクションに分割する。
-- **FR-014**: コード中心のファイルコレクションは埋め込みスキルアセット等を除外する。
+- **FR-014**: コード中心のファイルコレクションは埋め込みスキルアセット等を除外する。索引に使えない名前（`\` か制御文字を含む、または UTF-8 で読めない）のファイルは、その 1 件だけを索引に入れず、飛ばした数を警告に出す。
 - **FR-015**: ワークスペース初期化は `~/.gwt/runtime/chroma_index_runner.py` を作成または修復する。
 - **FR-016**: ワークスペース初期化は管理対象 venv を作成または修復する。
 - **FR-017**: 既存リポジトリ起動時にも同じランタイム修復経路を実行する。
@@ -386,7 +386,7 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - **FR-390**: rebuildは別 staging generationへ構築し、source / model / schema / document count / smoke検証後に `active.json` を atomic replaceする。live DBの resetは禁止し、 active、直前healthy、最新resumable stagingを保持し、放棄後24時間を超えたものだけGCする。
 - **FR-391**: stable ID と content hashで追加・変更・削除を判定し、未変更embeddingを 再利用する。full rebuildは missing、corrupt、model / schema incompatibility、明示的 manual forceに限定する。
 - **FR-392**: lock順は target job、host-wide heavy、active generationの順に固定する。 target / heavy / publish取得後に TTL、fingerprint、manifest、healthを再検証し、先行jobが 完成済みならskipする。status / probeは heavy lock取得中に実行しない。
-- **FR-393**: successful probeを runner hash、requirements hash、venv / Python identity単位で 24時間永続cacheする。key変更または失敗時だけ再probeする。all-worktree statusは1 batch actionで処理する。
+- **FR-393**: successful probeを runner hash、requirements hash、venv / Python identity単位で 24時間永続cacheする。key変更または失敗時だけ再probeする。呼び出し側の期限切れは失敗に数えず、venv を消さない。all-worktree statusは1 batch actionで処理する。
 - **FR-394**: Issue remote refreshを repo単位でsingle-flight化し、lock取得後にTTLとsource fingerprintを再確認する。search hot pathからremote GitHub accessを行わない。
 - **FR-395**: Git情報を操作単位の repo snapshotとして集約し、root、common dir、worktree list、bulk refsを各最大1回とする。statusはworktree単位で10秒cacheし、同時2件以下とする。
 - **FR-396**: health pollerは coordinator登録済みPIDとancestryだけを通常refreshし、全OS process reconciliationは60秒ごとに制限する。状態変化時または15秒heartbeat時だけ broadcastし、subscriberが無い場合は送信しない。
@@ -895,3 +895,4 @@ gwt のセマンティック検索基盤（ChromaDB と multilingual-e5 埋め�
 - v7 r1（2026-12-24、#8149）：オーナー裁定9（2026-12-13）を FR-434 として足した。最終形は Rust、時期は検索の契約を固定した後。既存の行の文面は変えていない。検索の契約そのもの（固定の条件）はまだ書かれていない。
 - v8 r1（2026-12-25、#8149）：意味変更。閉じた Issue を控えと索引に抱え込まない定め（#7007 項目 117・154・218）を FR-435・AC-362 として足し、逆の結果を求めていた AC-129 に置き換えを、FR-074〜FR-077 に範囲の補足を付けた。現行の実装は閉じた Issue も取得しており、本版の定めにはまだ合っていない。
 - v9 r1（2026-12-25、#8954）：検索用の Python の上限を 3.14 と決め（FR-007）、対応していない版と、別物に置き換わった Python を候補から外すことを AC-363、AC-364 として加えた。onnxruntime に 3.15 用の配布物が無く、3.15 で作った venv は使えないため。
+- v10 r1（2026-12-25、#8149）：意味変更。使えない名前のファイル 1 件で索引全体を止めない定め（FR-014）と、確かめの期限切れを環境の故障と扱わない定め（FR-393）を加えた。

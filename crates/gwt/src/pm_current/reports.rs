@@ -53,6 +53,7 @@ impl PmReportsData {
                 (Some(a), Some(b)) => {
                     a.status == b.status
                         && a.stale_minutes == b.stale_minutes
+                        && a.unfinished_status_line == b.unfinished_status_line
                         && a.facts == b.facts
                         && a.request_tasks == b.request_tasks
                 }
@@ -630,6 +631,7 @@ fn load_with(
                 observed_at: now,
                 status: None,
                 stale_minutes: None,
+                unfinished_status_line: None,
                 facts: super::PmMonitorFacts {
                     source: "unavailable".into(),
                     error: Some(error.clone()),
@@ -1080,6 +1082,7 @@ mod tests {
                 observed_at: now,
                 status: Some(status),
                 stale_minutes: Some(15),
+                unfinished_status_line: None,
                 facts: Default::default(),
                 request_tasks: None,
                 standing_instructions: Vec::new(),
@@ -1151,6 +1154,7 @@ mod tests {
                 observed_at: now,
                 status: None,
                 stale_minutes: None,
+                unfinished_status_line: None,
                 facts: Default::default(),
                 request_tasks: None,
                 standing_instructions: Vec::new(),

@@ -24,6 +24,9 @@ use gwt_core::process::hidden_command;
 /// a foreign hook (a real `husky install`, a user's own script) is left alone.
 const MANAGED_HOOK_MARKER: &str = "gwt-managed-git-hook";
 
+/// Content of the `.gitignore` gwt writes into the generated directory.
+const SELF_IGNORE: &str = "*\n";
+
 /// Client-side hooks gwt materializes when a tracked source exists for them.
 const KNOWN_GIT_HOOKS: &[&str] = &[
     "applypatch-msg",
@@ -126,7 +129,7 @@ pub fn materialize_managed_git_hooks(worktree: &Path) -> io::Result<Vec<PathBuf>
     // materialized worktree stays free of tracked diffs.
     let self_ignore = plan.hooks_dir.join(".gitignore");
     if !self_ignore.exists() {
-        crate::asset_io::write(&self_ignore, "*\n")?;
+        crate::asset_io::write(&self_ignore, SELF_IGNORE)?;
     }
 
     let mut written = Vec::new();
@@ -165,6 +168,36 @@ fn shim_for(name: &str) -> String {
 
 pub fn is_managed_hook(path: &Path) -> bool {
     fs::read_to_string(path).is_ok_and(|content| content.contains(MANAGED_HOOK_MARKER))
+}
+
+/// Whether gwt generated `path` in the directory `worktree` runs its hooks
+/// from, so that the next materialization writes it again.
+///
+/// The `.gitignore` there has no marker. It counts only with the exact content
+/// gwt writes and next to a marked hook.
+pub fn is_generated_git_hook_file(worktree: &Path, path: &Path) -> bool {
+    let is_marked = |hook: &Path| {
+        fs::symlink_metadata(hook).is_ok_and(|metadata| metadata.is_file()) && is_managed_hook(hook)
+    };
+    let (Some(dir), Some(name)) = (
+        path.parent(),
+        path.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return false;
+    };
+    let generated = if name == ".gitignore" {
+        fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+            && fs::read_to_string(path).is_ok_and(|content| content == SELF_IGNORE)
+            && KNOWN_GIT_HOOKS
+                .iter()
+                .any(|hook| is_marked(&dir.join(hook)))
+    } else {
+        KNOWN_GIT_HOOKS.contains(&name) && is_marked(path)
+    };
+    generated
+        && effective_hooks_dir(worktree).is_some_and(|hooks_dir| {
+            deepest_existing_canonical(&hooks_dir) == deepest_existing_canonical(dir)
+        })
 }
 
 fn hook_is_runnable(path: &Path) -> bool {
@@ -418,6 +451,36 @@ mod tests {
                 .contains("# husky"),
             "a hook gwt did not generate must not be overwritten"
         );
+    }
+
+    #[test]
+    fn only_files_gwt_generated_in_the_hook_directory_are_recognized() {
+        let repo = repo_with_generated_hooks_path();
+        let root = repo.path();
+        let hooks = root.join(".husky/_");
+        let is_generated = |path: &Path| is_generated_git_hook_file(root, path);
+        fs::create_dir_all(&hooks).expect("create hooks dir");
+        fs::write(hooks.join(".gitignore"), SELF_IGNORE).expect("write self ignore");
+        assert!(
+            !is_generated(&hooks.join(".gitignore")),
+            "nothing shows that gwt wrote it"
+        );
+        fs::write(hooks.join("pre-commit"), "#!/usr/bin/env sh\n# husky\n")
+            .expect("write foreign hook");
+
+        materialize_managed_git_hooks(root).expect("materialize hooks");
+
+        assert!(is_generated(&hooks.join("commit-msg")));
+        assert!(is_generated(&hooks.join(".gitignore")));
+        assert!(!is_generated(&hooks.join("pre-commit")));
+        assert!(!is_generated(&hooks.join("pre-push")), "missing");
+        fs::copy(hooks.join("commit-msg"), root.join("commit-msg")).expect("copy hook");
+        assert!(
+            !is_generated(&root.join("commit-msg")),
+            "outside the hook directory"
+        );
+        fs::write(hooks.join(".gitignore"), "*\n!mine\n").expect("edit self ignore");
+        assert!(!is_generated(&hooks.join(".gitignore")));
     }
 
     #[test]

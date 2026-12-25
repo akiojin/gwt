@@ -315,6 +315,34 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
     }
 }
 
+/// Whether this account signs in with an API key alone, so using it is billed
+/// per request instead of drawing on a plan. Only Codex records this in a file.
+pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Account) -> bool {
+    if resolve_agent_id(&account.tool) != Some(AgentId::Codex) {
+        return false;
+    }
+    let home = match account.credential_home.as_deref() {
+        Some(home) => PathBuf::from(home),
+        None => match gwt_config::home::user_home() {
+            Some(user_home) => user_home.join(".codex"),
+            None => return false,
+        },
+    };
+    fs::read(home.join("auth.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|auth| codex_auth_uses_api_key(&auth))
+}
+
+fn codex_auth_uses_api_key(auth: &Value) -> bool {
+    if let Some(mode) = auth["auth_mode"].as_str() {
+        return mode.eq_ignore_ascii_case("apikey");
+    }
+    has_secret(&auth["OPENAI_API_KEY"])
+        && !has_secret(&auth["tokens"]["access_token"])
+        && !has_secret(&auth["tokens"]["refresh_token"])
+}
+
 fn credential_paths(agent: &AgentId) -> &[&str] {
     match agent {
         AgentId::ClaudeCode => &[".credentials.json", ".claude.json"],
@@ -1114,6 +1142,42 @@ mod tests {
             assert!(!has_file_sign_in(tool, &root));
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
+        }
+    }
+
+    #[test]
+    fn a_codex_account_with_only_an_api_key_is_billed_per_request() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("account");
+        fs::create_dir(&root).unwrap();
+        let account = |tool: &str| crate::execution_environments::Account {
+            id: "fixture".into(),
+            tool: tool.into(),
+            name: "Fixture".into(),
+            credential_home: Some(root.to_str().unwrap().into()),
+            added_at: None,
+            origin: None,
+            sign_in_identity: None,
+        };
+        assert!(!is_billed_by_api_key(&account("codex")), "not signed in");
+        for (auth, billed) in [
+            (r#"{"OPENAI_API_KEY":"fixture"}"#, true),
+            (r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#, true),
+            (r#"{"tokens":{"refresh_token":"fixture"}}"#, false),
+            (
+                r#"{"OPENAI_API_KEY":"fixture","tokens":{"access_token":"fixture"}}"#,
+                false,
+            ),
+            (
+                r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"fixture"}}"#,
+                false,
+            ),
+            ("{", false),
+        ] {
+            fs::write(root.join("auth.json"), auth).unwrap();
+            assert_eq!(is_billed_by_api_key(&account("codex")), billed, "{auth}");
+            assert!(!is_billed_by_api_key(&account("claude")));
         }
     }
 

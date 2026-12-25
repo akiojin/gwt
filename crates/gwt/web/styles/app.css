@@ -1350,34 +1350,19 @@ body {
   gap: 8px;
 }
 
-/* SPEC-2963 FR-030: per-project Board destination chip + config popover.
-   The chip is a deliberate settings affordance — a provider dot, the
-   destination text, and a gear — set apart from the ghost filter buttons so it
-   reads as "configure where this Board goes", not another filter. */
+/* Where this project's Board is kept. It only says so; nothing here is set. */
 .board-destination-chip {
-  margin-right: auto;
+  margin: 0 auto 0 0;
   display: inline-flex;
   align-items: center;
   gap: 7px;
   padding: 3px 9px 3px 8px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 999px;
-  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
   color: var(--color-text);
-  font-size: var(--type-xs, 11px);
+  font-size: var(--type-xs);
   line-height: 1.6;
   white-space: nowrap;
-  cursor: pointer;
-  transition:
-    border-color 0.12s ease,
-    background 0.12s ease;
-}
-
-.board-destination-chip:hover,
-.board-destination-chip:focus-visible {
-  outline: none;
-  border-color: var(--color-accent);
-  background: color-mix(in oklab, var(--color-accent) 10%, var(--color-surface));
 }
 
 .board-destination-dot {
@@ -1404,102 +1389,6 @@ body {
 .board-destination-text {
   font-weight: 600;
   letter-spacing: 0.01em;
-}
-
-.board-destination-gear {
-  color: var(--color-text-muted);
-  font-size: var(--type-xs);
-  margin-left: 1px;
-}
-
-.board-destination-chip:hover .board-destination-gear {
-  color: var(--color-accent);
-}
-
-.board-destination-popover {
-  position: fixed;
-  z-index: var(--z-system-popover);
-  min-width: 300px;
-  max-width: 360px;
-  max-height: calc(100vh - 16px);
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
-  box-shadow: var(--shadow-2);
-}
-
-.board-destination-popover-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.board-destination-popover-title {
-  font-weight: 600;
-  color: var(--color-text-strong);
-}
-
-.board-destination-popover-sub {
-  margin-top: 2px;
-  font-size: var(--type-xs, 11px);
-  color: var(--color-text-muted);
-}
-
-.board-destination-popover-close {
-  flex: 0 0 auto;
-  border: 0;
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 13px;
-  line-height: 1;
-  padding: 2px 4px;
-  cursor: pointer;
-  border-radius: var(--radius-sm, 4px);
-}
-
-.board-destination-popover-close:hover {
-  color: var(--color-text-strong);
-  background: color-mix(in oklab, var(--color-accent) 14%, transparent);
-}
-
-.board-destination-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.board-destination-popover-status {
-  font-size: var(--type-xs, 11px);
-  color: var(--color-text-muted);
-  padding: 7px 9px;
-  border-radius: var(--radius-sm, 4px);
-  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
-  border: 1px solid var(--color-border);
-}
-
-.board-destination-popover-hint {
-  font-size: var(--type-xs, 11px);
-  color: var(--color-text-muted);
-}
-
-.board-destination-popover-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 2px;
-}
-
-.board-destination-popover-foot {
-  font-size: var(--type-xs, 11px);
-  color: var(--color-text-disabled);
 }
 
 .workspace-tab-group {
@@ -3289,20 +3178,6 @@ body {
   opacity: 0.55;
 }
 
-.settings-board .board-config-form,
-.settings-board .board-oauth-port-form,
-.settings-board .board-auth-row {
-  max-width: none;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  box-shadow: 0 1px 0 var(--color-border);
-}
-
-.settings-board > .settings-help {
-  padding: var(--space-3) var(--space-4);
-}
-
 .settings-save-status {
   position: sticky;
   bottom: 0;
@@ -4106,6 +3981,16 @@ summary.profile-group-title:focus-visible {
 @media (max-width: 860px) {
   .operator-notice-stack {
     bottom: calc(57px + var(--space-4) + env(safe-area-inset-bottom));
+  }
+}
+
+/* The cards rest above the footer, and above the composer of a screen that has
+   one: they never cover what sends a message. */
+@supports (anchor-name: --notice-foot) {
+  .app-foot { anchor-name: --notice-foot; }
+  :is(.board-composer-bar, .pm-chat__composer, .gwt-home__composer) { anchor-name: --notice-composer; }
+  .operator-notice-stack {
+    bottom: calc(anchor(--notice-composer top, anchor(--notice-foot top, 0px)) + var(--space-4));
   }
 }
 
@@ -4987,8 +4872,9 @@ summary.profile-group-title:focus-visible {
   .logs-scope { flex: 1 0 100%; }
   .logs-level { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; }
   .logs-level button { flex: none; }
-  .logs-process-kind-select { flex: 1 1 0; }
-  .logs-search-input { flex: 1 1 0; max-width: none; }
+  /* The search has a row of its own, so neither it nor the process cuts its text. */
+  .logs-process-kind-select { flex: 1 1 auto; }
+  .logs-search-input { order: 1; flex: 1 1 100%; max-width: none; }
   .logs-entry-main { grid-template-columns: auto auto minmax(0, 1fr); padding-inline: var(--space-3); }
   .logs-entry-source { text-align: right; }
   .logs-entry-text { grid-column: 1 / -1; }
