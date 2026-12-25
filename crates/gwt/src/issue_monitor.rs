@@ -6336,6 +6336,10 @@ pub struct IssueMonitorState {
     window_snapshot: Option<IssueMonitorWindowSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window_snapshot_host: Option<(u32, u64)>,
+    /// The process that published the canvas is gone. What it last showed says
+    /// nothing about the seats a later host restores.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    window_snapshot_host_ended: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     window_snapshot_tabs: BTreeSet<String>,
     /// Producing-owner proof belongs to one exact canvas observation, never prefs.
@@ -9901,6 +9905,7 @@ impl IssueMonitorState {
             autonomous_handoffs: Vec::new(),
             window_snapshot: None,
             window_snapshot_host: None,
+            window_snapshot_host_ended: false,
             window_snapshot_tabs: BTreeSet::new(),
             verified_live_window_owners: None,
             review_windows: BTreeMap::new(),
@@ -29058,6 +29063,7 @@ impl IssueMonitorState {
         self.reconcile_review_windows(&snapshot, &project_tabs);
         self.window_snapshot = Some(snapshot);
         self.window_snapshot_host = host;
+        self.window_snapshot_host_ended = false;
         self.window_snapshot_tabs = project_tabs;
     }
 
@@ -29174,7 +29180,8 @@ impl IssueMonitorState {
     pub(crate) fn fresh_window_snapshot(&self, now: &str) -> Option<&IssueMonitorWindowSnapshot> {
         let snapshot = self.window_snapshot.as_ref()?;
         let age = rfc3339_elapsed_secs(&snapshot.observed_at, now)?;
-        (age <= IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS).then_some(snapshot)
+        (age <= IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS && !self.window_snapshot_host_ended)
+            .then_some(snapshot)
     }
 
     /// Issue #3712 AC-2/AC-5: join the bound window of `issue_number` with the
