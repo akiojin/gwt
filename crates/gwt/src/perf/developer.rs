@@ -18,7 +18,7 @@ use std::{
     collections::{hash_map::RandomState, HashMap},
     hash::BuildHasher,
     sync::{
-        atomic::{AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Mutex, MutexGuard, TryLockError,
     },
     thread::ThreadId,
@@ -28,7 +28,8 @@ use std::{
 pub use gwt_config::DeveloperCaptureScope as CaptureScope;
 use gwt_config::{DeveloperModeConfig, Settings};
 use gwt_core::{
-    logging::{log_losses, DEVELOPER_LOG_TARGET},
+    logging::{log_losses, with_established_log, DEVELOPER_LOG_TARGET},
+    paths::gwt_logs_dir,
     timestamp::UtcTimestamp,
 };
 use serde::{Deserialize, Serialize};
@@ -151,7 +152,7 @@ pub struct Detail {
     source: DetailSource,
     name: Name,
     #[serde(skip_serializing_if = "Option::is_none")]
-    phase: Option<&'static str>,
+    phase: Option<Cow<'static, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     elapsed_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -194,7 +195,7 @@ impl Detail {
             target: DEVELOPER_LOG_TARGET,
             source = self.source.as_str(),
             name = self.name.0.as_ref(),
-            phase = self.phase,
+            phase = self.phase.as_deref(),
             elapsed_us = self.elapsed_us,
             cpu_us,
             cpu_unattributed,
@@ -211,7 +212,7 @@ fn micros(duration: Duration) -> u64 {
 
 /// The detail a measurement was taken under, stamped on perf samples so that
 /// they are not used for acceptance (FR-003).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     Detail,
@@ -237,6 +238,8 @@ pub enum CaptureEnd {
 }
 
 struct Capture {
+    /// A record admitted to one capture never enters the next one.
+    id: u64,
     scope: CaptureScope,
     trigger: CaptureTrigger,
     seconds: u64,
@@ -316,8 +319,9 @@ struct Inner {
     cpu_percent_limit: f64,
     last_record: Option<Instant>,
     capture: Option<Capture>,
-    /// The running capture came from the reservation, which is still saved.
-    reservation_open: bool,
+    captures: u64,
+    /// The running capture came from this reservation, which is still saved.
+    open_reservation: Option<CaptureScope>,
 }
 
 /// The recorder of one process.
@@ -331,6 +335,8 @@ struct Recorder {
     busy: AtomicU64,
     /// Cost of records not yet reported to the governor.
     unreported_cost_ns: AtomicU64,
+    /// The process keeps no canonical log of its own.
+    short_lived: AtomicBool,
     inner: Mutex<Inner>,
 }
 
@@ -351,12 +357,14 @@ impl Recorder {
             thinned: AtomicU64::new(0),
             busy: AtomicU64::new(0),
             unreported_cost_ns: AtomicU64::new(0),
+            short_lived: AtomicBool::new(false),
             inner: Mutex::new(Inner {
                 governor,
                 cpu_percent_limit,
                 last_record: None,
                 capture: None,
-                reservation_open: false,
+                captures: 0,
+                open_reservation: None,
             }),
         }
     }
@@ -397,16 +405,19 @@ impl Recorder {
     }
 
     /// Take one record. `build` runs only for a record that is kept (AC-014).
-    fn record(&self, source: DetailSource, build: impl FnOnce() -> Detail) {
-        if self.stage.load(Ordering::Relaxed) == 0 {
-            return;
-        }
-        self.record_at(Instant::now(), source, build);
+    /// Says whether it was kept.
+    fn record(&self, source: DetailSource, build: impl FnOnce() -> Detail) -> bool {
+        self.stage.load(Ordering::Relaxed) != 0 && self.record_at(Instant::now(), source, build)
     }
 
-    fn record_at(&self, started: Instant, source: DetailSource, build: impl FnOnce() -> Detail) {
+    fn record_at(
+        &self,
+        started: Instant,
+        source: DetailSource,
+        build: impl FnOnce() -> Detail,
+    ) -> bool {
         let Some(mut inner) = self.try_lock() else {
-            return;
+            return false;
         };
         self.end_due_capture(&mut inner, started);
         let to_log = self.stage.load(Ordering::Relaxed) & DETAIL != 0;
@@ -414,10 +425,11 @@ impl Recorder {
             inner
                 .capture
                 .as_ref()
-                .is_some_and(|capture| capture.running() && source.within(capture.scope))
+                .filter(|capture| capture.running() && source.within(capture.scope))
+                .map(|capture| capture.id)
         };
-        if !to_log && !to_capture(&inner) {
-            return;
+        if !to_log && to_capture(&inner).is_none() {
+            return false;
         }
         let elapsed = inner
             .last_record
@@ -443,25 +455,33 @@ impl Recorder {
         }
         if !kept {
             self.thinned.fetch_add(1, Ordering::Relaxed);
-            return;
+            return false;
         }
         let detail = build();
-        if to_log {
+        if to_log && self.short_lived.load(Ordering::Relaxed) && log_losses().is_none() {
+            // A gwtd command ends before a log of its own would pay off.
+            with_established_log(&gwt_logs_dir(), || detail.write_to_log());
+        } else if to_log {
             detail.write_to_log();
         }
-        if captured {
-            self.keep(detail);
+        if let Some(capture) = captured {
+            self.keep(detail, capture);
         }
         self.recorded.fetch_add(1, Ordering::Relaxed);
         let cost = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.unreported_cost_ns.fetch_add(cost, Ordering::Relaxed);
+        true
     }
 
-    fn keep(&self, detail: Detail) {
+    fn keep(&self, detail: Detail, admitted_to: u64) {
         let Some(mut inner) = self.try_lock() else {
             return;
         };
-        let Some(capture) = inner.capture.as_mut().filter(|capture| capture.running()) else {
+        let Some(capture) = inner
+            .capture
+            .as_mut()
+            .filter(|capture| capture.running() && capture.id == admitted_to)
+        else {
             return;
         };
         capture.entries.push(detail);
@@ -522,7 +542,9 @@ impl Recorder {
             }
             None => {}
         }
+        inner.captures += 1;
         inner.capture = Some(Capture {
+            id: inner.captures,
             scope,
             trigger,
             seconds,
@@ -633,6 +655,12 @@ pub(super) fn install(config: &DeveloperModeConfig) {
     recorder().apply(config);
 }
 
+/// Follow the settings in a process that runs one command and ends.
+pub(super) fn install_short_lived(config: &DeveloperModeConfig) {
+    install(config);
+    recorder().short_lived.store(true, Ordering::Relaxed);
+}
+
 /// Begin the reserved capture. The reservation stays saved until
 /// [`startup_claimed`]: a second gwt that hands over to the running one and
 /// exits is not a start of gwt.
@@ -645,7 +673,7 @@ pub(super) fn begin_reserved_capture(config: &DeveloperModeConfig) {
         .start_capture(scope, STARTUP_CAPTURE_SECONDS, CaptureTrigger::Startup)
         .is_ok()
     {
-        recorder.lock().reservation_open = true;
+        recorder.lock().open_reservation = Some(scope);
     }
 }
 
@@ -654,16 +682,24 @@ pub(super) fn begin_reserved_capture(config: &DeveloperModeConfig) {
 /// without the clearing there is no capture either.
 pub(super) fn startup_claimed() {
     let recorder = recorder();
-    if !std::mem::take(&mut recorder.lock().reservation_open) {
+    let Some(scope) = recorder.lock().open_reservation.take() else {
         return;
-    }
+    };
+    let mut still_reserved = false;
     let cleared = Settings::update_global(|settings| {
-        settings.developer_mode.capture_next_start = None;
+        let reservation = &mut settings.developer_mode.capture_next_start;
+        still_reserved = *reservation == Some(scope);
+        if still_reserved {
+            *reservation = None;
+        }
         Ok(())
     });
     if let Err(error) = cleared {
         recorder.discard_capture();
         tracing::warn!(%error, "the startup capture was dropped: its reservation could not be cleared");
+    } else if !still_reserved {
+        // Taken back or replaced after this process read it. The new one stands.
+        recorder.discard_capture();
     }
 }
 
@@ -800,7 +836,7 @@ impl CpuClock {
         })
     }
 
-    fn since(clock: Option<Self>) -> Cpu {
+    pub(super) fn since(clock: Option<Self>) -> Cpu {
         clock
             .filter(|clock| clock.thread == std::thread::current().id())
             .and_then(|clock| Some(thread_cpu_time()?.saturating_sub(clock.used)))
@@ -879,18 +915,13 @@ pub(super) fn record_operation(operation: &str, elapsed: Duration) {
 
 pub(super) fn record_route(
     route: super::PerfRoute,
-    phase: Option<&'static str>,
+    phase: Option<Cow<'static, str>>,
     elapsed: Duration,
-    clock: Option<CpuClock>,
+    cpu: Cpu,
 ) {
     recorder().record(DetailSource::Route, || Detail {
         phase,
-        ..Detail::timed(
-            DetailSource::Route,
-            Name::fixed(route.name()),
-            elapsed,
-            CpuClock::since(clock),
-        )
+        ..Detail::timed(DetailSource::Route, Name::fixed(route.name()), elapsed, cpu)
     });
 }
 
@@ -906,6 +937,19 @@ struct SentHashes {
 }
 
 impl SentLedger {
+    /// Nobody looked at this message, so the next one has nothing to be
+    /// compared with.
+    fn skip(&self, kind: &str, target: Option<&str>) {
+        let mut hashes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !hashes.last.is_empty() {
+            let slot = hashes.key.hash_one((kind, target));
+            hashes.last.remove(&slot);
+        }
+    }
+
     fn compare(&self, epoch: u64, kind: &str, target: Option<&str>, payload: &str) -> Repeat {
         // Terminal output is a stream: two equal chunks are not a resend.
         if kind == "terminal_output" {
@@ -929,31 +973,44 @@ impl SentLedger {
     }
 }
 
-/// One message handed to a screen's connection: its kind, its size and whether
-/// it repeats the previous one of that kind. The text itself is only hashed.
-pub fn record_sent(ledger: &SentLedger, kind: &'static str, target: Option<&str>, payload: &str) {
+/// One message about to go to a screen: its kind, its size on the wire and
+/// whether its content repeats the previous one of that kind. The content
+/// itself is only hashed.
+pub fn record_sent(
+    ledger: &SentLedger,
+    kind: &'static str,
+    target: Option<&str>,
+    content: &str,
+    wire_bytes: usize,
+) {
     let recorder = recorder();
-    recorder.record(DetailSource::Sent, || Detail {
-        bytes: Some(payload.len() as u64),
+    let kept = recorder.record(DetailSource::Sent, || Detail {
+        bytes: Some(wire_bytes as u64),
         repeat: Some(ledger.compare(
             recorder.epoch.load(Ordering::Relaxed),
             kind,
             target,
-            payload,
+            content,
         )),
         ..Detail::new(DetailSource::Sent, Name::fixed(kind))
     });
+    if !kept && recorder.stage().is_some() {
+        ledger.skip(kind, target);
+    }
 }
 
-/// End this test thread's capture and say how much it holds.
+/// End this test thread's capture and say what it holds: names and sizes.
 #[cfg(test)]
-pub(crate) fn stop_and_count() -> usize {
+pub(crate) fn stop_and_list() -> Vec<(String, Option<u64>)> {
     stop_capture();
     let inner = recorder().lock();
-    inner
-        .capture
-        .as_ref()
-        .map_or(0, |capture| capture.entries.len())
+    inner.capture.as_ref().map_or_else(Vec::new, |capture| {
+        capture
+            .entries
+            .iter()
+            .map(|entry| (entry.name.0.to_string(), entry.bytes))
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -1050,6 +1107,93 @@ mod tests {
     }
 
     #[test]
+    fn a_record_never_enters_a_capture_that_began_after_it() {
+        let _fixture = Fixture::new();
+        start_capture(CaptureScope::Sent, 60).unwrap();
+        recorder().record(DetailSource::Sent, || {
+            // While the record is built, the user starts over with other data.
+            discard_capture();
+            start_capture(CaptureScope::Routes, 60).unwrap();
+            any_detail()
+        });
+        assert_eq!(stop_and_list(), []);
+    }
+
+    #[test]
+    fn a_message_nobody_looked_at_breaks_the_comparison() {
+        let fixture = Fixture::new();
+        set_enabled(true).unwrap();
+        let ledger = SentLedger::default();
+        let send = |text| record_sent(&ledger, "status", None, text, text.len());
+        send("a");
+        {
+            // Another thread is recording: "b" is lost.
+            let _busy = recorder().lock();
+            send("b");
+        }
+        send("a");
+        send("a");
+        let repeats: Vec<_> = fixture
+            .details()
+            .iter()
+            .map(|detail| detail["repeat"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(repeats, ["not_compared", "not_compared", "same"]);
+    }
+
+    #[test]
+    fn every_way_to_time_a_route_phase_is_recorded_once() {
+        let fixture = Fixture::new();
+        set_enabled(true).unwrap();
+        let mut clock = crate::perf::RoutePhaseClock::start(PerfRoute::Search);
+        clock.mark("runtime");
+        clock.mark_total("launch_thread");
+        crate::perf::record_route_phase(PerfRoute::Search, "admission", Duration::ZERO);
+        crate::perf::record_route_phase_part(PerfRoute::Search, "runner", "query", Duration::ZERO);
+        let phases: Vec<_> = fixture
+            .details()
+            .iter()
+            .map(|detail| detail["phase"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            phases,
+            ["runtime", "launch_thread", "admission", "runner.query"]
+        );
+    }
+
+    #[test]
+    fn a_command_that_runs_once_adds_to_the_log_gwt_keeps_and_never_makes_one() {
+        let fixture = Fixture::new();
+        install_short_lived(&DeveloperModeConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        record_operation("issue.view", Duration::from_secs(1));
+        assert_eq!(fixture.files(), Vec::<String>::new());
+
+        let log = gwt_core::logging::current_log_file(&gwt_logs_dir());
+        std::fs::create_dir_all(gwt_logs_dir()).unwrap();
+        std::fs::write(&log, "").unwrap();
+        record_operation("issue.view", Duration::from_secs(1));
+        let line: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
+        assert_eq!(line["target"], DEVELOPER_LOG_TARGET);
+        assert_eq!(line["fields"]["name"], "issue.view");
+        assert_eq!(line["fields"]["elapsed_us"], 1_000_000);
+    }
+
+    #[test]
+    fn a_reservation_changed_during_the_start_is_kept_and_the_old_one_captures_nothing() {
+        let _fixture = Fixture::new();
+        reserve_next_start(Some(CaptureScope::All)).unwrap();
+        begin_reserved_capture(&Settings::load().unwrap().developer_mode);
+        reserve_next_start(Some(CaptureScope::Routes)).unwrap();
+        startup_claimed();
+        assert_eq!(status().capture, None);
+        assert_eq!(status().capture_next_start, Some(CaptureScope::Routes));
+    }
+
+    #[test]
     fn nothing_is_built_or_written_until_it_is_turned_on() {
         let fixture = Fixture::new();
         assert_eq!(stage(), None);
@@ -1109,7 +1253,13 @@ mod tests {
         record_operation(SECRET, Duration::from_secs(1));
         record_event(&format!("{SECRET} /home/person/project"), Duration::ZERO);
         let ledger = SentLedger::default();
-        record_sent(&ledger, "terminal_snapshot", Some(SECRET), SECRET);
+        record_sent(
+            &ledger,
+            "terminal_snapshot",
+            Some(SECRET),
+            SECRET,
+            SECRET.len(),
+        );
 
         let text = fixture.log();
         stop_capture();
