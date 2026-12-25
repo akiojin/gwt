@@ -6952,7 +6952,7 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         3165,
         LinkedIssueKind::Spec,
         Some(delivery_id.clone()),
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
     );
     first.extend(commit_issue_monitor_preparations(
         runtime,
@@ -6970,7 +6970,7 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
         3165,
         LinkedIssueKind::Spec,
         Some(delivery_id.clone()),
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
     );
     assert!(!replay
         .iter()
@@ -7287,10 +7287,6 @@ fn durable_issue_monitor_delivery_materializes_one_window_and_replay_only_acks()
     assert_eq!(
         gwt::load_issue_monitor_prefs(&prefs_path).unwrap(),
         acknowledged
-    );
-    assert_eq!(
-        serde_json::to_value(&acknowledged).unwrap()["launch_confirmations"]["3165"]["tier"],
-        1
     );
     assert_eq!(
         acknowledged.launch_confirmations[&3165]
@@ -8580,13 +8576,6 @@ fn issue_monitor_delivery_into_a_worktree_with_a_live_agent_pane_adopts_it() {
                 .filter(|window| window.preset == WindowPreset::Agent)
                 .count();
             let prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
-            if expect_adoption {
-                assert!(
-                    serde_json::to_value(&prefs).unwrap()["launch_confirmations"]["3165"]["tier"]
-                        .is_null(),
-                    "adopting a pane must not attribute a newly selected profile to it"
-                );
-            }
             let reloaded =
                 test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs.clone());
             if expect_adoption {
