@@ -23,6 +23,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/initial-setup.test.mjs \
   crates/gwt/web/__tests__/crew-settings.test.mjs \
   crates/gwt/web/__tests__/project-agents.test.mjs \
+  crates/gwt/web/__tests__/project-entry.test.mjs \
   crates/gwt/web/__tests__/open-project.test.mjs \
   crates/gwt/web/__tests__/project-themes.test.mjs \
   crates/gwt/web/__tests__/repository-screen.test.mjs \
