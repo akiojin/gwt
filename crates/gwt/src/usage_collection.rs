@@ -1846,17 +1846,14 @@ mod tests {
     /// Issue #8121: past Sessions are not read on every poll, and one that ends
     /// joins them at once.
     #[tokio::test]
-    #[allow(clippy::await_holding_lock)] // isolated env must survive the worker's reads
     async fn a_poll_reads_open_conversations_and_adds_the_known_past() {
-        let _env = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let claude_home = home.path().join("claude");
         let _codex =
-            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", home.path().join("codex"));
-        let _claude = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+            gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", home.path().join("codex"));
+        let _claude =
+            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude_home);
         let transcripts = claude_home.join("projects/project");
         std::fs::create_dir_all(&transcripts).unwrap();
         let answer = |conversation: &str| {
