@@ -1153,13 +1153,15 @@ mod tests {
                 state.failed_launch_started_at.insert(issue, NOW.into());
             },
             |state, issue| {
-                state.pending_autonomous_notices.push_back(AutonomousNotice {
-                    notification_transition_id: None,
-                    notification_transition: None,
-                    level: "info".into(),
-                    issue_number: issue,
-                    message: "done".into(),
-                });
+                state
+                    .pending_autonomous_notices
+                    .push_back(AutonomousNotice {
+                        notification_transition_id: None,
+                        notification_transition: None,
+                        level: "info".into(),
+                        issue_number: issue,
+                        message: "done".into(),
+                    });
             },
             |state, issue| {
                 state
@@ -1202,10 +1204,9 @@ mod tests {
                 let history: Vec<u64> = (1..40).chain(2_001..2_101).collect();
 
                 let mut closing = state.clone();
-                closing.closure_records = (&SharedHistory::from(
-                    history.iter().copied().map(closed).collect::<Vec<_>>(),
-                ))
-                    .into();
+                closing.closure_records =
+                    (&SharedHistory::from(history.iter().copied().map(closed).collect::<Vec<_>>()))
+                        .into();
                 let mut one_by_one = closing.clone();
                 for issue in &history {
                     one_by_one.clear_closed_issue_current_state(*issue);
@@ -1262,8 +1263,7 @@ mod tests {
                     let (read, prefs) = std::thread::scope(|scope| {
                         scope
                             .spawn(|| {
-                                let _home =
-                                    gwt_core::test_support::ScopedGwtHome::set(home.path());
+                                let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
                                 let began = std::time::Instant::now();
                                 let prefs = load_issue_monitor_prefs(&path).unwrap();
                                 (began.elapsed(), prefs)
