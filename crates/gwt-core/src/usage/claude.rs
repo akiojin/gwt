@@ -14,6 +14,7 @@ use crate::timestamp::UtcTimestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::incremental::{sort_newest_first, ListedFile};
 use super::model_context;
 use super::types::{
     ExtraUsage, ProviderUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind,
@@ -609,8 +610,15 @@ pub fn transcripts_modified_since(
     cutoff: std::time::SystemTime,
     limit: usize,
 ) -> Vec<PathBuf> {
+    let mut all = listed_transcripts(home);
+    all.retain(|file| file.modified >= cutoff);
+    all.into_iter().take(limit).map(|file| file.path).collect()
+}
+
+/// Every transcript under `~/.claude/projects/*`, newest first.
+pub(super) fn listed_transcripts(home: &Path) -> Vec<ListedFile> {
     let projects = home.join("projects");
-    let mut all: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut all = Vec::new();
     if let Ok(dirs) = fs::read_dir(&projects) {
         for dir in dirs.flatten() {
             if !dir.path().is_dir() {
@@ -624,16 +632,13 @@ pub fn transcripts_modified_since(
                 if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                     continue;
                 }
-                if let Ok(mtime) = file.metadata().and_then(|m| m.modified()) {
-                    if mtime >= cutoff {
-                        all.push((mtime, path));
-                    }
-                }
+                let listed = file.metadata().ok();
+                all.extend(listed.and_then(|metadata| ListedFile::new(path, &metadata)));
             }
         }
     }
-    all.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-    all.into_iter().take(limit).map(|(_, p)| p).collect()
+    sort_newest_first(&mut all);
+    all
 }
 
 /// Read per-session usage for a Claude session id from its transcript.
