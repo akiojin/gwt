@@ -577,6 +577,25 @@ impl BudgetLedger {
             .map(ObservedBlock::to_rate_limit_block)
     }
 
+    /// GitHub's refusals still in force on this machine, or `None` while it
+    /// answers. Work on an Issue needs every budget, so they end together.
+    pub fn refusal(&self, now: UtcTimestamp) -> Option<GithubRefusal> {
+        let blocks = self.read_blocks();
+        let open: Vec<_> = [GitHubQuota::GraphQl, GitHubQuota::Rest]
+            .into_iter()
+            .filter_map(GitHubQuota::resource_name)
+            .filter_map(|resource| Some((resource, blocks.get(resource)?.reset_at)))
+            .filter(|(_, reset_at)| *reset_at > now)
+            .collect();
+        Some(GithubRefusal {
+            until: open.iter().map(|(_, reset_at)| *reset_at).max()?,
+            resources: open
+                .iter()
+                .map(|(resource, _)| resource.to_string())
+                .collect(),
+        })
+    }
+
     /// Issue #3928 AC-3: how long a bulk reader must wait before its next
     /// `quota` call keeps this machine strictly under the policy's per-minute
     /// burst, or `None` when it may go now. Counts every process's spawns, so
@@ -981,6 +1000,15 @@ pub struct ResourceBudgetStatus {
     /// SPEC #4093 FR-007: `points_last_hour` broken down by [`spawn_source`].
     #[serde(default)]
     pub cost_last_hour_by_source: BTreeMap<String, u64>,
+}
+
+/// GitHub refuses requests from this machine until `until`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubRefusal {
+    /// When the last of the refused budgets resets.
+    pub until: UtcTimestamp,
+    /// The refused budgets: `graphql`, `core`.
+    pub resources: Vec<String>,
 }
 
 /// Issue #3928 AC-4: the budget state per reported resource (`graphql`,

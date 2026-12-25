@@ -371,9 +371,11 @@ impl IssueMonitorState {
             ));
         }
         // The same windows `launch_now` answers with as `github_backoff`.
-        let refused = prefs
-            .github_refused_until
-            .get_or_init(|| github_refused_until(now));
+        let refused = prefs.github_refused_until.get_or_init(|| {
+            let refusal =
+                gwt_core::github_budget::BudgetLedger::global().refusal(parse_rfc3339_utc(now)?)?;
+            Some(refusal.until)
+        });
         if let Some(until) = refused {
             waits.push(
                 IssueStartWait::new(
@@ -414,18 +416,6 @@ impl IssueMonitorState {
             ));
         }
     }
-}
-
-/// When the last open GitHub refusal window ends: a start needs both budgets.
-fn github_refused_until(now: &str) -> Option<gwt_core::timestamp::UtcTimestamp> {
-    use gwt_core::github_quota::GitHubQuota;
-    let now = parse_rfc3339_utc(now)?;
-    let ledger = gwt_core::github_budget::BudgetLedger::global();
-    [GitHubQuota::GraphQl, GitHubQuota::Rest]
-        .into_iter()
-        .filter_map(|quota| ledger.active_block(quota, now))
-        .map(|block| block.reset_at)
-        .max()
 }
 
 fn names_missing_tool_sign_in(message: &str) -> bool {
