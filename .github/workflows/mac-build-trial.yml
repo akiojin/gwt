@@ -1,0 +1,49 @@
+name: Mac build trial
+
+# A measurement, not for develop: how long the release build takes on the
+# macOS runner when the two binaries are linked one after the other, or with
+# ThinLTO. This branch is never merged.
+on:
+  push:
+    branches: [ci/mac-build-trial]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Trial (${{ matrix.name }})
+    runs-on: macos-15
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { name: fat-serial, lto: "true", units: 1 }
+          - { name: thin-serial, lto: thin, units: 16 }
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.units }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reset broken pre-installed Rust on macOS runners
+        run: |
+          rm -rf "$HOME/.cargo" "$HOME/.rustup" || true
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: aarch64-apple-darwin
+      - name: Machine
+        run: sysctl hw.memsize hw.ncpu
+      - name: Libraries
+        run: cargo build --release -p gwt --lib --target aarch64-apple-darwin
+      - name: gwtd
+        run: /usr/bin/time -l cargo build --release -p gwt --target aarch64-apple-darwin --bin gwtd
+      - name: gwt
+        run: /usr/bin/time -l cargo build --release -p gwt --target aarch64-apple-darwin --bin gwt
+      - name: Sizes and swap
+        run: |
+          ls -l target/aarch64-apple-darwin/release/gwt target/aarch64-apple-darwin/release/gwtd
+          sysctl vm.swapusage
