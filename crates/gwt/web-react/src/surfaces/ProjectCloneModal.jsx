@@ -68,7 +68,7 @@ export function ProjectCloneModal({
       {s.pickerMessage && <p className="clone-project-progress">{s.pickerMessage}</p>}
       {s.progress && <div className="clone-project-progress">{s.progress}</div>}
       {s.error && <div className="clone-project-error">{s.error}</div>}
-      {s.existingProjectUrl && <a href={s.existingProjectUrl} target="_blank" rel="noopener">Open existing project</a>}
+      {s.existingProjectUrl && <a href={s.existingProjectUrl}>Open existing project</a>}
     </div>
     <div className="modal-footer clone-project-footer">
       <button type="button" className="text-button" onClick={onClose} disabled={s.cloning}>Cancel</button>

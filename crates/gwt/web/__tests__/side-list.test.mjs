@@ -1,0 +1,61 @@
+/* gui-full-refresh FR-009 — the projects and tasks of the navigation. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { createSideList } from "../side-list.js";
+
+const A = "aaaaaaaaaaaaaaaa", B = "bbbbbbbbbbbbbbbb";
+const project = (project_key, title, more = {}) => ({ project_key, title, running: 0, error: false, disconnected: false, ...more });
+const task = (id, state, more = {}) => ({ id, project_key: A, issue_number: null, title: id, state, started_at_ms: null, window_id: null, ...more });
+const whole = (projects, tasks) => ({ kind: "side_list", full: true, projects, tasks, removed: [] });
+const change = (projects, tasks, removed = []) => ({ kind: "side_list", full: false, projects, tasks, removed });
+const ids = rows => rows.map(row => row.id);
+
+test("the first list replaces everything, and a change touches only its own rows", () => {
+  const side = createSideList({ currentKey: A });
+  assert.equal(side.store.read().loaded, false);
+  assert.equal(side.receive({ kind: "hub_state" }), false);
+  side.receive(change([], [task("early", "running")]));
+  assert.equal(side.store.read().loaded, false, "a change without its list says nothing");
+
+  side.receive(whole([project(A, "gwt", { running: 1 }), project(B, "bt")], [task(`${A}:1`, "running", { issue_number: 1, title: "First" }), task("w", "idle")]));
+  const [first, second] = side.store.read().projects;
+  assert.deepEqual([first.name, first.initial, first.mark, first.note, first.current], ["gwt", "G", "running", "1 task running", true]);
+  assert.equal(first.url, `/p/${A}?view=chat`, "choosing a project opens the chat with its PM");
+  assert.equal(second.mark, "", "a quiet project has no mark");
+
+  side.receive(change([project(B, "bt", { error: true })], [task(`${A}:1`, "error", { issue_number: 1, title: "First" }), task("n", "running")], ["w"]));
+  assert.deepEqual(side.store.read().projects.map(row => row.mark), ["running", "error"]);
+  assert.deepEqual(ids(side.store.read().tasks), [`${A}:1`, "n"]);
+  assert.deepEqual(side.store.read().more, []);
+});
+
+test("tasks are ordered by who waits, and the rest is folded", () => {
+  const side = createSideList();
+  const running = Array.from({ length: 9 }, (_, index) => task(`run-${index}`, "running", { started_at_ms: index }));
+  side.receive(whole([project(A, "gwt")], [task("idle", "idle"), ...running, task("stopped", "stopped"), task("error", "error"), task("waiting", "waiting")]));
+  const { tasks, more } = side.store.read();
+  assert.deepEqual(ids(tasks), ["waiting", "error", "run-8", "run-7", "run-6", "run-5", "run-4", "run-3"]);
+  assert.deepEqual(ids(more), ["run-2", "run-1", "run-0", "stopped", "idle"]);
+  assert.deepEqual(tasks.slice(0, 3).map(row => row.stateLabel), ["Needs you", "Error", "Running"]);
+});
+
+test("a task's row names it and its address opens it", () => {
+  const side = createSideList();
+  side.receive(whole([project(A, "gwt")], [task(`${A}:42`, "running", { issue_number: 42, title: "Faster start", window_id: "tab::agent" })]));
+  const [row] = side.store.read().tasks;
+  assert.equal(row.title, "#42 Faster start");
+  assert.equal(row.project, "gwt");
+  assert.equal(row.url, `/p/${A}?issue=42&window=tab%3A%3Aagent`);
+});
+
+test("a project shows its waiting decisions, but not an unknown count or one it cannot reach", () => {
+  const side = createSideList();
+  side.receive(whole([project(A, "gwt"), project(B, "bt", { disconnected: true })], []));
+  side.setWaiting({ [A]: 2, [B]: 1 });
+  assert.deepEqual(side.store.read().projects.map(row => row.needs), [2, 0]);
+  assert.equal(side.store.read().projects[0].needsLabel, "2 decisions waiting");
+  assert.equal(side.store.read().projects[1].note, "Not connected");
+  side.setWaiting({ [A]: null });
+  assert.equal(side.store.read().projects[0].needs, 0, "unknown is not a number");
+});

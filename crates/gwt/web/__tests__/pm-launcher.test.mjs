@@ -174,7 +174,7 @@ test("FR-021: PM starts absent in the shared footer", () => {
 test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   const document = doc();
   const start = appJs.indexOf("      const pmLauncherModel = createUiStateStore(");
-  const end = appJs.indexOf("      function openHomeDecisions()", start);
+  const end = appJs.indexOf("      // A row of the navigation:", start);
   assert.ok(start >= 0 && end > start);
   const { update, setPaused, setStatus } = new Function("document", "createUiStateStore", "isWindowWithinViewport", "projectManagerState", `
     let pmWindowId = null;

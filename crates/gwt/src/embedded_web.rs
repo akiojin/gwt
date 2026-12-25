@@ -216,6 +216,8 @@ root_js_modules! {
     // hub-app.js imports this at module top level, so the asset MUST be
     // registered or the ES module load 404s.
     "home-conversation.js" => "createHomeConversation",
+    "project-chat.js" => "createProjectChat",
+    "side-list.js" => "createSideList",
     // The issue quoted into Home's message box; app.js imports it at top level.
     "home-quote.js" => "takeHomeQuote",
     "home-tasks.js" => "createHomeTasks",

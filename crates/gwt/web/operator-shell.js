@@ -20,7 +20,6 @@ export function initOperatorShell(deps = {}) {
 
   safeWire("theme toggle", () => wireThemeToggle({ doc, themeManager }), markDegraded);
   safeWire("legacy chrome keys", () => removeLegacyChromeKeys(win), markDegraded);
-  safeWire("rail commands", () => wireRailCommands({ doc }), markDegraded);
   safeWire("status strip clock", () => wireStatusStripClock({ doc, win }), markDegraded);
   safeWire("hotkey overlay", () => wireHotkeyOverlay({ doc, hotkey }), markDegraded);
   safeWire("global hotkeys", () => wireGlobalHotkeys({ doc, hotkey }), markDegraded);
@@ -83,20 +82,6 @@ function safeLocalStorage(win) {
 
 function wireThemeToggle(opts) {
   wireSegmentedThemeToggle(opts);
-}
-
-// ------------------------------------------------------------
-// Command Rail command items
-// ------------------------------------------------------------
-// Index in project navigation and Logs / Env vars in App tools use the
-// same command bus. The other buttons keep their own handlers.
-function wireRailCommands({ doc }) {
-  const items = doc.querySelectorAll(".workspace-tools .op-rail__item[data-cmd]");
-  items.forEach((el) => {
-    el.addEventListener("click", () => {
-      doc.dispatchEvent(new CustomEvent("op:command", { detail: { id: el.dataset.cmd } }));
-    });
-  });
 }
 
 // ------------------------------------------------------------
