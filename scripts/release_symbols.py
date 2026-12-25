@@ -12,9 +12,13 @@ sides carry the same ID. `index.json` lists the IDs.
 
 | Platform | Symbol file | ID |
 | --- | --- | --- |
-| macOS | `<name>.dSYM` (made by rustc, split-debuginfo=packed) | Mach-O UUID |
+| macOS | `<name>.dSYM` | Mach-O UUID |
 | Linux | `<name>.debug` | GNU build ID |
 | Windows | `<name>.pdb` | PDB GUID and age |
+
+The symbols name functions, files and lines. With `--names-only` they name
+functions: the formal release is built without line tables, because fat LTO
+with them needs about all the memory of a runner (docs/build-profiles.md).
 
 Any missing piece fails the build: a release whose stacks cannot be read is
 noticed only when someone needs them.
@@ -89,13 +93,24 @@ def pe_pdb_id(image: bytes) -> tuple[uuid.UUID, int]:
     raise SymbolError("the executable names no PDB")
 
 
-def split_macos(binary: Path, out: Path) -> tuple[Path, str]:
+def split_macos(binary: Path, out: Path, lines: bool) -> tuple[Path, str]:
     symbols = out / f"{binary.name}.dSYM"
-    source = binary.with_name(f"{binary.name}.dSYM")
-    if not source.is_dir():
-        raise SymbolError(f"{source.name} was not built")
-    # The path in the target directory is a link into deps/.
-    shutil.copytree(source, symbols)
+    if lines:
+        # rustc makes this one (split-debuginfo=packed); its object files are
+        # gone by now. The path in the target directory is a link into deps/.
+        source = binary.with_name(f"{binary.name}.dSYM")
+        if not source.is_dir():
+            raise SymbolError(f"{source.name} was not built")
+        shutil.copytree(source, symbols)
+    else:
+        run("dsymutil", binary, "-o", symbols)
+    dwarf = list((symbols / "Contents/Resources/DWARF").iterdir())
+    if len(dwarf) != 1:
+        raise SymbolError(f"{symbols.name} holds {len(dwarf)} files, expected one")
+    # Drop Cargo's hash from the name.
+    kept = dwarf[0].rename(dwarf[0].with_name(binary.name))
+    if " T _main" not in run("nm", kept):
+        raise SymbolError(f"{symbols.name} names no functions")
     # Without flags `strip` keeps only what an executable needs at run time,
     # which is what `strip = true` asks rustc to do.
     run("strip", binary)
@@ -105,10 +120,11 @@ def split_macos(binary: Path, out: Path) -> tuple[Path, str]:
     return symbols, identity
 
 
-def split_linux(binary: Path, out: Path) -> tuple[Path, str]:
+def split_linux(binary: Path, out: Path, lines: bool) -> tuple[Path, str]:
     symbols = out / f"{binary.name}.debug"
     run("objcopy", "--only-keep-debug", "--compress-debug-sections", binary, symbols)
-    if ".debug_line" not in run("readelf", "-SW", symbols):
+    sections = run("readelf", "-SW", symbols)
+    if ".symtab" not in sections or (lines and ".debug_line" not in sections):
         raise SymbolError(f"{binary.name} was built without debug information")
     run("strip", "--strip-all", binary)
     identity = elf_build_id(binary)
@@ -117,8 +133,9 @@ def split_linux(binary: Path, out: Path) -> tuple[Path, str]:
     return symbols, identity
 
 
-def split_windows(binary: Path, out: Path) -> tuple[Path, str]:
-    # The linker already wrote the symbols to their own file.
+def split_windows(binary: Path, out: Path, lines: bool) -> tuple[Path, str]:
+    # The linker already wrote the symbols, with or without lines, to a file.
+    del lines
     source = binary.with_suffix(".pdb")
     if not source.is_file():
         raise SymbolError(f"{source.name} was not built")
@@ -133,17 +150,19 @@ def split_windows(binary: Path, out: Path) -> tuple[Path, str]:
 SPLIT = {"darwin": split_macos, "linux": split_linux, "win32": split_windows}
 
 
-def collect(bin_dir: Path, names: list[str], out: Path, version: str, platform: str) -> dict:
+def collect(
+    bin_dir: Path, names: list[str], out: Path, version: str, platform: str, lines: bool = True
+) -> dict:
     split = SPLIT[sys.platform]
     suffix = ".exe" if sys.platform == "win32" else ""
     out.mkdir(parents=True, exist_ok=True)
     binaries = []
     for name in names:
         binary = bin_dir / f"{name}{suffix}"
-        symbols, identity = split(binary, out)
+        symbols, identity = split(binary, out, lines)
         binaries.append({"binary": binary.name, "id": identity, "symbols": symbols.name})
         print(f"{binary.name}: {identity} ({binary.stat().st_size:,} bytes to ship)")
-    index = {"version": version, "platform": platform, "binaries": binaries}
+    index = {"version": version, "platform": platform, "lines": lines, "binaries": binaries}
     (out / "index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
     return index
 
@@ -154,10 +173,11 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--platform", required=True)
+    parser.add_argument("--names-only", action="store_true")
     parser.add_argument("names", nargs="+")
     args = parser.parse_args()
     try:
-        collect(args.bin_dir, args.names, args.out, args.version, args.platform)
+        collect(args.bin_dir, args.names, args.out, args.version, args.platform, not args.names_only)
     except (SymbolError, OSError) as error:
         print(f"::error::release symbols: {error}", file=sys.stderr)
         return 1

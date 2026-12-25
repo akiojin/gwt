@@ -1,42 +1,52 @@
 name: Symbols trial
 
-# A measurement, not for develop: what keeping debug symbols adds to the
-# release build, and whether every platform yields matching symbols.
-# This branch is never merged.
+# A check, not for develop: the symbols of a small program, with and without
+# line tables, on macOS and Windows. This branch is never merged.
 on:
   push:
     branches: [ci/symbols-trial]
-
 permissions:
   contents: read
-
 jobs:
-  build:
-    name: Same machine
-    runs-on: macos-15
-    timeout-minutes: 90
+  small:
+    name: Small program (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-      - name: Reset broken pre-installed Rust on macOS runners
-        run: |
-          rm -rf "$HOME/.cargo" "$HOME/.rustup" || true
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --no-modify-path
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          targets: aarch64-apple-darwin
-      - name: Build gwtd with and without line tables
+      - name: Build and split
         env:
-          CARGO_PROFILE_RELEASE_LTO: thin
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
         run: |
-          cargo fetch -q --target aarch64-apple-darwin
-          build() {
-            echo "== $1"
-            CARGO_TARGET_DIR="$RUNNER_TEMP/$1" CARGO_PROFILE_RELEASE_DEBUG="$2" CARGO_PROFILE_RELEASE_STRIP="$3" \
-              CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO="$4" \
-              cargo build --release -p gwt --target aarch64-apple-darwin --bin gwtd 2>&1 | grep Finished
-          }
-          build plain none symbols off
-          build lines line-tables-only none packed
-          build plain2 none symbols off
+          rustc --version
+          here="$PWD"
+          cd "$RUNNER_TEMP"
+          cargo new --quiet app && cd app
+          printf '#[inline(never)]\nfn named_step(n: usize) -> usize { std::hint::black_box(n) + 1 }\nfn main() { println!("{}", named_step(std::env::args().count())); }\n' > src/main.rs
+          for debug in line-tables-only none; do
+            CARGO_PROFILE_RELEASE_DEBUG=$debug cargo build --release --target-dir "t-$debug"
+            flag=$([ $debug = none ] && echo --names-only || true)
+            python3 "$here/scripts/release_symbols.py" --bin-dir "t-$debug/release" --out "s-$debug" --version 1 --platform x $flag app
+            cat "s-$debug/index.json"
+            ls -lR "s-$debug"
+            "t-$debug/release/app"
+            if [ "$RUNNER_OS" = macOS ]; then
+              dwarf="s-$debug/app.dSYM/Contents/Resources/DWARF/app"
+              nm "$dwarf" | grep named_step
+              atos -arch arm64 -o "$dwarf" "0x$(nm "$dwarf" | grep -m1 named_step | cut -d' ' -f1)"
+              nm "t-$debug/release/app" | grep -c named_step || true
+            else
+              grep -ac named_step "s-$debug/app.pdb"
+              grep -ac named_step "t-$debug/release/app.exe" || true
+            fi
+          done
