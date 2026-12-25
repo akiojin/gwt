@@ -1691,11 +1691,6 @@ mod tests {
         }
     }
 
-    /// How long a released lease may still read as held before the release is
-    /// treated as broken. Sized for a fork/exec window on a saturated CI
-    /// runner, not for a lease that was never released (Issue #3937).
-    const RELEASE_OBSERVATION_BUDGET: Duration = Duration::from_secs(5);
-
     /// Issue #3937: one test's private verification-lease root, plus the
     /// diagnosis a failure owes its reader.
     ///
@@ -1872,7 +1867,8 @@ mod tests {
             context: &str,
             on_contended: impl FnOnce(),
         ) {
-            let deadline = Instant::now() + RELEASE_OBSERVATION_BUDGET;
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: a fork/exec window may hold a released lease a little longer (Issue #3937).
+            let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
             let mut on_contended = Some(on_contended);
             loop {
                 if self.locks_are_free(paths) {
@@ -1885,9 +1881,9 @@ mod tests {
                     continue;
                 }
                 assert!(
+                    // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
                     Instant::now() < deadline,
-                    "{context} — still held {}s after the release; {}",
-                    RELEASE_OBSERVATION_BUDGET.as_secs(),
+                    "{context} — still held after the release; {}",
                     self.describe()
                 );
                 std::thread::sleep(Duration::from_millis(100));
@@ -2019,6 +2015,7 @@ mod tests {
             .iter()
             .filter(|slot| slot.status.held)
             .all(|slot| slot.slot.is_some()));
+        // test-hygiene: allow-wall-clock-deadline Reads a configured value; nothing waits.
         assert_eq!(admission.command_progress().timeout(), None);
         assert_eq!(
             verification_lease::short_non_cargo_timeout(command),
@@ -2203,7 +2200,9 @@ mod tests {
             .unwrap();
         assert_eq!(pool.capacity, 2);
         assert_eq!(pool.used, 2);
+        // test-hygiene: allow-wall-clock-deadline Reads a configured value; nothing waits.
         assert_eq!(first_admission.command_progress().timeout(), None);
+        // test-hygiene: allow-wall-clock-deadline Reads a configured value; nothing waits.
         assert_eq!(second_admission.command_progress().timeout(), None);
         let context = pool
             .slots
@@ -2244,6 +2243,7 @@ mod tests {
 
         let status = lease_root.assert_held("admission must hold the host-wide lease");
         assert_eq!(
+            // test-hygiene: allow-wall-clock-deadline Reads a configured value; nothing waits.
             admission.command_progress().timeout(),
             Some(Duration::from_secs(20 * 60))
         );

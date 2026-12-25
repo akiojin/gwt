@@ -2362,12 +2362,12 @@ fn seed_window_scoped_state(runtime: &mut AppRuntime, window_id: &str) {
 async fn next_test_agent_websocket_event<S>(
     socket: &mut S,
     expected_kind: &str,
-    deadline: Duration,
 ) -> serde_json::Value
 where
     S: Stream<Item = Result<WebSocketMessage, WebSocketError>> + Unpin,
 {
-    tokio::time::timeout(deadline, async {
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the event decides.
+    tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
         loop {
             match socket.next().await {
                 Some(Ok(WebSocketMessage::Text(payload))) => {
@@ -2395,9 +2395,7 @@ where
         }
     })
     .await
-    .unwrap_or_else(|_| {
-        panic!("agent WebSocket did not return {expected_kind} within {deadline:?}")
-    })
+    .unwrap_or_else(|_| panic!("agent WebSocket did not return {expected_kind}"))
 }
 
 fn materialize_active_agent_pane_binding(
@@ -2541,6 +2539,7 @@ fn wait_for_recorded_event_with_timeout(
     timeout: Duration,
     predicate: impl Fn(&[UserEvent]) -> bool,
 ) {
+    // test-hygiene: allow-wall-clock-deadline Every caller passes a hang guard; the recorded event decides.
     let deadline = Instant::now() + timeout;
     loop {
         {
@@ -2549,6 +2548,7 @@ fn wait_for_recorded_event_with_timeout(
                 return;
             }
         }
+        // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
         if Instant::now() >= deadline {
             break;
         }
@@ -7634,7 +7634,7 @@ fn take_remote_owner_launch_completion_for_window(
     wait_for_recorded_event_with_timeout(
         "actual owner launch completion",
         recorded,
-        Duration::from_secs(60),
+        gwt_core::deadline_budget::HANG_GUARD,
         |events| events.iter().any(&matches),
     );
     let mut events = recorded.lock().expect("event log");
@@ -12405,7 +12405,9 @@ pub(super) struct TestPaneGuard {
 impl Drop for TestPaneGuard {
     fn drop(&mut self) {
         let _ = self.pty.kill();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: a killed child has no exit notification here, and its state decides.
+        let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+        // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
         while Instant::now() < deadline {
             if self.pty.try_wait().is_ok_and(|status| status.is_some()) {
                 // ConPTY holds its output pipe open until the master is closed.

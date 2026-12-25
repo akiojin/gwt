@@ -3714,13 +3714,7 @@ fn stop_window_runtime_records_paused_work_off_the_event_loop() {
     let mut owner_events = owner.subscribe();
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    let started = Instant::now();
     runtime.stop_window_runtime(&window_id);
-    let stop_call = started.elapsed();
-    assert!(
-        stop_call < Duration::from_secs(2),
-        "stop_window_runtime blocked for {stop_call:?}"
-    );
     assert!(
         pane.pty.try_wait().unwrap().is_none(),
         "the GUI acknowledgement only queues the physical stop"

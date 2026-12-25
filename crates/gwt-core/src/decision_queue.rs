@@ -230,6 +230,14 @@ impl DecisionItem {
             .collect();
     }
 
+    /// Tell only the sessions that wait here. The PM's own act took this card
+    /// back, so the PM needs no message about it.
+    fn tell_waiting_sessions(&mut self) {
+        self.tell_waiters();
+        self.deliveries
+            .retain(|delivery| delivery.waiter != Waiter::Pm);
+    }
+
     fn waits_for_user(&self) -> bool {
         self.status == DecisionStatus::Open && self.kind.reaches_user()
     }
@@ -771,6 +779,7 @@ pub fn register_start_question(
                 item.id.clone(),
                 "What is asked changed before it was answered.".to_string(),
             );
+            replaced.tell_waiting_sessions();
         }
         queue.items.push(item.clone());
         Ok((item, true))
@@ -915,6 +924,13 @@ pub fn merge(repo_path: &Path, into: &str, ids: &[String]) -> Result<DecisionIte
                 return invalid("a decision cannot be merged into itself");
             }
             let index = open_index(queue, id)?;
+            // FR-010, FR-025: bundled the other way round, the user's question
+            // would leave the user's queue and be the PM's to close.
+            if queue.items[index].kind.reaches_user() && !queue.items[target].kind.reaches_user() {
+                return invalid(format!(
+                    "{id} waits for the user, and {into} does not; bundle {into} into {id} instead"
+                ));
+            }
             let item = &mut queue.items[index];
             item.status = DecisionStatus::Merged;
             item.merged_into = Some(into.to_string());
@@ -1199,6 +1215,7 @@ pub fn sync_pm_report_decisions(repo_path: &Path) -> Result<()> {
                 report,
                 "The PM resolved the report it came from, or replaced it with a newer one.".into(),
             );
+            item.tell_waiting_sessions();
             changed = true;
         }
         for report in waiting {
@@ -1755,6 +1772,54 @@ mod tests {
             start_answers(&repo, "start").unwrap()[0].1,
             StartAnswer::Agreed { .. }
         ));
+    }
+
+    #[test]
+    fn a_question_for_the_user_is_not_bundled_into_one_the_pm_closes() {
+        let (_home, _guard, repo) = scoped();
+        let product = register(&repo, &registration(7742, "product", "storage", "s1"))
+            .unwrap()
+            .item
+            .id;
+        let technical = register(&repo, &registration(7742, "technical", "cache", "s2"))
+            .unwrap()
+            .item
+            .id;
+        assert!(merge(&repo, &technical, std::slice::from_ref(&product)).is_err());
+        assert_eq!(snapshot(&repo).unwrap().waiting_count, 1);
+        merge(&repo, &product, &[technical]).unwrap();
+        let answered = answer(&repo, &product, "Keep JSON", AnsweredBy::User).unwrap();
+        assert_eq!(answered.waiters.len(), 2, "both sessions get the answer");
+    }
+
+    /// FR-024: a card the PM replaces leaves no session waiting on it.
+    #[test]
+    fn a_session_waiting_on_a_replaced_start_question_is_told() {
+        let (_home, _guard, repo) = scoped();
+        let ask = |digest: &str| {
+            let scope = OperationScope {
+                operation: "start".into(),
+                params_sha256: digest.into(),
+            };
+            register_start_question(
+                &repo,
+                &StartQuestion {
+                    scope: &scope,
+                    issue: Some(7),
+                    target: "First order",
+                    question: "Start in this order?",
+                    materials: "#7 first",
+                    options: &["Start", "Change it"],
+                    reason: "Nothing starts until you answer.",
+                },
+            )
+            .unwrap()
+        };
+        attach(&repo, &ask("a").id, "s1").unwrap();
+        ask("b");
+        let pending = pending_deliveries(&repo).unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert!(format!("{pending:?}").contains("s1"), "{pending:?}");
     }
 
     #[test]

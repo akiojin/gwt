@@ -2546,6 +2546,7 @@ JSON"#;
             ("pm.request_tasks.capture", false),
             ("pm.request_tasks.sync", false),
             ("pm.request_tasks.request_change", false),
+            ("pm.shared_work.change", false),
         ] {
             let event = HookEvent {
                 tool_name: Some("Bash".to_string()),

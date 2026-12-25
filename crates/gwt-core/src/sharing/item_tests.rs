@@ -232,3 +232,37 @@ fn a_record_is_taken_only_from_its_holder_and_only_once_per_version() {
         assert!(MachineId::try_from(id.to_string()).is_err(), "{id:?}");
     }
 }
+
+#[test]
+fn a_grant_moves_an_item_and_completes_a_hand_off() {
+    let grant = |copies: &mut Copies, name: &str, seconds| {
+        copies.granted("x", "claim", json!(name), pm(name), at(seconds))
+    };
+    let mut copies = Copies::default();
+    assert_eq!(grant(&mut copies, "b", 1), Err(Refusal::UnknownItem));
+    copies.create("x", json!("a"), pm("a"), at(1)).unwrap();
+    assert_eq!(grant(&mut copies, "a", 2), Err(Refusal::AlreadyHolder));
+    let mut offline = copies.clone();
+
+    let granted = grant(&mut copies, "b", 3).unwrap();
+    assert!(matches!(granted.basis, Basis::Granted { .. }));
+    assert_eq!(copies.holder("x"), Some(&machine("b")));
+    // The last holder still says what the grant had not seen, and only that.
+    assert_eq!(copies.still_said_by(&machine("a")).count(), 0);
+    let late = offline.write("x", json!("late"), pm("a"), at(4)).unwrap();
+    copies.merge(&machine("a"), late.clone()).unwrap();
+    assert_eq!(
+        copies.still_said_by(&machine("a")).collect::<Vec<_>>(),
+        [&late]
+    );
+
+    copies.offer("x", machine("c"), pm("b"), at(5)).unwrap();
+    let answer = copies.answer("x", &machine("c"), true).unwrap();
+    copies.answered(&answer, pm("b"), at(6)).unwrap();
+    // Released to c, so c completes the agreement; anybody else starts anew.
+    let agreed = grant(&mut copies.clone(), "c", 7).unwrap();
+    assert_eq!(agreed.basis, Basis::Accepted);
+    let again = grant(&mut copies, "b", 7).unwrap();
+    assert!(matches!(again.basis, Basis::Granted { .. }));
+    assert_eq!(copies.holder("x"), Some(&machine("b")));
+}
