@@ -108,8 +108,15 @@ pub use work_settings::{
     WorkSettingsAuthor,
 };
 mod environments;
+mod project_crew;
 mod quota;
-pub use environments::{normalize_project_execution_environments, ProjectExecutionEnvironment};
+pub use environments::{
+    normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
+};
+pub use project_crew::{
+    change_project_crew, project_member_personality, ProjectCrew, ProjectCrewChange,
+    ProjectCrewMember, ProjectCrewView,
+};
 pub(crate) use quota::provider_quota_reset_label;
 use quota::{PROVIDER_QUOTA_UNKNOWN_RESET_AT, PROVIDER_QUOTA_UNKNOWN_RESET_LABEL};
 
@@ -1245,6 +1252,23 @@ pub struct IssueMonitorPrefs {
     /// choose exactly as they did before the list existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub execution_environments: Vec<ProjectExecutionEnvironment>,
+    /// Set while the project uses this computer's execution environments, with
+    /// the ones it leaves out (runtime-environment-model FR-015, inherited).
+    /// `execution_environments` then only keeps the project's Docker values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments_off: Option<BTreeSet<String>>,
+    /// Sign-ins of this computer that this project does not use
+    /// (runtime-environment-model FR-020). A new sign-in is used at once.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub sign_ins_off: BTreeSet<String>,
+    /// Set while the project does not take what is added to this computer
+    /// later (runtime-environment-model FR-015, own): the environments and
+    /// sign-ins that were there when it chose. One that is not named is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments_known: Option<BTreeSet<String>>,
+    /// What this project changes about this computer's agents.
+    #[serde(default, skip_serializing_if = "ProjectCrew::is_unset")]
+    pub project_crew: ProjectCrew,
     /// One-shot, project-scoped migration marker. The serde default is
     /// intentionally the numeric default (0) for pre-migration JSON, while
     /// [`Default`] uses the current version for genuinely fresh projects.
@@ -1613,6 +1637,10 @@ impl Default for IssueMonitorPrefs {
             terminal_queue_exclusions: BTreeMap::new(),
             terminal_queue_auto_refill_limit: None,
             execution_environments: Vec::new(),
+            project_crew: ProjectCrew::default(),
+            sign_ins_off: BTreeSet::new(),
+            environments_known: None,
+            environments_off: None,
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
             launch_profile: None,
@@ -2923,6 +2951,28 @@ impl<'de> Deserialize<'de> for IssueMonitorLaunchProfilePatch {
     }
 }
 
+/// How far ahead of the clock a stored stamp may be before it says that the
+/// clock was set back, rather than that two readers raced.
+const CLOCK_STEP_TOLERANCE: time::Duration = time::Duration::seconds(5);
+
+pub(crate) fn stamped_before_the_clock_went_back(stamp: &str, now: &str) -> bool {
+    parse_rfc3339_utc(stamp)
+        .zip(parse_rfc3339_utc(now))
+        .is_some_and(|(stamp, now)| stamp > now + CLOCK_STEP_TOLERANCE)
+}
+
+/// The stamp for an observation that must replace the stored one even though
+/// the clock went back since: just after `previous`, or `now` if that is later.
+pub(crate) fn stamp_after(previous: &str, now: &str) -> String {
+    parse_rfc3339_utc(previous)
+        .zip(parse_rfc3339_utc(now))
+        .filter(|(previous, now)| previous >= now)
+        .map_or_else(
+            || now.to_string(),
+            |(previous, _)| (previous + time::Duration::nanoseconds(1)).to_rfc3339(),
+        )
+}
+
 /// Every field of [`IssueMonitorLaunchProfile`] except `agent_id`, which names
 /// the candidate and can never be inherited.
 pub const ISSUE_MONITOR_LAUNCH_PROFILE_FIELDS: [&str; 14] = [
@@ -2946,12 +2996,19 @@ pub const ISSUE_MONITOR_LAUNCH_PROFILE_FIELDS: [&str; 14] = [
 /// from the saved head profile. They are wizard-level choices (how the agent is
 /// run) rather than provider-specific ones (which model, which reasoning), so
 /// carrying them onto a new provider is safe; carrying a model is not.
-const ISSUE_MONITOR_SHARED_LAUNCH_PROFILE_FIELDS: [&str; 4] = [
+const ISSUE_MONITOR_SHARED_LAUNCH_PROFILE_FIELDS: [&str; 6] = [
     "skip_permissions",
     "docker_lifecycle_intent",
     "windows_shell",
     "runtime_target",
+    "runtime_inherit",
+    "docker_service",
 ];
+
+/// Where the agent runs is one choice held in three fields. A caller that names
+/// any of them has made that choice, so the head's other two must not mix in.
+const ISSUE_MONITOR_RUNTIME_PLACE_FIELDS: [&str; 3] =
+    ["runtime_target", "runtime_inherit", "docker_service"];
 
 /// Issue #4079 AC-5: what happened to one field the caller left out of a
 /// `profiles.set` element.
@@ -3019,6 +3076,9 @@ pub fn merge_issue_monitor_profiles_set(
             })
             .map(launch_profile_object);
         let mut object = launch_profile_object(&patch.profile);
+        let place_chosen = ISSUE_MONITOR_RUNTIME_PLACE_FIELDS
+            .iter()
+            .any(|field| patch.provided.contains(*field));
         for field in ISSUE_MONITOR_LAUNCH_PROFILE_FIELDS {
             if patch.provided.contains(field) {
                 continue;
@@ -3028,7 +3088,9 @@ pub fn merge_issue_monitor_profiles_set(
                 .and_then(|base| base.get(field).cloned())
                 .map(|value| (value, "pool"))
                 .or_else(|| {
-                    if !ISSUE_MONITOR_SHARED_LAUNCH_PROFILE_FIELDS.contains(&field) {
+                    if !ISSUE_MONITOR_SHARED_LAUNCH_PROFILE_FIELDS.contains(&field)
+                        || (place_chosen && ISSUE_MONITOR_RUNTIME_PLACE_FIELDS.contains(&field))
+                    {
                         return None;
                     }
                     shared
@@ -6102,6 +6164,14 @@ pub struct IssueMonitorState {
     terminal_queue_auto_refill_limit: Option<usize>,
     #[serde(default)]
     execution_environments: Vec<ProjectExecutionEnvironment>,
+    #[serde(default)]
+    project_crew: ProjectCrew,
+    #[serde(default)]
+    sign_ins_off: BTreeSet<String>,
+    /// See [`IssueMonitorPrefs::environments_known`].
+    environments_known: Option<BTreeSet<String>>,
+    #[serde(default)]
+    environments_off: Option<BTreeSet<String>>,
     /// SPEC #3914 FR-001: the ordered launch candidate pool (see
     /// [`IssueMonitorPrefs::launch_profile_pool`]).
     #[serde(default)]
@@ -9795,6 +9865,10 @@ impl IssueMonitorState {
             terminal_queue_exclusions: BTreeMap::new(),
             terminal_queue_auto_refill_limit: None,
             execution_environments: Vec::new(),
+            project_crew: ProjectCrew::default(),
+            sign_ins_off: BTreeSet::new(),
+            environments_known: None,
+            environments_off: None,
             launch_profiles: Vec::new(),
             launch_auto: false,
             launch_tiers: Vec::new(),
@@ -9915,6 +9989,10 @@ impl IssueMonitorState {
         state.terminal_queue_exclusions = prefs.terminal_queue_exclusions;
         state.terminal_queue_auto_refill_limit = prefs.terminal_queue_auto_refill_limit;
         state.execution_environments = prefs.execution_environments;
+        state.project_crew = prefs.project_crew;
+        state.sign_ins_off = prefs.sign_ins_off;
+        state.environments_known = prefs.environments_known;
+        state.environments_off = prefs.environments_off;
         state.last_scan_at = prefs.last_scan_at;
         state.last_scan_error = prefs.last_scan_error;
         state.agent_blackout_since = prefs.agent_blackout_since;
@@ -10105,6 +10183,10 @@ impl IssueMonitorState {
             terminal_queue_exclusions: self.terminal_queue_exclusions.clone(),
             terminal_queue_auto_refill_limit: self.terminal_queue_auto_refill_limit,
             execution_environments: self.execution_environments.clone(),
+            project_crew: self.project_crew.clone(),
+            sign_ins_off: self.sign_ins_off.clone(),
+            environments_known: self.environments_known.clone(),
+            environments_off: self.environments_off.clone(),
             legacy_git_launch_failure_migration_version: self
                 .legacy_git_launch_failure_migration_version,
             launch_profile: self.launch_profiles.first().cloned(),
@@ -12903,10 +12985,10 @@ impl IssueMonitorState {
     /// did for a question park, leaving the attempt counter and the acceptance
     /// snapshot alone.
     fn unpark_answered_autonomous_issue(&mut self, issue_number: u64, now: &str) {
-        self.failed_issues.remove(&issue_number);
+        // An answer settles this Issue only; another failure stays on screen.
+        self.clear_recovered_issue_failure(issue_number);
         self.failed_launch_started_at.remove(&issue_number);
         self.failed_windows.remove(&issue_number);
-        self.last_error = None;
         self.set_autonomous_phase(issue_number, AutonomousPhase::Implementing);
         let record = self.autonomous_record_mut(issue_number);
         record.last_heartbeat = Some(now.to_string());
@@ -13883,6 +13965,10 @@ impl IssueMonitorState {
         self.terminal_queue_auto_refill = disk.terminal_queue_auto_refill;
         self.terminal_queue_auto_refill_limit = disk.terminal_queue_auto_refill_limit;
         self.execution_environments = disk.execution_environments.clone();
+        self.project_crew = disk.project_crew.clone();
+        self.sign_ins_off = disk.sign_ins_off.clone();
+        self.environments_known = disk.environments_known.clone();
+        self.environments_off = disk.environments_off.clone();
         self.set_allowed_labels(disk.allowed_labels.clone());
         self.apply_terminal_queue_retirements();
         self.apply_priority_order_to_queue();
@@ -13909,11 +13995,10 @@ impl IssueMonitorState {
         // Issue #4037: the drain is raised and cleared through controls that
         // commit to disk, so disk owns it like the other config switches.
         self.update_drain = disk.update_drain.clone();
-        // Issue #4918 AC-5: a cross-process rebase must not restart `since`, so
-        // the disk copy wins whenever it has an observation at all.
-        if disk.candidate_pool_degradation.is_some() {
-            self.candidate_pool_degradation = disk.candidate_pool_degradation.clone();
-        }
+        // Issue #4918 AC-5: a cross-process rebase must not restart `since`, and
+        // an ended degradation must not come back, so disk owns it. A scan puts
+        // its own observation back with `adopt_scanned_candidate_pool`.
+        self.candidate_pool_degradation = disk.candidate_pool_degradation.clone();
         self.auto_close_merged_issues = disk.auto_close_merged_issues;
         if crate::update_settings::configured().is_ok_and(|value| value == Some(false)) {
             self.release_disabled_automatic_update_drain();
@@ -17376,6 +17461,22 @@ impl IssueMonitorState {
         self.candidate_pool_degradation.as_ref()
     }
 
+    /// Take what the committing scan saw of the candidate pool, after its
+    /// rebase. `since` stays the committed one while the degradation is the same.
+    pub(crate) fn adopt_scanned_candidate_pool(
+        &mut self,
+        scanned: Option<IssueMonitorCandidatePoolDegradation>,
+    ) {
+        self.candidate_pool_degradation = scanned.map(|mut scanned| {
+            if let Some(committed) = &self.candidate_pool_degradation {
+                if committed.provider == scanned.provider {
+                    scanned.since.clone_from(&committed.since);
+                }
+            }
+            scanned
+        });
+    }
+
     pub fn status_view(&self) -> IssueMonitorStatusView {
         let now = format_rfc3339_utc(gwt_core::timestamp::UtcTimestamp::now());
         self.status_view_without_scan_at(&now)
@@ -19458,6 +19559,13 @@ impl IssueMonitorState {
             ))
     }
 
+    /// Whether this prepared claim waits only for a scan to list its Issue.
+    pub(crate) fn claim_awaits_inbox_row(&self, effect: &PendingIssueMonitorEffect) -> bool {
+        effect.state != IssueMonitorEffectState::Attempting
+            && matches!(effect.payload, IssueMonitorEffectPayload::AcquireClaim { issue_number, .. }
+                if self.inbox_item(issue_number).is_none())
+    }
+
     pub fn effect_attempt_is_ready(&self, effect: &PendingIssueMonitorEffect, now: &str) -> bool {
         if matches!(effect.payload, IssueMonitorEffectPayload::Unreadable { .. }) {
             return false;
@@ -19471,9 +19579,11 @@ impl IssueMonitorState {
         // rebuilt the inbox (e.g. mirror publication timed out). Submitting
         // now would force apply_confirmed_claim to release the grant. An
         // Attempting claim may already exist remotely and needs readback.
-        if let IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } = effect.payload {
-            return effect.state == IssueMonitorEffectState::Attempting
-                || self.inbox_item(issue_number).is_some();
+        if matches!(
+            effect.payload,
+            IssueMonitorEffectPayload::AcquireClaim { .. }
+        ) {
+            return !self.claim_awaits_inbox_row(effect);
         }
         let IssueMonitorEffectPayload::RenewClaim {
             issue_number,
@@ -28921,6 +29031,19 @@ impl IssueMonitorState {
         self.record_window_snapshot_with_origin(snapshot, host, project_tabs);
     }
 
+    /// The clock was set back: a snapshot stamped later than `now` would refuse
+    /// every new one until the clock catches up with it.
+    pub(crate) fn forget_window_snapshot_after(&mut self, now: &str) {
+        if self
+            .window_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| stamped_before_the_clock_went_back(&snapshot.observed_at, now))
+        {
+            self.window_snapshot = None;
+            self.verified_live_window_owners = None;
+        }
+    }
+
     /// Fresh observations may advance without invalidating an in-flight scan
     /// unless they change its window identity or a recovery decision.
     pub(crate) fn scan_observations_compatible_with(&self, previous: &Self, now: &str) -> bool {
@@ -36583,6 +36706,48 @@ mod tests {
                 && change.action == "reset"
                 && change.source == "default"),
             "a field with no source must be reported as reset: {changes:?}"
+        );
+    }
+
+    #[test]
+    fn profiles_set_patch_inherits_the_whole_runtime_place_or_none_of_it() {
+        let mut head = test_launch_profile("codex");
+        head.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+        head.docker_service = Some("dev".to_string());
+        head.runtime_inherit = false;
+        let merge = |patch: serde_json::Value| {
+            let patches: Vec<IssueMonitorLaunchProfilePatch> =
+                serde_json::from_value(serde_json::json!([patch])).expect("parse patches");
+            merge_issue_monitor_profiles_set(&[], Some(&head), &patches)
+                .0
+                .remove(0)
+        };
+
+        let place = |profile: &IssueMonitorLaunchProfile| {
+            (
+                profile.runtime_target,
+                profile.docker_service.clone(),
+                profile.runtime_inherit,
+            )
+        };
+        assert_eq!(
+            place(&merge(serde_json::json!({"agent_id": "claude"}))),
+            place(&head)
+        );
+        head.runtime_inherit = true;
+        let merge = |patch: serde_json::Value| {
+            let patches: Vec<IssueMonitorLaunchProfilePatch> =
+                serde_json::from_value(serde_json::json!([patch])).expect("parse patches");
+            merge_issue_monitor_profiles_set(&[], Some(&head), &patches)
+                .0
+                .remove(0)
+        };
+        assert!(merge(serde_json::json!({"agent_id": "claude"})).runtime_inherit);
+        let chosen = merge(serde_json::json!({"agent_id": "claude", "runtime_target": "Host"}));
+        assert_eq!(
+            place(&chosen),
+            (gwt_agent::LaunchRuntimeTarget::Host, None, false),
+            "the place the caller named is not mixed with the head's"
         );
     }
 

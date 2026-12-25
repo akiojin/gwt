@@ -864,6 +864,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.shared_work.change",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.status",
         aliases: &[],
     },
@@ -1089,6 +1093,14 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "settings.board_provider.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.machine.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.machine.set",
         aliases: &[],
     },
     Operation {

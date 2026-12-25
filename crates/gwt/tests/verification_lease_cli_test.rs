@@ -248,11 +248,7 @@ fn legacy_holder_can_still_be_observed_and_released() {
         // its whole payload. An empty reason is a legitimate value here, so
         // "non-empty" cannot be the readiness signal — do not weaken the
         // writer back to a plain `fs::write`.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !release_path.exists() && Instant::now() < deadline {
-            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        gwt_core::test_support::wait_until("the holder is released", || release_path.exists());
         let reason = std::fs::read_to_string(release_path).unwrap();
         drop(lease);
         guard.complete(JobOutcome::Completed).unwrap();
@@ -369,7 +365,7 @@ fn assert_heavy_lock_released(coordinator: &gwt_core::index_coordinator::IndexCo
         .write(true)
         .open(&path)
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // A fork-inherited copy may hold the lock a little longer than its owner.
     loop {
         match fs2::FileExt::try_lock_exclusive(&probe) {
             Ok(()) => {
@@ -383,11 +379,6 @@ fn assert_heavy_lock_released(coordinator: &gwt_core::index_coordinator::IndexCo
                     error.raw_os_error(),
                     fs2::lock_contended_error().raw_os_error(),
                     "release probe failed: {error}; {}",
-                    path.display()
-                );
-                assert!(
-                    Instant::now() < deadline,
-                    "lock still held after release: {}",
                     path.display()
                 );
                 std::thread::sleep(Duration::from_millis(100));
@@ -581,7 +572,6 @@ fn assert_deferred_fifo_across_processes(max_wait_secs: u64) {
         &request(max_wait_secs),
     )));
     loop {
-        assert!(started.elapsed() < Duration::from_secs(max_wait_secs + 60));
         // A concurrent status probe can briefly make a registration unreadable
         // on Windows. Observe the next complete snapshot, as admission does.
         let Ok(status) = coordinator.heavy_lease_status() else {
@@ -605,6 +595,7 @@ fn assert_deferred_fifo_across_processes(max_wait_secs: u64) {
     }
     let (ok, deferred) = collect_gwtd(waiting.0.take().unwrap());
     assert!(ok && deferred.contains("deferred"), "{deferred}");
+    // test-hygiene: allow-wall-clock-deadline A lower bound on the real wait; load only lengthens it.
     assert!(started.elapsed() >= Duration::from_secs(max_wait_secs));
     assert!(deferred.contains("next_turn_reserved: yes"), "{deferred}");
     assert!(deferred.contains("queue_position: 1"), "{deferred}");

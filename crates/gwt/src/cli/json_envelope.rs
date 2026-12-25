@@ -1523,6 +1523,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "settings.autostart.set"
         | "settings.board_auth.read"
         | "settings.board_provider.set"
+        | "settings.machine.read"
+        | "settings.machine.set"
         | "settings.notifications.read"
         | "settings.notifications.set"
         | "settings.system.read"
@@ -2467,6 +2469,17 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRequestChange {
                 request: Box::new(request),
+            })
+        }
+        "pm.shared_work.change" => {
+            reject_unknown_params(params, &["issue", "action"], "pm.shared_work.change")?;
+            let action = lookup(params, "action")
+                .cloned()
+                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::SharedWorkChange {
+                issue: required_u64(params, "issue")?,
+                action: serde_json::from_value(action)
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
             })
         }
         "pm.request_tasks.capture" => {
@@ -9838,6 +9851,21 @@ mod tests {
         ] {
             assert!(matches!(
                 err(operation, params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        ok(
+            "pm.shared_work.change",
+            json!({"issue":7,"action":{"kind":"hand_over","to":"laptop"}}),
+        );
+        for params in [
+            json!({"issue":7}),
+            json!({"issue":7,"action":{"kind":"hand_over"}}),
+            json!({"issue":7,"action":{"kind":"accept","to":"laptop"}}),
+            json!({"issue":7,"action":{"kind":"accept"},"actor":"forged"}),
+        ] {
+            assert!(matches!(
+                err("pm.shared_work.change", params),
                 CliParseError::InvalidJson(_)
             ));
         }

@@ -793,7 +793,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(settingsTool).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator(".issue-bridge-root, .issue-queue-board, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
-  await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("Issues execution settings");
+  await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("This project");
   await expect(controls).toBeVisible();
   await expect(environments).toContainText("Available execution environments");
   // Issue #4777 AC-CAND1: Agents decides who starts, so this screen does not.
@@ -803,8 +803,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await environments.scrollIntoViewIfNeeded();
   await capture("execution-settings");
   await expect(page.locator(".issue-bridge-root")).toHaveCount(1);
-  await expect(settings.getByRole("tablist", { name: "Settings sections" })).toHaveAttribute("aria-orientation", "vertical");
-  await expect(settings.locator(".settings-tabs")).toContainText("Application settings");
+  await expect(settings.getByRole("tablist", { name: "Settings sections" })).toBeVisible();
   await expect(settings.locator(".settings-tabs")).toContainText("Project settings");
   for (const name of ["Max active", "Max active mode", "Apply Max active"]) {
     await expect(controls.getByLabel(name, { exact: true })).toHaveCount(0);
@@ -812,7 +811,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(controls.getByLabel("Autonomous", { exact: true })).toBeVisible();
   await expect(controls.getByLabel("Monitoring", { exact: true })).toHaveCount(0);
   await expect(controls.locator('[data-settings-launch-action="project-autonomy"]')).toBeVisible();
-  await expect(settings.locator('[data-settings-panel="system"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
+  await expect(settings.locator('[data-settings-panel="general"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
   await expect(settings.locator('[data-settings-panel="issues"]').getByLabel("Auto-apply updates", { exact: true })).toHaveCount(0);
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "issues" } })));
   await expect(executionSettings).toBeFocused();
@@ -861,7 +860,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await settings.locator('[data-settings-tab="issues"]').click();
   await expect(bug).toBeChecked();
   await expect(draft).toBeChecked();
-  const autonomous = controls.getByRole("checkbox", { name: "Autonomous", exact: true });
+  const autonomous = controls.getByRole("switch", { name: "Autonomous", exact: true });
   await autonomous.scrollIntoViewIfNeeded();
   await expect(autonomous).toBeInViewport({ ratio: 1 });
   const settingsWidth = await settings.locator(".settings-body").evaluate(element => ({
@@ -1677,6 +1676,9 @@ test("T-7b.2b.2: Running tier uses exact live window and clears stale explanatio
   await expect(detail.getByText("Description for #5", {exact:true})).toBeVisible();
   await detail.locator('[data-action="close-issue-preview"]').click();
   await page.mouse.move(1590, 1090);
+  await expect(select, "closing the detail returns to its row").toBeFocused();
+  await expect(popup, "the returned focus opens no explanation over the list").toBeHidden();
+  await select.blur();
   await select.focus();
   await expect(popup).toContainText("Acknowledged launch tier 0 (zero-based tiers)");
   await expect(select).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
@@ -1749,8 +1751,24 @@ test("the list groups issues by what they wait for and fits every width", async 
   for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
     await page.setViewportSize({ width, height });
     await expect(row(page, 11)).toBeVisible();
+    // The press that closed the last detail may leave the pointer on a row, whose
+    // explanation covers the rows below it. The focus it returns opens none.
+    await page.mouse.move(0, 0);
+    await expect(page.locator(".issue-control-explanation:visible")).toHaveCount(0);
     expect(await page.locator(".issue-bridge-root .knowledge-list-pane").evaluate(node => node.scrollWidth <= node.clientWidth),
       `the list does not scroll sideways at ${width}px`).toBe(true);
+    expect(await page.locator(".issue-queue-column .knowledge-row:visible").evaluateAll(rows => rows.filter(node => {
+      const text = [...node.querySelectorAll(".knowledge-row-title, .issue-card-labels, .knowledge-row-main > *")]
+        .filter(part => part.getClientRects().length).map(part => part.getBoundingClientRect());
+      const buttons = [...node.querySelectorAll(".knowledge-row-actions > *")]
+        .filter(part => part.getClientRects().length).map(part => part.getBoundingClientRect());
+      return buttons.some(button => text.some(part => part.right > button.left + 0.5 && part.left < button.right - 0.5
+        && part.bottom > button.top + 0.5 && part.top < button.bottom - 0.5));
+    }).map(node => (node as HTMLElement).dataset.issueNumber)), `no button covers a row's text at ${width}px`).toEqual([]);
+    if (width > 600) {
+      expect(await row(page, 12).locator(".issue-card-label").evaluate(node => node.scrollWidth <= node.clientWidth),
+        `a label reads in full beside a long title at ${width}px`).toBe(true);
+    }
     const listShot = info.outputPath(`issues-list-${width}.png`);
     await page.screenshot({ path: listShot });
     await info.attach(`issues-list-${width}`, { path: listShot, contentType: "image/png" });

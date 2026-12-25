@@ -870,6 +870,16 @@ the previous status or acting on open work.
   effect on the other machine: report it as waiting until `settled` shows its
   result, and never send it again under a new request. After a refusal, read
   the request again first.
+- The same reply lists under `work` what each of the person's machines is doing
+  on which Issue. It is information, not a claim: never start, stop or assign
+  an Issue because of it. Hand work over only when the person asks. The agent
+  must be stopped with `issue.monitor.stop` and its branch pushed; then call
+  `pm.shared_work.change` with `issue` and
+  `action:{kind:"hand_over",to:"<machine>"}`. On the machine that was asked,
+  answer with `accept` or `decline`, as the person decides. After `released`,
+  start the Issue there the usual way. `not_taken_in` names work of another
+  machine that the holder had not seen: look at its branch, and use `take_in`
+  only once that work is covered.
 - Pending sources are unclassified: read their original before `decompose`
   or justified `classify_non_task`; questions, chat and automatic ticks are
   not execution tasks. Never use `Capture` or claim an Intake actor to
@@ -1529,9 +1539,10 @@ body cannot hold `plan` / `tasks` sections.
   An element that names only `agent_id` keeps the settings already saved for
   that provider (model / reasoning / version / permissions / Docker / shell),
   so a plain reorder changes nothing else; a provider that is new to the pool
-  inherits the saved head's `skip_permissions`, `docker_lifecycle_intent`,
-  `windows_shell` and `runtime_target`. Write a field explicitly (`"model":
-  null`) to clear it. The reply's `changes` list names
+  inherits the saved head's `skip_permissions`, `docker_lifecycle_intent` and
+  `windows_shell`, and where it runs (`runtime_target`, `runtime_inherit`,
+  `docker_service`) unless you name any of those three. Write a field
+  explicitly (`"model": null`) to clear it. The reply's `changes` list names
   every omitted field that was inherited or reset (Issue #4079).
 
 ## Observing the running agents
@@ -2936,8 +2947,9 @@ They work only from the registered PM session. Read `status` in the reply:
   `agent.backend.delete {agent, id}`,
   `settings.agent_resource.set {agent_resource}`,
   `settings.board_provider.set {board_provider}`,
-  `settings.autostart.set {enabled}`, `settings.notifications.set {settings}`,
-  `usage.claude_account.set {enabled}`,
+  `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
+  `settings.machine.set {terminal_shell?, measurement_enabled?,
+  measurement_retention_days?}`, `settings.notifications.set {settings}`,
   `update.download {version}`, `update.apply_when_idle {version}`.
   - The first call changes nothing, puts a card in Decide and returns
     `confirmation_required`. Tell the user what waits there and continue
@@ -2946,8 +2958,8 @@ They work only from the registered PM session. Read `status` in the reply:
   - Never answer that card yourself. Only the user's own press on the screen
     counts. After `declined`, do not ask again unless the user brings it up.
 - Read first: `settings.system.read`, `settings.autostart.read`,
-  `settings.board_auth.read`, `settings.notifications.read`,
-  `project.environment_set.read`,
+  `settings.machine.read`, `settings.notifications.read`,
+  `settings.board_auth.read`, `project.environment_set.read`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,
   `metrics.landed`.

@@ -78,7 +78,7 @@ test.describe("Surface rail", () => {
       await expect(main).toHaveAttribute("data-surface", visibleSurface);
       await expect(main.locator(`.workspace-window[data-id='${focusedId}']`)).toBeVisible();
       if (surface === "settings") {
-        await expect(main.getByRole("tab", { name: "System", exact: true })).toHaveAttribute("aria-selected", "true");
+        await expect(main.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true");
         await expect(main.locator(".issue-bridge-root")).toHaveCount(0);
       }
       await expectSurfaceOnly(page);
@@ -525,7 +525,7 @@ test.describe("Surface rail", () => {
       await expect(right).toHaveAttribute("data-active", "true");
     }
     for (const pane of [left, right]) {
-      await pane.getByRole("tab", { name: "System", exact: true }).click();
+      await pane.getByRole("tab", { name: "General", exact: true }).click();
       const language = pane.getByLabel("Output Language", { exact: true });
       await expect(language).toBeVisible();
       expect(await language.evaluate(node => node.closest(".split-pane")?.getAttribute("aria-label")))
@@ -659,10 +659,12 @@ test.describe("Surface rail", () => {
     await chooseInNavigation(page, '.op-rail__surface[data-surface="settings"]');
     const settings = page.locator('.workspace-window[data-preset="settings"]');
     const railPopup = page.locator("#rail-control-explanation");
-    const systemTab = settings.getByRole("tab", { name: "System", exact: true });
+    const firstTab = settings.getByRole("tab", { name: "General", exact: true });
+    await settings.getByRole("tab", { name: "PM", exact: true }).click();
+    await expect(firstTab).toHaveAttribute("aria-selected", "false");
     // Exercise click-through where a rail explanation covers that tab:
     // use whichever entry lines up with it.
-    const tabBounds = await systemTab.boundingBox();
+    const tabBounds = await firstTab.boundingBox();
     let left = 0, right = 0, top = 0, bottom = 0;
     for (const item of await page.locator("#op-rail .op-rail__surface:visible").all()) {
       await item.hover();
@@ -678,8 +680,8 @@ test.describe("Surface rail", () => {
     await expect(railPopup).toBeVisible();
     // This is an ordinary native click at a point inside both existing UI
     // rectangles; the explanation must not consume the underlying tab action.
-    await systemTab.click({ position: { x: point.x - tabBounds!.x, y: point.y - tabBounds!.y } });
-    await expect(systemTab).toHaveAttribute("aria-selected", "true");
+    await firstTab.click({ position: { x: point.x - tabBounds!.x, y: point.y - tabBounds!.y } });
+    await expect(firstTab).toHaveAttribute("aria-selected", "true");
     await expect(railPopup).toBeHidden();
     await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
     const issueView = page.locator('.workspace-window[data-preset="issue"]');
@@ -865,7 +867,7 @@ test.describe("Surface rail", () => {
 
     await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
     await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs", "Notifications"]);
-    await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["Settings", "Logs", "Env vars"]);
+    await expect(page.locator("#app-tools .op-rail__surface-label")).toHaveText(["Settings", "Branches", "Logs", "Env vars"]);
     await expect(entry("pm")).toHaveCount(0);
     for (const surface of ["themes", "issues", "works", "agents", "board", "notifications", "settings"]) {
       await expect(entry(surface).locator("svg")).toBeVisible();
@@ -978,6 +980,7 @@ test.describe("Surface rail", () => {
       await expect(rail.locator(`[data-cmd="open-${preset}"]`)).toBeInViewport({ ratio: 1 });
     }
 
+    await expect(page.locator(".toast-alerts__item:visible"), "no card covers the list").toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("sidebar-400.png") });
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
@@ -988,8 +991,8 @@ test.describe("Surface rail", () => {
   test.describe("Settings touch navigation", () => {
     test.use({ hasTouch: true });
     const settingsPanelIds = [
-      "system", "supported-agents", "custom-agents", "agent-backends",
-      "usage", "phone", "issues", "hooks",
+      "general", "pm", "work", "environment", "board", "metrics", "system",
+      "supported-agents", "custom-agents", "agent-backends", "usage", "issues", "hooks",
     ];
     // Issue #6476: a turned-on phone connection, so its buttons are measured too.
     // Registered after the embedded routes, which otherwise answer 404 first.
@@ -1011,9 +1014,10 @@ test.describe("Surface rail", () => {
       expect(await tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab"))))
         .toEqual(settingsPanelIds);
       const heights = () => tabs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
-      expect(await heights()).toEqual(Array(settingsPanelIds.length).fill(30));
+      const desktopHeights = settingsPanelIds.map((_, index) => index < 7 ? 40 : 34);
+      expect(await heights()).toEqual(desktopHeights);
       await page.setViewportSize({ width: 601, height: 900 });
-      expect(await heights(), "601px retains desktop tab heights").toEqual(Array(settingsPanelIds.length).fill(30));
+      expect(await heights(), "601px retains desktop tab heights").toEqual(desktopHeights);
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         const sizes = await tabs.evaluateAll(nodes => nodes.map(node => {
@@ -1041,7 +1045,7 @@ test.describe("Surface rail", () => {
 
     // SPEC #6476 T-005sf: inside the panels, checkboxes were 13-16px, selects
     // and inputs 32px and buttons 36px on a phone. A checkbox's tap target is
-    // its label when it has one, otherwise the box itself.
+    // its label when it has one, otherwise the box itself. A switch is its own.
     test("Settings panel form controls are 44px tap targets on a phone", async ({ page }, info) => {
       const errors = captureBrowserErrors(page);
       await installSurfaceAssets(page);
@@ -1060,13 +1064,13 @@ test.describe("Surface rail", () => {
         mode_args: { normal: [], continue: [], resume: [] }, skip_permissions_args: [], env: {} }] }));
       await tabs.filter({ hasText: "Custom Agents" }).click();
       await expect(settings.locator(".icon-button:visible")).not.toHaveCount(0);
-      await tabs.filter({ hasText: "Phone connection" }).click();
+      await tabs.filter({ hasText: "System" }).click();
       await expect(settings.getByRole("button", { name: "Show QR code" })).toBeVisible();
       const targets = () => settings.evaluate(root => [...root.querySelectorAll(":is(button, input, select, textarea)")]
         .filter(node => !node.closest(".settings-tabs") && (node as HTMLElement).offsetParent !== null)
         .map(node => {
           const input = node as HTMLInputElement;
-          const label = input.type === "checkbox"
+          const label = input.type === "checkbox" && input.getAttribute("role") !== "switch"
             ? input.closest("label") || (input.id ? root.querySelector(`label[for="${input.id}"]`) : null)
             : null;
           const target = (label || node) as HTMLElement;
@@ -1107,11 +1111,11 @@ test.describe("Surface rail", () => {
         await page.screenshot({ path: info.outputPath(`settings-form-${width}.png`) });
       }
       const trust = settings.locator('input[type="checkbox"][id$="settings-system-codex-hooks"]');
-      const label = settings.locator("label", { has: page.locator('input[id$="settings-system-codex-hooks"]') });
+      await settings.getByRole("tab", { name: "Work", exact: true }).tap();
       await expect(trust).toBeEnabled();
       const before = await trust.isChecked();
-      const box = (await label.boundingBox())!;
-      await label.tap({ position: { x: box.width - 4, y: box.height - 4 } });
+      const box = (await trust.boundingBox())!;
+      await trust.tap({ position: { x: box.width - 4, y: box.height - 4 } });
       await expect(trust).toBeChecked({ checked: !before });
       expect(errors, "zero console/page errors").toEqual([]);
     });
@@ -1154,7 +1158,7 @@ test.describe("Surface rail", () => {
     await board.locator(".board-all-filter").click();
     await expect(board.locator(".board-all-filter")).toHaveAttribute("aria-pressed", "true");
     await expect(draft).toHaveValue("Unsent draft");
-    const controls = ".board-root:visible :is(.board-toolbar button, .board-destination-chip, .board-composer-bar :is(button, input, select, textarea)):visible";
+    const controls = ".board-root:visible :is(.board-toolbar button, .board-composer-bar :is(button, input, select, textarea)):visible";
     const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
       const box = node.getBoundingClientRect();
       return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 30) || node.className, width: box.width, height: box.height };
@@ -1170,7 +1174,7 @@ test.describe("Surface rail", () => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const measured = await sizes();
-      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["For you", "Questions", "Refresh board", "Board destination settings, currently Not set", "Send to", "Post"]));
+      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["For you", "Questions", "Refresh board", "Send to", "Post"]));
       for (const control of measured) {
         expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);

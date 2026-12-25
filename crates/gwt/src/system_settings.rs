@@ -26,8 +26,10 @@ use crate::protocol::{AgentResourceSettings, BackendEvent};
 pub enum SystemSettingsError {
     #[error("invalid language `{0}`: expected `auto`, `en`, or `ja`")]
     InvalidLanguage(String),
-    #[error("invalid board provider `{0}`: expected `local`, `slack`, or `teams`")]
+    #[error("invalid board provider `{0}`: expected `local`")]
     InvalidBoardProvider(String),
+    #[error("{0} is no longer a Board source; the Board is kept on GitHub Discussions")]
+    RemovedBoardProvider(&'static str),
     /// SPEC #1921 Phase 86 (#3813): agent resource policy failed validation.
     #[error("invalid agent resource policy: {0}")]
     InvalidAgentResource(String),
@@ -41,8 +43,10 @@ pub enum SystemSettingsError {
 /// constant so the dispatch validator and (future) tests share it.
 pub const ALLOWED_LANGUAGES: &[&str] = &["auto", "en", "ja"];
 
-/// Whitelist of Board provider values the System tab can persist (SPEC-2959).
-pub const ALLOWED_BOARD_PROVIDERS: &[&str] = &["local", "slack", "teams"];
+/// The Board provider values that can still be asked for. A `slack` or `teams`
+/// saved earlier stays in its file and is not offered or used
+/// (board-remote-discussion-sync FR-018).
+pub const ALLOWED_BOARD_PROVIDERS: &[&str] = &["local"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemSettingsSnapshot {
@@ -63,8 +67,8 @@ pub fn validate_board_provider(
     let trimmed = value.trim().to_lowercase();
     match trimmed.as_str() {
         "local" => Ok((trimmed, BoardProviderKind::Local)),
-        "slack" => Ok((trimmed, BoardProviderKind::Slack)),
-        "teams" => Ok((trimmed, BoardProviderKind::Teams)),
+        "slack" => Err(SystemSettingsError::RemovedBoardProvider("Slack")),
+        "teams" => Err(SystemSettingsError::RemovedBoardProvider("Teams")),
         _ => Err(SystemSettingsError::InvalidBoardProvider(value.to_string())),
     }
 }
@@ -101,7 +105,7 @@ pub fn read_settings(path: &Path) -> Result<SystemSettingsSnapshot, SystemSettin
             .clone()
             .unwrap_or_else(|| "auto".to_string()),
         codex_trust_managed_hooks: Some(codex_trust_managed_hooks_enabled(&settings)),
-        board_provider: settings.board.provider.as_str().to_string(),
+        board_provider: BoardProviderKind::Local.as_str().to_string(),
         agent_resource: settings.agent.resource.clone(),
         works_preview_lines: effective_works_preview_lines(&settings),
     })
@@ -123,9 +127,9 @@ pub fn write_settings(
     works_preview_lines: Option<u32>,
 ) -> Result<SystemSettingsSnapshot, SystemSettingsError> {
     let canonical = validate_language(language)?;
-    // Validate the provider (if supplied) before touching disk so an invalid
-    // value never half-writes config.
-    let provider = board_provider.map(validate_board_provider).transpose()?;
+    // Only the one source can be asked for, so there is nothing to store, and a
+    // choice saved earlier stays as it was written.
+    board_provider.map(validate_board_provider).transpose()?;
     if let Some(lines) = works_preview_lines {
         if !(3..=10).contains(&lines) {
             return Err(SystemSettingsError::InvalidWorksPreviewLines(lines));
@@ -141,9 +145,6 @@ pub fn write_settings(
         if let Some(value) = codex_trust_managed_hooks {
             settings.agent.codex_trust_managed_hooks = Some(value);
         }
-        if let Some((_, kind)) = provider {
-            settings.board.provider = kind;
-        }
         if let Some(resource) = agent_resource {
             settings.agent.resource = resource.clone();
         }
@@ -157,7 +158,7 @@ pub fn write_settings(
         auto_apply_updates: settings.auto_apply_updates.unwrap_or(false),
         language: canonical,
         codex_trust_managed_hooks: Some(codex_trust_managed_hooks_enabled(&settings)),
-        board_provider: settings.board.provider.as_str().to_string(),
+        board_provider: BoardProviderKind::Local.as_str().to_string(),
         agent_resource: settings.agent.resource.clone(),
         works_preview_lines: effective_works_preview_lines(&settings),
     })
@@ -322,19 +323,23 @@ pub fn write_board_provider_config_in(
     tenant_id: Option<String>,
     client_secret: Option<String>,
 ) -> Result<BoardProviderConfigSnapshot, SystemSettingsError> {
-    let (_, kind) = validate_board_provider(provider)?;
-    let provider_key = match kind {
-        BoardProviderKind::Slack => "slack",
-        BoardProviderKind::Teams => "teams",
-        BoardProviderKind::Local => {
+    let provider_key = match provider.trim().to_lowercase().as_str() {
+        "slack" => "slack",
+        "teams" => "teams",
+        "local" => {
             return Err(SystemSettingsError::InvalidBoardProvider(
                 "local has no provider configuration".to_string(),
             ))
         }
+        _ => {
+            return Err(SystemSettingsError::InvalidBoardProvider(
+                provider.to_string(),
+            ))
+        }
     };
 
-    update_settings(path, |settings| match kind {
-        BoardProviderKind::Slack => {
+    update_settings(path, |settings| match provider_key {
+        "slack" => {
             if let Some(v) = &client_id {
                 settings.board.slack.client_id = normalize_field(&Some(v.clone()));
             }
@@ -342,7 +347,7 @@ pub fn write_board_provider_config_in(
                 settings.board.slack.default_channel = normalize_field(&Some(v.clone()));
             }
         }
-        BoardProviderKind::Teams => {
+        _ => {
             if let Some(v) = &client_id {
                 settings.board.teams.client_id = normalize_field(&Some(v.clone()));
             }
@@ -353,7 +358,6 @@ pub fn write_board_provider_config_in(
                 settings.board.teams.default_channel = normalize_field(&Some(v.clone()));
             }
         }
-        BoardProviderKind::Local => unreachable!(),
     })?;
 
     if let Some(secret) = client_secret {
@@ -695,52 +699,32 @@ mod tests {
         }
     }
 
+    /// board-remote-discussion-sync FR-018: the choice is gone, the file is not.
     #[test]
-    fn board_provider_defaults_to_local_and_roundtrips() {
+    fn slack_and_teams_cannot_be_chosen_and_a_saved_choice_stays_in_the_file() {
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("config.toml");
-
-        // Missing config → local default.
         assert_eq!(read_settings(&path).unwrap().board_provider, "local");
 
-        // Persist slack and read it back; language is unchanged.
-        let snapshot = write_settings(&path, "auto", None, Some("slack"), None, None).unwrap();
-        assert_eq!(snapshot.board_provider, "slack");
-        assert_eq!(read_settings(&path).unwrap().board_provider, "slack");
-
-        // None leaves the persisted provider unchanged.
-        let snapshot = write_settings(&path, "en", None, None, None, None).unwrap();
-        assert_eq!(snapshot.board_provider, "slack");
-    }
-
-    #[test]
-    fn validate_board_provider_accepts_canonical_and_rejects_unknown() {
-        assert_eq!(validate_board_provider(" Local ").unwrap().0, "local");
-        assert_eq!(validate_board_provider("SLACK").unwrap().0, "slack");
-        assert_eq!(validate_board_provider("teams").unwrap().0, "teams");
-        assert!(validate_board_provider("discord").is_err());
-    }
-
-    #[test]
-    fn update_event_persists_board_provider() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("config.toml");
-        let event = update_event(
-            &path,
-            "auto".to_string(),
-            None,
-            Some("teams".to_string()),
-            None,
-            None,
-        );
-        match event {
-            BackendEvent::SystemSettingsUpdated { board_provider, .. } => {
-                assert_eq!(board_provider.as_deref(), Some("teams"))
-            }
-            other => panic!("expected SystemSettingsUpdated, got {other:?}"),
+        std::fs::write(&path, "[board]\nprovider = \"slack\"\n").unwrap();
+        assert_eq!(read_settings(&path).unwrap().board_provider, "local");
+        for removed in ["SLACK", "teams"] {
+            let error = write_settings(&path, "ja", None, Some(removed), None, None).unwrap_err();
+            assert!(
+                error.to_string().contains("no longer a Board source"),
+                "{error}"
+            );
         }
-        let reloaded = Settings::load_from_path(&path).unwrap();
-        assert_eq!(reloaded.board.provider, BoardProviderKind::Teams);
+        // A screen sends back what it was shown, next to what it changes.
+        let snapshot = write_settings(&path, "ja", None, Some("local"), None, None).unwrap();
+        assert_eq!(snapshot.board_provider, "local");
+        assert_eq!(snapshot.language, "ja");
+        assert_eq!(
+            Settings::load_from_path(&path).unwrap().board.provider,
+            BoardProviderKind::Slack
+        );
+        assert!(validate_board_provider("discord").is_err());
+        assert_eq!(validate_board_provider(" Local ").unwrap().0, "local");
     }
 
     #[test]

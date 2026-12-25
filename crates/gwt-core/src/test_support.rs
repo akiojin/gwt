@@ -95,6 +95,79 @@ pub fn recv_event<T>(receiver: &std::sync::mpsc::Receiver<T>, event: &str) -> T 
         }
     }
 }
+
+/// Wait until `probe` holds. For state another thread or process publishes
+/// without a notification a test could receive: the state decides, and the
+/// shared guard only ends a fixture that never gets there.
+#[track_caller]
+pub fn wait_until(event: &str, mut probe: impl FnMut() -> bool) {
+    let guard = hang_deadline();
+    while !probe() {
+        assert!(
+            std::time::Instant::now() < guard,
+            "waiting for {event}: fixture exceeded the hang guard"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// CPU time the calling thread has used. A budget on what a call *computes*
+/// compares two of these: unlike elapsed time, it does not grow while a loaded
+/// host runs something else.
+#[cfg(windows)]
+pub fn thread_cpu_time() -> std::time::Duration {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentThread, GetThreadTimes},
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: all outputs are valid and this current-thread pseudo handle is borrowed.
+    unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+        .unwrap();
+    }
+    let ticks =
+        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    std::time::Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
+/// CPU time the calling thread has used. A budget on what a call *computes*
+/// compares two of these: unlike elapsed time, it does not grow while a loaded
+/// host runs something else.
+#[cfg(unix)]
+pub fn thread_cpu_time() -> std::time::Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: time is valid output storage for the calling thread's CPU clock.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
+        0
+    );
+    std::time::Duration::new(
+        u64::try_from(time.tv_sec).unwrap(),
+        u32::try_from(time.tv_nsec).unwrap(),
+    )
+}
+
+/// The absolute deadline for code under test that requires one while the test
+/// is about something else. Reaching it means the test is wedged.
+pub fn hang_deadline() -> std::time::Instant {
+    std::time::Instant::now() + crate::deadline_budget::HANG_GUARD
+}
+
 #[cfg(windows)]
 use std::{
     collections::HashMap,
@@ -1275,6 +1348,16 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         drop(tx);
         recv_event(&rx, "producer ready");
+    }
+
+    #[test]
+    fn wait_until_returns_once_the_probe_holds() {
+        let mut probes = 0;
+        wait_until("third probe", || {
+            probes += 1;
+            probes == 3
+        });
+        assert_eq!(probes, 3);
     }
 
     #[cfg(windows)]

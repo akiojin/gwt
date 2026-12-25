@@ -2,8 +2,8 @@
 id: opencode-agent-alignment
 title: OpenCode エージェント整合 — npm パッケージ起動経路・hook 配線検証・resume/model parity
 area: core
-version: 1
-revision: 3
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -58,14 +58,14 @@ gwt 利用者が Launch wizard から OpenCode を選んで起動したとき、
 
 ## 機能要件
 
-- **FR-001**: OpenCode descriptor の `package_name` を `Some("opencode-ai")` に設定し、version 選択時は package runner（bunx→npx）、`installed` 選択時は生バイナリ起動とする。
-- **FR-002**: version 指定での OpenCode 起動は `bunx opencode-ai@<version>`（bunx 不在時は npx へフォールバック）で spawn され、native バイナリが無い環境でも `No viable candidates found in PATH` で失敗しない。
+- **FR-001**: OpenCode descriptor の `package_name` を `Some("opencode-ai")` に設定し、version 選択時は package runner（bunx→npx）、`installed` 選択時は生バイナリ起動とする。（一部置き換え、2026-12-25 に明記：npm package を package runner で起動する経路は廃止した（冒頭の差異注記）。インストール済みの実行ファイルで起動することは有効。削除せず明記して残す）
+- **FR-002**: version 指定での OpenCode 起動は `bunx opencode-ai@<version>`（bunx 不在時は npx へフォールバック）で spawn され、native バイナリが無い環境でも `No viable candidates found in PATH` で失敗しない。（廃止済み、2026-12-25 に明記：npm package を package runner で起動する経路は廃止した（冒頭の差異注記）。削除せず明記して残す）
 - **FR-003**: native バイナリも bunx/npx も無い場合、`crates/gwt/src/app_runtime/launch_errors.rs` に OpenCode 専用分岐を追加し、`is_antigravity_missing_binary_error` と同型の install 導線つき actionable エラーを表示する。
 - **FR-004**: OpenCode の hook 配線を実機検証し修正する。`opencode.json` の `"plugin"` に相対ファイルパスを書く現状が無効なら除去し、`OPENCODE_CONFIG_DIR/plugins/` 自動ロードに正しく依存させ、5 つの hook イベントが発火することを確認する。
 - **FR-005**: OpenCode の非対話運用（permission）方式を確定する。OpenCode は CLI フラグでなく `permission` config で制御するため、gwt 自動運用で実際に読まれる経路（config 配置を含む）で非対話化を実装する。
 - **FR-006**: resume parity を確認する。`--continue`（最新）/`--session <id>`（指定）のマッピングが正しいことを保証し、resume picker（`opencode session list`）の対応有無を本 SPEC のスコープとして明記する。
 - **FR-007**: model parity を確認する。`--model provider/model` 形式と、gwt の model 一覧 populate が OpenCode で機能することを保証する。
-- **FR-008**（第2弾、wizard model free-text）: `AgentId::supports_freetext_model()` に OpenCode を含め、`current_agent_supports_freetext_model()` 経由で wizard が OpenCode 選択時に model free-text フィールドを表示・`self.model` に plumb する。
+- **FR-008**（第2弾、wizard model free-text）: `AgentId::supports_freetext_model()` に OpenCode を含め、`current_agent_supports_freetext_model()` 経由で wizard が OpenCode 選択時に model free-text フィールドを表示・`self.model` に plumb する。（廃止済み、2026-12-25 に明記：人は、モデル、熟練度、推論をどの画面でも選ばない（オーナー 2026-12-25「人がモデル選択をする必要はないと思いました」）。後継は specs/monitor/agent-presets.md FR-032。削除せず明記して残す）
 - **FR-009**（第2弾、needs-setup 検知 + banner）: `crates/gwt-skills/src/provider_hooks.rs` に `opencode_is_configured(data_home)` =（auth.json 存在 かつ credentials ≥1）と `opencode_is_configured_global()` を実装する（`hermes_is_configured` と対称、data_home は `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode`）。wizard hydrate で `set_opencode_needs_setup`、view `opencode_needs_setup`、`launch-wizard-surface.js` でノンブロッキングバナー。
 - **FR-010**（第2弾、in-pane setup launcher）: `ShellLaunchConfig` に `command_override` / `command_args_override`(Option) を追加し `build_shell_process_launch` が override 優先で `ProcessLaunch` を組む。`LaunchWizardAction::RunOpenCodeSetup` を新設し、`resolve_runner(OpenCode, version)` + `["auth","login"]` で Shell launch を完了。banner に「Run OpenCode setup」ボタン。
 - **FR-011**（第2弾、capability/telemetry）: types capability に OpenCode を反映、`launch_wizard_action_label` に `run_opencode_setup` を追加する（exhaustive）。
@@ -78,11 +78,11 @@ gwt 利用者が Launch wizard から OpenCode を選んで起動したとき、
 
 ## 受け入れ基準
 
-- **AC-001**: 受け入れシナリオ 1（bunx 起動成功）の期待結果を満たす。
+- **AC-001**: 受け入れシナリオ 1（bunx 起動成功）の期待結果を満たす。（廃止済み、2026-12-25 に明記：FR-002 の注記と同じ。削除せず明記して残す）
 - **AC-002**: 受け入れシナリオ 2（hook 発火）の期待結果を満たす（認証済み callback 確認は未了。機能要件の状態注記を参照）。
 - **AC-003**: 受け入れシナリオ 3（欠落時の親切なエラー）の期待結果を満たす。
 - **AC-004**: 受け入れシナリオ 4（resume 引数）の期待結果を満たす。
-- **AC-005**: AS-5（model free-text、第2弾）の期待結果を満たす。
+- **AC-005**: AS-5（model free-text、第2弾）の期待結果を満たす。（廃止済み、2026-12-25 に明記：FR-008 の注記と同じ。削除せず明記して残す）
 - **AC-006**: AS-6（未設定 banner、第2弾）の期待結果を満たす。
 - **AC-007**: AS-7（in-pane setup launcher、第2弾）の期待結果を満たす。
 - **AC-008**: `cargo test -p gwt-agent -p gwt-skills -p gwt --all-features` が GREEN（`build_opencode_args` と `resolve_runner(AgentId::OpenCode, "<version>")` が `opencode-ai` package runner を返すテストを含む）（原典 成功基準）。
@@ -103,3 +103,4 @@ gwt 利用者が Launch wizard から OpenCode を選んで起動したとき、
 - v1（2026-12-04、#8148）：Issue #3151 から転記。受け入れシナリオ・成功基準へ AC 番号を付番した。
 - v1 r2（2026-12-08、#8149）：原典（Issue #3151 の本文）と箇条単位で照合した。機能要件・受け入れ基準の差し替え 0 件、追加 0 件。第2弾の対象外のうち落ちていた 1 項目（`command_override` 機構の Hermes 側 follow-up への再利用は別 Issue）を原文で追記した。
 - v1 r3（2026-12-25、#8152）：受け入れシナリオ 2 に、今の OpenCode での届き方と、正本（skill-system-and-hooks FR-233）を補足した。
+- v2 r1（2026-12-25、#9052）：意味変更。npm の経路の廃止と、人がモデルを選ばないオーナー決定（2026-12-25）に合わせ、FR-001・FR-002・FR-008・AC-001・AC-005 に置き換えを明記した。元の文面は変えていない。
