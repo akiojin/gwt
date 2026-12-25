@@ -1276,9 +1276,10 @@ See [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) for the shared capa
 the recommendation are allowed, with a warning that verification may not finish and
 timing-dependent test failures may block unrelated PRs. In roster projects, automation uses
 `scheduler.config.set` with `{"max_active":4}` to grow the roster to at least four
-registered members. To return the machine limit to Auto, use the **Auto** button beside
-**Agent limit** or `scheduler.config.set` with `{"max_active_mode":"auto"}`;
-this also works with a roster and keeps its members.
+registered members. In the app, **gwt settings > Work > Tasks at once** is the number for
+this computer, and **Do less while this computer is busy** lets gwt start fewer while
+CPU, memory or disk space is short. `scheduler.config.set` with `{"max_active_mode":"auto"}`
+turns that switch on; this also works with a roster and keeps its members.
 Explicit Manual limits and roster resize requests may not exceed 256; `max_active`
 still requires a positive value. Reducing a request preserves registered members,
 and existing larger rosters remain readable.

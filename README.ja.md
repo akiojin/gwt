@@ -1182,8 +1182,9 @@ PM 窓の会計は別に表示します。
 共通の容量設定の仕様は [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) を参照してください。推奨値を超える入力も許可しますが、
 検証が完走しない可能性と、時間に依存するテストの失敗が無関係な PR を妨げる可能性を警告します。
 名簿のあるプロジェクトでは `scheduler.config.set` に `{"max_active":4}` を渡すと登録メンバーが4人に満たない場合に追加します。
-machine 上限を Auto に戻すには **Agent limit** の隣の **Auto** ボタン、または
-`scheduler.config.set` の `{"max_active_mode":"auto"}` を使います。
+画面では、**gwt settings > Work > Tasks at once** がこの端末で同時に進める数で、
+**Do less while this computer is busy** がオンの間は、CPU・メモリ・ディスクが足りない時に gwt が数を減らします。
+`scheduler.config.set` の `{"max_active_mode":"auto"}` は、この切り替えをオンにします。
 名簿のあるプロジェクトでも使え、登録メンバーは維持します。
 明示的な Manual 上限・名簿サイズの指定は 256 以下です。`max_active` は従来どおり正数を指定します。
 人数を減らしても登録メンバーは削除せず、256 人を超える既存名簿も読み取りできます。名簿のない旧設定では、

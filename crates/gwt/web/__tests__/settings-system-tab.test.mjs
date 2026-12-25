@@ -748,7 +748,7 @@ test("Autostart snapshots jointly render mounted Settings and remain immutable a
 });
 
 test("Issue #5531: mounted Settings recovers all lost reads without replaying writes or replacing input", () => {
-  const { surface, body, document, sent } = createSettingsHarness();
+  const { surface, body, document, window, sent } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
   assert.equal(sent.filter(message => message.kind === "get_autostart_status").length, 1);
   assert.equal(surface.systemSettingsModel.read().autostartChecking, true);
@@ -760,8 +760,9 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
   assert.equal(sent.filter(message => message.kind === "get_autostart_status").length, 1,
     "another mount does not duplicate a pending status read");
   secondBody.remove();
-  const draft = body.querySelector('[data-action="monitor-limit"]');
+  const draft = body.querySelector('[data-machine-setting="workers"]');
   draft.value = "7";
+  draft.dispatchEvent(new window.Event("input"));
   assert.equal(surface.customAgentsModel.read().catalog.loading, true);
   sent.length = 0;
   surface.resyncSettings();
@@ -775,7 +776,7 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
     { kind: "list_agent_backends", agent: "codex" },
     { kind: "get_setup_checks" },
   ]);
-  assert.equal(body.querySelector('[data-action="monitor-limit"]'), draft);
+  assert.equal(body.querySelector('[data-machine-setting="workers"]'), draft);
   assert.equal(draft.value, "7");
   sent.length = 0;
   body.remove();
@@ -1227,7 +1228,7 @@ test("every machine setting has one place", () => {
   assert.deepEqual(titles("general"), ["Theme", "Output Language", "Terminal shell", "Settings folder",
     "Auto-apply updates", "Keyboard shortcuts", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
   assert.deepEqual(titles("pm"), ["Agents"]);
-  assert.deepEqual(titles("work"), ["Agent limit", "Isolate agent process trees", "Resource preset", "Agent process priority",
+  assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Isolate agent process trees", "Resource preset", "Agent process priority",
     "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks"]);
   assert.deepEqual(titles("board"), ["Stored in"]);
   assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for"]);
@@ -1310,20 +1311,48 @@ test("the environment tab mounts its sets once, when it opens for the first time
   assert.deepEqual(mounted, ["settings"]);
 });
 
-test("Agent limit says what Auto allows now and what holds it there", () => {
-  const { surface, body, flush } = createSettingsHarness();
+// core/work-slots FR-004 and FR-005: one number and one switch for this computer.
+test("how many tasks run at once is one number and one switch", () => {
+  const { surface, body, window, sent, flush } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const note = status => {
-    surface.applyIssueSettingsStatus(status, "/projects/A");
+  const setting = name => body.querySelector(`[data-settings-panel="work"] [data-machine-setting="${name}"]`);
+  const [count, lower, note] = ["workers", "lower-when-busy", "workers-note"].map(setting);
+  const answer = more => surface.applyMachineSettings({ ...MACHINE, worker_count: 3, lower_when_busy: true, ...more });
+  assert.ok(count.disabled && lower.disabled);
+  surface.applyMachineSettings(MACHINE);
+  assert.ok(count.disabled && lower.disabled, "gwt has not decided the first number yet");
+  assert.match(note.textContent, /once it has read every project/);
+  answer();
+  assert.deepEqual([count.value, lower.checked, note.hidden], ["3", true, true]);
+
+  count.value = "5";
+  count.dispatchEvent(new window.Event("input"));
+  answer();
+  assert.equal(count.value, "5", "an answer does not take away what is being typed");
+  count.dispatchEvent(new window.Event("change"));
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", worker_count: 5 });
+  answer({ error: "choose a number from 1 to 32" });
+  assert.equal(count.value, "3");
+  lower.checked = false;
+  lower.dispatchEvent(new window.Event("change"));
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", lower_when_busy: false });
+  const asked = sent.length;
+  count.value = "";
+  count.dispatchEvent(new window.Event("change"));
+  assert.deepEqual([sent.length, count.value], [asked, "3"]);
+
+  const busy = capacity => {
+    surface.applyIssueSettingsStatus({ agent_capacity: { measurement_complete: true, limiting_constraint: "ram", ...capacity } }, "/projects/A");
     flush();
-    return body.querySelector("[data-agent-limit-note]").textContent;
+    return note.textContent;
   };
-  const capacity = { measurement_complete: true, recommended_worker_limit: 3, limiting_constraint: "ram" };
-  assert.equal(note({ max_active_agents: 3, agent_capacity: capacity }), "Auto now allows 3 agents, held by memory.");
-  assert.equal(note({ max_active_agents: 1, agent_capacity: { measurement_complete: false } }),
-    "Auto now allows 1 agent. Measuring what this computer can carry…");
-  assert.equal(note({ max_active_agents: 8, max_active_agents_override: 8, agent_capacity: capacity }),
-    "Fixed at 8 agents. Auto would allow 3 agents now. Lower it if this computer slows down.");
+  assert.equal(busy({ recommended_worker_limit: 1 }), "Up to 1 for now, because this computer is short of memory.");
+  assert.equal(busy({ recommended_worker_limit: 0, other_live_agents: 3, other_pm_agents: 1 }),
+    "Up to 2 for now, because this computer is short of memory.", "what other projects do counts too");
+  assert.equal(busy({ recommended_worker_limit: 3 }), "");
+  busy({ recommended_worker_limit: 1 });
+  answer({ lower_when_busy: false });
+  assert.equal(note.textContent, "", "the number holds, busy or not");
 });
 
 test("General says what gwt lacks and how to fix it, and checks only when shown or asked", () => {
