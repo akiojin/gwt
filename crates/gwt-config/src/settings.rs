@@ -205,6 +205,9 @@ pub struct ProjectOwnerConfig {
     /// Own each new agent PTY in a separate seat host process (Issue #9051).
     /// Seats that already run keep the owner they were started with.
     pub seat_host: bool,
+    /// Collect provider usage in the gwtd of the whole terminal instead of the
+    /// gwt process (Issue #9051). Read when gwt starts.
+    pub terminal_gwtd: bool,
 }
 
 /// Optional overrides for the built-in performance budgets.
@@ -884,6 +887,7 @@ mod tests {
         assert!(!Settings::default().project_owner.seat_host);
         let settings: Settings = toml::from_str("[project_owner]\nseat_host = true\n").unwrap();
         assert!(settings.project_owner.seat_host);
+        assert!(!settings.project_owner.terminal_gwtd);
         assert_eq!(settings.project_owner.reconciliation_timeout_secs, None);
     }
 

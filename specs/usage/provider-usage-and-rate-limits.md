@@ -3,13 +3,14 @@ id: provider-usage-and-rate-limits
 title: Provider Usage & Rate Limits — Codex/Claude Code 使用量・レートリミット表示
 area: usage
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - operator-design-system
   - server-url-surface
   - agent-color-coding
   - runtime-daemon
+  - terminal-gwtd
   - notification-error-bus
 issues:
   - 2970
@@ -143,7 +144,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **FR-004**: Claude Code のアカウント枠は `GET https://api.anthropic.com/api/oauth/usage` から取得し、`five_hour` / `seven_day` / `seven_day_opus` / `seven_day_sonnet` を対応する窓に対応付ける。
 - **FR-005**: Claude のアカウント枠取得時は OAuth トークンを macOS では Keychain（service `Claude Code-credentials`）、他 OS では `~/.claude/.credentials.json` から解決し、`Authorization: Bearer <token>` / `anthropic-beta: oauth-2025-04-20` / `User-Agent: claude-code/<version>` / `Content-Type: application/json` を付与する。
 - **FR-006**: Claude アカウント枠のポーリング間隔は 180 秒以上を保証し、429・非 200・トークン欠如時は対応する劣化状態に写像し、間隔を縮めない。
-- **FR-007**: 使用量ポーリングは GUI（WebSocket クライアント）接続中のみ稼働し、GUI 切断時に停止してバックグラウンドのネットワークアクセスを発生させない。取りに行く主体は gwtd とし、取りに行くのは次の 2 つの時だけとする。(1) 画面がつながっている間の表示の更新。(2) 起動の前に、使える枠があるかを照合する直前。画面がつながっていない間は (2) でも新しく取りに行かず、最後に読めた値と、それを読んだ時刻で照合する。(2) でも FR-006 の間隔は縮めない。（2026-12-13 の推奨案の採用（裁定27、設計者議論の結論）と、その前提を決めた 2026-12-23 のオーナー裁定（裁定83「GUI 切断中の使用量取得は増やさない」）による。取得は今は gwt の本体が動かしており、gwtd へ移す実装は残っている）
+- **FR-007**: 使用量ポーリングは GUI（WebSocket クライアント）接続中のみ稼働し、GUI 切断時に停止してバックグラウンドのネットワークアクセスを発生させない。取りに行く主体は gwtd とし、取りに行くのは次の 2 つの時だけとする。(1) 画面がつながっている間の表示の更新。(2) 起動の前に、使える枠があるかを照合する直前。画面がつながっていない間は (2) でも新しく取りに行かず、最後に読めた値と、それを読んだ時刻で照合する。(2) でも FR-006 の間隔は縮めない。（2026-12-13 の推奨案の採用（裁定27、設計者議論の結論）と、その前提を決めた 2026-12-23 のオーナー裁定（裁定83「GUI 切断中の使用量取得は増やさない」）による。取得は、既定では今も gwt の本体が動かす。gwtd が動かす形は、既定オフのスイッチで入れた。移し方と、既定を替える条件は specs/core/terminal-gwtd.md の FR-006〜FR-009 が持つ）
 - **FR-008**: Codex のアカウント枠取得はローカルファイル読取のみであり、検出できたら既定で有効（自動 ON）とする。
 - **FR-009**: Claude Code の**アカウント枠取得**（Keychain 読取 + Anthropic 通信）は明示同意の **opt-in** とし、既定では無効とする。Settings の Usage & Limits で有効化でき、未 opt-in の間は Keychain 読取・外部通信を一切行わない（受け入れシナリオ 2・FR-012 の `Enable in Settings` と整合）。Claude の per-session 取得（ローカル transcript のみ）は opt-in 不要で常に自動取得する。
 - **FR-010**: 取得したスナップショットは `BackendEvent::ProviderUsage` として、開いている全画面へ送られる。アカウントの行と稼働中のセッションの行は全画面に、過去のセッションの行はそのプロジェクトの画面にだけ含める（#8121）。フロントエンドはステータスバーに**安定サマリ**（`USAGE ⬡<週次%> ◇<週次%>`、回転なし）として常時表示する。フロント接続時（`FrontendReady`）に即時ポーリングを発火し、ページ読込直後の空表示を避ける。
@@ -353,3 +354,4 @@ status summary が表示されているとき、hover / focus / click / touch �
 - v3 r2（2026-12-23、#8136）：祖先へ戻るシンボリックリンクで rollout の走査が終わらない不具合の修正に合わせ、FR-051 と AC-045 を足した。
 - v4 r1（2026-12-24、#8121）：意味変更。FR-010 で、過去のセッションの行を送る先を、そのプロジェクトの画面だけにした。長く使った端末では過去の行が 1 万件になり、30 秒ごとに全画面へ送っていた。
 - v5 r1（2026-12-25、#8149）：意味変更。FR-007 に、使用量を取りに行く主体（gwtd）と、取りに行く 2 つの時を加え、AC-047 を足した。2026-12-13 の推奨案の採用（裁定27）と、2026-12-23 のオーナー裁定（裁定83）の反映。
+- v5 r2（2026-12-25、#9051）：FR-007 の注記を、gwtd が使用量を集める形を既定オフで入れたことに合わせた。決まりは変えていない。
