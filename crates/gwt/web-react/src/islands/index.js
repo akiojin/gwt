@@ -18,9 +18,12 @@ import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
+import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
+export { focusTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
+export { copyThroughSelection } from "../hosts/clipboard.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
@@ -74,6 +77,9 @@ const islands = Object.freeze({
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
+  "attachment-progress": AttachmentProgress,
+  "terminal-context-menu": TerminalContextMenu,
+  "terminal-text-preview": TerminalTextPreview,
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,

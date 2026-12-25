@@ -473,10 +473,6 @@ body {
   z-index: var(--z-system-context-menu);
 }
 
-.terminal-context-menu[hidden] {
-  display: none;
-}
-
 .terminal-context-menu__item {
   width: 100%;
   border: 0;

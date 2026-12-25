@@ -2980,6 +2980,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         restartButton.hidden = !STOPPED_RUNTIME_STATES.has(runtimeState);
       }
 
+      function updateTerminalOverlayCopyState(overlay) {
+        const button = overlay?.querySelector(".overlay-copy-button");
+        const messageEl = overlay?.querySelector(".overlay-message");
+        if (!button || !messageEl) {
+          return;
+        }
+        const hasMessage = Boolean(messageEl.textContent);
+        button.hidden = !hasMessage;
+        button.disabled = !hasMessage;
+      }
+
       function stopSpinnerAnimation(overlay) {
         if (overlay.__spinnerIntervalId) {
           clearInterval(overlay.__spinnerIntervalId);
@@ -3124,7 +3135,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       const {
         writeClipboardText,
-        updateTerminalOverlayCopyState,
         copyTerminalOutput,
         copyTerminalOverlayMessage,
         installTerminalCopyHandlers,
@@ -3444,7 +3454,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             queueMicrotask(cleanupTextPreviews);
             textPreviews.get(terminalContainer)?.();
             textPreviews.set(terminalContainer, createTerminalTextPreview({
-              document, terminal: runtime.terminal, container: terminalContainer,
+              terminal: runtime.terminal, container: terminalContainer,
             }));
             return runtime;
           }
@@ -6271,7 +6281,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         },
         mountPreview: (id, root, options = {}) => {
           const terminal = terminalMap.get(id)?.terminal;
-          return terminal ? createTerminalTextPreview({ document, terminal, container: root, ...options }) : () => {};
+          return terminal ? createTerminalTextPreview({ terminal, container: root, ...options }) : () => {};
         },
         onSelectMember: (memberId) => {
           openAgents("project");

@@ -647,7 +647,7 @@ fn embedded_web_terminal_context_menu_pastes_text_and_images() {
         "expected Paste to use async clipboard text and item APIs",
     );
     assert!(
-        context_menu_source.contains("textContent = \"Paste\""),
+        include_str!("../web-react/src/surfaces/TerminalParts.jsx").contains(">Paste</MenuItem>"),
         "terminal context menu user-facing action must be English",
     );
     assert!(
