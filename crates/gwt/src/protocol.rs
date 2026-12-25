@@ -1552,11 +1552,6 @@ pub enum FrontendEvent {
         #[serde(deserialize_with = "deserialize_positive_capacity_override")]
         max_active_agents: Option<usize>,
     },
-    SetIssueMonitorAllowedLabels {
-        allowed_labels: Vec<String>,
-        #[serde(default)]
-        request_id: Option<u64>,
-    },
     /// Read the current project's label catalog; refresh explicitly bypasses its cache.
     GetRepositoryLabels {
         #[serde(default)]
@@ -1843,10 +1838,6 @@ pub enum FrontendEvent {
         /// policy. `None` leaves the persisted policy unchanged.
         #[serde(default)]
         agent_resource: Option<AgentResourceSettings>,
-        /// Issue #4777: parsed terminal excerpt size in Works. Omission keeps
-        /// the saved value; only integer values from 3 to 10 are accepted.
-        #[serde(default)]
-        works_preview_lines: Option<u32>,
     },
     /// SPEC settings-and-profiles FR-027..FR-030: terminal shell, settings
     /// directory and measurement. Answered by [`BackendEvent::MachineSettings`].
@@ -3808,11 +3799,6 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
-    /// Client-scoped failure for one label save; uncertain writes can still commit.
-    IssueMonitorAllowedLabelsWriteFailed {
-        request_id: u64,
-        outcome_unknown: bool,
-    },
     RepositoryLabels {
         project_root: String,
         labels: Vec<crate::issue_cache::RepositoryLabel>,
@@ -4393,8 +4379,6 @@ pub enum BackendEvent {
         /// SPEC #1921 Phase 86 (#3813): authoritative agent resource policy.
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_resource: Option<AgentResourceSettings>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        works_preview_lines: Option<u32>,
     },
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
@@ -4482,8 +4466,6 @@ pub enum BackendEvent {
         /// back so every open Settings window reconciles to the same values.
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_resource: Option<AgentResourceSettings>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        works_preview_lines: Option<u32>,
     },
     /// SPEC-1933 US-4: error reply for [`FrontendEvent::GetSystemSettings`]
     /// or [`FrontendEvent::UpdateSystemSettings`]. `message` is
@@ -4968,11 +4950,6 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         "issue_monitor_status",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
-    ),
-    BackendEventPolicy::new(
-        "issue_monitor_allowed_labels_write_failed",
-        BackendEventDeliveryClass::Snapshot,
-        BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
         "repository_labels",
@@ -5489,9 +5466,6 @@ impl BackendEvent {
             BackendEvent::ExecutionEnvironmentError { .. } => "execution_environment_error",
             BackendEvent::IssueMonitorProfilesWriteFailed { .. } => {
                 "issue_monitor_profiles_write_failed"
-            }
-            BackendEvent::IssueMonitorAllowedLabelsWriteFailed { .. } => {
-                "issue_monitor_allowed_labels_write_failed"
             }
             BackendEvent::RepositoryLabels { .. } => "repository_labels",
             BackendEvent::IssueMonitorInbox { .. } => "issue_monitor_inbox",

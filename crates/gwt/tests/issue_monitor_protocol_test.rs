@@ -64,52 +64,6 @@ fn agent_capacity_override_wire_accepts_auto_and_rejects_non_positive() {
 }
 
 #[test]
-fn frontend_issue_monitor_allowed_labels_use_snake_case_wire_shape() {
-    for labels in [
-        serde_json::json!(["Server", "backend"]),
-        serde_json::json!([]),
-    ] {
-        let wire = serde_json::json!({
-            "kind": "set_issue_monitor_allowed_labels",
-            "allowed_labels": labels,
-        });
-        let event: FrontendEvent = serde_json::from_value(wire).expect("allowed labels event");
-        assert!(
-            matches!(event, FrontendEvent::SetIssueMonitorAllowedLabels { allowed_labels, request_id: None }
-            if serde_json::to_value(&allowed_labels).expect("serialize labels") == labels)
-        );
-    }
-}
-
-#[test]
-fn allowed_labels_failure_has_request_identity_and_lossless_reply_policy() {
-    let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-        "kind": "set_issue_monitor_allowed_labels", "allowed_labels": ["Server"], "request_id": 41,
-    }))
-    .expect("correlated label command");
-    assert!(matches!(
-        event,
-        FrontendEvent::SetIssueMonitorAllowedLabels {
-            request_id: Some(41),
-            ..
-        }
-    ));
-    let failure = BackendEvent::IssueMonitorAllowedLabelsWriteFailed {
-        request_id: 41,
-        outcome_unknown: true,
-    };
-    let policy = failure.delivery_policy();
-    assert_eq!(policy.kind, "issue_monitor_allowed_labels_write_failed");
-    assert_eq!(format!("{:?}", policy.backpressure), "ClientScopedSnapshot");
-    assert_eq!(
-        serde_json::to_value(failure).expect("failure wire shape"),
-        serde_json::json!({
-            "kind": "issue_monitor_allowed_labels_write_failed", "request_id": 41, "outcome_unknown": true,
-        })
-    );
-}
-
-#[test]
 fn frontend_issue_monitor_events_use_snake_case_wire_shape() {
     let event: FrontendEvent =
         serde_json::from_str(r#"{"kind":"set_issue_monitor_enabled","enabled":true}"#)
@@ -289,9 +243,6 @@ fn backend_issue_monitor_status_serializes_for_monitor_card() {
             queue_len: 2,
             terminal_queue_len: 0,
             terminal_queue: Vec::new(),
-            allowed_labels: Vec::new(),
-            label_excluded_count: 0,
-            label_excluded_issues: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
             active_count: 1,

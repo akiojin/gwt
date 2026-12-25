@@ -25,14 +25,22 @@ fn live_harness_requires_explicit_project_surface_suppression() {
         helper.contains("suppressProjectSurfaces?: boolean"),
         "the shared live helper must expose an explicit opt-in for tests that intentionally hide project entry surfaces"
     );
-    assert!(
-        helper.contains("if (options.suppressProjectSurfaces)"),
-        "picker/onboarding suppression must be conditional instead of part of the default goto path"
-    );
-    assert!(
-        helper.contains("suppressProjectSurfaces: Boolean(options.suppressProjectSurfaces)"),
-        "the DOM hidden-state mutation must receive the same explicit option as the CSS suppression"
-    );
+    let (before, rest) = helper
+        .split_once("  if (options.suppressProjectSurfaces) {\n")
+        .expect("picker/onboarding suppression must be conditional");
+    let (conditional, after) = rest
+        .split_once("\n  }\n")
+        .expect("the conditional block ends inside the helper");
+    for hiding in ["page.addStyleTag(", "element.hidden = true"] {
+        assert!(
+            conditional.contains(hiding),
+            "the explicit option hides the project entry surfaces: {hiding}"
+        );
+        assert!(
+            !before.contains(hiding) && !after.contains(hiding),
+            "the default goto path hides nothing: {hiding}"
+        );
+    }
 }
 
 #[test]

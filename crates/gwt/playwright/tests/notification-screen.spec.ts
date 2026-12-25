@@ -104,7 +104,6 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
       const icon = box(".app-head__icon");
       return Math.max(...[".app-head__count", ".app-head__error"].map(mark => icon.right - box(mark).left)) / icon.width;
     }), `the marks leave the bell in sight at ${width}px`).toBeLessThan(0.25);
-    await expect(page.locator("#split-view-button")).toBeInViewport({ ratio: 1 });
     await expect(page.locator("#close-project-button")).toBeInViewport({ ratio: 1 });
     expect(await page.locator(".app-head__row").evaluate(row => row.scrollWidth - row.clientWidth), `header at ${width}px`).toBeLessThanOrEqual(0);
     const short = await screen.locator("button:visible, label.notification-settings__switch, input[type=time]").evaluateAll(nodes => nodes
@@ -123,7 +122,7 @@ test("AC-029 / AC-030: kinds narrow the list, and a row opens its issue and is r
   await expect(screen.locator(".notification-center__item")).toHaveCount(1);
   await expect(bell).toHaveAttribute("data-unread", "5");
   await screen.getByRole("button", { name: /Needs your attention/ }).click();
-  await expect(page.locator('.split-pane[data-active="true"]')).toHaveAttribute("data-surface", "issues");
+  await expect(page.locator('.split-pane')).toHaveAttribute("data-surface", "issues");
   await expect(bell).toHaveAttribute("data-unread", "4");
 });
 

@@ -6569,7 +6569,6 @@ mod tests {
                             codex_trust_managed_hooks: None,
                             board_provider: None,
                             agent_resource: None,
-                            works_preview_lines: None,
                         },
                         _ => continue,
                     };

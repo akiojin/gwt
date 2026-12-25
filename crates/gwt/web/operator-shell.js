@@ -1,23 +1,17 @@
 // SPEC-2356 — Operator Design System: chrome shell wiring.
 // Imports the small theme/hotkey modules and assembles the project bar
-// theme toggle, hotkey overlay, mission briefing intro,
-// status strip live clock, and Living Telemetry counter logic.
+// theme toggle, hotkey overlay, status strip live clock, and Living Telemetry counter logic.
 
 import { monitorPresentation } from "/project-page-metadata.js";
 import { createThemeManager, createBrowserEnv } from "/theme-manager.js";
 import { createHotkeyManager } from "/hotkey.js";
 import { wireThemeToggle as wireSegmentedThemeToggle } from "/theme-toggle.js";
 
-const BRIEFING_KEY = "gwt:ui:briefing";
-
 export function initOperatorShell(deps = {}) {
   const doc = deps.document ?? document;
   const win = deps.window ?? window;
 
-  let shellDegraded = false;
   const markDegraded = (label, error) => {
-    shellDegraded = true;
-    hideMissionBriefingImmediately(doc);
     try { console.warn(`operator shell ${label} failed`, error); } catch { /* no-op */ }
   };
 
@@ -28,8 +22,6 @@ export function initOperatorShell(deps = {}) {
   safeWire("legacy chrome keys", () => removeLegacyChromeKeys(win), markDegraded);
   safeWire("rail commands", () => wireRailCommands({ doc }), markDegraded);
   safeWire("status strip clock", () => wireStatusStripClock({ doc, win }), markDegraded);
-  if (shellDegraded) hideMissionBriefingImmediately(doc);
-  else safeWire("mission briefing", () => wireMissionBriefing({ doc, win }), markDegraded);
   safeWire("hotkey overlay", () => wireHotkeyOverlay({ doc, hotkey }), markDegraded);
   safeWire("global hotkeys", () => wireGlobalHotkeys({ doc, hotkey }), markDegraded);
 
@@ -61,14 +53,6 @@ function createFallbackThemeManager() {
     setTheme() {},
     subscribe() { return () => {}; },
   };
-}
-
-function hideMissionBriefingImmediately(doc) {
-  const overlay = doc.getElementById("op-briefing");
-  if (!overlay) return;
-  overlay.dataset.state = "exiting";
-  overlay.hidden = true;
-  overlay.setAttribute("aria-hidden", "true");
 }
 
 // ------------------------------------------------------------
@@ -842,52 +826,6 @@ function runtimeHealthProcessSummary(
     );
   }
   return `Showing ${processes.length} processes sorted by ${sortLabel}`;
-}
-
-// ------------------------------------------------------------
-// Mission Briefing intro
-// ------------------------------------------------------------
-
-function wireMissionBriefing({ doc, win }) {
-  const overlay = doc.getElementById("op-briefing");
-  if (!overlay) return;
-
-  let shown = false;
-  try { shown = win.sessionStorage.getItem(BRIEFING_KEY) === "1"; } catch { /* no-op */ }
-  if (shown) {
-    overlay.hidden = true;
-    return;
-  }
-
-  const reduced = matchReduced(doc);
-  const totalDelay = reduced.matches ? 250 : 1450;
-
-  overlay.removeAttribute("aria-hidden");
-  overlay.hidden = false;
-
-  // SPEC-2356 — let the user dismiss the splash early by pressing any
-  // key or clicking through it. The splash is purely decorative and
-  // shouldn't block users who want to get into the workspace immediately.
-  let exited = false;
-  const exitNow = () => {
-    if (exited) return;
-    exited = true;
-    overlay.dataset.state = "exiting";
-    setTimeout(() => {
-      overlay.hidden = true;
-      try { win.sessionStorage.setItem(BRIEFING_KEY, "1"); } catch { /* no-op */ }
-    }, reduced.matches ? 0 : 360);
-  };
-
-  const earlyDismiss = (event) => {
-    if (overlay.hidden) return;
-    if (event && event.type === "keydown" && event.key === "Tab") return;
-    exitNow();
-  };
-  doc.addEventListener("keydown", earlyDismiss, { once: true });
-  overlay.addEventListener("click", earlyDismiss, { once: true });
-
-  setTimeout(exitNow, totalDelay);
 }
 
 // ------------------------------------------------------------

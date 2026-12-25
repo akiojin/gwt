@@ -41,7 +41,7 @@ test(LAUNCH_ACCEPTANCE ? 'Issue #7016: six retained panes, ten single launches a
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     if (fixture.launch_acceptance) {
       await openWorks(page);
-      await expect(page.locator('.works-surface:not(.works-surface--preview)')).toBeVisible();
+      await expect(page.locator('.works-surface')).toBeVisible();
     }
     if (fixture.cargo_load) cargoLoadPeriod.activated = await setCargoLoad(fixture, true);
     if (fixture.sequential) await sequentialLaunches(page, fixture);
@@ -156,7 +156,7 @@ test(LAUNCH_ACCEPTANCE ? 'Issue #7016: six retained panes, ten single launches a
             windows: (reply?.payload.windows || []).map((entry: any) => ({
               id: entry.id, session_id: entry.session_id, linked_issue_number: entry.linked_issue_number, status: entry.status,
               terminal_metrics: (window as any).__gwtTerminalTestApi?.metrics(entry.id) ?? null,
-            })), work_row_ids: [...document.querySelectorAll('.works-surface:not(.works-surface--preview) .work-row')]
+            })), work_row_ids: [...document.querySelectorAll('.works-surface .work-row')]
               .map(row => row.getAttribute('data-window-id')) };
         }, cursor);
         const screenshot = await page.screenshot({ path: join(fixture.evidence_directory, `launch-diagnostics-${theme}.png`), animations: 'disabled' });
@@ -289,7 +289,7 @@ async function sequentialLaunches(page: any, fixture: any): Promise<void> {
                 terminal: terminal ?? null,
                 windows: (reply?.payload.windows || []).map((entry: any) => ({ id: entry.id, session_id: entry.session_id,
                   linked_issue_number: entry.linked_issue_number, status: entry.status })),
-                work_row_ids: [...document.querySelectorAll('.works-surface:not(.works-surface--preview) .work-row')]
+                work_row_ids: [...document.querySelectorAll('.works-surface .work-row')]
                   .map(row => row.getAttribute('data-window-id')) };
             }, { id: ack.window_id, session: fixture.launch_acceptance ? provider[0].session_id : undefined,
               issue: expected.issue_number, cursor });

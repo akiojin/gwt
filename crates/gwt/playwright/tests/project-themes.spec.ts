@@ -50,7 +50,6 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
   await page.addInitScript(({ themes, refuseDelete, appOrigin, theme }) => {
     // Init scripts can also run in the opaque document before app navigation.
     if (location.origin === appOrigin) localStorage.setItem("gwt:ui:theme", theme);
-    try { window.sessionStorage.setItem("gwt:ui:briefing", "1"); } catch { /* no-op */ }
     (window as any).__gwtPlaywrightTestBridge = true;
     let current = themes as any[];
     const sent: unknown[] = [];

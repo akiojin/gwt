@@ -141,7 +141,7 @@ export function projectManagerState(status, monitor, execution) {
   return projectState(own ? normalizeStatus(status) : { available: false }, monitor, execution);
 }
 
-export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, createProjectAutonomyControl, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onRender = () => {}, onNavigateProject = () => {} } = {}) {
+export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, createProjectAutonomyControl, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onNavigateProject = () => {} } = {}) {
   if (!document) throw new TypeError("createPmSettingsPanel requires a document");
   const dispatch = typeof send === "function" ? send : () => {};
   const ask = typeof confirm === "function"
@@ -281,7 +281,6 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (previous === next && drain === view.props.drain) continue;
       view.props.pmState = next;
       paint(view);
-      onRender();
     }
   }
 
@@ -303,7 +302,6 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     });
     renderDrain(view);
     paint(view);
-    onRender();
   }
 
   function setIntervalError(view, message) {
