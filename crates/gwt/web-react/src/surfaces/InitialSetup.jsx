@@ -29,6 +29,19 @@ function Identity({ identity, actions }) {
   );
 }
 
+// The field alone holds the key: the host gets it once, on submit.
+function ApiKey({ tool, form, onSave }) {
+  return (
+    <form className="gwt-initial__identity" onSubmit={event => { event.preventDefault(); onSave(tool, event.currentTarget.elements.key.value); }}>
+      <label>
+        {form.label}
+        <input type="password" name="key" autoComplete="off" spellCheck={false} required data-setup-key readOnly={form.saving} />
+      </label>
+      <button type="submit" className="wizard-button primary" data-setup-key-save disabled={form.saving}>{form.save}</button>
+    </form>
+  );
+}
+
 function CheckRow({ row, identity, copyLabel, actions }) {
   return (
     <li className="gwt-initial__check" data-setup-check={row.id} data-state={row.busy ? "busy" : row.state}>
@@ -44,7 +57,7 @@ function CheckRow({ row, identity, copyLabel, actions }) {
           ))}
         </span>
       </div>
-      {row.error || row.help || row.identity || row.login ? (
+      {row.error || row.help || row.identity || row.login || row.key ? (
         <div className="gwt-initial__more">
           {row.error ? <p className="gwt-initial__error" role="alert">{row.error}</p> : null}
           {row.help ? <p>{row.help}</p> : null}
@@ -54,6 +67,8 @@ function CheckRow({ row, identity, copyLabel, actions }) {
               <button type="button" className="wizard-button" onClick={() => actions.copy(row.command)}>{copyLabel}</button>
             </div>
           ) : null}
+          {row.key ? <p>{row.key.note}</p> : null}
+          {row.key ? <ApiKey tool={row.id} form={row.key} onSave={actions.saveKey} /> : null}
           {row.identity ? <Identity identity={identity} actions={actions} /> : null}
           {row.login ? <Terminal id={row.login} onMount={actions.mountTerminal} /> : null}
         </div>
@@ -125,12 +140,6 @@ function Crew({ view, actions, titleRef }) {
         ))}
       </ol>
       <p className="gwt-initial__note">{view.environmentsNote}</p>
-      {view.askUsage ? (
-        <label className="gwt-initial__consent">
-          <input type="checkbox" data-setup-read-usage checked={view.readUsage} onChange={event => actions.readUsage(event.currentTarget.checked)} />
-          <span><b>{view.usage}</b><span>{view.usageDetail}</span></span>
-        </label>
-      ) : null}
       <div className="gwt-initial__nav">
         <button type="button" className="wizard-button" data-setup-back onClick={actions.back}>{view.back}</button>
         <button type="button" className="wizard-button primary" data-setup-start disabled={!view.canStart} onClick={actions.start}>{view.start}</button>

@@ -11,9 +11,11 @@ use crate::{
 };
 
 /// The variable Codex, and the helper of Claude Code, read the key from.
-pub const CODEX_KEY_ENV: &str = "GWT_MODEL_API_KEY";
+pub const MODEL_KEY_ENV: &str = "GWT_MODEL_API_KEY";
 /// Codex keeps the names of its built-in providers for itself.
 const CODEX_PROVIDER: &str = "gwt-connection";
+/// The address of Claude Code's own maker.
+const ANTHROPIC: &str = "https://api.anthropic.com";
 /// What a tool that insists on a key sends to a server that needs none.
 /// Without it Claude Code could send the user's own sign-in there.
 const NO_KEY: &str = "none";
@@ -80,6 +82,56 @@ pub fn form_for(tool: &AgentId, service: &ModelService<'_>) -> Result<ApiForm, S
         })
 }
 
+/// Let `config` use an API key of the tool's own maker instead of a sign-in.
+/// The model stays as it was chosen. The returned secret belongs in the
+/// environment of the process and nowhere else.
+pub fn use_api_key(config: &mut LaunchConfig, key: &str) -> Result<LaunchSecret, String> {
+    match config.agent_id {
+        AgentId::ClaudeCode => {
+            leave_out(config, &OF_ANOTHER_SERVICE);
+            // Named, so that no settings file sends this key to another one.
+            set(config, "ANTHROPIC_BASE_URL", ANTHROPIC);
+            pin_claude_settings(config)?;
+        }
+        AgentId::Codex => {
+            let at = codex_runner_prefix_len(&config.command, &config.args)
+                .ok_or("This way to start Codex cannot use an API key.")?;
+            let provider = codex_provider("OpenAI", "https://api.openai.com/v1", true);
+            config.args.splice(at..at, provider);
+        }
+        _ => {
+            return Err(format!(
+                "{} cannot use an API key.",
+                config.agent_id.display_name()
+            ))
+        }
+    }
+    config.env_vars.remove(MODEL_KEY_ENV);
+    config.remove_env.retain(|removed| removed != MODEL_KEY_ENV);
+    Ok(LaunchSecret {
+        env: MODEL_KEY_ENV,
+        value: key.to_owned(),
+    })
+}
+
+/// Arguments that give Codex a provider of its own for one launch.
+fn codex_provider(name: &str, base_url: &str, has_key: bool) -> Vec<String> {
+    let provider = format!("model_providers.{CODEX_PROVIDER}");
+    let mut settings = vec![
+        format!("model_provider={}", toml_text(CODEX_PROVIDER)),
+        format!("{provider}.name={}", toml_text(name)),
+        format!("{provider}.base_url={}", toml_text(base_url)),
+        format!("{provider}.wire_api={}", toml_text("responses")),
+    ];
+    if has_key {
+        settings.push(format!("{provider}.env_key={}", toml_text(MODEL_KEY_ENV)));
+    }
+    settings
+        .into_iter()
+        .map(|setting| format!("--config={setting}"))
+        .collect()
+}
+
 /// Point `config` at `service` with `model`. The returned secret belongs in
 /// the environment of the process and nowhere else.
 pub fn connect(
@@ -133,28 +185,16 @@ pub fn connect(
             set(config, "API_TIMEOUT_MS", ANSWER_TIMEOUT_MS);
             choose_model(config, model);
             pin_claude_settings(config)?;
-            secret(CODEX_KEY_ENV)
+            secret(MODEL_KEY_ENV)
         }
         (AgentId::Codex, _) => {
             let at = codex_runner_prefix_len(&config.command, &config.args)
                 .ok_or("This way to start Codex cannot be connected to another service.")?;
-            let provider = format!("model_providers.{CODEX_PROVIDER}");
-            let mut settings = vec![
-                format!("model_provider={}", toml_text(CODEX_PROVIDER)),
-                format!("{provider}.name={}", toml_text("gwt")),
-                format!("{provider}.base_url={}", toml_text(&format!("{root}/v1"))),
-                format!("{provider}.wire_api={}", toml_text("responses")),
-            ];
-            if key.is_some() {
-                settings.push(format!("{provider}.env_key={}", toml_text(CODEX_KEY_ENV)));
-            }
-            let settings = settings
-                .into_iter()
-                .map(|setting| format!("--config={setting}"));
-            config.args.splice(at..at, settings);
+            let provider = codex_provider("gwt", &format!("{root}/v1"), key.is_some());
+            config.args.splice(at..at, provider);
             choose_model(config, model);
             // A provider of its own never gets the user's sign-in.
-            key.and_then(|_| secret(CODEX_KEY_ENV))
+            key.and_then(|_| secret(MODEL_KEY_ENV))
         }
         (_, ApiForm::Messages) => {
             set(config, "ANTHROPIC_BASE_URL", root);
@@ -287,7 +327,9 @@ fn qwen_settings_send_elsewhere(text: &str, model: &str, root: &str) -> bool {
 const NOT_PINNED: &str =
     "gwt could not write the settings that keep this work on the chosen service.";
 
-/// Prints the key from the environment of the process.
+/// Prints the key from the environment of the process. As `ANTHROPIC_API_KEY`
+/// Claude Code would first ask the person whether to use the key, on a screen
+/// nobody may be looking at.
 const KEY_HELPER: &str = if cfg!(windows) {
     "powershell -NoProfile -Command \"[Console]::Out.Write($env:GWT_MODEL_API_KEY)\""
 } else {
@@ -409,7 +451,7 @@ mod tests {
             let secret = connect(&mut config, &messages, Some(KEY), "qwen3-coder")
                 .unwrap()
                 .unwrap();
-            assert_eq!(secret.env, CODEX_KEY_ENV);
+            assert_eq!(secret.env, MODEL_KEY_ENV);
             let settings = pinned(&config);
             let env = &settings["env"];
             assert_eq!(env["ANTHROPIC_BASE_URL"], LOCAL);
@@ -421,7 +463,7 @@ mod tests {
             assert!(settings["apiKeyHelper"]
                 .as_str()
                 .unwrap()
-                .contains(CODEX_KEY_ENV));
+                .contains(MODEL_KEY_ENV));
             assert_eq!(settings.get("fastMode").is_some(), fast);
         }
     }
@@ -472,7 +514,7 @@ mod tests {
             .any(|pair| pair == ["--model", "qwen3-coder"]));
         assert_key_is_apart(&config, secret.as_ref());
         let secret = secret.unwrap();
-        assert_eq!((secret.env, secret.value.as_str()), (CODEX_KEY_ENV, KEY));
+        assert_eq!((secret.env, secret.value.as_str()), (MODEL_KEY_ENV, KEY));
 
         // Without a key, the server must not be sent the user's own sign-in.
         let mut config = started(AgentId::ClaudeCode);
@@ -501,7 +543,7 @@ mod tests {
         );
         assert!(config.args.contains(&"--model=glm-5.4".to_string()));
         assert_key_is_apart(&config, secret.as_ref());
-        assert_eq!(secret.unwrap().env, CODEX_KEY_ENV);
+        assert_eq!(secret.unwrap().env, MODEL_KEY_ENV);
 
         let mut config = started(AgentId::Codex);
         config.command = "codex".into();
@@ -601,5 +643,63 @@ mod tests {
         }
         let mut config = started(AgentId::ClaudeCode);
         assert!(connect(&mut config, &ModelService::ZAi, Some(KEY), " ").is_err());
+    }
+
+    #[test]
+    fn claude_code_reads_the_key_of_its_maker_through_a_helper() {
+        for fast in [false, true] {
+            let mut config = AgentLaunchBuilder::new(AgentId::ClaudeCode)
+                .model("opus")
+                .fast_mode(fast)
+                .build();
+            let secret = use_api_key(&mut config, KEY).unwrap();
+            assert_eq!((secret.env, secret.value.as_str()), (MODEL_KEY_ENV, KEY));
+            assert_key_is_apart(&config, Some(&secret));
+            let settings = pinned(&config);
+            assert_eq!(settings["apiKeyHelper"], KEY_HELPER);
+            assert_eq!(settings.get("fastMode").is_some(), fast);
+            // An address in the user's own settings would get the key.
+            assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], ANTHROPIC);
+            for other in OF_ANOTHER_SERVICE {
+                assert_eq!(settings["env"][other], "", "{other}");
+                assert!(config.remove_env.contains(&other.into()), "{other}");
+            }
+            assert!(config.args.iter().any(|arg| arg.contains("opus")));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_helper_prints_the_key_and_nothing_else() {
+        let request = gwt_core::process::ProcessPlanRequest::new("sh")
+            .args(["-c", KEY_HELPER])
+            .env(MODEL_KEY_ENV, KEY);
+        let output = gwt_core::process::resolved_command(request)
+            .unwrap()
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout.trim_ascii(), KEY.as_bytes());
+    }
+
+    #[test]
+    fn codex_uses_the_key_of_its_maker_for_this_launch_only() {
+        let mut config = started(AgentId::Codex);
+        let secret = use_api_key(&mut config, KEY).unwrap();
+        assert_eq!(secret.env, MODEL_KEY_ENV);
+        assert_key_is_apart(&config, Some(&secret));
+        let at = codex_runner_prefix_len(&config.command, &config.args).unwrap();
+        assert_eq!(
+            config.args[at..at + 5],
+            [
+                r#"--config=model_provider="gwt-connection""#,
+                r#"--config=model_providers.gwt-connection.name="OpenAI""#,
+                r#"--config=model_providers.gwt-connection.base_url="https://api.openai.com/v1""#,
+                r#"--config=model_providers.gwt-connection.wire_api="responses""#,
+                r#"--config=model_providers.gwt-connection.env_key="GWT_MODEL_API_KEY""#,
+            ]
+        );
+        assert!(config.args.iter().any(|arg| arg.contains("opus")));
+        let mut other = started(AgentId::GrokBuild);
+        assert!(use_api_key(&mut other, KEY).is_err());
     }
 }

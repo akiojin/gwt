@@ -1,5 +1,5 @@
-//! What an agent gets when it starts in a project that writes with one
-//! identity for each agent (FR-011, FR-012, FR-014, FR-030).
+//! What an agent gets when it starts in a project that writes with gwt's App
+//! (FR-011, FR-012, FR-014).
 //!
 //! `git push` asks `gwtd` for a token, commits carry the App's account, and
 //! the agent's own `gh` can only read. The person's login and git settings
@@ -19,7 +19,7 @@ use super::{
     engine::TokenUse,
     identity::{self, Writer},
     worker::unix_now,
-    AppHolder, AppLedger, SetupStatus,
+    AppLedger, SetupStatus,
 };
 
 /// `gwtd __internal git-credential <get|store|erase>`.
@@ -33,11 +33,11 @@ const WINDOWS_GH: &str = "@echo off\r\nsetlocal\r\n\
      if not defined GWT_BIN_PATH set \"GWT_BIN_PATH=gwtd\"\r\n\
      \"%GWT_BIN_PATH%\" __internal gh %*\r\n";
 
-/// Give the launch of `holder` its identity. Does nothing in a project that
-/// writes with the person's login. An error keeps the agent from starting.
+/// Let the agent that is about to start write with the App. Does nothing in a
+/// project that writes with the person's login. An error keeps the agent from
+/// starting.
 pub fn prepare(
     project_root: &Path,
-    holder: Option<AppHolder>,
     docker: bool,
     env: &mut HashMap<String, String>,
 ) -> Result<(), String> {
@@ -51,12 +51,12 @@ pub fn prepare(
     };
     if docker {
         return Err(
-            "This project writes to GitHub as each agent, which is not possible from a container. \
+            "This project writes to GitHub with gwt's App, which is not possible from a container. \
              Start the agent on this computer, or switch the project back to your own login."
                 .to_string(),
         );
     }
-    let account = commit_account(&ledger, holder.as_ref(), &project.repository, unix_now())?;
+    let account = commit_account(&ledger, &project.repository, unix_now())?;
     let home = home_dir().ok_or("gwt could not find your home folder.")?;
     let config = install_git_config(&project.repository, &home, env)?;
     let shims = install_gh()?;
@@ -81,7 +81,7 @@ pub(super) fn usable_here(repository: &str) -> Result<(), String> {
         .output()
         .map_err(|_| "git is not installed.")?;
     if !reads_seat_config(&String::from_utf8_lossy(&version.stdout)) {
-        return Err("Agents need git 2.32 or newer to write as their own GitHub App.".to_string());
+        return Err("Agents need git 2.32 or newer to write with gwt's GitHub App.".to_string());
     }
     // An App may not read the branch protection, so the person's login does.
     // Without a protection GitHub answers 404 and nothing is required.
@@ -124,16 +124,8 @@ struct CommitAccount {
     email: String,
 }
 
-fn commit_account(
-    ledger: &AppLedger,
-    holder: Option<&AppHolder>,
-    repository: &str,
-    now: u64,
-) -> Result<CommitAccount, String> {
-    let holder = holder.ok_or(
-        "This project writes to GitHub as each agent, but this start names none. Start one of your agents.",
-    )?;
-    let ready = ledger.active(holder).filter(|record| {
+fn commit_account(ledger: &AppLedger, repository: &str, now: u64) -> Result<CommitAccount, String> {
+    let ready = ledger.active(repository).filter(|record| {
         matches!(
             record.status(repository, now),
             SetupStatus::Ready | SetupStatus::WriteStopped
@@ -146,8 +138,8 @@ fn commit_account(
             name: login,
         }),
         None => Err(
-            "This project writes to GitHub as each agent, and this agent's GitHub App is not ready. \
-             Finish it in the agent settings first."
+            "This project writes to GitHub with gwt's App, and the App is not ready. \
+             Finish it in gwt's settings first."
                 .to_string(),
         ),
     }
@@ -395,15 +387,9 @@ mod tests {
     const REPOSITORY: &str = "octo/tool";
     const QUESTION: &str = "protocol=https\nhost=github.com\n";
 
-    fn sage() -> AppHolder {
-        AppHolder::Member {
-            member_id: "sage".into(),
-        }
-    }
-
     fn writer() -> Writer {
         Writer {
-            holder: sage(),
+            service: false,
             repository: REPOSITORY.into(),
         }
     }
@@ -412,20 +398,20 @@ mod tests {
         AppLedger {
             apps: vec![AppRecord {
                 record_id: "one".into(),
-                holder: sage(),
-                label: "Sage".into(),
                 account: "octo".into(),
                 organization: false,
                 repository: REPOSITORY.into(),
-                proposed_name: "sage-gwt".into(),
+                proposed_name: "gwt-octo".into(),
                 pending: None,
                 app: Some(RegisteredApp {
                     app_id: 77,
-                    name: "Sage".into(),
-                    slug: "sage-gwt".into(),
+                    name: "gwt-octo".into(),
+                    slug: "gwt-octo".into(),
                     account: "octo".into(),
                 }),
                 key: KeyState::Stored,
+                key_fingerprint: None,
+                noted: false,
                 bot_user_id: Some(4242),
                 repositories: BTreeMap::from([(
                     REPOSITORY.to_string(),
@@ -434,6 +420,7 @@ mod tests {
                         ..Default::default()
                     },
                 )]),
+                starts: BTreeMap::new(),
                 write_stop: None,
                 removal: None,
             }],
@@ -441,25 +428,21 @@ mod tests {
         }
     }
 
-    /// AC-002, AC-009: commits carry the App's account, and an agent without
+    /// AC-002: commits carry the App's account, and an agent without
     /// a ready App does not start.
     #[test]
     fn a_seat_commits_as_its_app_or_does_not_start() {
         let mut ledger = ready_ledger();
-        let account = |ledger: &AppLedger, holder: Option<&AppHolder>| {
-            commit_account(ledger, holder, REPOSITORY, 1)
-        };
+        let account = |ledger: &AppLedger| commit_account(ledger, REPOSITORY, 1);
         assert_eq!(
-            account(&ledger, Some(&sage())).unwrap(),
+            account(&ledger).unwrap(),
             CommitAccount {
-                name: "sage-gwt[bot]".into(),
-                email: "4242+sage-gwt[bot]@users.noreply.github.com".into(),
+                name: "gwt-octo[bot]".into(),
+                email: "4242+gwt-octo[bot]@users.noreply.github.com".into(),
             }
         );
-        assert!(account(&ledger, Some(&AppHolder::Pm)).is_err());
-        assert!(account(&ledger, None).is_err());
         ledger.apps[0].key = KeyState::Missing;
-        assert!(account(&ledger, Some(&sage())).is_err());
+        assert!(account(&ledger).is_err());
     }
 
     /// AC-006, AC-010: only a switched project changes a start, and what it
@@ -472,33 +455,31 @@ mod tests {
         let _user = gwt_core::test_support::ScopedEnvOverride::set(user, home.path());
         let root = home.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let start = |holder, docker| {
+        let start = |docker| {
             let mut env = HashMap::from([("PATH".to_string(), "bin".to_string())]);
-            prepare(&root, holder, docker, &mut env).map(|()| env)
+            prepare(&root, docker, &mut env).map(|()| env)
         };
         let mut ledger = ready_ledger();
         super::super::save(&super::super::ledger_path(), &ledger).unwrap();
-        assert_eq!(start(Some(sage()), false).unwrap().len(), 1);
-        assert_eq!(start(None, true).unwrap().len(), 1);
+        assert_eq!(start(false).unwrap().len(), 1);
+        assert_eq!(start(true).unwrap().len(), 1);
 
         ledger.projects.insert(
             gwt_core::paths::project_scope_hash(&root).to_string(),
-            crate::github_apps::SeparatedProject {
+            crate::github_apps::AppProject {
                 repository: REPOSITORY.into(),
             },
         );
         super::super::save(&super::super::ledger_path(), &ledger).unwrap();
-        let env = start(Some(sage()), false).unwrap();
-        assert_eq!(env["GIT_AUTHOR_NAME"], "sage-gwt[bot]");
-        assert_eq!(env["GIT_COMMITTER_NAME"], "sage-gwt[bot]");
+        let env = start(false).unwrap();
+        assert_eq!(env["GIT_AUTHOR_NAME"], "gwt-octo[bot]");
+        assert_eq!(env["GIT_COMMITTER_NAME"], "gwt-octo[bot]");
         assert_eq!(env["GH_TOKEN"], SEAT_TOKEN);
         assert!(env["PATH"].starts_with(&shim_dir().display().to_string()));
         assert!(shim_dir().join("gh").is_file());
         assert!(Path::new(&env[GIT_CONFIG]).is_file());
         assert!(!home.path().join(".gitconfig").exists());
-        assert!(start(None, false).is_err());
-        assert!(start(Some(AppHolder::Pm), false).is_err());
-        assert!(start(Some(sage()), true).unwrap_err().contains("container"));
+        assert!(start(true).unwrap_err().contains("container"));
     }
 
     /// AC-005: a token that cannot be had is an error, and the person's login

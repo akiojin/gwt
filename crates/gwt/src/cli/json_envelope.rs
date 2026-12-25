@@ -6974,7 +6974,10 @@ mod tests {
             "scheduler.profiles.set",
             json!({"profiles":[{"agent_id":"codex"}], "expected_profiles_token":observed["profiles_token"]}),
         ).expect_err("a pool changed since observation must be refused");
-        assert!(error.to_string().contains("issue.monitor.profiles"), "{error}");
+        assert!(
+            error.to_string().contains("issue.monitor.profiles"),
+            "{error}"
+        );
         assert!(error.to_string().contains("reconsider"), "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let changed = crate::load_issue_monitor_prefs(&path).unwrap();

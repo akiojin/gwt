@@ -17,8 +17,14 @@ use super::{
     account_cli, credential_paths, managed_home, remove_copilot_token, user_home,
     CODEX_AUTH_OVERRIDES,
 };
-use crate::{execution_environments::Account, session_inventory::MachineSessionInventory};
+use crate::{
+    execution_environments::{api_key_accounts, Account},
+    github_apps::keys::OsSecretStore,
+    session_inventory::MachineSessionInventory,
+};
 
+/// In the home of an account whose API key is in the credential store.
+const API_KEY_MARK: &str = ".gwt-api-key";
 const MARK: &str = ".gwt-remove-sign-in";
 const TOOLS: [&str; 4] = ["claude", "codex", "grok", "gh"];
 
@@ -33,6 +39,12 @@ pub fn request_sign_in_removal(account: &Account) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::InvalidInput => Err(error),
         _ => Ok(()),
     }
+}
+
+/// Note in the account's home that the credential store has a key for it, so
+/// that the key can go after the account did.
+pub fn note_api_key(home: &Path) -> io::Result<()> {
+    fs::write(home.join(API_KEY_MARK), b"")
 }
 
 /// Remove every requested sign-in that no session uses any more.
@@ -107,6 +119,10 @@ fn remove_sign_in(user_home: &Path, tool: &str, id: &str) -> io::Result<()> {
     let Some((agent, home)) = managed_home(user_home, tool, id, false)? else {
         return Ok(());
     };
+    if home.join(API_KEY_MARK).is_file() {
+        api_key_accounts::remove_key(&OsSecretStore::MODEL_KEYS, id).map_err(io::Error::other)?;
+        remove_file(&home.join(API_KEY_MARK))?;
+    }
     match agent {
         AgentId::ClaudeCode => {
             remove_claude_keychain_items(&home)?;
