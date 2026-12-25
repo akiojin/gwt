@@ -152,8 +152,8 @@ pub(super) fn run<E: CliEnv>(
     authorization: &Authorization,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    validate(intent).map_err(crate::cli::io_as_api_error)?;
-    let before = before(env, intent).map_err(crate::cli::io_as_api_error)?;
+    validate(intent).map_err(crate::cli::SpecOpsError::LocalIo)?;
+    let before = before(env, intent).map_err(crate::cli::SpecOpsError::LocalIo)?;
     let attempt = authority::authorize(
         repo,
         intent,
@@ -161,7 +161,7 @@ pub(super) fn run<E: CliEnv>(
         crate::cli::pm::ambient_session_id().as_deref(),
         before.clone(),
     )
-    .map_err(crate::cli::io_as_api_error)?;
+    .map_err(crate::cli::SpecOpsError::LocalIo)?;
     let input =
         json!({"schema_version":1,"operation":intent.operation,"params":intent.params}).to_string();
     let mut captured = Vec::new();
@@ -170,7 +170,7 @@ pub(super) fn run<E: CliEnv>(
         "ok":false,"exit_code":code,"error":"inner operation response unavailable; inspect its state before retrying",
     }));
     let code = operation_exit_code(&intent.operation, code, &after);
-    attempt.finish(repo, code == 0, after.clone()).map_err(|error| crate::cli::io_as_api_error(io::Error::other(
+    attempt.finish(repo, code == 0, after.clone()).map_err(|error| crate::cli::SpecOpsError::LocalIo(io::Error::other(
         format!("delegated operation exit_code={code}, but final audit failed: {error}; inspect its state before retrying")
     )))?;
     out.push_str(&json!({"attempt_id":attempt.id,"before":before,"after":after,"audit_path":authority::audit_path(repo)}).to_string());

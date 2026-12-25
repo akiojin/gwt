@@ -2,7 +2,7 @@
 
 use gwt_core::error_ledger::{ErrorRecord, ErrorScope};
 use gwt_core::timestamp::UtcTimestamp;
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 use serde::Serialize;
 
 use crate::cli::{CliEnv, CliParseError};
@@ -77,9 +77,9 @@ pub fn run<E: CliEnv>(
                 .as_deref()
                 .map(parse_since)
                 .transpose()
-                .map_err(|err| SpecOpsError::from(ApiError::Network(err.to_string())))?;
+                .map_err(|err| SpecOpsError::Operation(err.to_string()))?;
             let errors = gwt_core::error_ledger::list_since(cutoff)
-                .map_err(|err| SpecOpsError::from(ApiError::Network(err.to_string())))?;
+                .map_err(|err| SpecOpsError::Operation(err.to_string()))?;
             let caller_project =
                 (scope == ErrorListScope::Project && project_root.is_none()).then(|| {
                     let root = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
@@ -101,7 +101,7 @@ pub fn run<E: CliEnv>(
                 errors,
             };
             let rendered = serde_json::to_string_pretty(&payload)
-                .map_err(|err| SpecOpsError::from(ApiError::Network(err.to_string())))?;
+                .map_err(|err| SpecOpsError::Operation(err.to_string()))?;
             out.push_str(&rendered);
             out.push('\n');
             Ok(0)

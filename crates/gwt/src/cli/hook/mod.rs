@@ -282,12 +282,12 @@ impl HookError {
 // points stay reachable via super::hook::* from cli.rs and env.rs.
 // ---------------------------------------------------------------------------
 
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use crate::cli::CliEnv;
 
 fn io_as_api_error(err: io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 pub fn run_hook<E: CliEnv>(env: &mut E, name: &str, rest: &[String]) -> Result<i32, SpecOpsError> {

@@ -5,7 +5,7 @@ use std::{
 };
 
 use gwt_core::timestamp::{parse_utc_date, UtcTimestamp};
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use super::{CliEnv, CliParseError};
 
@@ -393,7 +393,7 @@ fn proposal_identity(text: &str) -> Option<(String, &str)> {
 }
 
 fn io_as_spec_error(err: std::io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 #[cfg(test)]

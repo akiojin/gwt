@@ -218,15 +218,15 @@ pub(super) fn run<E: CliEnv>(
         || super::pm::ambient_session_id().is_some())
         && !super::pm::caller_is_registered_pm(&repo)
     {
-        return Err(super::io_as_api_error(io::Error::new(io::ErrorKind::PermissionDenied,
+        return Err(SpecOpsError::LocalIo(io::Error::new(io::ErrorKind::PermissionDenied,
             "permission_stage=instruction_or_approval: this operation requires the registered repository PM; implementation agents cannot exercise PM authority")));
     }
     let result = match command {
         PmAuthorizationCommand::Status => {
-            json!({"permission_stage":"instruction_or_approval","approvals":authority::approvals(&repo).map_err(super::io_as_api_error)?,"audit_path":authority::audit_path(&repo)})
+            json!({"permission_stage":"instruction_or_approval","approvals":authority::approvals(&repo).map_err(SpecOpsError::LocalIo)?,"audit_path":authority::audit_path(&repo)})
         }
         PmAuthorizationCommand::Revoke { id } => {
-            authority::revoke(&repo, &id).map_err(super::io_as_api_error)?;
+            authority::revoke(&repo, &id).map_err(SpecOpsError::LocalIo)?;
             json!({"revoked":id})
         }
         PmAuthorizationCommand::Execute {
@@ -236,7 +236,7 @@ pub(super) fn run<E: CliEnv>(
             if delegated::supports(&intent.operation) {
                 return delegated::run(env, &repo, &intent, &authorization, out);
             }
-            execute(env, &repo, &intent, &authorization).map_err(super::io_as_api_error)?
+            execute(env, &repo, &intent, &authorization).map_err(SpecOpsError::LocalIo)?
         }
     };
     out.push_str(&serde_json::to_string(&result).map_err(super::serde_as_api_error)?);

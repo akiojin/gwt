@@ -5,7 +5,7 @@
 //! module keeps only the CLI-specific input IO (stdin / file reading) and
 //! re-exports the domain API for `cli::issue_spec`.
 
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use crate::cli::CliEnv;
 
@@ -22,7 +22,7 @@ pub(super) use gwt_github::spec_structured::{
 };
 
 fn io_as_api_error(err: std::io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 /// Read the structured JSON payload from stdin (`-` or omitted) or a file.
