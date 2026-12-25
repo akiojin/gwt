@@ -13,6 +13,9 @@ export const AVATAR_PRESETS = Object.freeze([
   { id: "robot", glyph: "🤖", label: "Robot" },
 ].map(preset => Object.freeze(preset)));
 
+// Colors behind an initial, `AVATAR_COLOR_COUNT` in the same file.
+export const AVATAR_COLORS = Object.freeze([1, 2, 3, 4, 5, 6]);
+
 // Issue #7636 (T-018): an uploaded image is cropped to its centre square and
 // scaled to AVATAR_IMAGE_SIZE, then kept as a PNG data URL in this machine's
 // ledger. It never leaves the machine. The ledger refuses a PNG larger than
@@ -31,7 +34,8 @@ export function agentAvatar(member) {
   }
   const preset = avatar?.kind === "preset" ? AVATAR_PRESETS.find(item => item.id === avatar.preset_id) : null;
   if (preset) return { kind: "preset", presetId: preset.id, glyph: preset.glyph, label: preset.label };
-  return { kind: "default", presetId: null, glyph: initial, label: "Initial" };
+  const color = AVATAR_COLORS.includes(avatar?.color) ? avatar.color : null;
+  return { kind: "default", presetId: null, glyph: initial, label: "Initial", ...(color && { color }) };
 }
 
 // Turn a picked file into the avatar to save, or a message saying why not.

@@ -2,7 +2,7 @@
 id: error-report-dialog-foreground
 title: エラーリポートウィンドウを一番手前に表示する
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -40,13 +40,13 @@ supersedes_issues:
 
 ## 機能要件
 
-- **FR-001**: `showReportDialog()` が呼ばれた時、`getCurrentWindow().setFocus()` でウィンドウを最前面に移動する（原典 FR-001）。
-- **FR-002**: Tauri ランタイム外（テスト環境等）では `setFocus()` 失敗を無視する（既存パターン踏襲: App.svelte:1334。原典 FR-002）。
+- **FR-001**: `showReportDialog()` が呼ばれた時、`getCurrentWindow().setFocus()` でウィンドウを最前面に移動する（原典 FR-001）。（廃止済み、2026-12-25 に明記：gwt は OS の窓を持たず、画面をブラウザーに出す（specs/core/tray-only-browser-front-door.md）。最前面に出す Tauri の窓が無い。削除せず明記して残す）
+- **FR-002**: Tauri ランタイム外（テスト環境等）では `setFocus()` 失敗を無視する（既存パターン踏襲: App.svelte:1334。原典 FR-002）。（廃止済み、2026-12-25 に明記：gwt は OS の窓を持たず、画面をブラウザーに出す（specs/core/tray-only-browser-front-door.md）。最前面に出す Tauri の窓が無い。削除せず明記して残す）
 
 ## 受け入れ基準
 
-- **AC-001**: `showReportDialog()` 呼び出し時に、Tauri ウィンドウが OS 上で最前面にフォーカスされる（検証方法：原典の受け入れ条件。原典 AC 1 件目）
-- **AC-002**: Windows / macOS / Linux いずれでも動作する（Tauri `setFocus()` API は全プラットフォーム対応。検証方法：原典の受け入れ条件。原典 AC 2 件目）
+- **AC-001**: `showReportDialog()` 呼び出し時に、Tauri ウィンドウが OS 上で最前面にフォーカスされる（検証方法：原典の受け入れ条件。原典 AC 1 件目）（廃止済み、2026-12-25 に明記：gwt は OS の窓を持たず、画面をブラウザーに出す（specs/core/tray-only-browser-front-door.md）。最前面に出す Tauri の窓が無い。削除せず明記して残す）
+- **AC-002**: Windows / macOS / Linux いずれでも動作する（Tauri `setFocus()` API は全プラットフォーム対応。検証方法：原典の受け入れ条件。原典 AC 2 件目）（廃止済み、2026-12-25 に明記：gwt は OS の窓を持たず、画面をブラウザーに出す（specs/core/tray-only-browser-front-door.md）。最前面に出す Tauri の窓が無い。削除せず明記して残す）
 - **AC-003**: 既存のダイアログ表示動作（モーダルオーバーレイ、z-index: 3000）に影響しない（検証方法：原典の受け入れ条件。原典 AC 3 件目）
 - **AC-004**: 既存テストが全て通り、lint / 型チェックにエラーがない（検証方法：原典の成功基準 SC-002・SC-003 相当。原典 SC-001 は AC-001 と同内容のため統合した）
 
@@ -66,3 +66,4 @@ supersedes_issues:
 ## 変更履歴
 
 - v1 r1（2026-12-04）: 初版。Issue #1256 から転記。原典 FR-001・FR-002 を保持し、Acceptance Criteria を AC-001〜AC-003、Success Criteria の回帰条件を AC-004 へ対応づけた（#8148 第15弾、B 区分の開始）。
+- v2 r1（2026-12-25、#1256）：意味変更。前提だった Tauri の窓が無くなったことを、FR-001・FR-002・AC-001・AC-002 に明記した。元の文面は変えていない。
