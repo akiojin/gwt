@@ -173,7 +173,7 @@ test("Issue #3165: missing settings are explained and Issues follows the project
   const start = surface.getByRole("button", { name: "Start", exact: true });
   // Observe the bootstrap status before injecting scenario status, so a late
   // initial saved-profile reply cannot overwrite the missing-settings state.
-  await expect(surface.locator('[data-metric="capacity"]')).toHaveText("1 of 2");
+  await expect(surface.locator('[data-action="monitor-settings"]')).toHaveAttribute("title", /Saved: codex \/ host/);
   await expect(guidance).toBeHidden();
   const status = { enabled: false, state: "disabled", active_count: 0, queue_len: 3, max_active_agents: 2 };
   for (const source of ["default", "last_settings"]) {
@@ -193,14 +193,12 @@ test("Issue #3165: missing settings are explained and Issues follows the project
   await page.evaluate(status => window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status }),
     { ...status, launch_profile_source: "saved" });
   await expect(guidance).toBeHidden();
-  await expect(surface.locator(".knowledge-monitor-pill")).toHaveText("Stopped");
+  await expect(assignment).toHaveText("Not assigning");
   await page.evaluate(status => window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status }),
     { ...status, launch_profile_source: "saved", enabled: true, state: "idle" });
   await expect(assignment).toHaveText("Assigning");
   await expect(surface.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await expect(guidance).toBeHidden();
-  await expect(surface.locator(".knowledge-monitor-pill")).toHaveAttribute("data-state", "idle");
-  await expect(surface.locator(".knowledge-monitor-pill")).toHaveText("Running");
   await info.attach(`monitor-saved-start-${theme}`, { body: await surface.screenshot(), contentType: "image/png" });
   expect(errors, "zero console/page errors").toEqual([]);
 });
@@ -1072,23 +1070,15 @@ test.describe("Issue Bridge load recovery", () => {
       "untrusted external Issue; PM triage required; use a separate curated execution owner",
     );
     await expect(issueSurface.locator("button button")).toHaveCount(0);
-    await expect(issueSurface.locator('.knowledge-monitor-bar [data-metric="queue"]')).toHaveText(
-      "Queue 3",
-    );
-    await expect(issueSurface.locator('.knowledge-monitor-bar [data-metric="active"]')).toHaveText(
-      "Active —",
-    );
+    // C-107: only the last scan is read here; the other numbers have their own places.
+    await expect(issueSurface.locator(".knowledge-monitor-bar [data-metric]")).toHaveCount(1);
+    await expect(issueSurface.locator('.knowledge-monitor-bar [data-metric="last-scan"]')).toHaveText("No scan yet");
     await expect(issueSurface.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
-    await expect(issueSurface.locator('[data-metric="active"]')).toHaveAttribute(
-      "aria-description", /Issues agent capacity: 1\/2/,
-    );
 
     const launchNow = issueSurface.locator('[data-issue-number="3273"] [data-action="launch-now"]');
     await expect(launchNow).toHaveAccessibleName("Launch now Issue #3273");
-    const monitorStatus = issueSurface.locator(".knowledge-monitor-pill");
-    const capacity = issueSurface.locator('[data-metric="capacity"]');
-    await expect(monitorStatus).toHaveText("Stopped");
-    await expect(capacity).toHaveText("1 of 2");
+    const assignment = issueSurface.locator('[data-role="monitor-state"]');
+    await expect(assignment).toHaveText("Not assigning");
     const launchCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
     await launchNow.click();
     const launchControls = await page.evaluate(cursor => window.__knowledgeLoadMessages.slice(cursor)
@@ -1096,8 +1086,7 @@ test.describe("Issue Bridge load recovery", () => {
     expect(launchControls, "Launch now targets one issue without opening or starting Issues").toEqual([
       { kind: "issue_monitor_launch_now", issue_number: 3273, linked_issue_kind: "spec" },
     ]);
-    await expect(monitorStatus).toHaveText("Stopped");
-    await expect(capacity).toHaveText("1 of 2");
+    await expect(assignment).toHaveText("Not assigning");
     // SPEC #3885 AC-5: queue reordering lives in the row's overflow menu.
     const menu3095 = issueSurface.locator('[data-issue-number="3095"] .knowledge-row-menu');
     await menu3095.locator("summary").click();
@@ -1146,10 +1135,6 @@ test.describe("Issue Bridge load recovery", () => {
       });
     });
     await expect(autonomous).toHaveAttribute("aria-checked", "true");
-    await expect(issueSurface.locator('[data-metric="active"]')).toHaveText("Active —");
-    await expect(issueSurface.locator('[data-metric="active"]')).toHaveAttribute(
-      "aria-description", /Issues agent capacity: 1\/4/,
-    );
     await expect(autonomousState).toHaveText("On");
     // The track color animates (motion-fast transition), so poll until the
     // computed value has left the Off color instead of sampling once.
@@ -1225,14 +1210,12 @@ test.describe("Issue Bridge load recovery", () => {
       issueSurface.locator('[data-issue-number="3098"] .knowledge-row-badge'),
     ).toHaveText("Agent failed");
 
-    // Issue #5284: the outage pill links to the center item and outranks
+    // Issue #5284: the outage button opens the center item and outranks
     // whichever per-issue launch first occupied `last_error`.
     await expect(issueSurface.locator(".knowledge-monitor-blackout")).toHaveCount(0);
-    const pill = issueSurface.locator(".knowledge-monitor-pill");
-    await expect(pill).toHaveText("⚠ Error");
-    await expect(pill).toHaveAttribute("title", "Details in notifications");
-    await expect(pill).toHaveAttribute("data-notification-key", "issue-monitor:agent_blackout");
-    await issueSurface.locator('[data-action="monitor-diagnostics"]').click();
+    const outageButton = issueSurface.locator('[data-action="monitor-diagnostics"]');
+    await expect(outageButton).toHaveAttribute("data-notification-key", "issue-monitor:agent_blackout");
+    await outageButton.click();
     const outage = page.locator('.notification-center__item[data-error-key="issue-monitor:agent_blackout"]');
     await expect(outage).toBeFocused();
     await expect(outage).toContainText("the fleet has been down since");
@@ -1313,7 +1296,8 @@ test.describe("Issue Bridge load recovery", () => {
         },
       });
     });
-    await expect(bar.locator(".knowledge-monitor-pill")).toHaveText("Running");
+    await expect(bar.locator('[data-role="monitor-state"]')).toHaveText("Assigning");
+    await expect(bar.locator('[data-action="monitor-diagnostics"]')).toBeHidden();
     await expect(bar.locator('[data-action="monitor-settings"]')).toHaveAttribute(
       "title",
       "Agent settings Saved: codex / host",
@@ -1400,7 +1384,7 @@ test.describe("Issue Bridge load recovery", () => {
     await dialog.locator('[data-action="issue-new-register"]').click();
     await expect(dialog).toHaveCount(0);
 
-    // AC-24: an error turns the pill ⚠ and adds no row to the toolbar.
+    // AC-24: an error shows "Issues details" and adds no row to the toolbar.
     const rootChildren = await root.evaluate((node) => node.childElementCount);
     await page.evaluate(() => {
       window.__issueBridgeFixtureSocket.emit({
@@ -1417,11 +1401,6 @@ test.describe("Issue Bridge load recovery", () => {
         },
       });
     });
-    await expect(bar.locator(".knowledge-monitor-pill")).toHaveText("⚠ Error");
-    await expect(bar.locator(".knowledge-monitor-pill")).toHaveAttribute(
-      "title",
-      "Details in notifications",
-    );
     await bar.locator('[data-action="monitor-diagnostics"]').click();
     const errorNotice = page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "issue #3785: scan failed" });
     await expect(errorNotice).toBeFocused();

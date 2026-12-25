@@ -1246,6 +1246,19 @@ test("Monitor: agent history shows now, before and next without inventing a plan
   f.surface.dispose();
 });
 
+test("Monitor: the verification slots are read even with nothing in the queue", async () => {
+  let verification = { running: 1, capacity: 4 };
+  const f = await fixture(null, catalog([crew[0]]), undefined, false, { agents: crewLive([crew[0]]), count: 1 },
+    { onOpenIssues() {}, getIssuePanels: () => ({ holds: [], failures: [], next: [], waiting: 0, verification }) });
+  const note = () => f.surface.element.querySelector(".works-panels > .monitor-note")?.textContent;
+  assert.equal(note(), "Verification runs on this machine: 1 of 4");
+  assert.equal(f.surface.element.querySelector('[aria-label="Next to start"]'), null);
+  verification = null;
+  f.surface.sync(false); await settle();
+  assert.equal(note(), undefined, "an unmeasured machine shows no number");
+  f.surface.dispose();
+});
+
 test("Monitor: holds, failures, ended agents and the queue show what waits and why", async () => {
   const resumed = [];
   const wins = [crew[0], { ...crew[1], status: "error" }, { ...crew[2], status: "stopped", persist: false }];

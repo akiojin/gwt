@@ -1449,7 +1449,7 @@ export function createKnowledgeKanbanSurface({
         if (["disabled", "error", "auth_required"].includes(state)) {
           return state;
         }
-        if (issueMonitorGitHubBudgetText(status)) return "github_budget_hold";
+        if (issueMonitorGitHubHeld(status)) return "github_budget_hold";
         if (
           quotaHold &&
           ["quota_hold", "active", "launching", "settings_required", "idle"].includes(state)
@@ -1466,35 +1466,20 @@ export function createKnowledgeKanbanSurface({
           state: effectiveIssueMonitorState(status, status.quota_hold) });
       }
 
-      function issueMonitorGitHubBudgetText(status) {
+      function issueMonitorGitHubHeld(status) {
         const budget = status?.github_budget;
-        if (!status?.enabled || !budget || typeof budget !== "object" || Array.isArray(budget)) return "";
-        return Object.entries(budget).filter(([, resource]) => resource?.throttled === true)
-          .map(([name, resource]) => {
-            const reason = typeof resource.reason === "string" ? resource.reason.trim() : "";
-            const resume = typeof resource.backoff_until === "string" ? resource.backoff_until.trim() : "";
-            return `GitHub API reads limited: ${name}: ${reason || "GitHub budget throttled"} | Retry ${resume || "time unavailable"}`;
-          }).join("\n");
+        return Boolean(status?.enabled && budget && typeof budget === "object")
+          && Object.values(budget).some(resource => resource?.throttled === true);
       }
 
       // #5321: current backend failures remain red; history stays in the bell.
-      function issueMonitorPillView(state) {
-        const status = issueMonitorModel.read().status;
-        const counts = issueMonitorModel.read().counts;
-        if (state === "disabled") return { label: "Stopped", tone: "idle" };
-        if (state === "github_budget_hold") return { label: "Limited · GitHub", tone: "idle" };
-        if (state === "error") return { label: "⚠ Error", tone: "blocked" };
-        if (["quota_hold", "auth_required", "settings_required", "update_drain"].includes(state)) {
-          return { label: "Waiting · Hold", tone: "idle" };
-        }
-        if (status.agent_blackout) return { label: "⚠ Error", tone: "blocked" };
-        if (counts.active >= counts.maxActive && counts.queue > 0) {
-          return { label: "Waiting · Full", tone: "idle" };
-        }
-        if (!counts.active && !counts.queue) {
-          return { label: "Waiting · Empty", tone: "idle" };
-        }
-        return { label: "Running", tone: "active" };
+      // Which recorded failure "Issues details" opens. An outage outranks a
+      // per-issue error (Issue #3628), and a hold is no failure.
+      function issueMonitorDiagnosticsKey(state) {
+        if (["disabled", "github_budget_hold", "quota_hold", "auth_required", "settings_required",
+          "update_drain"].includes(state)) return "";
+        if (issueMonitorModel.read().status.agent_blackout) return ISSUE_MONITOR_BLACKOUT_KEY;
+        return state === "error" && issueMonitorErrorText() ? ISSUE_MONITOR_ERROR_KEY : "";
       }
 
       function issueMonitorCapacityNotice() {
@@ -1585,62 +1570,13 @@ export function createKnowledgeKanbanSurface({
       function renderIssueMonitorControls(element, windowId) {
         const bar = element?.querySelector(".knowledge-monitor-bar");
         if (!bar) return;
-        const counts = issueMonitorModel.read().counts;
-        const maxActive = counts.maxActive;
         renderIssueMonitorCapacity(bar);
-        const quotaHold = normalizedIssueMonitorQuotaHold(issueMonitorModel.read().status);
-        const state = effectiveIssueMonitorState(issueMonitorModel.read().status, quotaHold);
-        const pill = bar.querySelector(".knowledge-monitor-pill");
-        if (pill) {
-          const view = issueMonitorPillView(state);
-          pill.textContent = view.label;
-          pill.dataset.tone = view.tone;
-          pill.dataset.state = state;
-          // Issue #3628 (AC-5): the outage outranks a per-issue error, which
-          // already occupies `last_error` in the notification center.
-          const errorKey = view.tone === "blocked"
-            ? issueMonitorModel.read().status.agent_blackout ? ISSUE_MONITOR_BLACKOUT_KEY
-              : state === "error" && issueMonitorErrorText() ? ISSUE_MONITOR_ERROR_KEY : ""
-            : "";
-          pill.dataset.notificationKey = errorKey;
-          pill.setAttribute("aria-disabled", "true");
-          const diagnostics = bar.querySelector('[data-action="monitor-diagnostics"]');
-          if (diagnostics) diagnostics.hidden = !errorKey;
-          pill.title = [
-            errorKey ? "Details in notifications" : state === "quota_hold"
-              ? `Provider ${quotaHold.provider} | Reset ${quotaHold.reset_at}` : "",
-            issueMonitorGitHubBudgetText(issueMonitorModel.read().status),
-            issueMonitorModel.read().decisionAttention.summary,
-          ].filter(Boolean).join(" | ");
-
-          explainIssueControl(pill, `Issues status: ${view.label}. ${pill.title || "The monitor checks the launch queue for eligible issues."}`);
-        }
-        const active = bar.querySelector('[data-metric="active"]');
-        if (active) {
-          const activity = agentActivityModel?.read();
-          active.textContent = activity?.count == null ? "Active —"
-            : `Active ${activity.count} · ${activity.issueCount} ${activity.issueCount === 1 ? "issue" : "issues"} · PM ${activity.pmCount}`;
-          explainIssueControl(active, `Live agents on this terminal, including PM. ${activity?.count == null ? "Runtime observation pending." : `Observed ${activity.snapshot.observed_at}.`} Issues agent capacity: ${counts.active}/${maxActive}.`);
-        }
-        const queue = bar.querySelector('[data-metric="queue"]');
-        if (queue) {
-          queue.textContent = `Queue ${counts.queue}`;
-          queue.title = issueMonitorModel.read().status.total_candidates
-            ? `Total ${issueMonitorModel.read().status.total_candidates}`
-            : "";
-          explainIssueControl(queue, `Issues waiting in the launch queue. ${queue.title}`.trim());
-        }
         const status = issueMonitorModel.read().status;
-        const verification = bar.querySelector('[data-metric="verification"]');
-        if (verification) {
-          const slots = status.verification_capacity;
-          const measured = slots && [slots.capacity, slots.running, slots.available]
-            .every(value => Number.isInteger(value) && value >= 0);
-          verification.textContent = measured
-            ? `${slots.running} of ${slots.capacity} · ${slots.available} available` : "Unavailable";
-          explainIssueControl(verification, measured
-            ? `Host verification slots: ${slots.running} running, ${slots.available} available, capacity ${slots.capacity}. Shared across projects.`
-            : "Host verification capacity is unavailable.");
+        const diagnostics = bar.querySelector('[data-action="monitor-diagnostics"]');
+        if (diagnostics) {
+          diagnostics.dataset.notificationKey = issueMonitorDiagnosticsKey(
+            effectiveIssueMonitorState(status, normalizedIssueMonitorQuotaHold(status)));
+          diagnostics.hidden = !diagnostics.dataset.notificationKey;
         }
         const setupGuidance = element.querySelector('[data-role="monitor-setup-guidance"]');
         if (setupGuidance) {
@@ -1649,14 +1585,10 @@ export function createKnowledgeKanbanSurface({
           setupGuidance.textContent = setupGuidance.hidden ? ""
             : "Agent not started: no saved Agent settings. Save Agent settings, then select Start.";
         }
-        const capacity = bar.querySelector('[data-metric="capacity"]');
-        if (capacity) capacity.textContent = `${counts.active} of ${maxActive}`;
-        const backlog = bar.querySelector('[data-metric="backlog"]');
-        if (backlog) backlog.textContent = String(status.unqueued_open_count ?? "—");
         const scan = bar.querySelector('[data-metric="last-scan"]');
         if (scan) {
           const instant = Date.parse(status.last_scan_at);
-          scan.textContent = Number.isFinite(instant) ? `${new Date(instant).toISOString().slice(11,19)} UTC` : "Not yet";
+          scan.textContent = Number.isFinite(instant) ? `Last scan ${new Date(instant).toISOString().slice(11,19)} UTC` : "No scan yet";
           scan.title = status.last_scan_at || "No scan has been reported.";
         }
         const usage = bar.querySelector('[data-role="agent-consumption"]');
@@ -2022,8 +1954,8 @@ export function createKnowledgeKanbanSurface({
           reportSurfaceNotice(notice);
           openSurfaceNotice(notice.key);
         });
-        bar.querySelector('[data-action="monitor-diagnostics"]')?.addEventListener("click", () => {
-          const key = bar.querySelector(".knowledge-monitor-pill").dataset.notificationKey;
+        bar.querySelector('[data-action="monitor-diagnostics"]')?.addEventListener("click", event => {
+          const key = event.currentTarget.dataset.notificationKey;
           if (!key) return;
           if (!openSurfaceNotice(key)) {
             const message = key === ISSUE_MONITOR_BLACKOUT_KEY
@@ -6190,15 +6122,7 @@ export function createKnowledgeKanbanSurface({
           if (knowledgeKind === "issue") {
             body.innerHTML = `
               <div class="knowledge-root issue-bridge-root">
-                <section class="knowledge-monitor-bar" aria-label="Issues summary">
-                  <div class="knowledge-monitor-status" role="group" aria-label="Issues status">
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Issues</span><span class="knowledge-row-badge knowledge-monitor-pill" data-tone="idle" aria-live="polite" aria-disabled="true">Stopped</span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Agent slots</span><span class="issue-monitor-stat-value"><span class="knowledge-monitor-metric" data-metric="capacity">0 of 1</span><span class="knowledge-monitor-metric issue-monitor-census" data-metric="active">Active —</span></span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Queued</span><span class="knowledge-monitor-metric" data-metric="queue">Queue 0</span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Not in the queue</span><span class="knowledge-monitor-metric" data-metric="backlog">—</span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Verification slots</span><span class="knowledge-monitor-metric" data-metric="verification">Unavailable</span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Last scan</span><span class="knowledge-monitor-metric" data-metric="last-scan">Not yet</span></div>
-                  </div>
+                <div class="knowledge-monitor-bar">
                   <div class="knowledge-monitor-controls" role="group" aria-label="Issues controls">
                     <button type="button" class="knowledge-monitor-switch" role="switch" aria-checked="false" aria-label="Autonomous mode" data-action="monitor-autonomous" data-enabled="false">
                       <span class="knowledge-monitor-switch__label">Autonomous</span>
@@ -6208,10 +6132,11 @@ export function createKnowledgeKanbanSurface({
                     <span class="settings-help" data-role="agent-consumption"></span>
                     <button type="button" class="wizard-button is-compact" data-action="monitor-settings" aria-label="Issues settings">⚙ Issues settings</button>
                     <span class="project-autonomy__state" data-role="monitor-state" role="status" data-state="stopped">Not assigning</span>
+                    <span class="settings-help" data-metric="last-scan">No scan yet</span>
                     <button type="button" class="wizard-button is-compact" data-action="monitor-diagnostics" aria-haspopup="dialog" hidden>Issues details</button>
                     <button type="button" class="knowledge-row-badge knowledge-notification-badge knowledge-monitor-capacity-badge" aria-haspopup="dialog" hidden></button>
                   </div>
-                </section>
+                </div>
                 <div class="workspace-toolbar kanban-toolbar is-stacked">
                   <div class="workspace-toolbar-main">
                     <div class="knowledge-heading">${knowledgeHeading(knowledgeKind)}</div>

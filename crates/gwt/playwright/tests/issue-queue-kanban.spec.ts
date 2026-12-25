@@ -238,7 +238,7 @@ test("Issue #7536 merged work awaits external verification without taking attent
   await expect(badge).toHaveAttribute("data-issue-explanation", /Only release, main or another host verification remains/);
   await expect(waiting).toContainText(reason);
   await expect(waiting).not.toContainText(/Needs (?:human|your attention)|Agent failed|Old dispatch hold|Old steering request/);
-  await expect(page.locator(".knowledge-monitor-pill")).toHaveAttribute("title", /Awaiting attention 0/);
+  await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /Awaiting attention 0/);
   await expect(column(page, "active").locator("h3")).toHaveText("Running · 0");
   await expect(column(page, "queued").locator('[data-issue-number="7536"]')).toHaveCount(0);
   await waiting.locator('[data-action="requeue-issue"]').click();
@@ -341,8 +341,6 @@ test("AC34 local agent census separates five live agents from eighteen recorded 
         session_id:`session-${index}`,runtime_incarnation:1,is_pm:false,issue_number})),
     ]);
   });
-  const metric = page.locator('[data-metric="active"]');
-  await expect(metric).toHaveText("Active 5 · 3 issues · PM 1");
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(3);
   await expect(row(page,4)).toContainText("Recorded work");
   await expect(row(page,5)).toContainText("Claimed elsewhere");
@@ -352,13 +350,14 @@ test("AC34 local agent census separates five live agents from eighteen recorded 
     fixture.__queueActivity([{window_id:"tab-queue::pm",session_id:"pm",runtime_incarnation:1,is_pm:true}],
       "2026-10-24T15:00:01Z");
   });
-  await expect(metric).toHaveText("Active 1 · 0 issues · PM 1");
+  await expect(column(page,"active").locator(".knowledge-row")).toHaveCount(0);
   await page.evaluate(() => {
     const fixture=window as any;
     fixture.__queueActivity([{window_id:"tab-queue::stale",session_id:"stale",runtime_incarnation:1,is_pm:false,issue_number:1}],
       "2026-10-24T15:00:00Z");
   });
-  await expect(metric).toHaveText("Active 1 · 0 issues · PM 1");
+  // An older census cannot bring an agent back. Frames pass before the check.
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(column(page,"active").locator(".knowledge-row")).toHaveCount(0);
 });
 test("AC34 launch-failed and queued stale windows never advertise a live pane", async ({ page }) => {
@@ -393,7 +392,6 @@ test("AC34 launch-failed and queued stale windows never advertise a live pane", 
       { window_id: "tab-queue::agent-4777", session_id: "session-4777", runtime_incarnation: 1, issue_number: 4777, is_pm: false },
     ]);
   });
-  await expect(page.locator('[data-metric="active"]')).toHaveText("Active 2 · 1 issue · PM 1");
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(1);
   await expect(column(page, "active").locator('[data-issue-number="4777"]')).toHaveCount(1);
   for (const number of [4499, 5016]) {
@@ -409,7 +407,6 @@ test("AC34 launch-failed and queued stale windows never advertise a live pane", 
   await page.evaluate(() => (window as any).__queueActivity([
     { window_id: "tab-queue::pm", session_id: "pm", runtime_incarnation: 1, is_pm: true },
   ]));
-  await expect(page.locator('[data-metric="active"]')).toHaveText("Active 1 · 0 issues · PM 1");
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(0);
   await expect(row(page, 4777)).not.toContainText("Shown in Monitor");
   await expect(row(page, 4777).locator('[data-action="focus-surface-window"]')).toHaveCount(0);
@@ -596,12 +593,11 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
     const paneBox = (await pane.boundingBox())!;
     const shellBox = (await root.locator(".issue-list-shell").boundingBox())!;
     expect(Math.abs(paneBox.width - shellBox.width), "default Kanban uses the full list width").toBeLessThan(2);
-    const statusBox = (await root.getByRole("group", { name: "Issues status", exact: true }).boundingBox())!;
+    await expect(root.getByRole("group", { name: "Issues status", exact: true })).toHaveCount(0);
     const controlsBox = (await root.getByRole("group", { name: "Issues controls", exact: true }).boundingBox())!;
-    expect(statusBox.y + statusBox.height, "status precedes actions").toBeLessThanOrEqual(controlsBox.y);
     const filterBox = (await root.locator(".workspace-toolbar").boundingBox())!;
     expect(controlsBox.y + controlsBox.height, "actions precede filters").toBeLessThanOrEqual(filterBox.y);
-    expect(filterBox.y + filterBox.height - statusBox.y, "three rows retain more space than the old 293px header").toBeLessThan(240);
+    expect(filterBox.y + filterBox.height - controlsBox.y, "the rows above the list retain more space than the old 293px header").toBeLessThan(240);
     const title = "First backlog issue with a long descriptive title that preserves every word in the preview while each Kanban card stays compact and readable across both viewport sizes";
     await page.evaluate(title => (window as any).__queueTitle(1, title), title);
     const cardTitle = row(page, 1).locator(".knowledge-row-title");
@@ -630,24 +626,26 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
     await page.evaluate(() => (window as any).__queueTitle(1, "First backlog issue"));
   }
   if (before) return;
-  const statusPill = root.locator(".knowledge-monitor-pill");
-  for (const [extra, label, tone] of [
-    [{ enabled: false, state: "disabled", active_count: 0 }, "Stopped", "idle"],
-    [{ enabled: true, state: "idle", active_count: 0, queue_len: 0 }, "Waiting · Empty", "idle"],
-    [{ enabled: true, state: "active", active_count: 1, max_active_agents: 2, queue_len: 2 }, "Running", "active"],
-    [{ enabled: true, state: "active", active_count: 2, max_active_agents: 2, queue_len: 2 }, "Waiting · Full", "idle"],
-    [{ enabled: true, state: "error", active_count: 0, last_error: "Fixture current failure" }, "⚠ Error", "blocked"],
+  // C-107: the state and the numbers are read in the bottom strip; Issues keeps the way to a failure.
+  const strip = page.locator("#op-strip-issue-monitor-value");
+  const failure = root.locator('[data-action="monitor-diagnostics"]');
+  for (const [extra, text, failed] of [
+    [{ enabled: false, state: "disabled", active_count: 0 }, "Off", false],
+    [{ enabled: true, state: "idle", active_count: 0, max_active_agents: 2, queue_len: 0 }, "Idle · 0 queued · 0 of 2 active", false],
+    [{ enabled: true, state: "active", active_count: 1, max_active_agents: 2, queue_len: 2 }, "Running · 2 queued · 1 of 2 active", false],
+    [{ enabled: true, state: "active", active_count: 2, max_active_agents: 2, queue_len: 2 }, "Running · 2 queued · 2 of 2 active", false],
+    [{ enabled: true, state: "error", active_count: 0, last_error: "Fixture current failure" }, "Error · 2 queued · 0 of 2 active", true],
   ] as const) {
     await page.evaluate(extra => (window as any).__queueStatus({ last_error: null, quota_hold: null, ...extra }), extra);
-    await expect(statusPill).toHaveText(label);
-    await expect(statusPill).toHaveAttribute("data-tone", tone);
+    await expect(strip).toHaveText(text);
+    await expect(failure).toBeVisible({ visible: failed });
   }
   await root.locator('[data-action="monitor-diagnostics"]').click();
   await expect(page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "Fixture current failure" })).toContainText("Fixture current failure");
   await page.locator("#op-notifications-button").click();
   await page.evaluate(() => (window as any).__queueStatus({ state: "idle", last_error: null, active_count: 0, queue_len: 0 }));
-  await expect(statusPill).toHaveText("Waiting · Empty");
-  await expect(statusPill).toHaveAttribute("data-tone", "idle");
+  await expect(strip).toHaveText("Idle · 0 queued · 0 of 2 active");
+  await expect(failure).toBeHidden();
   await page.setViewportSize({ width: 900, height: 1000 });
   await root.getByRole("button", { name: "Split", exact: true }).click();
   await expect(root).toHaveAttribute("data-view-mode", "split");
@@ -656,29 +654,28 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   expect(splitList.x + splitList.width, "narrow Split keeps its interactive list beside the detail pane").toBeLessThanOrEqual(splitDetail.x + 1);
 });
 
-test("Issue #5603 GitHub API read limit shows its reason and retry time, then clears", async ({ page }) => {
-  const pill = page.locator(".knowledge-monitor-pill");
+test("Issue #5603 GitHub API read limit says why the queue waits, then clears", async ({ page }) => {
+  const rule = column(page, "queued").locator(".issue-queue-rule");
+  const failure = page.locator('.issue-bridge-root [data-action="monitor-diagnostics"]');
   await page.evaluate(() => (window as any).__queueStatus({
     enabled: true, state: "idle", active_count: 0, last_error: null,
     github_budget: { core: { throttled: true,
       reason: "budget_reserve: resource=core remaining=0 reserve=1000",
       backoff_until: "2026-10-16T01:59:53Z" } },
   }));
-  await expect(pill).toHaveText("Limited · GitHub");
-  await expect(pill).toHaveAttribute("data-tone", "idle");
-  await expect(pill).toHaveAttribute("title", /GitHub API reads limited.*core.*budget_reserve.*Retry 2026-10-16T01:59:53Z/);
-  await pill.focus();
-  await expect(page.locator('.issue-control-explanation[role="tooltip"]:visible')).toContainText("Retry 2026-10-16T01:59:53Z");
+  await expect(rule).toContainText("GitHub's request limit is reached. The queue goes on");
+  await expect(rule).toHaveAttribute("data-held", "true");
+  await expect(failure, "a limit is no failure").toBeHidden();
 
   await page.evaluate(() => (window as any).__queueStatus({ state: "error", last_error: "unrelated scan fault" }));
-  await expect(pill).toHaveText("⚠ Error");
-  await expect(pill).toHaveAttribute("title", /Details in notifications.*GitHub API reads limited.*Retry 2026-10-16T01:59:53Z/);
+  await expect(failure).toBeVisible();
+  await expect(rule).toHaveText("The last check of the queue failed. gwt tries again by itself.");
 
   await page.evaluate(() => (window as any).__queueStatus({
     state: "idle", last_error: null, github_budget: { core: { throttled: false } },
   }));
-  await expect(pill).toHaveText("Running");
-  await expect(pill).toHaveAttribute("title", "");
+  await expect(rule).toHaveText("Launches from top to bottom");
+  await expect(failure).toBeHidden();
 });
 
 test("Issue #5396 lazy preview retains DOM across unchanged list and detail replies", async ({ page }, info) => {
@@ -908,13 +905,11 @@ test("Issue #5415 failed initial startup requeues once and releases its Active s
   await confirm(page, [3, 4], { enabled: true, state: "active", active_count: 1 });
   await page.evaluate(() => (window as any).__queueInbox([{ issue: { number: 5 }, state: "launched" }]));
   await expect(column(page, "active").locator('[data-issue-number="5"]')).toBeVisible();
-  await expect(page.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
   await page.evaluate(() => (window as any).__queueActivity([]));
   await confirm(page, [5, 3, 4], { state: "active", active_count: 0, last_error: null });
   await page.evaluate(diagnosis => (window as any).__queueInbox([
     { issue: { number: 5 }, state: "queued", error_message: diagnosis },
   ]), diagnosis);
-  await expect(page.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(column(page, "queued").locator('[data-issue-number="5"]')).toBeVisible();
   await expect(column(page, "active").locator('[data-issue-number="5"]')).toHaveCount(0);
   await expect(row(page, 5)).toHaveCount(1);
@@ -1029,7 +1024,6 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(column(page, "active").locator("h3")).toHaveText("Running · 0");
   await expect(column(page, "needs").locator("h3")).toHaveText("Needs you · 1");
   await expect(column(page, "stopped").locator("h3")).toHaveText("Stuck · 1");
-  await expect(page.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Idle · 1 queued · 0 of 2 active");
   await expect(row(page, 42).locator(".knowledge-row-badge")).toHaveText("Needs your attention");
   await expect(row(page, 42).locator('[data-key="reason"]')).toHaveText(reason);
@@ -1053,12 +1047,10 @@ test("Issue #5491 judgment holds stay outside Active and counts follow live laun
   await expect(column(page, "active").locator('[data-issue-number="44"]')).toBeVisible();
   await expect(column(page, "needs").locator("h3")).toHaveText("Needs you · 1");
   await expect(column(page, "stopped").locator("h3")).toHaveText("Stuck · 1");
-  await expect(page.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 1 queued · 1 of 2 active");
 });
 
 test("Issue #6141 closed issues follow live sessions and explain cleanup, counts and errors", async ({ page }) => {
-  const activeMetric = page.locator('[data-metric="active"]');
   const popup = page.locator('.issue-control-explanation[id^="issue-control-explanation-"][role="tooltip"]');
   await page.evaluate(() => {
     const fixture = window as any;
@@ -1078,12 +1070,7 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
     await expect(row(page, 5).locator(".knowledge-row-badge")).toHaveText(label);
     await expect(row(page, 5).locator('[data-key="closed"]')).toHaveText("Closed");
     await expect(row(page, 5)).toContainText("Session cleanup pending");
-    await expect(activeMetric).toHaveText("Active 1 · 1 issue · PM 0");
   }
-  await activeMetric.hover();
-  await expect(popup).toBeVisible();
-  await expect(popup).toContainText(/capacity.*7\/8/i);
-  await page.keyboard.press("Escape");
 
   await page.evaluate(() => {
     const fixture = window as any;
@@ -1095,7 +1082,6 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
   await expect(row(page, 5)).toHaveCount(0);
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(0);
   await expect(column(page, "active").locator("h3")).toHaveText("Running · 0");
-  await expect(activeMetric).toHaveText("Active 0 · 0 issues · PM 0");
 
   const cause = "Agent process exited with code 17 during session cleanup";
   await page.evaluate(cause => {
@@ -1132,7 +1118,6 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
   });
   await expect(column(page, "done").locator('[data-issue-number="5"]')).toBeVisible();
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(0);
-  await expect(activeMetric).toHaveText("Active 0 · 0 issues · PM 0");
   await expect(row(page, 5).locator(".knowledge-row-badge")).toHaveText("Released");
   await expect(row(page, 5).locator('[data-key="closed"]')).toHaveCount(0);
   await expect(row(page, 5)).not.toContainText(/Needs (?:human|your attention)|Session cleanup pending/);
@@ -1214,7 +1199,7 @@ test("Issue #4862 PM stop stays Held outside the queue while a stale pane linger
   await expect(column(page, "queued").locator('[data-issue-number="5"]')).toHaveCount(0);
 });
 
-test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({ page }, info) => {
+test("AC-M1/M2: approved action and filter rows and card anatomy", async ({ page }, info) => {
   await page.evaluate(() => {
     (window as any).__queueStatus({active_count:1,max_active_agents:3,max_active_agents_override:3,
       unqueued_open_count:7,last_scan_at:"2026-10-25T00:00:00Z"});
@@ -1227,19 +1212,13 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
     ]);
   });
   const root=page.locator(".issue-bridge-root");
-  const status=root.getByRole("group",{name:"Issues status",exact:true});
   const controls=root.getByRole("group",{name:"Issues controls",exact:true});
   const filter=root.locator(".workspace-toolbar");
-  await expect(status.locator("button,input,select")).toHaveCount(0);
-  await expect(status.locator(".issue-monitor-stat-label")).toHaveText([
-    "Issues","Agent slots","Queued","Not in the queue","Verification slots","Last scan"]);
-  await expect(status.locator('[data-metric="capacity"]')).toHaveText("1 of 3");
-  await expect(status.locator('[data-metric="backlog"]')).toHaveText("7");
-  await expect(status.locator('[data-metric="last-scan"]')).toHaveText("00:00:00 UTC");
-  await expect(status.locator('[data-metric="verification"]')).toHaveText("Unavailable");
-  const boxes=await Promise.all([status,controls,filter].map(node=>node.boundingBox()));
+  await expect(root.locator("[data-metric]"), "the other numbers are in the bottom strip and Monitor").toHaveCount(1);
+  await expect(controls.locator('[data-metric="last-scan"]')).toHaveText("Last scan 00:00:00 UTC");
+  await expect(column(page,"backlog").locator("h3")).toHaveText("Not in the queue · 7");
+  const boxes=await Promise.all([controls,filter].map(node=>node.boundingBox()));
   expect(boxes[0]!.y+boxes[0]!.height).toBeLessThanOrEqual(boxes[1]!.y);
-  expect(boxes[1]!.y+boxes[1]!.height).toBeLessThanOrEqual(boxes[2]!.y);
   expect(await root.evaluate(node=>[...node.children].slice(0,2).map(child=>child.className)))
     .toEqual(["knowledge-monitor-bar","workspace-toolbar kanban-toolbar is-stacked"]);
   await expect(controls.getByRole("spinbutton",{name:"Agent limit"})).toHaveCount(0);
@@ -1264,7 +1243,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
     :info.outputPath(`mock-alignment-${theme}.png`);
   await page.mouse.move(1590,1090);
   await page.screenshot({path:screenshot});
-  await info.attach("approved structure: status → controls → filters",{path:screenshot,contentType:"image/png"});
+  await info.attach("approved structure: controls → filters",{path:screenshot,contentType:"image/png"});
   await column(page,"backlog").getByRole("button",{name:"2 more · Show all",exact:true}).click();
   await expect(column(page,"backlog").locator(".knowledge-row")).toHaveCount(7);
   await expect(row(page,106)).toBeAttached();
@@ -1297,7 +1276,6 @@ test("the list headings preserve labelled controls, provenance, empty guidance a
     expect(await button.innerText(), "every Issues action has visible words").toMatch(/[A-Za-z]/);
   }
   await expect(page.locator('[data-action="refresh-knowledge"]')).toHaveText("↻ Refresh");
-  await expect(page.getByRole("group",{name:"Issues status",exact:true})).toBeVisible();
   await expect(page.getByRole("group",{name:"Issues controls",exact:true})).toBeVisible();
   const pane=page.locator(".issue-bridge-root .knowledge-list-pane");
   await expect(page.locator(".issue-bridge-root")).toHaveAttribute("data-preview-hidden","true");
@@ -1325,15 +1303,11 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
     message.kind.startsWith("set_issue_monitor_") || message.kind.startsWith("issue_monitor_queue_")
       || message.kind === "update_viewport"));
   const before = await controlMessages();
-  const queueMetric = page.locator('[data-metric="queue"]');
-  await queueMetric.focus();
-  await page.keyboard.press("Tab");
-  const verification = page.locator('[data-metric="verification"]');
-  await expect(verification).toBeFocused();
+  const settings = page.locator('.issue-bridge-root [data-action="monitor-settings"]');
+  await settings.focus();
   await expect(popup).toBeVisible();
-  await expect(popup).toHaveText("Host verification capacity is unavailable.");
-  await expect(verification).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
-  await page.keyboard.press("Tab");
+  await expect(settings).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
+  await page.keyboard.press("Shift+Tab");
   const autonomous = page.getByRole("switch", { name: "Autonomous mode" });
   await expect(autonomous).toBeFocused();
   await expect(popup).toBeVisible();
@@ -1402,8 +1376,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   // Leave the hover target before checking keyboard-only focus explanations.
   await page.mouse.move(1590, 1090);
   for (const selector of [
-    '.knowledge-monitor-pill', '[data-metric="active"]', '[data-metric="queue"]',
-    '[data-action="monitor-settings"]',
+    '[data-action="monitor-settings"]', '[data-role="monitor-state"]',
     '[data-action="monitor-autonomous"]',
   ]) {
     const target = page.locator(selector);
@@ -1413,7 +1386,6 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
     await expect(popup).toHaveText(await target.getAttribute("aria-description") as string);
   }
   const select = row(page, 4).locator(".knowledge-row-select");
-  await expect(page.locator('.knowledge-monitor-pill')).toHaveCSS("cursor", "default");
   await select.focus();
   await expect(popup).toContainText("An earlier version of gwt added this issue");
   expect(await controlMessages()).toEqual(before);
@@ -1509,7 +1481,7 @@ test("T-7b.2a: tier minimums and failures explain reported facts and clear on om
 test("Issues list bursts render once while controls remain synchronous", async ({ page }) => {
   // The board can mount before its independently delivered live census.
   // Freeze rendering only after that initial authoritative snapshot is applied.
-  await expect(page.locator('.issue-bridge-root [data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
+  await expect(row(page, 5).locator(".issue-agent-status")).toHaveCount(1);
   const result = await page.evaluate(() => {
     const board = document.querySelector(".issue-queue-board")!;
     const originalRaf = window.requestAnimationFrame;
@@ -1542,8 +1514,7 @@ test("Issues list bursts render once while controls remain synchronous", async (
         inject({ kind: "issue_monitor_inbox", items: [{ issue: { number: 3 }, state: index % 2 ? "launched" : "queued" }] });
       }
       const before = { rows: rowAdds(), same: initialRow === board.querySelector('[data-issue-number="3"]'),
-        queue: document.querySelector('[data-metric="queue"]')!.textContent,
-        active: document.querySelector('[data-metric="active"]')!.textContent };
+        autonomous: document.querySelector('[data-action="monitor-autonomous"]')!.getAttribute("aria-checked") };
       (document.querySelector('[data-action="monitor-autonomous"]') as HTMLElement).click();
       const request = (window as any).__queueMessages.filter((message: any) => message.kind === "set_issue_monitor_autonomous_mode").at(-1);
       (window as any).__monitorBurst = {
@@ -1561,7 +1532,7 @@ test("Issues list bursts render once while controls remain synchronous", async (
     }
   });
   try {
-    expect(result).toEqual({ before: { rows: 0, same: true, queue: "Queue 49", active: "Active 1 · 1 issue · PM 0" },
+    expect(result).toEqual({ before: { rows: 0, same: true, autonomous: "true" },
       request: { kind: "set_issue_monitor_autonomous_mode", enabled: false } });
     // A model frame may already be queued on the original rAF. Wait for the
     // final facts within Playwright's deadline, counting all intervening adds.

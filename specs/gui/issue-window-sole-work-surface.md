@@ -108,7 +108,7 @@ v9.85.0 時点の GUI には、作業対象を並べる面が 2 つある。
 - **US-13: 操作帯が 2 段で、一覧が主役になる**
   - Given: Monitor 稼働中（Active 1/3、Queue 6）で Issue ウィンドウを既定サイズで開く
   - When: 操作帯を見る
-  - Then: 操作帯は 2 段（Issue 操作 / Monitor 帯）だけで、一覧に 400px 以上の高さが残る。設定内容は ⚙ の tooltip、cached 件数は ↻ の tooltip で読める。エラーは操作帯に行として現れず、Monitor 帯の状態ピルが ⚠ になる
+  - Then: 操作帯は 2 段（Issue 操作 / Monitor 帯）だけで、一覧に 400px 以上の高さが残る。設定内容は ⚙ の tooltip、cached 件数は ↻ の tooltip で読める。エラーは操作帯に行として現れず、Monitor 帯の状態ピルが ⚠ になる（置き換え、2026-12-25、オーナー決定：「Monitor 帯」の状態ピルと数字は外した。FR-021 の注記）
 - **US-14: 新規 Issue の登録がポップオーバーで完結する**
   - Given: Issue ウィンドウ
   - When: 「＋ New」を押して title を入れ Register & launch を押す
@@ -134,7 +134,7 @@ v9.85.0 時点の GUI には、作業対象を並べる面が 2 つある。
 原典末尾の「Issue #6141: CLOSED と残存セッションの整合」節。
 
 - CLOSED / merged / released でも生存 agent session がある Issue は Active に表示し、Closed 副情報と回収待ちの理由を示す。生存していない Issue は、GitHub で閉じていれば一覧から外し、開いたままなら Done に残す（2026-12-25 のオーナー決定で、閉じた Issue を Done に残す形から改めた）。強制終了は行わない。
-- Monitor 帯の Active 分子は、現在の Active 列に分類される Issue 件数と同じ集合から計算する。agent capacity の上限と実稼働集計は維持し、説明に区別を明記する。
+- 「Running」の見出しの件数は、その見出しに並ぶ課題の数とする。agent capacity の上限と実稼働の集計は、課題の画面には出さず、下の帯に出す（2026-12-25 のオーナー決定で、上の数字の帯に並べる形から改めた）。
 - ERROR 主バッジの hover / 詳細には Issue Monitor の具体的な error_message を示し、原因が無い場合は未提供であることを明示する。
 - 受け入れ: Issue #6141 AC-1〜AC-3 を frontend regression と実 Chromium headed dark/light、console/page error ゼロで検証する。
 
@@ -159,10 +159,10 @@ v9.85.0 時点の GUI には、作業対象を並べる面が 2 つある。
 - **FR-018**: Issue 本文「## Related SPECs」の先頭参照から `parent_spec` を導出し、同一セクションに親 gwt-spec 行があるときは子 Issue をその直下に入れ子（折り畳み可能、既定は展開）で表示する。親が別セクションにある子は自分の state のセクションにそのまま表示し、親行は子の件数と内訳（稼働中 / キュー / 完了）を開閉ボタンに示す。折り畳み状態は viewer ごとに永続化する。
 - **FR-019**: 同じ 4 セクションを横並びの列として描画する Columns レイアウトを持ち、Sections ⇄ Columns の切替を OPEN / CLOSED / ALL の隣に置く。選択は viewer ごとに永続化し、既定は Sections。行の DOM は両レイアウトで同一とし、列間の drag & drop は提供しない。
 - **FR-020**: status row を持つ行（agent face のある稼働中の行）だけを展開表示し、それ以外の行は 1 行の compact 表示（主バッジ・タイトル・副情報 2 以下・操作 2 以下 ＋ オーバーフロー）とする。FR-006 の上限は両表示で不変。
-- **FR-021**: Issue ウィンドウの操作帯を 2 段に固定する。1 段目は 見出し / 検索 / OPEN・CLOSED・ALL / Sections⇄Columns / 「＋ New」 / ↻、2 段目は Monitor 帯（状態ピル: running / stopped / quota hold / ⚠ error、Active x/y、Queue n、Autonomous トグル、Max active stepper、Start⇄Stop、⚙ Agent settings）とする。監視 summary 行・settings copy 行・quick register 行・error alert 行・status 行は常時表示から撤去し、settings copy は ⚙ の tooltip、status（cached 件数・refreshed 時刻）は ↻ の tooltip に移す。未設定時のみ Monitor 帯に「Set up agent」ボタンを出す（ユーザー裁定 2026-09-03）。
-- **FR-022**: Quick register は「＋ New」ボタンのポップオーバー（title 入力、auto-merge チェック、Register / Register & launch）に移し、常時表示の入力欄を持たない。Issue ウィンドウ内の error alert 行は撤去し、エラーは SPEC #3206 FR-017 の集約通知へ送る。Monitor 帯の状態ピルが ⚠ になり hover で最新エラー 1 行を表示する。
+- **FR-021**: Issue ウィンドウの操作帯を 2 段に固定する。1 段目は 見出し / 検索 / OPEN・CLOSED・ALL / Sections⇄Columns / 「＋ New」 / ↻、2 段目は Monitor 帯（状態ピル: running / stopped / quota hold / ⚠ error、Active x/y、Queue n、Autonomous トグル、Max active stepper、Start⇄Stop、⚙ Agent settings）とする。監視 summary 行・settings copy 行・quick register 行・error alert 行・status 行は常時表示から撤去し、settings copy は ⚙ の tooltip、status（cached 件数・refreshed 時刻）は ↻ の tooltip に移す。未設定時のみ Monitor 帯に「Set up agent」ボタンを出す（ユーザー裁定 2026-09-03）。（置き換え、2026-12-25、オーナー決定：課題の画面の上の、状態と数字の帯は外した。状態と件数は下の帯と一覧の見出し、検証の枠と開始が止まっている理由は Monitor で見る。ほかに出る場所が無い最後の走査の時刻だけ、操作の行に残す。今の障害は、操作の行に出る「Issues details」から開く）
+- **FR-022**: Quick register は「＋ New」ボタンのポップオーバー（title 入力、auto-merge チェック、Register / Register & launch）に移し、常時表示の入力欄を持たない。Issue ウィンドウ内の error alert 行は撤去し、エラーは SPEC #3206 FR-017 の集約通知へ送る。Monitor 帯の状態ピルが ⚠ になり hover で最新エラー 1 行を表示する。（置き換え、2026-12-25、オーナー決定：「Monitor 帯」の状態ピルと数字は外した。FR-021 の注記）
 - **FR-023**: 詳細ペインは 3 層見出し（番号＋ブランチ → タイトル 2 行まで → 状態ピル 1 つ＋補助: PR / CI / ラベル）、状態別の操作帯 1 本（最大 3 ＋ ⋯: queue = Launch now / Move to top / ⋯、running = Open window / Move to top / ⋯(Requeue, Stop)、done = Open PR）、受け入れ基準ブロック（進捗 done/total ゲージ付き）を先頭、本文セクションは見出しのみ折り畳み（Summary だけ既定展開）、Related work（PR / window / worktree を 1 行ずつ）を末尾、の順で構成する。空状態は「Select an Issue」と 1 行のヒント。状態ピルの語は行の主バッジと同一語彙を使う。
-- **FR-024**: 状態語彙を行・詳細・Monitor 帯で統一する。queued → キュー順の数字「#n」、not_ready → Missing AC、hold_excluded → Held（副情報に理由）、launching / launched → Running（副情報に agent 名・経過時間・PR）、needs_human → Needs you（副情報に決める事項）、blocked_by_claim → Waiting on #N、launch_failed / agent_failed → Failed（副情報に launch / agent と理由 1 行）、merged / released → Done（副情報に Merged vX / Released vX）、skipped → Skipped。ボタン語は Start → Start monitor、Autonomous: OFF → トグル「Autonomous」、⚡ Register & Launch → ＋ New。表示は英語のまま。
+- **FR-024**: 状態語彙を行・詳細・Monitor 帯で統一する。queued → キュー順の数字「#n」、not_ready → Missing AC、hold_excluded → Held（副情報に理由）、launching / launched → Running（副情報に agent 名・経過時間・PR）、needs_human → Needs you（副情報に決める事項）、blocked_by_claim → Waiting on #N、launch_failed / agent_failed → Failed（副情報に launch / agent と理由 1 行）、merged / released → Done（副情報に Merged vX / Released vX）、skipped → Skipped。ボタン語は Start → Start monitor、Autonomous: OFF → トグル「Autonomous」、⚡ Register & Launch → ＋ New。表示は英語のまま。（置き換え、2026-12-25、オーナー決定：「Monitor 帯」の状態ピルと数字は外した。FR-021 の注記）
 - **FR-025**: Issue ウィンドウの既定サイズを 960×640、最小サイズを 720×480 とし（`preset.rs` に Issue 面固有の既定を持つ）、一覧 / 詳細の分割をドラッグ可能（一覧 320px / 詳細 360px を下限）にして比率を viewer ごとに永続化する。幅 900px 未満では一覧 / 詳細のタブ切替（行クリックで詳細タブへ、← で一覧へ）に落とす。初期配置は前回 geometry の復元を維持し、初回のみキャンバス左上に寄せて agent ウィンドウの既定位置と重ねない。
 - **FR-013**: Issue に紐づかない session（Other 群から起動したもの）は従来どおり agent ターミナル単体のウィンドウでよい。
 - **FR-010**: 全 UI は Operator Design System の token のみで実装し、dark / light 両テーマで headed ブラウザ E2E を通す。
@@ -234,10 +234,10 @@ FR-016・FR-019 の「4 セクション」「Columns」と、課題カンバン�
 - **AC-018**: agent face を持つ行だけが `.issue-agent-status` 付きの展開表示、それ以外は 1 行の compact 表示であり、全行で主バッジ 1・副情報 2 以下・操作 2 以下が保たれることを確認する。（検証方法：原典 AC-20）
 - **AC-019**: 検索中（semantic 結果表示中）もセクション分けとキュー順が維持されることを確認する。（検証方法：原典 AC-21）
 - **AC-020**: セクション / Columns / 入れ子 / compact の新規 CSS が Operator token のみで構成され、dark / light 両テーマの headed E2E で console / page error が無いことを確認する。（検証方法：原典 AC-22）
-- **AC-021**: 既定サイズで開いた Issue ウィンドウの操作帯が 2 段（`.workspace-toolbar` と `.knowledge-monitor-bar`）だけであり、summary 行 / settings copy 行 / quick register 行 / error alert 行 / status 行が DOM に常時存在しないこと、⚙ と ↻ の tooltip に設定内容と cached 件数・refreshed 時刻が入ることを確認する（FR-021）。（検証方法：原典 AC-23）
-- **AC-022**: 「＋ New」のポップオーバーから Register / Register & launch ができ、監視エラー発生時に操作帯へ行が追加されず、Monitor 帯の状態ピルが ⚠ になり hover で最新エラー 1 行が出ること、エラー本文が #3206 の集約通知に届くことを確認する（FR-022）。（検証方法：原典 AC-24）
+- **AC-021**: 既定サイズで開いた Issue ウィンドウの操作帯が 2 段（`.workspace-toolbar` と `.knowledge-monitor-bar`）だけであり、summary 行 / settings copy 行 / quick register 行 / error alert 行 / status 行が DOM に常時存在しないこと、⚙ と ↻ の tooltip に設定内容と cached 件数・refreshed 時刻が入ることを確認する（FR-021）。（検証方法：原典 AC-23）（置き換え、2026-12-25、オーナー決定：「Monitor 帯」の状態ピルと数字は外した。FR-021 の注記）
+- **AC-022**: 「＋ New」のポップオーバーから Register / Register & launch ができ、監視エラー発生時に操作帯へ行が追加されず、Monitor 帯の状態ピルが ⚠ になり hover で最新エラー 1 行が出ること、エラー本文が #3206 の集約通知に届くことを確認する（FR-022）。（検証方法：原典 AC-24）（置き換え、2026-12-25、オーナー決定：「Monitor 帯」の状態ピルと数字は外した。FR-021 の注記）
 - **AC-023**: 詳細ペインが 番号＋ブランチ → タイトル → 状態ピル＋補助 → 操作帯（≤3 ＋ ⋯、状態別の組） → AC 進捗ゲージ＋チェックリスト → 折り畳み本文（Summary のみ展開） → Related work の順で描画され、queue / running / done の 3 状態で操作帯の組が仕様どおりであることを確認する（FR-023）。（検証方法：原典 AC-25）
-- **AC-024**: 12 の monitor 状態すべてについて行の主バッジ・詳細の状態ピル・Monitor 帯の語が FR-024 の表と一致し、副情報に規定の内容（理由 / agent 名 / #N / バージョン）が出ることを contract test で固定する（FR-024）。（検証方法：原典 AC-26）
+- **AC-024**: 12 の monitor 状態すべてについて行の主バッジ・詳細の状態ピル・Monitor 帯の語が FR-024 の表と一致し、副情報に規定の内容（理由 / agent 名 / #N / バージョン）が出ることを contract test で固定する（FR-024）。（検証方法：原典 AC-26）（置き換え、2026-12-25、オーナー決定：「Monitor 帯」の状態ピルと数字は外した。FR-021 の注記）
 - **AC-025**: Issue ウィンドウが既定 960×640 で開き 720×480 未満にリサイズできないこと、分割ハンドルのドラッグで比率が変わり reload 後も維持されること、幅 900px 未満で一覧 / 詳細のタブ切替になり行クリックで詳細タブへ遷移することを headed E2E（dark / light）で確認する（FR-025）。（検証方法：原典 AC-27）
 - **AC-026**: 操作帯 / ポップオーバー / 詳細ペイン / 分割ハンドル / タブ切替の新規 CSS が Operator token と共有 primitive（ポップオーバーは `.modal-*` 契約）のみで構成され、dark / light 両テーマで console / page error が無いことを確認する。（検証方法：原典 AC-28）
 - **AC-027**: Other 群から起動した非 Issue session は従来の agent ターミナル単体ウィンドウで開くことを確認する（FR-013）。（検証方法：原典 AC-13）
@@ -299,4 +299,4 @@ FR-016・FR-019 の「4 セクション」「Columns」と、課題カンバン�
 - v10 r1（2026-12-25、#7007、全体のモックの反映）：本文の変更を FR-051 に加え（AC-050）、似た課題の知らせ（FR-055・AC-051）を足した。
 - v7 r1（2026-12-24、#7007、モック v4 の反映）：課題の一覧を、4 列から、見出しで分けた 1 本の一覧に改めた（FR-046〜FR-050、AC-039〜AC-043 を追記）。完了した課題は、手元にある分だけを Done のボタンで出す形とし、FR-035 をその範囲で改めた。引きずる操作、キュー、詳細、分割表示は残している。
 - v8 r1（2026-12-24、#7007、モック v4 の反映）：課題の詳細に、件名の変更・コメントの投稿と書いた人と時刻・課題を閉じる操作と、プルリクエストの検査・レビューの状態を加えた（FR-051〜FR-053、AC-044〜AC-047）。FR-036 の単体取得を作った（AC-048）。閉じる操作は、既にある認定の決まり（#8528）と配信の確認（#5043）をそのまま通す。
-- v11 r1（2026-12-25、#7007、オーナー決定）：代わりの操作がそろったものを外した。課題を引きずって動かす操作を外し、並べ替えと出し入れをボタンだけにした（FR-046・FR-048）。閉じた課題を一覧に出す Done のボタンを外し、閉じた課題はテーマ、検索、リンクから開く形だけにした（FR-047・FR-052、AC-039・AC-040）。実行中の行から、端末の出力のその場の表示を外した（FR-034、AC-032）。
+- v11 r1（2026-12-25、#7007、オーナー決定）：代わりの操作がそろったものを外した。課題を引きずって動かす操作を外し、並べ替えと出し入れをボタンだけにした（FR-046・FR-048）。閉じた課題を一覧に出す Done のボタンを外し、閉じた課題はテーマ、検索、リンクから開く形だけにした（FR-047・FR-052、AC-039・AC-040）。実行中の行から、端末の出力のその場の表示を外した（FR-034、AC-032）。画面の上の、状態と数字の帯を外し、最後の走査の時刻だけを操作の行に残した（US-13、FR-021・FR-022・FR-024、AC-021・AC-022・AC-024）。

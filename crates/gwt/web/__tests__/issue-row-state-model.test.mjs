@@ -155,7 +155,7 @@ test("AC34 recorded Work, launching and stale windows cannot prove a local live 
   assert.doesNotMatch(recorded.primary.label, /Active|Running/);
 });
 
-test("AC34 Active counts local agents once and separates recorded and foreign work", async t => {
+test("AC34 Running holds local agents once and separates recorded and foreign work", async t => {
   const agents = [agentWindow("one", 4777), agentWindow("two", 4777),
     agentWindow("three", 5016), agentWindow("four", 3431), { id: "pm", is_pm: true }];
   const fixture = await makeFixture({ workspaceWindows: agents, projection: { active_works: [
@@ -165,13 +165,12 @@ test("AC34 Active counts local agents once and separates recorded and foreign wo
   applyEntries(fixture.surface, fixture.load, [4777, 5016, 3431].map(number => knowledgeEntry(number))
     .concat(knowledgeEntry(99, { related_work_refs: [{ id: "old" }] }), knowledgeEntry(100)));
   fixture.surface.applyIssueMonitorInbox([{ issue: { number: 100 }, state: "blocked_by_claim", blocked_by_owner: "other-host" }]);
-  assert.equal(fixture.body.querySelector('[data-metric="active"]').textContent, "Active 5 · 3 issues · PM 1");
+  assert.equal(fixture.body.querySelector('[data-queue-column="active"] h3').textContent, "Running · 3");
   assert.equal(fixture.body.querySelectorAll('[data-queue-column="active"] .knowledge-row').length, 3);
   assert.match(fixture.body.querySelector('[data-issue-number="99"]').textContent, /Recorded work/);
   assert.match(fixture.body.querySelector('[data-issue-number="100"]').textContent, /Claimed elsewhere/);
   fixture.setLiveAgents([agents[4]]);
   fixture.surface.renderAllKnowledgeBridgeWindows();
-  assert.equal(fixture.body.querySelector('[data-metric="active"]').textContent, "Active 1 · 0 issues · PM 1");
   assert.equal(fixture.body.querySelectorAll('[data-queue-column="active"] .knowledge-row').length, 0);
 });
 
@@ -212,23 +211,19 @@ test("AC34 stale Issue windows cannot offer Focus or agent faces in row, detail 
     .map(pair => Number(pair.dataset.issueNumber)), [4777]);
 });
 
-test("Issue #6141 Active metric follows the displayed cards and errors explain their cause", async t => {
+test("Issue #6141 the Running count follows the displayed cards and errors explain their cause", async t => {
   const runtimeStates = {};
   const fixture = await makeFixture({ workspaceWindows: [agentWindow("live", 6141)], runtimeStates });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   fixture.surface.applyIssueMonitorStatus({ active_count: 7, max_active_agents: 8 });
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(6141, { state: "closed" })]);
   assert.equal(fixture.body.querySelector('[data-queue-column="active"] h3').textContent, "Running · 1");
-  const metric = fixture.body.querySelector('[data-metric="active"]');
-  assert.equal(metric.textContent, "Active 1 · 1 issue · PM 0");
-  assert.match(metric.dataset.issueExplanation, /capacity.*7\/8/i);
   runtimeStates.live = "error";
   fixture.setLiveAgents([]);
   fixture.surface.applyIssueMonitorInbox([{ issue: { number: 6141, state: "closed" },
     state: "agent_failed", error_message: "Agent exited with code 42" }]);
   fixture.surface.renderAllKnowledgeBridgeWindows();
   assert.equal(fixture.body.querySelector(".knowledge-row"), null, "a closed issue leaves the list with its last agent");
-  assert.equal(metric.textContent, "Active 0 · 0 issues · PM 0");
   fixture.surface.applyIssueMonitorInbox([{ issue: { number: 6141, state: "open" },
     state: "agent_failed", error_message: "Agent exited with code 42" }]);
   fixture.surface.renderAllKnowledgeBridgeWindows();

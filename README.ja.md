@@ -1142,17 +1142,16 @@ Monitor はキュー内の位置を維持し、**Blocked by dependency** と未�
 前提の情報が無い場合や判定できない場合は依存待機を適用せず、循環は警告を表示して
 循環する辺だけを無効にします。マーカーを削除した場合も次の scan で待機を解除します。
 
-Active 列には、この端末でエージェントプロセスの生存を確認した Issue を表示します。
-Active バッジは PM を含むエージェント人数を数え、Issue 数と PM 人数を別に示します。
-同じ Issue にエージェントが 2 人いてもカードは 1 枚です。`Active —` は生存情報の取得待ちです。
+**Running** の見出しには、この端末でエージェントプロセスの生存を確認した Issue を表示します。
+同じ Issue にエージェントが 2 人いても行は 1 つです。動いているエージェントの数は下の帯に出ます。
 過去の活動は **Recorded work**、別の担当者の claim は **Claimed elsewhere** と表示し、
 いずれもローカルで動くエージェントには数えません。
 
-検索と Kanban / Split の切り替えは同じ行に並びます。要約帯には Running（稼働中）、
-Waiting（Full / Hold / Empty）、Stopped（停止）、Error の状態、Active / Queue の件数、
-容量通知へのリンク、Autonomous、Start / Stop、**Issues settings** を表示します。
-スイッチの On / Off はサーバーで確定した状態を示します。現在の障害だけを赤く表示し、
-エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → This project** を開き、
+検索と Kanban / Split の切り替えは同じ行に並びます。その上の行には、Autonomous、
+**Issues settings**、順番の課題を割り当てているか、最後の走査の時刻、容量通知へのリンクを置きます。
+状態、順番の件数、エージェントの枠は下の帯に、新しい作業が止まっている理由は Monitor に出ます。
+スイッチの On / Off はサーバーで確定した状態を示します。今の障害がある時だけ **Issues details** が出て、
+通知センターの詳細を開きます。**Issues settings** から **Settings → Project → This project** を開き、
 **How work runs** で、開始と停止、Autonomous、Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 Issues と Settings は独立した面で、Split view で並べても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
@@ -2700,9 +2699,9 @@ Today と Fleet には未取得・部分取得・取得エラー・実測済み�
 ローカル日付に実装先ブランチへマージされた PR 数を、新しく完全な観測がある場合に
 表示し、それ以外は **—** とします。Cost はデータソースが接続されるまで表示しません。
 
-Issues の **Verification slots** はホスト全体の実行中・容量・空き枠を表示します。
+ホスト全体の検証の枠は、使っている数と上限を Monitor に表示します。
 `issue.monitor.status` では同じ観測値を `verification_capacity` から取得できます。
-観測できない場合はゼロではなく **Unavailable** を表示します。
+観測できない場合は、ゼロとは表示せず、出しません。
 
 Issues のステータスバーは Monitor の `needs_human_count` から **Needs human** を表示します。
 判断が必要な Issue と障害急増の対象 Issue を重複なく数えます。観測結果が空なら **0** を

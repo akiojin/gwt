@@ -2400,10 +2400,10 @@ request.catch(() => {});
       const issueWindow = page.locator('.workspace-window[data-preset="issue"]');
       await expect(issueWindow).toBeVisible();
       const issues = issueWindow.locator(".issue-bridge-root");
-      const metric = issues.locator('[data-metric="active"]');
-      await expect(metric).toHaveText("Active 0 · 0 issues · PM 0", { timeout: 60_000 });
+      const running = issues.locator('[data-queue-column="active"] .knowledge-row');
       const row = issues.locator(`[data-issue-number="${fixture.issueNumber}"]`);
       await expect(row).toBeVisible({ timeout: 60_000 });
+      await expect(running).toHaveCount(0);
       await row.getByRole("checkbox").check();
       await issues.getByRole("toolbar", { name: "Selected issues" }).getByRole("button", { name: "Add to queue" }).click();
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
@@ -2413,7 +2413,7 @@ request.catch(() => {});
         .filter((snapshot: any) => snapshot?.project_key === location.pathname.split("/")[2] && snapshot.host_id
           && Number.isFinite(Date.parse(snapshot.observed_at)))
         .sort((left: any, right: any) => Date.parse(left.observed_at) - Date.parse(right.observed_at)).at(-1));
-      await expect(metric).toHaveText("Active 1 · 1 issue · PM 0", { timeout: 60_000 });
+      await expect(running).toHaveCount(1, { timeout: 60_000 });
       await expect.poll(async () => (await activity())?.agents?.some((agent: any) => agent.session_id === launch.gwt_session_id)).toBe(true);
       const live = await activity();
       const agent = live.agents.find((agent: any) => agent.session_id === launch.gwt_session_id);
@@ -2439,9 +2439,8 @@ request.catch(() => {});
       await expect.poll(() => {
         try { process.kill(launch.pid, 0); return false; } catch { return true; }
       }, { timeout: 60_000, message: "the exact provider child exited and was reaped" }).toBe(true);
-      await expect(metric).toHaveText("Active 0 · 0 issues · PM 0", { timeout: 60_000 });
+      await expect(running).toHaveCount(0, { timeout: 60_000 });
       expect((await activity()).agents).toEqual([]);
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
       await expect(row).toBeVisible();
       await expect(row.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
       await expect(row).not.toContainText("Shown in Agents");
@@ -2525,7 +2524,7 @@ request.catch(() => {});
       if (stopBeforeExit) {
         // OFF clears Monitor bindings itself, so also require physical exit and live-census removal.
         await expect.poll(async () => (await activity())?.agents, { timeout: 60_000 }).toEqual([]);
-        await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
+        await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
         await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="44"]')).toBeVisible();
         expect((await preferences()).enabled).toBe(false);
         expect(await fixture.launchIssues(), "explicit Stop prevents successor launch").toEqual([43]);
@@ -2549,7 +2548,6 @@ request.catch(() => {});
       expect(() => process.kill(target.pid, 0)).not.toThrow();
       await expect(issues.locator('[data-queue-column="active"] [data-issue-number="44"]')).toBeVisible();
       await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
       const sourceRow = issues.locator('[data-issue-number="43"]');
       await expect(sourceRow).toBeVisible();
       await expect(sourceRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
@@ -2701,7 +2699,7 @@ request.catch(() => {});
       await expect.poll(async () => (await activity())?.agents?.map((agent: any) => agent.session_id))
         .toEqual([successor.gwt_session_id]);
       await expect(issues.locator('[data-queue-column="active"] [data-issue-number="45"]')).toBeVisible();
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
+      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
       await info.attach("fixed-assignment-exit-admission", { body: JSON.stringify({
         fixed, selected, otherLaunch, selectedLaunch, successor, fixedClaims,
       }, null, 2), contentType: "application/json" });
@@ -2796,7 +2794,6 @@ request.catch(() => {});
       await expect(foreignRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
       await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
       await expect(issues.locator('[data-queue-column="active"] [data-issue-number="45"]')).toBeVisible();
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
       await expect(issues.locator('[data-issue-number="43"]')).toBeVisible();
       expect(fixture.requests.some(request => request.method === "POST"
         && request.url === "/repos/fixture/queue/issues/44/comments")).toBe(false);
@@ -2893,7 +2890,6 @@ request.catch(() => {});
       await expect(dependentRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
       await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
       await expect(issues.locator('[data-queue-column="active"] [data-issue-number="45"]')).toBeVisible();
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
       await expect(issues.locator('[data-issue-number="43"]')).toBeVisible();
       expect(fixture.requests.some(request => request.method === "POST"
         && request.url === "/repos/fixture/queue/issues/44/comments")).toBe(false);
@@ -3024,7 +3020,7 @@ request.catch(() => {});
         .some((entry: any) => entry.number === 43)).toBe(true);
       expect(sourceClaims(), "ordinary exit and rescan must not claim the held Issue").toBe(beforeClaims);
       expect(await fixture.launchIssues()).toEqual([43, 44]);
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
+      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
       await expect(issues.locator('[data-issue-number="43"]')).toBeVisible();
       await info.attach(`operator-hold-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
 
@@ -3045,7 +3041,7 @@ request.catch(() => {});
         .toEqual([resumed.gwt_session_id]);
       expect(await hold()).toBeUndefined();
       await expect(issues.locator('[data-queue-column="active"] [data-issue-number="43"]')).toBeVisible();
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
+      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
       await info.attach("operator-hold-exit-requeue", { body: JSON.stringify({
         source, other, stopped, held, beforeClaims, resumed, launches: await fixture.launches(),
       }, null, 2), contentType: "application/json" });
