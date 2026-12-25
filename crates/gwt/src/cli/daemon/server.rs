@@ -29254,12 +29254,17 @@ exit 1
         let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+        // The queue an earlier version left, together with its saved labels.
+        let mut earlier = test_monitor(crate::IssueMonitorConfig::default());
+        earlier.terminal_queue_push(&[42, 43, 44, 45, 46, 48], "test", &now);
         let mut monitor = test_monitor_with_prefs(
             crate::IssueMonitorConfig::default(),
             crate::IssueMonitorPrefs {
                 autonomous_mode: true,
                 max_active_agents: 6,
                 allowed_labels: vec!["server".into()],
+                terminal_queues: earlier.prefs().terminal_queues,
                 max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
                 queued_launch_session_strategies: std::collections::BTreeMap::from([
                     (42, crate::IssueMonitorLaunchSessionStrategy::FreshRequired),
@@ -29271,7 +29276,6 @@ exit 1
             },
         );
         monitor.set_source_repository(Some(("akiojin", "gwt")));
-        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         let mut candidates = Vec::new();
         for number in [42, 43, 44, 45, 46, 48] {
             let mut issue = sample_issue_monitor_issue(number);
@@ -29282,7 +29286,6 @@ exit 1
                 issue.body.as_deref().unwrap_or_default()
             ));
             issue.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
-            monitor.terminal_queue_push(&[number], "test", &now);
             monitor.record_candidate(issue.clone());
             monitor.record_attempt(number);
             monitor.set_autonomous_phase(number, crate::AutonomousPhase::Implementing);
@@ -29434,7 +29437,7 @@ exit 1
             .exclusion_reason
             .as_deref()
             .unwrap()
-            .contains("allowed labels"));
+            .contains("labels are read"));
         assert_eq!(
             label_cached.prefs().pending_launch_deliveries,
             held.pending_launch_deliveries
@@ -29585,7 +29588,7 @@ exit 1
             .exclusion_reason
             .as_deref()
             .unwrap()
-            .contains("allowed labels"));
+            .contains("not selected"));
         assert_eq!(persisted.pending_effects.iter().filter(|effect| matches!(
             &effect.payload, crate::IssueMonitorEffectPayload::ReleaseClaim { issue_number: 48, claim_id, owner }
                 if claim_id == "claim-48" && owner == "owner"
