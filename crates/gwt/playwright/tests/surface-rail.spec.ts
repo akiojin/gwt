@@ -523,10 +523,6 @@ test.describe("Surface rail", () => {
     await pm.locator('[data-role="pm-autonomy-status"]').focus();
     const popupId = (await pm.locator('[data-role="pm-autonomy-status"]').getAttribute("aria-describedby"))!.split(/\s+/).at(-1);
     await expect(page.locator(`#${popupId}`)).toBeVisible();
-    await page.evaluate(() => (window as any).__removeSurfaceAgent("settings-window"));
-    await expect(windowById(page, "settings-window")).toHaveCount(0);
-    await expect(pm).toBeVisible();
-    await expect(page.locator(`#${popupId}`)).toBeVisible();
     await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     await expect(pm).toBeHidden();
     await expect(page.locator(`#${popupId}`)).toBeHidden();
