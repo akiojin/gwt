@@ -191,6 +191,13 @@ impl IssueMonitorPrefs {
     }
 
     fn environment_tools_in(&self, store: Option<&Store>) -> Option<Vec<String>> {
+        let mut tools = self.listed_environment_tools(store)?;
+        // With every tool turned off the work waits.
+        tools.retain(|tool| store.is_none_or(|store| !store.tool_is_off(tool)));
+        Some(tools)
+    }
+
+    fn listed_environment_tools(&self, store: Option<&Store>) -> Option<Vec<String>> {
         if self.environments_off.is_none() {
             return agent_environment_tools(&self.execution_environments, store);
         }
@@ -549,7 +556,7 @@ impl IssueMonitorPrefs {
                 .iter()
                 .find(|entry| entry.tool == tool)
                 .map_or(tool, |entry| &entry.environment_id);
-            !store.environment_was_deleted(id)
+            !store.environment_was_deleted(id) && !store.tool_is_off(tool)
         })
     }
 
@@ -1522,6 +1529,16 @@ mod tests {
         });
         let tools = |monitor: &IssueMonitorState| monitor.prefs().environment_tools().unwrap();
         assert_eq!(tools(&monitor), ["claude"]);
+        // Turned off on the computer: no project falls back on the tool.
+        let turn_claude = |on: bool| {
+            execution_environments::mutate(|store| Ok(store.set_account_used("claude", on, &[])?))
+                .unwrap()
+        };
+        turn_claude(false);
+        assert_eq!(tools(&monitor), [""; 0]);
+        assert!(!monitor.prefs().environment_allows_tool("claude"));
+        assert_eq!(pick(&monitor.prefs(), 42), None, "the work waits");
+        turn_claude(true);
 
         let use_all_but = |monitor: &mut IssueMonitorState, off: BTreeSet<String>| {
             let mut choice = monitor.prefs().environment_choice();

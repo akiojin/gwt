@@ -58,11 +58,11 @@ JSON
 JSON
 ```
 
-The registered project PM and the user decide the order, who works on an Issue,
-and when a seat starts or stops. From any other agent Session, the operations
-that change these (`priority.*`, `queue.push/move/remove/demote/adopt`,
-`launch_now`, `stop`, `failover`, `schedule.assign/reassign`) are refused and
-change nothing. Ask the PM instead.
+The registered project PM and the user decide which Issues start, the order, and
+when a seat starts or stops. Nobody chooses who works on an Issue. From any other
+agent Session, the operations that change these (`priority.*`,
+`queue.push/move/remove/demote/adopt`, `launch_now`, `stop`, `failover`,
+`schedule.assign/reassign`) are refused and change nothing. Ask the PM instead.
 
 Ask the Issues runtime to take an Issue next — move it to the priority head and
 trigger an immediate scan. The launch itself still goes through the Monitor's
@@ -80,18 +80,15 @@ the reservation that is `processing`, `running` or `restorable`. With its
 `reservation_id` it also answers `ended` or `failed`, with the reason. If the
 response was lost, send the same instruction again.
 
-An added agent that nothing starts within 10 minutes ends as `failed`, and a
-named member is free again. A queued Issue waits with its queue entry instead.
+An added agent that nothing starts within 10 minutes ends as `failed`. A queued
+Issue waits with its queue entry instead.
 
 On an Issue that is already running, the first instruction adds a second agent.
-To add another one, pass a new `reservation_id`, or name the member with
-`agent_member_id`. A named instruction starts that member or nobody; when the
-member is in use or cannot start, it is refused with the reason. For a queued
-Issue, the PM names the member with `issue.monitor.schedule.assign` instead:
+To add another one, pass a new `reservation_id`:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.launch_now","params":{"number":42,"agent_member_id":"<member-id>","reservation_id":"<new-id>"}}
+{"schema_version":1,"operation":"issue.monitor.launch_now","params":{"number":42,"reservation_id":"<new-id>"}}
 JSON
 ```
 
@@ -115,9 +112,9 @@ A refused write leaves the record as it was and stops nobody.
 A gwt restart restores each assigned member under the same reservation, with its
 scope. While `assignment.read` shows `waiting_for_restore: true`, nothing runs and
 the member takes no other Issue, also after a refused restore. Restart it from its
-window to continue its conversation. Launching the Issue with another member takes
-it over: once that Session is bound, the waiting members are free again and their
-conversations become past windows. An additional launch next to a running member
+window to continue its conversation. Launching the Issue again with `launch_now`
+or `queue.push` takes it over: once that Session is bound, the waiting members
+are free again and their conversations become past windows. An additional launch next to a running member
 and a reviewer free nobody. Otherwise the registered PM gives it up. A running
 member is refused; end it with `pane.close`:
 
