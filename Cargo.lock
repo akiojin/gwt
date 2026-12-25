@@ -1874,6 +1874,14 @@ name = "gwt-lanes"
 version = "9.186.0"
 
 [[package]]
+name = "gwt-records"
+version = "9.186.0"
+dependencies = [
+ "crc32fast",
+ "tempfile",
+]
+
+[[package]]
 name = "gwt-skills"
 version = "9.186.0"
 dependencies = [
