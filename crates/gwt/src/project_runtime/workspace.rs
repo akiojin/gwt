@@ -960,39 +960,28 @@ pub fn paused_work_record_task(
                     .or_else(|| agent.current_focus.clone())
             })
             .filter(|value| !value.trim().is_empty());
+        // The Session's own launch facts, never the repository-shared
+        // projection: with several running agents it names another Work.
         let branch = agent_summary
             .and_then(|agent| agent.branch.clone())
-            .or_else(|| {
-                projection
-                    .as_ref()
-                    .and_then(|projection| projection.git_details.as_ref())
-                    .and_then(|details| details.branch.clone())
-            })
             .or(Some(fallback_branch))
             .filter(|value| !value.trim().is_empty());
         let worktree_path = agent_summary
             .and_then(|agent| agent.worktree_path.clone())
-            .or_else(|| {
-                projection
-                    .as_ref()
-                    .and_then(|projection| projection.git_details.as_ref())
-                    .and_then(|details| details.worktree_path.clone())
-            })
             .or(Some(fallback_worktree_path));
+        // The Git details are shared per repository and may describe another
+        // running Work. Only its own branch's PR belongs to this record.
         let git_details = projection
             .as_ref()
-            .and_then(|projection| projection.git_details.clone());
+            .and_then(|projection| projection.git_details.as_ref())
+            .filter(|details| details.branch.is_some() && details.branch == branch);
         let execution_container = (branch.is_some() || worktree_path.is_some()).then(|| {
             gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
                 branch,
                 worktree_path,
-                pr_number: git_details.as_ref().and_then(|details| details.pr_number),
-                pr_url: git_details
-                    .as_ref()
-                    .and_then(|details| details.pr_url.clone()),
-                pr_state: git_details
-                    .as_ref()
-                    .and_then(|details| details.pr_state.clone()),
+                pr_number: git_details.and_then(|details| details.pr_number),
+                pr_url: git_details.and_then(|details| details.pr_url.clone()),
+                pr_state: git_details.and_then(|details| details.pr_state.clone()),
             }
         });
         let lookup_branch = execution_container

@@ -2162,6 +2162,109 @@ mod stop_tests {
         });
     }
 
+    /// Issue #9165: a stopping Project asks the live seat, by its exact
+    /// runtime and once, and ends nothing by asking.
+    #[test]
+    fn a_stopping_project_asks_the_live_seat_to_save_and_leaves_it_running() {
+        with_stop_fixture(|fixture| {
+            let StopFixture {
+                project,
+                sessions,
+                entry,
+                runtime,
+                ..
+            } = fixture;
+            let root = project.path().to_path_buf();
+            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let host = crate::process::current_hostname();
+            crate::agent_names::read_project_roster(&root, sessions).unwrap();
+            let assignment: crate::agent_names::AgentMemberAssignment =
+                serde_json::from_value(serde_json::json!({
+                    "reservation_id": "reservation", "session_id": "holder",
+                    "project_key": gwt_core::paths::project_scope_hash(&root).to_string(),
+                    "issue_number": 4168, "spec_number": null,
+                    "delivery_id": "delivery", "host_id": host,
+                    "host_pid": std::process::id(),
+                    "host_started_at": runtime.host_started_at,
+                }))
+                .unwrap();
+            let window = "closed-tab::holder";
+            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                prefs.agent_roster.as_mut().unwrap().members[0].assignment = Some(assignment);
+                prefs.enabled = false;
+                prefs.stop_deadline_ms = Some(1);
+                prefs
+                    .launched_issues
+                    .push(crate::issue_monitor::IssueMonitorLaunchedIssue {
+                        issue_number: 4168,
+                        window_id: window.into(),
+                    });
+                prefs.launch_bindings.insert(window.into(), 4168);
+                prefs.launched_claims.insert(4168, "claim".into());
+                prefs.launch_confirmations.insert(
+                    4168,
+                    crate::issue_monitor::IssueMonitorLaunchConfirmation {
+                        window_id: window.into(),
+                        claim_id: Some("claim".into()),
+                        tier: None,
+                        delivery_id: Some("delivery".into()),
+                        confirmed_at: "2026-12-25T00:00:00Z".into(),
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+            let prefs = || crate::load_issue_monitor_prefs(&path).unwrap();
+            assert_eq!(prefs().seats_to_ask_before_stop(&host, None), [4168]);
+
+            let ask = || {
+                crate::issue_monitor::request_save_before_stop(
+                    &root,
+                    sessions,
+                    4168,
+                    crate::issue_monitor::AgentSwitchStop {
+                        reason: "The Project is stopping".into(),
+                        project_deadline_ms: Some(1),
+                    },
+                )
+                .unwrap()
+            };
+            let operation = ask();
+            assert_eq!(ask(), operation, "one stop, one request");
+            let mut env = crate::cli::TestEnv::new(root.clone());
+            let (code, output) = crate::cli::run_collect(
+                &mut env,
+                crate::cli::CliCommand::Issue(crate::cli::IssueCommand::MonitorStopAfterSave {
+                    project_root: Some(root.clone()),
+                    number: 4168,
+                    reason: "wrong plan".into(),
+                }),
+            )
+            .unwrap();
+            assert_eq!(code, 0, "{output}");
+            let answer: serde_json::Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(answer["status"], "save_requested");
+            assert_eq!(answer["operation_id"], operation, "asked already");
+
+            let asked = prefs();
+            assert!(asked.seats_to_ask_before_stop(&host, None).is_empty());
+            assert_eq!(asked.agent_switch_intents.len(), 1);
+            let proof = asked.agent_switch_intents[&operation]
+                .runtime_stop
+                .as_ref()
+                .unwrap();
+            assert_eq!(proof.session_id, "holder");
+            assert_eq!(Some(proof.runtime_incarnation), runtime.runtime_incarnation);
+            assert!(asked.monitor_runtime_stop_requests.is_empty());
+            assert_eq!(asked.launched_issues.len(), 1, "the slot is kept");
+            assert!(
+                !super::stop_requested_runtimes(&root, std::slice::from_ref(entry)).unwrap(),
+                "asking ends nothing"
+            );
+            assert!(entry.handle.try_wait().unwrap().is_none());
+        });
+    }
+
     /// issue-monitor-autonomous-mode FR-091: the Issue leaves its slot, its
     /// process ends, and the queue goes on with it later.
     #[test]
