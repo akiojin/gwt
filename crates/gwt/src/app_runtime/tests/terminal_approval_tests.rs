@@ -2635,6 +2635,10 @@ fn stop_window_events_is_idempotent_when_already_stopped() {
         Some(WindowProcessStatus::Stopped)
     );
     // Idempotent: it still emits the authoritative Stopped status, never an error.
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::WindowState { state, .. } if *state == WindowProcessStatus::Stopped
+    )));
     assert!(events.iter().all(|event| !matches!(
         &event.event,
         BackendEvent::WindowState { state, .. } if *state == WindowProcessStatus::Error
