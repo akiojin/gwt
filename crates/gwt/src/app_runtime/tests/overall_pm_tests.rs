@@ -467,3 +467,118 @@ fn a_pm_that_waits_for_its_quota_says_when_it_goes_on() {
     look(&mut runtime);
     assert!(words(&channel(&mut runtime)).is_empty());
 }
+
+/// AC-025. A PM that its limit stopped has no round of its own, and the
+/// overall PM never has one.
+#[test]
+fn a_pm_its_limit_stopped_goes_on_with_another_contract() {
+    for overall in [false, true] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (_, (first, second)) = gwt::execution_environments::mutate(|store| {
+            let first = store.register_account("claude").unwrap().id.clone();
+            Ok((first, store.add_pool_account("claude")?))
+        })
+        .unwrap();
+        fs::write(
+            Path::new(second.credential_home.as_ref().unwrap()).join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
+        )
+        .unwrap();
+        let root = if overall {
+            overall_pm::set_enabled(true).unwrap();
+            overall_pm::prepare_home().unwrap()
+        } else {
+            let repo = temp.path().join("repo");
+            init_git_clone_with_origin(&repo);
+            repo
+        };
+        let tab = sample_project_tab_with_window_at(
+            "tab-1",
+            "agent-1",
+            root.clone(),
+            WindowPreset::Agent,
+            WindowProcessStatus::Waiting,
+        );
+        let (mut runtime, _raised) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        let (spawner, _tasks) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        let window = "tab-1::agent-1".to_string();
+        runtime
+            .window_hook_states
+            .insert(window.clone(), WindowProcessStatus::Waiting);
+        let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&root);
+        let mut session = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::ClaudeCode);
+        session.agent_session_id = Some("conversation".into());
+        session.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: first.clone(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: None,
+            owner_identity: None,
+        });
+        session.save(&runtime.sessions_dir).unwrap();
+        let mut active = sample_active_agent_session("tab-1", &window);
+        active.session_id = session.id.clone();
+        runtime.active_agent_sessions.insert(window.clone(), active);
+        let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&root);
+        gwt::pm_registry::try_register_pm(
+            &prefs,
+            pm_registration_fixture(&session.id, &worktree),
+            |_| false,
+        )
+        .unwrap();
+        let registered = gwt::pm_registry::load_pm_prefs(&prefs)
+            .unwrap()
+            .registration;
+        runtime.sync_pm_session_cache(&root, registered.as_ref());
+        assert_eq!(
+            runtime.window_status(&window),
+            Some(WindowProcessStatus::Waiting)
+        );
+
+        let turn = |runtime: &mut AppRuntime| {
+            if overall {
+                look(runtime);
+            } else {
+                runtime.pm_periodic_wake_events_for_monitor_at(
+                    &root,
+                    &gwt::IssueMonitorState::new(Default::default()),
+                    "2027-01-01T00:00:00Z",
+                );
+            }
+            runtime.live_pm_window_id(&session.id).is_some()
+        };
+        let detail =
+            |until: &str| format!("Claude usage limit reached \u{2014} resumes after {until}");
+        runtime
+            .window_details
+            .insert(window, "Allow this command?".into());
+        assert!(turn(&mut runtime), "a question is no limit");
+
+        runtime
+            .window_details
+            .insert("tab-1::agent-1".into(), detail("2999-01-01T00:00:00Z"));
+        runtime.forget_overall_pm_limit_check();
+        assert!(!turn(&mut runtime), "overall: {overall}");
+        let left = gwt::pm_registry::load_pm_prefs(&prefs)
+            .unwrap()
+            .registration;
+        assert!(left.is_none());
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        assert!(gwt::conversation_move::is_at_limit(&session.id, now));
+        // Its successor is started from the same record.
+        let goes_on = |lowered| {
+            let runs = gwt::pm_registry::ProjectManagerRuns {
+                tool: "claude".into(),
+                account: Some(first.clone()),
+                lowered,
+            };
+            gwt::pm_registry::project_manager_place(&root, "claude", Some(&runs)).account
+        };
+        assert_eq!(
+            [goes_on(false), goes_on(true)],
+            [Some(first.clone()), Some(second.id.clone())]
+        );
+    }
+}
