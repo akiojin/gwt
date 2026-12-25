@@ -754,6 +754,7 @@ impl AppRuntime {
         }) {
             tracing::warn!(%error, "Execution account import could not be scheduled");
         }
+        self.schedule_sign_in_removal();
         // Issue #4378 AC-1: list each project's worktrees once. The startup
         // ingest, its reconcile and the orphan intake prune plan reuse this
         // inventory instead of listing again (one `git worktree list` is
