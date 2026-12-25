@@ -37,6 +37,9 @@ const ROOT_MODULES = new Set([
   // Issue #7639 — Home conversation host imported by hub-app.js.
   "home-conversation.js",
   "project-chat.js",
+  "task-screen.js",
+  "task-conversation.js",
+  "task-sessions.js",
   "side-list.js",
   "tasks-view.js",
   "finished-work.js",

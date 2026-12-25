@@ -1127,6 +1127,7 @@ fn embedded_web_static_asset_manifest_is_complete() {
         ("/styles/typography.css", CSS, MUTABLE),
         ("/styles/components.css", CSS, MUTABLE),
         ("/styles/works-agents.css", CSS, MUTABLE),
+        ("/styles/task-conversation.css", CSS, MUTABLE),
         ("/styles/app.css", CSS, MUTABLE),
         ("/assets/fonts/MonaSans.woff2", FONT, IMMUTABLE),
         ("/assets/fonts/HubotSans-Regular.woff2", FONT, IMMUTABLE),

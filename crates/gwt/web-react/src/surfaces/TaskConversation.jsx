@@ -1,0 +1,317 @@
+import { memo, useLayoutEffect, useRef, useState } from "react";
+import { useStoreSelector } from "../store/useStoreSelector.js";
+import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
+import { TerminalHost } from "../hosts/TerminalHost.jsx";
+import { restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
+import { TaskMark } from "../components/TaskMark.jsx";
+import { AgentAvatar, SessionFacts } from "./MonitorParts.jsx";
+import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
+
+// One task's screen: the conversation with its agents opens first, what they
+// did is folded into one line between the messages, and the raw terminal is
+// one tab away. A task that could not start stands on the same screen with
+// its reason. The host module `task-conversation.js` derives the whole view.
+const selectView = view => view;
+const EMPTY_ACTIONS = Object.freeze({});
+
+const MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", interrupted: "error", stopped: "stopped", exited: "stopped", idle: "idle", ready: "idle" };
+const TABS = { conversation: "Conversation", terminal: "Terminal" };
+const NOTES = { decision: "Decided", handover: "Handed over", question: "Checking", resolved: "Answered", escalated: "Passed on for a decision", withdrawn: "Withdrawn",
+  finding: "Found", blocked: "Blocked", notice: "Notice" };
+const STEP_KINDS = { shell: "Command", read: "Read", edit: "Change", search: "Search", web: "Web", agent: "Agent", other: "Step" };
+const STEP_STATES = { open: "Running", failed: "Failed", done: "" };
+const LAUNCH_STAGES = {
+  queued: "Waiting to start", worktree: "Preparing the worktree", docker_check: "Checking Docker", docker_image: "Preparing the container image",
+  docker_service: "Starting the Docker service", configuration: "Configuring the work", agent_start: "Starting the agent",
+};
+const BLOCKED = {
+  loading: "Reading the conversation…",
+  unread: "The conversation could not be read, so nothing can be sent yet.",
+  running: "This agent is running. Its state is being read again.",
+  project_manager: "Write to the Project Manager in its own conversation.",
+  no_conversation: "This agent left no conversation to go on from. Start the task again instead.",
+  place_missing: "The worktree and the branch of this agent no longer exist. Start the task again instead.",
+};
+
+const plural = (count, one) => `${count} ${one}${count === 1 ? "" : "s"}`;
+function lasted(from, to) {
+  const minutes = Math.round((Date.parse(to) - Date.parse(from)) / 60_000);
+  return minutes >= 1 ? `${minutes} min` : "";
+}
+
+function Time({ iso }) {
+  const label = relativeTimeLabel(iso);
+  return label ? <time dateTime={iso} title={localTimeLabel(iso) ?? undefined}>{label}</time> : null;
+}
+
+const Status = ({ session }) => (
+  <span className="task-talk__status" data-state={session.state}><TaskMark state={MARKS[session.state] ?? "idle"} />{session.stateLabel}</span>
+);
+
+function Words({ message }) {
+  return message.text_tree?.length ? <MarkdownTree nodes={message.text_tree} fallback={message.text} />
+    : <p className="task-talk__plain">{message.text}</p>;
+}
+
+// A line that opens. What it holds is only drawn while it is open.
+function Fold({ className = "", open, onToggle, label, children, ...line }) {
+  return (
+    <div className={`task-talk__fold ${className}`} {...line}>
+      <button type="button" className="task-talk__line" aria-expanded={open} onClick={onToggle}>
+        {label}<span className="task-talk__mark" aria-hidden="true">{open ? "▴" : "▾"}</span>
+      </button>
+      {open ? <div className="task-talk__inside">{children}</div> : null}
+    </div>
+  );
+}
+function OwnFold({ children, ...props }) {
+  const [open, setOpen] = useState(false);
+  return <Fold {...props} open={open} onToggle={() => setOpen(!open)}>{children}</Fold>;
+}
+
+function Step({ step }) {
+  const label = <>
+    <span className="task-talk__kind">{STEP_KINDS[step.kind] ?? STEP_KINDS.other}</span>
+    <code className="task-talk__title" title={step.title || step.tool}>{step.title || step.tool}</code>
+    {STEP_STATES[step.state] ? <span className="task-talk__state">{STEP_STATES[step.state]}</span> : null}
+  </>;
+  if (!step.input && !step.output) return <li data-step-state={step.state}><div className="task-talk__line">{label}</div></li>;
+  return (
+    <li data-step-state={step.state}>
+      <OwnFold label={label}>
+        {step.input ? <pre tabIndex={0} aria-label="What was asked">{step.input}</pre> : null}
+        {step.output ? <pre tabIndex={0} aria-label="What came back">{step.output}</pre> : null}
+      </OwnFold>
+    </li>
+  );
+}
+
+function Work({ item, several, actions }) {
+  const { row, details, live, agent, sessionId } = item;
+  const label = <>
+    {live ? <TaskMark state="running" /> : null}<b>{several && agent?.role ? `${agent.role}: ` : ""}{live ? "Working" : "Work"} · {plural(row.steps, "step")}</b>
+    {row.latest ? <code className="task-talk__title" title={row.latest.title || row.latest.tool}>{row.latest.title || row.latest.tool}</code> : null}
+    {row.failed ? <span className="task-talk__state">{row.failed} failed</span> : null}
+    {!live && lasted(row.started_at, row.ended_at) ? <span>{lasted(row.started_at, row.ended_at)}</span> : null}
+  </>;
+  return (
+    <Fold className="task-talk__work" data-work={row.id} data-live={live || undefined} label={label}
+      open={Boolean(details)} onToggle={() => actions.toggleWork(sessionId, row.id)}>
+      {details?.hasOlder ? <button type="button" className="text-button" data-action="older-steps" disabled={details.loading}
+        onClick={() => actions.loadOlderSteps(sessionId, row.id)}>Show earlier steps</button> : null}
+      {details?.steps.length ? <ol className="task-talk__steps">{details.steps.map(step => <Step key={step.id} step={step} />)}</ol>
+        : details?.loading ? <p role="status">Reading the steps…</p> : null}
+      {details?.error ? <p className="task-talk__error" role="alert">{details.error}</p> : null}
+      <button type="button" className="text-button" data-action="see-terminal" onClick={() => actions.showTerminal(sessionId)}>See it in the terminal</button>
+    </Fold>
+  );
+}
+
+function Message({ item, several }) {
+  const { message, agent, kind, continued } = item;
+  const mine = kind === "person";
+  return (
+    <article className={`task-talk__message task-talk__message--${mine ? "me" : "agent"}`} data-message={message.id} data-continued={continued || undefined}>
+      {mine ? null : <AgentAvatar {...agent.avatar} />}
+      <div className="task-talk__said">
+        <p className="task-talk__who">
+          <b>{mine ? "You" : agent.name}</b>
+          {several && agent.role ? <span>{mine ? `to ${agent.role}` : agent.role}</span> : null}
+          <Time iso={message.timestamp} />
+        </p>
+        <div className="task-talk__words"><Words message={message} /></div>
+      </div>
+    </article>
+  );
+}
+
+function Note({ note }) {
+  const label = <><b>{NOTES[note.kind] ?? NOTES.notice}</b><span className="task-talk__title">{note.title || said(note.text)}</span><Time iso={note.at} /></>;
+  return (
+    <OwnFold className="task-talk__note" data-note={note.id} label={label}>
+      {[note, ...(note.replies || [])].map((part, index) => (
+        <div className="task-talk__reply" key={index}>
+          <p className="task-talk__who"><b>{part.author}</b><Time iso={part.at} /></p>
+          <Words message={part} />
+        </div>
+      ))}
+    </OwnFold>
+  );
+}
+const said = text => String(text ?? "").replace(/\s+/g, " ").trim();
+
+// The host keeps the object of a line that did not change, so a new message
+// redraws that message alone.
+const Item = memo(function Item({ item, several, actions }) {
+  if (item.kind === "work") return <Work item={item} several={several} actions={actions} />;
+  if (item.kind === "note") return <Note note={item.note} />;
+  if (item.kind === "brief") {
+    return <OwnFold className="task-talk__note" data-message={item.message.id}
+      label={<><b>gwt started this agent</b>{several && item.agent?.role ? <span>{item.agent.role}</span> : null}<Time iso={item.message.timestamp} /></>}>
+      <Words message={item.message} /></OwnFold>;
+  }
+  if (item.kind === "sent") {
+    return <article className="task-talk__message task-talk__message--me" data-sent=""><div className="task-talk__said">
+      <p className="task-talk__who"><b>You</b><span>Sent</span></p><div className="task-talk__words"><p className="task-talk__plain">{item.text}</p></div></div></article>;
+  }
+  return <Message item={item} several={several} />;
+});
+
+function Launch({ session }) {
+  const { launch } = session;
+  return <p className="task-talk__launch" role="status" data-launch-stage={launch.stage}>
+    <b>{session.name} is starting</b><span>{LAUNCH_STAGES[launch.stage] ?? "Starting"}…</span></p>;
+}
+
+function Failure({ failure, actions }) {
+  const facts = [["Next try", failure.nextAt ? <>{localTimeLabel(failure.nextAt)}{failure.automatic ? " (starts by itself)" : ""}</> : failure.automatic === false ? "Not by itself" : ""],
+    ["Other tasks", failure.others], ["Still there", failure.kept]].filter(([, value]) => value);
+  return (
+    <section className="task-talk__failure" role="alert" data-task-failure="">
+      <h2>{failure.stopped ? "Stopped part-way" : "Could not start"}</h2>
+      <p>{failure.reason}</p>
+      {failure.detail ? <p className="task-talk__quiet">{failure.detail}</p> : null}
+      {facts.length ? <dl className="monitor-facts">{facts.map(([label, value]) => (
+        <div className="monitor-fact" key={label}><dt>{label}</dt><dd>{value}</dd></div>))}</dl> : null}
+      {failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} onClick={actions.retry}>
+        {failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again"}</button> : null}
+      {failure.error ? <p className="task-talk__error">{failure.error}</p> : null}
+    </section>
+  );
+}
+
+// Stopping asks once. The issue leaves the queue too unless told otherwise, or
+// it would start again by itself.
+function Stop({ session, number, actions, onClose }) {
+  const [hold, setHold] = useState(true);
+  return (
+    <div className="task-talk__stop" role="group" aria-label={`Stop ${session.name}?`}>
+      <p>Stop {session.name}? What it wrote stays, and it can go on later.</p>
+      {number ? <label><input type="checkbox" checked={hold} onChange={event => setHold(event.target.checked)} />Take #{number} out of the queue, so it does not start again by itself</label> : null}
+      <button type="button" className="wizard-button" data-action="stop-cancel" autoFocus onClick={onClose}>Keep running</button>
+      <button type="button" className="wizard-button destructive" data-action="stop-confirm" onClick={() => { onClose(); actions.stop(session.id, Boolean(number) && hold); }}>Stop agent</button>
+    </div>
+  );
+}
+
+function Question({ question, actions }) {
+  return (
+    <section className="task-talk__question" data-question={question.id} aria-label="Waiting for your answer">
+      <h2>Waiting for your answer</h2>
+      <p className="task-talk__plain">{question.text}</p>
+      <div className="task-talk__options">{(question.options || []).map((option, index) => (
+        <button type="button" key={index} className={`wizard-button${index === question.recommended ? " primary" : ""}`} data-option={index}
+          title={index === question.recommended ? "Recommended" : undefined} disabled={question.status === "sending"} onClick={() => actions.answer(index)}>{option}</button>
+      ))}</div>
+      {question.error ? <p className="task-talk__error" role="alert">{question.error}</p> : null}
+    </section>
+  );
+}
+
+function Composer({ composer, actions }) {
+  const blocked = composer.blocked ? BLOCKED[composer.blocked] ?? BLOCKED.no_conversation : "";
+  const note = blocked || composer.error || (composer.sending ? "Sending…" : composer.fresh
+    ? "The earlier conversation cannot be opened again. A new one starts from what was recorded for this task."
+    : composer.resumes ? `${composer.name} starts again and reads this first.` : "");
+  const ready = !blocked && !composer.sending && composer.draft.trim();
+  return (
+    <form className="task-talk__composer" onSubmit={event => { event.preventDefault(); actions.submit(); }}>
+      <textarea rows={2} aria-label={`Message to ${composer.name}`} placeholder={`Message ${composer.name}…`} value={composer.draft}
+        disabled={Boolean(blocked) && !["loading", "unread"].includes(composer.blocked)} readOnly={composer.sending}
+        onChange={event => actions.edit(event.target.value)}
+        onKeyDown={event => {
+          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          actions.submit();
+        }} />
+      <button type="submit" className="wizard-button primary" data-action="send" disabled={!ready}>Send</button>
+      <p className={composer.error && !blocked ? "task-talk__error" : "task-talk__quiet"} aria-live="polite">{note}</p>
+    </form>
+  );
+}
+
+function Conversation({ view, actions }) {
+  const list = useRef(null);
+  const following = useRef(true);
+  const anchor = useRef(null);
+  const first = view.items[0]?.key, last = view.items.at(-1)?.key;
+  useLayoutEffect(() => {
+    const kept = anchor.current;
+    if (kept && kept.first !== first) {
+      anchor.current = null;
+      if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
+    } else if (following.current) scrollToEnd(list.current);
+  }, [first, last, view.items.length, view.failure, view.question]);
+  const older = () => {
+    // What is at the top now stays where it is once older messages stand above.
+    const node = list.current?.querySelector("[data-item]");
+    if (actions.loadOlder()) anchor.current = { first, node, top: node?.getBoundingClientRect?.().top ?? 0 };
+  };
+  return (
+    <div className="task-talk__list" role="log" aria-label={`Conversation about ${view.title}`} tabIndex={0} ref={list}
+      onScroll={event => { const box = event.currentTarget; following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16; }}>
+      {view.hasOlder ? <button type="button" className="text-button" data-action="older" disabled={view.loadingOlder} onClick={older}>
+        {view.loadingOlder ? "Reading earlier messages…" : "Show earlier messages"}</button> : null}
+      {view.items.map(item => <div key={item.key} data-item={item.kind}><Item item={item} several={view.several} actions={actions} /></div>)}
+      {view.loading ? <p role="status">Reading the conversation…</p> : null}
+      {view.errors.map(error => <p className="task-talk__error" role="alert" key={error}>{error}</p>)}
+      {view.details.map(detail => <p className="task-talk__quiet" key={detail}>{detail}</p>)}
+      {!view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure
+        ? <p className="task-talk__quiet">{view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet."}</p> : null}
+      {view.sessions.map(session => session.launch && !session.launch.failure ? <Launch key={session.id} session={session} /> : null)}
+      {view.failure ? <Failure failure={view.failure} actions={actions} /> : null}
+      {view.question ? <Question question={view.question} actions={actions} /> : null}
+    </div>
+  );
+}
+
+// A running agent's own terminal, or what an ended one showed last.
+function Terminal({ view, openTerminal }) {
+  const { selected, output } = view;
+  const live = output.state === "live";
+  return (
+    <div className="task-talk__terminal">
+      {view.unreadable ? <p className="task-talk__quiet" data-unreadable="">gwt cannot read {selected.tool}&apos;s conversation yet, so its terminal is shown as it is.</p> : null}
+      {view.question ? <p className="task-talk__quiet">{selected.name} waits for your answer. {view.tabs.length > 0 ? "It is in the conversation." : ""}</p> : null}
+      {live || output.state === "ready"
+        ? <TerminalHost key={live ? "live" : "output"} id={selected.windowId ?? selected.id} sessionId={selected.id}
+          open={(id, root) => openTerminal?.({ id, root, session: selected, output: live ? null : output.base64 })} />
+        : <p className={output.state === "error" ? "task-talk__error" : "task-talk__quiet"} role="status">{output.state === "loading" ? "Reading the last output…"
+          : output.state === "error" ? output.message : "This agent left no output."}</p>}
+    </div>
+  );
+}
+
+export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack }) {
+  const view = useStoreSelector(store, selectView);
+  const [facts, setFacts] = useState(false);
+  const [stopping, setStopping] = useState(null);
+  if (!view) return null;
+  const { selected } = view;
+  return (
+    <section className="task-talk" data-task={view.key} data-tab={view.tab} aria-label={view.title}>
+      <header className="task-talk__head">
+        {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
+        <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
+        {!view.several && selected?.stateLabel ? <Status session={selected} /> : null}
+        {view.tabs.length ? <div className="task-talk__tabs" role="group" aria-label="View">{view.tabs.map(tab => (
+          <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>))}</div> : null}
+        {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
+        {view.number && actions.openIssue ? <button type="button" className="text-button" data-action="open-issue" title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Open issue</button> : null}
+        {selected?.running && selected.windowId ? <button type="button" className="text-button" data-action="stop" aria-expanded={stopping === selected.id}
+          onClick={() => setStopping(selected.id)}>Stop…</button> : null}
+      </header>
+      {selected?.running && stopping === selected.id ? <Stop key={selected.id} session={selected} number={view.number} actions={actions} onClose={() => setStopping(null)} /> : null}
+      {view.several ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.sessions.map(session => (
+        <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
+          <AgentAvatar {...session.avatar} /><b>{session.role || session.name}</b><span>{session.tool}</span>
+          <Status session={session} /></button>))}</div> : null}
+      {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
+      <div className="task-talk__body">
+        {view.tab === "terminal" ? <Terminal view={view} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} />}
+        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} /></aside> : null}
+      </div>
+      {view.composer && view.tab === "conversation" ? <Composer composer={view.composer} actions={actions} /> : null}
+    </section>
+  );
+}

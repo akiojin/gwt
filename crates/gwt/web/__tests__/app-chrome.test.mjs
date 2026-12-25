@@ -264,8 +264,11 @@ test("the phone's Projects tab counts every waiting decision", () => {
 
   chrome.setActiveSurface("agents");
   assert.equal(item("agents").getAttribute("aria-current"), "page");
-  chrome.setActiveSurface("issues");
-  assert.equal(item("agents").hasAttribute("aria-current"), false);
+  for (const surface of ["issues", "themes", "task"]) {
+    chrome.setActiveSurface(surface);
+    assert.equal(item("agents").hasAttribute("aria-current"), false);
+    assert.equal(item("issues").getAttribute("aria-current"), "page", surface);
+  }
 });
 
 // Mock v4: several machines can be open in one browser, and a project's state

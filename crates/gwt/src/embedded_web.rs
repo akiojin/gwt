@@ -219,6 +219,9 @@ root_js_modules! {
     // hub-app.js imports this at module top level, so the asset MUST be
     // registered or the ES module load 404s.
     "home-conversation.js" => "createHomeConversation",
+    "task-conversation.js" => "createTaskConversation",
+    "task-screen.js" => "createTaskScreen",
+    "task-sessions.js" => "taskOf",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
     "needs-you.js" => "needsYou",
@@ -407,6 +410,12 @@ pub const STATIC_ASSETS: &[StaticAsset] = &[
         content_type: CSS_CONTENT_TYPE,
         cache_control: Some(MUTABLE_CACHE_CONTROL),
         body: AssetBody::Text(include_str!("../web/styles/works-agents.css")),
+    },
+    StaticAsset {
+        route: "/styles/task-conversation.css",
+        content_type: CSS_CONTENT_TYPE,
+        cache_control: Some(MUTABLE_CACHE_CONTROL),
+        body: AssetBody::Text(include_str!("../web/styles/task-conversation.css")),
     },
     // Issue #2694 Phase D — extracted from the formerly-inline index.html
     // <style> block (~91KB) so initial HTML parse stays fast.

@@ -54,6 +54,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
+      import { createTaskScreen } from "/task-screen.js";
       import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
@@ -372,6 +373,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let updateThemeConnection = () => {};
       let updateRepositoryConnection = () => {};
       let projectSpecs = null;
+      let taskScreen = null;
+      let taskTerminalId = null;
       let worksSurface = null;
       let agentsSurface = null;
       let rosterHost = null;
@@ -522,6 +525,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const repositoryRepliesModel = createUiStateStore({ reply: null });
       // SPEC specs-screen: the last answer to a Specs screen request.
       const specRepliesModel = createUiStateStore({ reply: null });
+      // task-conversation-screen: the last answer to a task's screen.
+      const taskReplyModel = createUiStateStore(null);
+      taskReplyModel.subscribe(reply => reply, reply => { if (reply) taskScreen?.receive(reply); });
       let routeProjectMissing = false;
       // Issue #2694 Phase C — per-connection dispatcher so queued messages
       // from a closed socket cannot flush into the next reconnect session
@@ -1011,7 +1017,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew", "github_apps"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew", "github_apps", "continue_session", "load_session_history", "load_session_work"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1233,6 +1239,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (connected) executionEnvironments.refreshVisibleAccounts();
         if (connected) projectsFolder.connected();
         if (connected) requestDecisionCounts();
+        if (connected) taskScreen?.connected();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
         // retry owner; reconnect restarts degraded open windows at 5s.
         if (typeof handleKnowledgeTransportChange === "function") {
@@ -2703,9 +2710,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
       });
 
-      // A row of the navigation: its agent while there is one, else its Issue.
-      function openTask({ windowId, issue }) {
-        if (windowId && workspaceWindowById(windowId)) frameWindow(windowId, { wait: true });
+      // A task opens on its own screen while an agent works or worked on it, or
+      // none could start; else its agent's window or its Issue does.
+      function openTask({ windowId, issue, name }) {
+        if (issue && taskScreen?.has(issue)) {
+          taskScreen.open(issue, { title: name, windowId });
+          openSurface("task");
+        } else if (windowId && workspaceWindowById(windowId)) frameWindow(windowId, { wait: true });
         else if (issue) runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
       }
 
@@ -4926,7 +4937,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC-3671 FR-010: Windowize (and Agent Kanban undock) moves a window back
         // into Agents without changing its preset, so `mountWindowBody` does not
         // run again. Reclaim the live terminal into this window's own body.
-        if (surface === "terminal" && !isContainedPlacement(windowData) && !worksHost
+        if (surface === "terminal" && !isContainedPlacement(windowData) && !worksHost && taskTerminalId !== windowData.id
             && (!deferredTerminalSessions.has(windowData.id) || splitSurfaces?.containsWindow(windowData.id))) {
           const terminalRoot = element.querySelector(".window-body .terminal-root");
           if (
@@ -5532,6 +5543,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "pane_send_result":
           case "decision_result": {
             applyPmWindowReceiveEvent(event);
+            if (event.kind === "pane_send_result") taskReplyModel.update(() => event);
             break;
           }
           case "decision_counts":
@@ -5727,8 +5739,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "remote_start_work_branches":
             remoteStartWorkBranchesModel.update(() => ({ ...event }));
             break;
+          case "session_history":
+          case "session_work":
+          case "session_continue_result":
+            taskReplyModel.update(() => event);
+            break;
           case "continue_work_outcome":
             continueWorkOutcomeModel.update(() => ({ ...event }));
+            taskReplyModel.update(() => event);
             break;
           case "workspace_resume_agent_error":
           case "workspace_resume_agent_started":
@@ -6031,6 +6049,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       projectAutonomyPmModel.subscribe(state => state.paused, syncWorksAutonomy);
       projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
       syncWorksAutonomy();
+      function stopAgentWindow(id, { holdIssue = null } = {}) {
+        // Out of the queue first, so the stop cannot bring the issue back.
+        if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });
+        send({ kind: "stop_window", id });
+      }
       const monitorIssueReason = number => {
         const { inboxByIssue, humanAttention } = issueMonitorModel.read();
         return issueStartReason(inboxByIssue?.[number], humanAttention?.byIssue?.[number], issueWaitingReason);
@@ -6069,11 +6092,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           runtime.terminal.focus();
           send({ kind: "terminal_input", id, data });
         },
-        onStop: (id, { holdIssue = null } = {}) => {
-          // Out of the queue first, so the stop cannot bring the issue back.
-          if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });
-          send({ kind: "stop_window", id });
-        },
+        onStop: stopAgentWindow,
         onResume: id => send({ kind: "restart_window", id }),
         onOpenIssues: () => openSurface("issues"),
         projectKey: routeProjectKey,
@@ -6448,6 +6467,43 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (specsElement.parentElement !== targetHost) targetHost.appendChild(specsElement);
         if (host && changed) projectSpecs.reload();
       }
+      // task-conversation-screen: one task, its conversation first.
+      taskScreen = createTaskScreen({
+        document, send,
+        read: () => ({
+          projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
+          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: issueMonitorModel.read().inboxByIssue,
+        }),
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, issueMonitorModel],
+        openTerminal: openTaskTerminal,
+        onStop: stopAgentWindow,
+        onOpen: () => requestAgentRoster(),
+        onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
+        onBack: () => openSurface("issues"),
+      });
+      // The terminal moves here from its agent's window and goes back when the
+      // screen is done with it. An ended agent shows what it left, read-only.
+      function openTaskTerminal({ id, root, output }) {
+        if (output !== null) {
+          const terminal = new Terminal({ disableStdin: true, theme: resolveTerminalTheme(), fontFamily: resolveTerminalFontFamily(),
+            fontSize: 14, lineHeight: isBlinkBrowser() ? 1.35 : 1.3, scrollback: 5000 });
+          const fitAddon = new FitAddon();
+          terminal.loadAddon(fitAddon);
+          terminal.open(root);
+          fitAddon.fit();
+          terminal.write(decodeBase64(output));
+          return () => terminal.dispose();
+        }
+        const own = () => windowMap.get(id)?.querySelector(".window-body .terminal-root");
+        if (!workspaceWindowById(id) || !own()) return undefined;
+        taskTerminalId = id;
+        reparentTerminalRuntime(id, createTerminalRuntime(id, own()), root);
+        return () => {
+          if (taskTerminalId === id) taskTerminalId = null;
+          const runtime = terminalMap.get(id);
+          if (runtime?.terminalContainer === root && own()) reparentTerminalRuntime(id, runtime, own());
+        };
+      }
       // Telemetry updates keep the current native terminal host.
       worksTelemetryModel.subscribeFrame(state => state, () => worksSurface.sync(false));
       splitSurfaces = createSplitSurfaces({
@@ -6464,6 +6520,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onBranchesHost: setBranchesHost,
         onSpecsHost: setSpecsHost,
         onNotificationsHost: host => notificationCenter.setHost(host),
+        onTaskHost: host => taskScreen.setHost(host),
         onChatHost: (tab, host) => {
           projectChat?.setHost(tab, host);
           connectionOverlay.setQuiet(Boolean(projectChat?.showing()));
@@ -6488,7 +6545,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       window.addEventListener("resize", () => {
         for (const id of windowMap.keys()) {
-          if (splitSurfaces.containsWindow(id) || (worksHost && worksSurface.isVisible(id))) scheduleTerminalFit(id, true);
+          if (splitSurfaces.containsWindow(id) || taskTerminalId === id || (worksHost && worksSurface.isVisible(id))) scheduleTerminalFit(id, true);
         }
       });
       launchWizardVisibilityModel.subscribe(model => model.open, open => {
@@ -6568,7 +6625,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           requestedSession = null;
           if (target || issue > 0) {
             initialSurfaceSelected = true;
-            if (target) frameWindow(target.id, { notifyFocus: false, wait: true });
+            // A link to one session opens that session, on its task's screen if it has one.
+            const task = issue > 0 ? issue : target.linked_issue_number;
+            if (task && taskScreen.has(task, target?.id)) openTask({ issue: task, windowId: target?.id });
+            else if (target) frameWindow(target.id, { notifyFocus: false, wait: true });
             else runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
             return;
           }
