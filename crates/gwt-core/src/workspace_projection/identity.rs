@@ -141,6 +141,21 @@ pub fn work_owner_for_branch(branch: &str) -> Option<String> {
     Some(format!("Issue #{}", digits.parse::<u64>().ok()?))
 }
 
+/// The Issue a launch minted `branch` for: `work/issue-<n>` or a decorated
+/// `work/issue-<n>-…`. Weaker than [`work_owner_for_branch`]: it can confirm an
+/// owner that is already recorded, never supply one.
+pub(super) fn issue_number_in_work_branch(branch: &str) -> Option<u64> {
+    let identity = canonical_work_branch_identity(branch.trim());
+    let rest = identity.strip_prefix("work/issue-")?;
+    let (digits, decoration) = rest.split_at(
+        rest.find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len()),
+    );
+    (decoration.is_empty() || decoration.starts_with('-'))
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
 pub(super) fn canonical_work_branch_identity(branch: &str) -> String {
     if let Some(name) = branch.strip_prefix("refs/remotes/") {
         return name.strip_prefix("origin/").unwrap_or(name).to_string();

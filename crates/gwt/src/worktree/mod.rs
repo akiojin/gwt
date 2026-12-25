@@ -21,4 +21,5 @@ pub fn maintain(project_root: &std::path::Path, monitor: &crate::IssueMonitorSta
     gc::maybe_spawn(project_root, &settings.build_artifact_gc);
     cleanup::maybe_spawn(project_root, &settings.worktree_cleanup, monitor);
     crate::request_task_sharing::maybe_spawn(project_root, &settings.task_sharing, monitor);
+    crate::request_task_sharing::team::observe(project_root, &settings.team, monitor);
 }

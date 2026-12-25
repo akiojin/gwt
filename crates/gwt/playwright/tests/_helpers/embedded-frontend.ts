@@ -26,6 +26,9 @@ export const HUB_PROJECTS_URL = `${ORIGIN_URL}?view=projects`;
 const ROOT_MODULES = new Set([
   "app.js",
   "pm-chat.js",
+  // Monitor: why work does not start, and addresses in terminal output.
+  "monitor-issues.js",
+  "terminal-links.js",
   // Issue #7648 — Execution environments island host imported by app.js.
   "execution-environments.js",
   // Issue #7740 — shared header and footer imported by app.js, hub-app.js and frontend-route.js.
@@ -71,7 +74,6 @@ const ROOT_MODULES = new Set([
   "branch-cleanup-modal.js",
   // SPEC-2009 Phase 7 (FR-064..FR-067): Branches detail-check reconnect
   // self-heal / last-known retention / stale-load guard.
-  "branch-list-state.js",
   // SPEC-3064 Phase 3 (E6b) — Branches window & branch cleanup surface.
   "branches-cleanup-surface.js",
   // SPEC-2013 FR-012 — confirm modal shown when closing a project tab

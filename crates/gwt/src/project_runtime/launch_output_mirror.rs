@@ -8,10 +8,9 @@
 //! docker-kind lines to the agent terminal so a long image build is visible
 //! in the terminal itself instead of leaving it silent until PTY handoff.
 //!
-//! The hub is global, so lines from a concurrently-launching second Docker
-//! window would interleave here. Docker launches are serialized per window
-//! by the wizard flow in practice, and the prep window is short; per-window
-//! spawn-id scoping is intentionally left out of this first slice.
+//! The hub is global. The launch enters its own [`ProcessConsoleScope`], and
+//! only lines of that scope are mirrored, so a second Docker launch that
+//! prepares at the same time keeps its output in its own window.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -20,7 +19,7 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
-use gwt_core::process_console::{ProcessConsoleHub, ProcessKind};
+use gwt_core::process_console::{ProcessConsoleHub, ProcessConsoleScope, ProcessKind};
 use tokio::sync::broadcast::error::TryRecvError;
 
 const DRAIN_INTERVAL: Duration = Duration::from_millis(50);
@@ -34,7 +33,11 @@ pub struct DockerLaunchOutputMirror {
 }
 
 impl DockerLaunchOutputMirror {
-    pub fn start_with_hub(hub: ProcessConsoleHub, sink: impl Fn(Vec<u8>) + Send + 'static) -> Self {
+    pub fn start_with_hub(
+        hub: ProcessConsoleHub,
+        scope: ProcessConsoleScope,
+        sink: impl Fn(Vec<u8>) + Send + 'static,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let mut receiver = hub.subscribe();
@@ -47,7 +50,7 @@ impl DockerLaunchOutputMirror {
             loop {
                 match receiver.try_recv() {
                     Ok(line) => {
-                        if line.kind == ProcessKind::Docker {
+                        if line.kind == ProcessKind::Docker && line.scope == Some(scope) {
                             chunk.extend_from_slice(line.message.as_bytes());
                             chunk.extend_from_slice(b"\r\n");
                         }
@@ -92,7 +95,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    use gwt_core::process_console::{ProcessConsoleHub, ProcessKind};
+    use gwt_core::process_console::{ProcessConsoleHub, ProcessConsoleScope, ProcessKind};
 
     use super::DockerLaunchOutputMirror;
 
@@ -110,7 +113,9 @@ mod tests {
     fn mirrors_docker_lines_to_sink_with_crlf_and_skips_other_kinds() {
         let hub = ProcessConsoleHub::with_capacity(64);
         let (collected, sink) = collected_sink();
-        let mirror = DockerLaunchOutputMirror::start_with_hub(hub.clone(), sink);
+        let scope = ProcessConsoleScope::unique();
+        let _scope = ProcessConsoleScope::enter(Some(scope));
+        let mirror = DockerLaunchOutputMirror::start_with_hub(hub.clone(), scope, sink);
 
         hub.push(ProcessLine::new(
             ProcessKind::Docker,
@@ -137,11 +142,38 @@ mod tests {
         );
     }
 
+    /// Two seats that prepare Docker at the same time share the hub.
+    #[test]
+    fn a_second_launch_keeps_its_output_out_of_the_first() {
+        let hub = ProcessConsoleHub::with_capacity(64);
+        let line = |message: &str| {
+            ProcessLine::new(ProcessKind::Docker, 1, ProcessStream::Stdout, message)
+        };
+        let (first, first_sink) = collected_sink();
+        let (second, second_sink) = collected_sink();
+        let scopes = [ProcessConsoleScope::unique(), ProcessConsoleScope::unique()];
+        let mirrors = (
+            DockerLaunchOutputMirror::start_with_hub(hub.clone(), scopes[0], first_sink),
+            DockerLaunchOutputMirror::start_with_hub(hub.clone(), scopes[1], second_sink),
+        );
+        for (scope, message) in scopes.into_iter().zip(["build one", "build two"]) {
+            let _scope = ProcessConsoleScope::enter(Some(scope));
+            hub.push(line(message));
+        }
+        hub.push(line("nobody's"));
+        drop(mirrors);
+
+        assert_eq!(*first.lock().unwrap(), b"build one\r\n");
+        assert_eq!(*second.lock().unwrap(), b"build two\r\n");
+    }
+
     #[test]
     fn drains_pending_lines_on_immediate_stop() {
         let hub = ProcessConsoleHub::with_capacity(64);
         let (collected, sink) = collected_sink();
-        let mirror = DockerLaunchOutputMirror::start_with_hub(hub.clone(), sink);
+        let scope = ProcessConsoleScope::unique();
+        let _scope = ProcessConsoleScope::enter(Some(scope));
+        let mirror = DockerLaunchOutputMirror::start_with_hub(hub.clone(), scope, sink);
 
         for index in 0..10 {
             hub.push(ProcessLine::new(

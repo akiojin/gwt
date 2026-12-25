@@ -215,29 +215,27 @@ fn detect_dirty(project_root: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// `true` when any worktree under `project_root` is locked. Mirrors the more
+/// The folders of the locked worktrees of `project_root`. Mirrors the more
 /// thorough check inside `gwt_core::migration::validator::check_locked_worktrees`.
-fn detect_locked_worktrees(project_root: &Path) -> bool {
+fn detect_locked_worktrees(project_root: &Path) -> Vec<String> {
     let Ok(output) = gwt_core::process::hidden_command("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(project_root)
         .output()
     else {
-        return false;
+        return Vec::new();
     };
     if !output.status.success() {
-        return false;
+        return Vec::new();
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .any(|line| line.starts_with("locked"))
+    gwt::project_inspection::locked_worktrees(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn prepare_migration_snapshot(target: &ProjectOpenTarget) -> Option<PreparedMigrationSnapshot> {
     target.needs_migration.then(|| PreparedMigrationSnapshot {
         branch: read_head_branch(&target.project_root),
         has_dirty: detect_dirty(&target.project_root),
-        has_locked: detect_locked_worktrees(&target.project_root),
+        locked_worktrees: detect_locked_worktrees(&target.project_root),
         has_submodules: target.project_root.join(".gitmodules").is_file(),
         has_backup: target
             .project_root
@@ -823,10 +821,21 @@ impl AppRuntime {
                 }
                 self.pending_project_navigation = None;
                 let project_key = open.project_key.clone();
-                let events = self.commit_prepared_project_open(open, prepared.request.source);
-                self.record_project_open_route(prepared.request.id);
-                self.settle_project_open_waiter(prepared.request.id, Ok(project_key));
-                events
+                match self.commit_prepared_project_open(open, &prepared.request.source) {
+                    Ok(events) => {
+                        self.record_project_open_route(prepared.request.id);
+                        self.settle_project_open_waiter(prepared.request.id, Ok(project_key));
+                        events
+                    }
+                    Err(error) => {
+                        tracing::warn!(request_id = prepared.request.id, %error, "project open failed");
+                        self.settle_project_open_waiter(
+                            prepared.request.id,
+                            Err(ProjectOpenControlFailure::Rejected(error.clone())),
+                        );
+                        self.project_open_error_events(&prepared.request.source, error)
+                    }
+                }
             }
             #[cfg(test)]
             Ok(ProjectNavigationPayload::Switch(switch)) => {
@@ -859,15 +868,14 @@ impl AppRuntime {
     fn commit_prepared_project_open(
         &mut self,
         prepared: PreparedProjectOpen,
-        source: ProjectNavigationSource,
-    ) -> Vec<OutboundEvent> {
-        if let Err(error) = gwt::profile_dispatch::register_environment_project(
+        source: &ProjectNavigationSource,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        gwt::profile_dispatch::register_environment_project(
             &gwt_core::paths::gwt_config_path(),
             &prepared.target.project_root,
-        ) {
-            return self.project_open_error_events(&source, error.to_string());
-        }
-        let overall_pm = source == ProjectNavigationSource::OverallPm;
+        )
+        .map_err(|error| error.to_string())?;
+        let overall_pm = *source == ProjectNavigationSource::OverallPm;
         if !overall_pm {
             self.remember_prepared_recent_project(&prepared);
         }
@@ -935,7 +943,7 @@ impl AppRuntime {
         self.register_project_log_scope(&tab_id);
         let project_scope = self.project_log_scope_for_tab(&tab_id).cloned();
         let _project_scope = project_scope.as_ref().map(|scope| scope.enter());
-        if let ProjectNavigationSource::Clone { workspace_home, .. } = &source {
+        if let ProjectNavigationSource::Clone { workspace_home, .. } = source {
             self.remember_recent_clone_workspace_home(workspace_home);
         }
         let _ = self.persist();
@@ -943,12 +951,12 @@ impl AppRuntime {
         let opened = BackendEvent::ProjectOpened {
             project_key: prepared.project_key.to_string(),
             title: prepared.target.title.clone(),
-            request_id: match &source {
+            request_id: match source {
                 ProjectNavigationSource::Open { request_id } => request_id.clone(),
                 _ => None,
             },
         };
-        let opened = match &source {
+        let opened = match source {
             ProjectNavigationSource::Clone { client_id, .. } => {
                 OutboundEvent::reply(client_id, opened)
             }
@@ -994,7 +1002,7 @@ impl AppRuntime {
                     project_root: prepared.target.project_root.display().to_string(),
                     branch: snapshot.branch.clone(),
                     has_dirty: snapshot.has_dirty,
-                    has_locked: snapshot.has_locked,
+                    locked_worktrees: snapshot.locked_worktrees.clone(),
                     has_submodules: snapshot.has_submodules,
                 },
             ));
@@ -1019,7 +1027,7 @@ impl AppRuntime {
                 },
             ));
         }
-        events
+        Ok(events)
     }
 
     /// Issue #2867: Recent Projects は同一プロジェクトの worktree で埋め尽く
@@ -1104,7 +1112,7 @@ impl AppRuntime {
             project_root: tab.project_root.display().to_string(),
             branch: read_head_branch(&tab.project_root),
             has_dirty: detect_dirty(&tab.project_root),
-            has_locked: detect_locked_worktrees(&tab.project_root),
+            locked_worktrees: detect_locked_worktrees(&tab.project_root),
             has_submodules: tab.project_root.join(".gitmodules").is_file(),
         }
     }

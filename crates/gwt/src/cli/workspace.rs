@@ -107,9 +107,11 @@ pub enum WorkspaceCommand {
     /// Diagnose the shared host endpoint catalog without resolving stale roots.
     ProjectScan,
     /// Quarantine abandoned machine-local project stores; dry-run by default.
+    /// `ids` picks some of the listed stores; empty means all of them.
     ProjectPrune {
         dry_run: bool,
         manifest_hash: Option<String>,
+        ids: Vec<String>,
     },
     /// Issue #3466 / #3524 (folded into #3606): `workspace.store_consolidate` —
     /// fold project stores that a pre-#3466 build split apart back into the
@@ -1512,6 +1514,11 @@ pub(super) fn run<E: CliEnv>(
             split_from,
             boundary,
         } => {
+            if spec.is_some() && issue.is_some() {
+                return Err(core_error(GwtError::Other(
+                    "workspace.create accepts only one of spec or issue".to_string(),
+                )));
+            }
             require_own_or_pm_session("workspace.create", env.repo_path(), &agent_session)?;
             let workspace_id =
                 transact_workspace_state(env.repo_path(), |projection, existing, _persisted| {
@@ -1798,11 +1805,13 @@ pub(super) fn run<E: CliEnv>(
         WorkspaceCommand::ProjectPrune {
             dry_run,
             manifest_hash,
+            ids,
         } => {
             let report = crate::project_store_maintenance::run(
                 env.repo_path(),
                 dry_run,
                 manifest_hash.as_deref(),
+                &ids,
             )
             .map_err(|error| core_error(error.into()))?;
             out.push_str(
@@ -7519,6 +7528,41 @@ pub(crate) mod tests {
         assert_eq!(items.work_items.len(), 1);
         assert_eq!(items.work_items[0].id, workspace_id);
         assert_eq!(items.work_items[0].title, "Work history");
+    }
+
+    #[test]
+    fn workspace_create_refuses_two_owners() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let repo = tempfile::tempdir().expect("repo");
+        let mut env = TestEnv::new(repo.path().to_path_buf());
+        let mut projection = WorkspaceProjection::default_for_project(repo.path());
+        projection.agents.push(unassigned_agent("session-1"));
+        save_workspace_projection(repo.path(), &projection).expect("save projection");
+
+        let error = run(
+            &mut env,
+            WorkspaceCommand::Create {
+                agent_session: "session-1".to_string(),
+                title_summary: "Two owners".to_string(),
+                current_focus: None,
+                spec: Some(2359),
+                issue: Some(42),
+                split_from: None,
+                boundary: None,
+            },
+            &mut String::new(),
+        )
+        .expect_err("one Work has one owner");
+
+        assert!(
+            error.to_string().contains("only one of spec or issue"),
+            "{error}"
+        );
+        assert!(load_workspace_work_items(repo.path())
+            .expect("load works")
+            .is_none_or(|works| works.work_items.is_empty()));
     }
 
     /// SPEC-2359 Phase U-6 (FR-131, FR-134, FR-135, FR-136): a workspace
