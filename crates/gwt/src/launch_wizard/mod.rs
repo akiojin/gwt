@@ -120,7 +120,6 @@ pub enum WizardPhase {
     Confirm,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LaunchWizardOptionView {
     pub value: String,

@@ -2,8 +2,8 @@
 id: github-api-budget
 title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
 area: core
-version: 5
-revision: 2
+version: 6
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -66,7 +66,7 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **FR-010**: 予算の台帳は、gwtd が 1 つだけ持つ。画面、担当のセッション、フックは、それぞれの台帳を持たず、gwtd の台帳を読み書きする。（同上）
 - **FR-011**: GitHub Discussions との同期は、1 つの認証の主体に集約する。（同上）
 - **FR-4308-1**: （#4308）snapshot TTL 経過後も updatedAt と head SHA が一致する空 rollup を再利用する。変更と未取得の要求フィールドは再 hydration する。
-- **FR-4308-2**: （#4308）実行中 CI のみ checks_refresh_secs（既定600秒）で再取得する。cache_ttl_secs（既定300秒）とは独立して [pr_inventory] settings で調整する。
+- **FR-4308-2**: （#4308）実行中 CI のみ checks_refresh_secs（既定600秒）で再取得する。cache_ttl_secs（既定300秒）とは独立して [pr_inventory] settings で調整する。呼び出し側が明示して取り直す時（`pr.list` の `refresh:true`）だけは、失敗と読んだ CI も取り直す。失敗した検査のやり直しは、updatedAt も head SHA も変えないため（2026-12-25 追加）。
 - **FR-4308-3**: （#4308）hydration は最大30件/読み、同時最大5件とし、hydrated / skipped_unchanged を応答に含める。
 - **FR-5603-1**: （#5603）Resource reserve の判定は reset_at > now を要求する。GraphQL 向けの応答で core の枯渇を延長しない。期限切れの観測は unknown として fresh な無料 probe の対象にする。復旧のために operator cache ファイルを削除しない。
 - **FR-5603-2**: （#5603）候補の読み込みは既存の scan deadline と request/page 上限の範囲内に収める。有効な cache／条件付き REST 読みを再利用して未変更のネットワーク取得の繰り返しを避けつつ、完全性と起動前の live 確認は保持する。
@@ -142,3 +142,4 @@ Issue #6877 の契約（原典「Issue #6877: automatic scan retries retain boun
 - v4 r1（2026-12-10、#8149）：段落単位の欠け 11 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 4 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-013〜AC-019 の 7 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
 - v5 r1（2026-12-25、#8149）：意味変更。裁定30（2026-12-13、設計者議論の結論の採用）の、予算の単位、台帳の置き場、Discussions の同期の主体を FR-009〜FR-011・AC-020・AC-021 として足した。
 - v5 r2（2026-12-25）：FR-003 の条件付きリクエストの控えの置き場と、使う一覧を書いた。
+- v6 r1（2026-12-25、#4308）：意味変更。FR-4308-2 に、明示した取り直しでは失敗と読んだ CI も読み直すことを足した。

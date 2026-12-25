@@ -7,8 +7,8 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 export function createProjectAutonomyControl({ document, projectTitle = "", send, onForceStopResult }) {
   const element = createDetachedIslandContainer(document);
   const title = () => (typeof projectTitle === "function" ? projectTitle() : projectTitle);
-  function onSetRunning(running, forceStop) {
-    const result = send(running, forceStop);
+  function onSetRunning(running, forceStop, automatic) {
+    const result = send(running, forceStop, automatic);
     if (forceStop) onForceStopResult?.(result === "unavailable"
       ? "Force stop was not sent. Reconnect and confirm Force stop again." : "");
     return result;

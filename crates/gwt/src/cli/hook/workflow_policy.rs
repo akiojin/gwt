@@ -8,6 +8,7 @@
 //! - block direct edits of trusted execution/evidence state files
 //! - require the Agent Workspace identity (title) before work starts
 //! - hold a pending gwt-discussion Goal Start until it is handled
+//! - refuse the direct command forms a repository bans for Codex
 //!
 //! Owner/SPEC linkage and lane membership never gate tool calls: the owner
 //! guard and the intake lane code-edit guard were removed by SPEC #3245
@@ -165,7 +166,11 @@ pub fn handle_with_input(input: &str) -> Result<HookOutput, HookError> {
         return Ok(HookOutput::Silent);
     };
     let root = crate::cli::hook::worktree::detect_worktree_root();
-    evaluate(&event, &root)
+    let output = evaluate(&event, &root)?;
+    if output != HookOutput::Silent {
+        return Ok(output);
+    }
+    Ok(super::direct_bans::evaluate(input, &root).unwrap_or(HookOutput::Silent))
 }
 
 fn load_session_from_env() -> Option<Session> {
