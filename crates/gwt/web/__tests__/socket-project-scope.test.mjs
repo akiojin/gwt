@@ -62,7 +62,8 @@ function fixture({ routeProjectKey = null } = {}) {
     resyncBoardLogs: (ids) => context.resyncCalls.push(["board-logs", ...ids]),
     REPOSITORY_SCREEN_ID: "repository-screen",
     updateRepositoryConnection() {},
-    resyncBranches: (ids) => context.resyncCalls.push(["branches", ...ids]),
+    // Without ids it re-syncs every running cleanup, on each connection.
+    syncRunningBranchCleanups: (ids) => { if (ids) context.resyncCalls.push(["branches", ...ids]); },
     resyncKnowledge: (ids) => context.resyncCalls.push(["knowledge", ...ids]),
     resyncProfile: (ids) => context.resyncCalls.push(["profile", ...ids]),
     resyncProjectIndexSearch: (ids) => context.resyncCalls.push(["index", ...ids]),
@@ -100,7 +101,6 @@ function fixture({ routeProjectKey = null } = {}) {
     cloneSearchResyncs: [], resyncCloneProjectSearch: query => context.cloneSearchResyncs.push(query),
     advisoryResyncs: [], resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
     setConnectionState(connected) { context.showConnectionStatus(connected); },
-    syncRunningBranchCleanups() {},
     dispatcherOptions: [],
     disposedDispatchers: 0,
     URL, ArrayBuffer, createProjectionSpliceReceiver,
@@ -513,7 +513,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     landedMetric: { clear() {}, request() {} }, worksHost: null,
     clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {}, clearAgentRosterRename() {},
     tuningController: { disconnectTuning() {} },
-    handleLaunchWizardTransportChange() {}, branchListStateMap: new Map(),
+    handleLaunchWizardTransportChange() {}, markRunningBranchCleanupsInterrupted() {},
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
     requestDecisionCounts() {},
     executionEnvironmentsModel: {

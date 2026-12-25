@@ -8,7 +8,6 @@ import test from "node:test";
 import { parseHTML } from "linkedom";
 import { scanModule, assertBaseline, checkRepository, scanReactSource, isReactBoundary, isRenderingModule, assertMigrationAllowlist, assertMigrationContract } from "../../../../scripts/check-pull-render.mjs";
 import { createUiStateStore } from "../ui-state-store.js";
-import { applyBranchEntriesEvent } from "../branch-list-state.js";
 const keys = findings => findings.map(finding => finding.key);
 const receiverKeys = findings => [...new Set(findings.map(finding => JSON.stringify([finding.file, finding.root, finding.context])))];
 
@@ -655,24 +654,19 @@ test("direct named imports follow exported function bodies for at most two modul
   assert.ok(scanModule(entry, "entry.js").some(finding => finding.kind === "unresolved-call"));
 });
 
-test("Board receipt and Branch subscriber data imports reject DOM mutations in their helpers", () => {
-  for (const [sourceName, dependencyName, exportedName, marker, context] of [
-    ["board-logs-surface", "board-surface", "boardEntryMentionsSelf", "export function boardEntryMentionsSelf(entry, selfKeys = []) {", "/board_entries"],
-    ["app", "branch-list-state", "applyBranchEntriesEvent", "export function applyBranchEntriesEvent(state, event) {", "/branch_entries"],
-  ]) {
-    const source = readFileSync(new URL(`../${sourceName}.js`, import.meta.url), "utf8");
-    const dependency = readFileSync(new URL(`../${dependencyName}.js`, import.meta.url), "utf8");
-    const file = `crates/gwt/web/${dependencyName}.js`;
-    const inspect = module => scanModule(source, `crates/gwt/web/${sourceName}.js`, {
-      modules: new Map([[file, module]]),
-      rootName: sourceName === 'app' ? 'renderBranchEntries' : 'applyBoardReceipt',
-    }).filter(finding => finding.context === (sourceName === 'app' ? '' : context)
-      && (finding.file === file || source.split("\n")[finding.line - 1].includes(exportedName)));
-    assert.deepEqual(inspect(dependency), []);
-    const mutated = dependency.replace(marker, `${marker} document.body.textContent = "bypass";`);
-    assert.notEqual(mutated, dependency);
-    assert.ok(inspect(mutated).some(finding => finding.kind === "dom-write" && finding.file === file));
-  }
+test("Board receipt data imports reject DOM mutations in their helpers", () => {
+  const source = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8");
+  const dependency = readFileSync(new URL("../board-surface.js", import.meta.url), "utf8");
+  const file = "crates/gwt/web/board-surface.js";
+  const inspect = module => scanModule(source, "crates/gwt/web/board-logs-surface.js", {
+    modules: new Map([[file, module]]), rootName: "applyBoardReceipt",
+  }).filter(finding => finding.context === "/board_entries"
+    && (finding.file === file || source.split("\n")[finding.line - 1].includes("boardEntryMentionsSelf")));
+  assert.deepEqual(inspect(dependency), []);
+  const marker = "export function boardEntryMentionsSelf(entry, selfKeys = []) {";
+  const mutated = dependency.replace(marker, `${marker} document.body.textContent = "bypass";`);
+  assert.notEqual(mutated, dependency);
+  assert.ok(inspect(mutated).some(finding => finding.kind === "dom-write" && finding.file === file));
 });
 
 test("imported function parameter defaults retain the receiver boundary", () => {
@@ -1115,13 +1109,13 @@ test("cleanup and branch error receivers commit shared data and reject direct re
   assert.deepEqual(selected(scanModule(knowledge, knowledgeFile)), []);
   assert.deepEqual(selected(scanModule(surface, surfaceFile, { rootName: 'applyBranchCleanupReceiveEvent' })), []);
   assert.deepEqual(selected(scanModule(app, appFile, { modules })), []);
-  const bypass = surface.replace('case "branch_cleanup_result": {',
-    'case "branch_cleanup_result": { renderBranches(event.id);');
+  const bypass = surface.replace('case "branch_cleanup_result":',
+    'case "branch_cleanup_result": branchCleanupDialog.textContent = event.id;');
   assert.notEqual(bypass, surface);
   assert.ok(selected(scanModule(bypass, surfaceFile, { rootName: 'applyBranchCleanupReceiveEvent' }))
     .some(finding => finding.kind.startsWith('dom-')));
-  const errorBypass = surface.replace('case "branch_error": {',
-    'case "branch_error": { renderBranches(event.id);');
+  const errorBypass = surface.replace('case "branch_error":',
+    'case "branch_error": branchCleanupDialog.textContent = event.message;');
   assert.notEqual(errorBypass, surface);
   assert.ok(selected(scanModule(errorBypass, surfaceFile, { rootName: 'applyBranchCleanupReceiveEvent' }))
     .some(finding => finding.kind.startsWith('dom-')));
@@ -1435,50 +1429,6 @@ test("Knowledge error completions commit shared state and reject direct renderin
   }
 });
 
-
-test("Branch entry receivers commit shared state and reject direct rendering", () => {
-  const file = 'crates/gwt/web/app.js';
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const findings = source => scanModule(source, file).filter(finding =>
-    finding.root === 'receive' && finding.context === '/branch_entries');
-  assert.deepEqual(findings(app), []);
-  for (const bypass of ['document.body.textContent = event.id;',
-    'frontendUnits.branchesFileTreeSurface.renderBranches(event.id);']) {
-    const mutated = app.replace('case "branch_entries": {', `case "branch_entries": { ${bypass}`);
-    assert.notEqual(mutated, app);
-    assert.ok(findings(mutated).length > 0);
-  }
-});
-
-test("Branch receipts isolate entries and cleanup before synchronous ingestion", () => {
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const model = app.slice(app.indexOf('const branchEntriesViewModel ='),
-    app.indexOf('\n\n', app.indexOf('branchEntriesViewModel.subscribe(')));
-  const arm = app.match(/case "branch_entries": \{[\s\S]*?\n          \}/)[0];
-  const states = new Map(), counts = [];
-  const frontendUnits = { branchesFileTreeSurface: {
-    ensureBranchListState(id) {
-      if (!states.has(id)) states.set(id, { entries: [] });
-      return states.get(id);
-    },
-    renderBranches() {},
-  } };
-  const receive = new Function('createUiStateStore', 'applyBranchEntriesEvent', 'frontendUnits',
-    'syncBranchSelectionState', 'applyOperatorTelemetryCounts', `${model}\nreturn event => { switch(event.kind) { ${arm} } };`)(
-    createUiStateStore, applyBranchEntriesEvent, frontendUnits, () => {}, value => counts.push(value.branches));
-  const event = { kind: 'branch_entries', id: 'branches', load_id: 2, phase: 'hydrated',
-    entries: [{ name: 'work/accepted', cleanup_ready: true, cleanup: { availability: 'safe' } }] };
-  receive(event);
-  event.entries[0].name = 'changed';
-  event.entries[0].cleanup.availability = 'blocked';
-  const state = states.get('branches');
-  assert.equal(state.entries[0].name, 'work/accepted');
-  assert.equal(state.lastHydratedByName.get('work/accepted').availability, 'safe');
-  receive({ ...event, load_id: 1, entries: [] });
-  assert.equal(state.entries.length, 1);
-  receive({ ...event, load_id: 3, entries: [] });
-  assert.deepEqual(counts, [1, 0]);
-});
 
 // SPEC #6943 T-022 / T-023 (AC-7, AC-8): React source may not write the DOM
 // outside hosts/, and no new imperative rendering module may appear.

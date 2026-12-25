@@ -29,10 +29,6 @@ async function loadBranchesCleanupSurfaceForTest() {
       `from ${JSON.stringify(pathToFileURL(resolve(here, "../branch-cleanup-modal.js")).href)}`,
     )
     .replace(
-      'from "/branch-list-state.js"',
-      `from ${JSON.stringify(pathToFileURL(resolve(here, "../branch-list-state.js")).href)}`,
-    )
-    .replace(
       'from "/ui-state-store.js"',
       `from ${JSON.stringify(pathToFileURL(resolve(here, "../ui-state-store.js")).href)}`,
     );
@@ -59,27 +55,6 @@ function mount() {
   );
   return { document, modalEl, dialogEl };
 }
-
-const resultSummary = (results) => {
-  const counts = { success: 0, partial: 0, failed: 0 };
-  for (const result of results || []) {
-    counts[result.status] = (counts[result.status] || 0) + 1;
-  }
-  return `success ${counts.success} · partial ${counts.partial} · failed ${counts.failed}`;
-};
-
-const mergeTargetText = (target) => {
-  if (!target) return "";
-  if (target.kind === "gone") return "upstream is gone";
-  return target.reference ? `merged to ${target.reference}` : "";
-};
-
-const riskLabels = (risks) =>
-  (risks || []).map((risk) => {
-    if (risk === "remote_tracking") return "remote-tracking";
-    if (risk === "unmerged") return "unmerged";
-    return "warning";
-  });
 
 function makeState(overrides = {}) {
   return {
@@ -123,9 +98,6 @@ test("closed modal: clears the dialog and removes .open", () => {
     windowId: null,
     state: null,
     selectedEntries: [],
-    resultSummary,
-    mergeTargetText,
-    riskLabels,
     onCancel: () => {},
     onSubmit: () => {},
     onDeleteRemoteToggle: () => {},
@@ -148,9 +120,6 @@ test("confirm stage: renders title, list, Cancel and Run cleanup buttons", () =>
     windowId: "win-1",
     state,
     selectedEntries: entries,
-    resultSummary,
-    mergeTargetText,
-    riskLabels,
     onCancel: () => {
       cancelCalls += 1;
     },
@@ -205,9 +174,6 @@ test("confirm stage: deleteRemote toggle appears when any entry has upstream", (
     windowId: "win-1",
     state,
     selectedEntries: entries,
-    resultSummary,
-    mergeTargetText,
-    riskLabels,
     onCancel: () => {},
     onSubmit: () => {},
     onDeleteRemoteToggle: (checked) => {
@@ -249,9 +215,6 @@ test("confirm stage: remote-delete toggle is forced off for protected base branc
     windowId: "win-1",
     state,
     selectedEntries: entries,
-    resultSummary,
-    mergeTargetText,
-    riskLabels,
     onCancel: () => {},
     onSubmit: () => {},
     onDeleteRemoteToggle: () => {},
@@ -283,9 +246,6 @@ test("confirm stage: force filesystem delete toggle is explicit opt-in", () => {
     windowId: "win-1",
     state,
     selectedEntries: [makeEntry("work/old")],
-    resultSummary,
-    mergeTargetText,
-    riskLabels,
     onCancel: () => {},
     onSubmit: () => {},
     onDeleteRemoteToggle: () => {},
@@ -337,9 +297,6 @@ test("running stage: renders running heading and copy", () => {
     windowId: "win-1",
     state,
     selectedEntries: [makeEntry("feature/a"), makeEntry("feature/b")],
-    resultSummary,
-    mergeTargetText,
-    riskLabels,
     onCancel: () => {},
     onSubmit: () => {},
     onDeleteRemoteToggle: () => {},
@@ -385,9 +342,6 @@ test("running stage: queued branches show preparing feedback before first progre
     windowId: "win-1",
     state,
     selectedEntries: [makeEntry("work/a"), makeEntry("work/b")],
-    resultSummary,
-    mergeTargetText,
-    riskLabels,
     onCancel: () => {},
     onSubmit: () => {},
     onDeleteRemoteToggle: () => {},
@@ -434,9 +388,6 @@ test("result stage: renders summary, per-result rows and Close button", () => {
     windowId: "win-1",
     state,
     selectedEntries: [],
-    resultSummary,
-    mergeTargetText,
-    riskLabels,
     onCancel: () => {
       closed += 1;
     },
@@ -465,20 +416,14 @@ test("result stage: renders summary, per-result rows and Close button", () => {
 
 test("Workspace-owned cleanup result re-renders the modal even without a Branches list", async () => {
   const { createBranchesCleanupSurface } = await loadBranchesCleanupSurfaceForTest();
-  const { document, modalEl, dialogEl } = mount();
+  const { modalEl, dialogEl } = mount();
   const sent = [];
   let workspaceRenderCount = 0;
   const workspaceWindowId = "workspace-window";
-  const workspaceWindow = document.createElement("section");
-  workspaceWindow.className = "workspace-overview-root";
   const surface = createBranchesCleanupSurface({
     send: (message) => sent.push(message),
-    windowMap: new Map([[workspaceWindowId, workspaceWindow]]),
-    focusWindowLocally() {},
-    sendWindowFocus() {},
     branchCleanupModal: modalEl,
     branchCleanupDialog: dialogEl,
-    launchPending: { settleWhere() {} },
     getActiveWorkProjection: () => null,
     renderWorkspaceWindows: () => {
       workspaceRenderCount += 1;
@@ -527,56 +472,39 @@ test("Workspace-owned cleanup result re-renders the modal even without a Branche
 // Issue #4433: cleanup progress/result used to be replied to the originating
 // client only, and a mid-cleanup disconnect was rendered as a cleanup failure.
 // A reconnected client must be able to re-sync the running operation instead.
-function mountCleanupSurface(surfaceModule, windowId, launchPending = { settleWhere() {} }) {
-  const { document, modalEl, dialogEl } = mount();
+function mountCleanupSurface(surfaceModule) {
+  const { modalEl, dialogEl } = mount();
   const sent = [];
-  const windowEl = document.createElement("section");
-  windowEl.className = "workspace-overview-root";
   const surface = surfaceModule.createBranchesCleanupSurface({
     send: (message) => sent.push(message),
-    windowMap: new Map([[windowId, windowEl]]),
-    focusWindowLocally() {},
-    sendWindowFocus() {},
     branchCleanupModal: modalEl,
     branchCleanupDialog: dialogEl,
-    launchPending,
     getActiveWorkProjection: () => null,
     renderWorkspaceWindows: () => {},
   });
-  return { surface, sent, dialogEl, windowEl };
+  return { surface, sent, dialogEl };
 }
 
-test("Issue #5531: branch resync reissues a lost read and preserves its cleanup operation", async () => {
+test("Issue #5531: a resync asks only for the cleanup that these windows still run", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
-  const { surface, sent, windowEl } = mountCleanupSurface(surfaceModule, "branches");
-  windowEl.innerHTML = '<div class="branch-list-root"></div>';
-  const state = surface.ensureBranchListState("branches");
-  state.cleanupSelected.add("work/keep");
-  state.cleanupOptions.deleteRemote = true;
+  const { surface, sent } = mountCleanupSurface(surfaceModule);
   for (const [id, operation_id] of [["branches", "cleanup-keep"], ["other-project", "cleanup-other"]]) {
     surface.applyBranchCleanupReceiveEvent({ kind: "branch_cleanup_progress", id, operation_id, branch: "work/keep" });
-    surface.requestBranches(id);
   }
-  assert.equal(state.loading, true, "start a real pending read before recovery");
-  sent.length = 0;
 
-  surface.resyncBranches(["branches"]);
+  surface.syncRunningBranchCleanups(["branches", "never-cleaned"]);
 
   assert.deepEqual(sent, [
-    { kind: "load_branches", id: "branches" },
     { kind: "sync_branch_cleanup", id: "branches", operation_id: "cleanup-keep" },
   ]);
   assert.equal(surface.readBranchCleanupState("branches").stage, "running");
-  assert.ok(state.cleanupSelected.has("work/keep"));
-  assert.equal(state.cleanupOptions.deleteRemote, true);
-  assert.equal(surface.ensureBranchListState("other-project").loading, true, "another scope's pending read stays intact");
 });
 
 // SPEC repository-browser-window FR-084 to FR-086: the dialog only
 // offers what the check let through and says why the rest stays.
 test("a checked cleanup lists what goes and what stays, and offers no way to drop changes", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
-  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule, "repository-screen");
+  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule);
   const button = label => Array.from(dialogEl.querySelectorAll("button")).find(node => node.textContent === label);
   const kept = [{ branch: "work/issue-13", reason: "Its worktree has 2 uncommitted changes" }];
   surface.openCheckedCleanup("repository-screen", {
@@ -601,7 +529,7 @@ test("a checked cleanup lists what goes and what stays, and offers no way to dro
 test("Issue #4433: a cleanup run is tagged with an operation id", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
   const windowId = "branches-1";
-  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule, windowId);
+  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule);
 
   surface.openWorkspaceCleanup(
     { branch: "work/old", remote_delete_available: false },
@@ -620,7 +548,7 @@ test("Issue #4433: a cleanup run is tagged with an operation id", async () => {
 test("Issue #4433: losing the connection mid-cleanup does not fake a failure", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
   const windowId = "branches-1";
-  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule, windowId);
+  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule);
 
   surface.openWorkspaceCleanup(
     { branch: "work/old", remote_delete_available: false },
@@ -631,11 +559,7 @@ test("Issue #4433: losing the connection mid-cleanup does not fake a failure", a
     .click();
   const operationId = sent[0].operation_id;
 
-  assert.equal(
-    surface.markRunningBranchCleanupConnectionInterrupted(windowId),
-    true,
-  );
-  surface.renderBranchCleanupModal();
+  surface.markRunningBranchCleanupsInterrupted();
 
   assert.equal(
     dialogEl.querySelector("h2").textContent,
@@ -673,7 +597,7 @@ test("Issue #4433: losing the connection mid-cleanup does not fake a failure", a
 test("Issue #4433: a superseded operation's events are ignored", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
   const windowId = "branches-1";
-  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule, windowId);
+  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule);
 
   surface.openWorkspaceCleanup(
     { branch: "work/old", remote_delete_available: false },
@@ -709,7 +633,7 @@ test("Issue #4433: a superseded operation's events are ignored", async () => {
 test("Issue #4433: closing a finished cleanup releases its backend status", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
   const windowId = "branches-1";
-  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule, windowId);
+  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule);
 
   surface.openWorkspaceCleanup(
     { branch: "work/old", remote_delete_available: false },
@@ -744,7 +668,7 @@ test("Issue #4433: closing a finished cleanup releases its backend status", asyn
 test("Issue #4433: an interrupted cleanup can still be dismissed by the user", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
   const windowId = "branches-1";
-  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule, windowId);
+  const { surface, sent, dialogEl } = mountCleanupSurface(surfaceModule);
 
   surface.openWorkspaceCleanup(
     { branch: "work/old", remote_delete_available: false },
@@ -753,15 +677,13 @@ test("Issue #4433: an interrupted cleanup can still be dismissed by the user", a
   Array.from(dialogEl.querySelectorAll("button"))
     .find((button) => button.textContent === "Run cleanup")
     .click();
-  surface.markRunningBranchCleanupConnectionInterrupted(windowId);
-  surface.renderBranchCleanupModal();
+  surface.markRunningBranchCleanupsInterrupted();
 
   const dismiss = Array.from(dialogEl.querySelectorAll("button")).find(
     (button) => button.textContent === "Close",
   );
   assert.ok(dismiss, "an interrupted cleanup must offer a way out of the modal");
   dismiss.click();
-  surface.renderBranchCleanupModal();
   assert.equal(surface.readBranchCleanupState(windowId).open, false);
   void sent;
 });
@@ -769,7 +691,7 @@ test("Issue #4433: an interrupted cleanup can still be dismissed by the user", a
 test("Issue #4433: a reloaded client adopts a cleanup it never started", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
   const windowId = "branches-1";
-  const { surface, dialogEl } = mountCleanupSurface(surfaceModule, windowId);
+  const { surface, dialogEl } = mountCleanupSurface(surfaceModule);
 
   // A WebView reload wipes the page state, so the backend replays the live
   // operation on the initial sync and the client has nothing to match it to.
@@ -796,7 +718,7 @@ test("Issue #4433: a reloaded client adopts a cleanup it never started", async (
 test("Issue #4433: late progress does not reopen a finished cleanup", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
   const windowId = "branches-1";
-  const { surface, dialogEl } = mountCleanupSurface(surfaceModule, windowId);
+  const { surface, dialogEl } = mountCleanupSurface(surfaceModule);
   const operationId = "op-1";
 
   surface.applyBranchCleanupReceiveEvent({
@@ -837,7 +759,7 @@ test("Issue #4433: late progress does not reopen a finished cleanup", async () =
 test("cleanup snapshots own received data and release closed window state", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
   const windowId = "workspace-immutable";
-  const { surface, dialogEl } = mountCleanupSurface(surfaceModule, windowId);
+  const { surface, dialogEl } = mountCleanupSurface(surfaceModule);
   const results = [{ branch: "work/old", status: "success", message: "Original result" }];
   surface.applyBranchCleanupReceiveEvent({
     kind: "branch_cleanup_result", id: windowId, operation_id: "immutable-op", results,
@@ -846,7 +768,6 @@ test("cleanup snapshots own received data and release closed window state", asyn
   assert.ok(Object.isFrozen(previous));
   assert.ok(Object.isFrozen(previous.results[0]));
   results[0].message = "Mutated payload";
-  surface.renderBranchCleanupModal();
   assert.match(dialogEl.textContent, /Original result/);
   assert.doesNotMatch(dialogEl.textContent, /Mutated payload/);
   surface.closeBranchCleanupModal(windowId);
@@ -861,53 +782,24 @@ test("cleanup snapshots own received data and release closed window state", asyn
   assert.equal(dialogEl.querySelector("h2"), activeHeading, "unrelated removal does not rebuild the active dialog");
 });
 
-test("branch errors settle Resume first and preserve fresh-list and running-cleanup behavior", async (t) => {
+test("a refused request ends only the cleanup that is running for it", async () => {
   const surfaceModule = await loadBranchesCleanupSurfaceForTest();
-  const pending = [];
-  const { surface, windowEl, dialogEl } = mountCleanupSurface(surfaceModule, "branches", {
-    settleWhere(prefix) {
-      pending.push([prefix, surface.ensureBranchListState("branches").loading]);
-    },
-  });
-  const previousDocument = globalThis.document;
-  globalThis.document = windowEl.ownerDocument;
-  t.after(() => {
-    if (previousDocument === undefined) delete globalThis.document;
-    else globalThis.document = previousDocument;
-  });
-  windowEl.innerHTML = '<div class="branch-notice"></div><div class="branch-list"><div class="branch-empty"></div></div>';
-  const state = surface.ensureBranchListState("branches");
-  state.loading = true;
-  const event = { kind: "branch_error", id: "branches", message: "<b>Resume failed</b>" };
-  surface.applyBranchCleanupReceiveEvent(event);
-  assert.deepEqual(pending, [["branch:", true]]);
-  assert.equal(state.loading, false);
-  assert.equal(state.error, event.message);
-  assert.equal(windowEl.querySelector(".branch-empty").textContent, event.message);
-  assert.equal(windowEl.querySelector("b"), null);
-  event.message = "mutated payload";
-  surface.renderBranches("branches");
-  assert.equal(state.error, "<b>Resume failed</b>");
+  const { surface, dialogEl } = mountCleanupSurface(surfaceModule);
+  const refuse = id => surface.applyBranchCleanupReceiveEvent({ kind: "branch_error", id, message: "<b>Cleanup failed</b>" });
 
-  state.receivedFreshEntries = true;
-  surface.applyBranchCleanupReceiveEvent(event);
-  assert.equal(state.error, "");
-  assert.equal(state.notice, "mutated payload");
-  state.notice = "";
-  surface.applyBranchCleanupReceiveEvent(event);
-  assert.equal(state.notice, "mutated payload", "an identical new receipt still applies");
-  surface.applyBranchCleanupReceiveEvent({ ...event, id: "other", message: "Other error" });
-  assert.equal(state.notice, "mutated payload");
-  assert.equal(surface.ensureBranchListState("other").error, "Other error");
+  refuse("branches");
+  assert.equal(surface.readBranchCleanupState("branches"), null, "an error for no run opens nothing");
 
-  surface.openWorkspaceCleanup({ branch: "work/old" }, "branches");
+  surface.openWorkspaceCleanup([{ branch: "work/old" }, { branch: "work/older" }], "branches");
+  refuse("branches");
+  assert.equal(surface.readBranchCleanupState("branches").stage, "confirm", "an unanswered dialog stays");
   Array.from(dialogEl.querySelectorAll("button"))
     .find(button => button.textContent === "Run cleanup").click();
-  state.loading = true;
-  state.notice = "keep list notice";
-  surface.applyBranchCleanupReceiveEvent({ ...event, message: "Cleanup failed" });
-  assert.equal(state.loading, false);
-  assert.equal(state.notice, "keep list notice", "running cleanup takes priority over the list error");
-  assert.equal(surface.readBranchCleanupState("branches").stage, "result");
-  assert.match(dialogEl.textContent, /Cleanup failed/);
+  refuse("other");
+  assert.equal(surface.readBranchCleanupState("branches").stage, "running");
+  refuse("branches");
+  assert.deepEqual(surface.readBranchCleanupState("branches").results.map(({ branch, status }) => [branch, status]),
+    [["work/old", "failed"], ["work/older", "failed"]]);
+  assert.match(dialogEl.textContent, /<b>Cleanup failed<\/b>/);
+  assert.equal(dialogEl.querySelector("b"), null, "a message is text, never markup");
 });

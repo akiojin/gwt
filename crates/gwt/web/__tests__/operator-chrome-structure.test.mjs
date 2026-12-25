@@ -55,8 +55,7 @@ const liveGwtHelperSource = readFileSync(
   resolve(here, "../../playwright/tests/_helpers/live-gwt.ts"),
   "utf8",
 );
-// SPEC-3064 Phase 3 (E6b): the Branches window & cleanup surface moved from
-// app.js to branches-cleanup-surface.js.
+// SPEC-3064 Phase 3 (E6b): branch cleanup lives in branches-cleanup-surface.js.
 const branchesCleanupSource = readFileSync(
   resolve(here, "../branches-cleanup-surface.js"),
   "utf8",
@@ -92,7 +91,6 @@ const windowWorktreeFormSource = existsSync(windowWorktreeFormPath)
   ? readFileSync(windowWorktreeFormPath, "utf8")
   : "";
 const branchCleanupSource = readFileSync(resolve(here, "../../web-react/src/surfaces/BranchCleanupModal.jsx"), "utf8");
-const branchListStateSource = readFileSync(resolve(here, "../branch-list-state.js"), "utf8");
 const workspaceOverviewPath = resolve(here, "../issue-other-surface.js");
 const workspaceOverviewSource = existsSync(workspaceOverviewPath)
   ? readFileSync(workspaceOverviewPath, "utf8")
@@ -967,7 +965,7 @@ test("Workspace Overview uses the Quiet Work list filter + Detail layout", () =>
 
 test("Workspace Overview root participates in full-window layout", () => {
   const fullWindowRootRule = inlineStyle.match(
-    /\.branch-list-root,[\s\S]*?\.mock-root\s*\{[^}]+\}/,
+    /\.board-root,[\s\S]*?\.mock-root\s*\{[^}]+\}/,
   );
   assert.ok(fullWindowRootRule, "expected shared full-window root layout rule");
   assert.match(
@@ -1031,7 +1029,7 @@ test("Workspace Overview exposes user-confirmed cleanup for completed workspaces
   );
   assert.match(
     branchesCleanupSource,
-    /default_delete_remote[\s\S]+deleteRemote\s*:\s*false|deleteRemote\s*:\s*false[\s\S]+default_delete_remote/,
+    /const IDLE = [\s\S]*?deleteRemote:\s*false/,
     "expected Workspace cleanup to default remote deletion off",
   );
   assert.match(
@@ -1077,132 +1075,6 @@ test("Branches preset is removed — branch browsing is part of the Work surface
     `${html}\n${appSource}`,
     /Planning Session|Workspace[- ]card/i,
     "Work surface should not render Planning Session or Workspace-card concepts",
-  );
-});
-
-test("Branches loading state becomes recoverable when the WebSocket disconnects", () => {
-  // SPEC-3064 Phase 3 (E6b): the helper moved into the branches cleanup
-  // surface; app.js setConnectionState keeps the call sites.
-  assert.match(
-    branchesCleanupSource,
-    /function\s+failLoadingBranchesOnConnectionLoss\(windowId,\s*state\)/,
-    "expected a dedicated Branches loading connection-loss helper",
-  );
-  // SPEC-2009 FR-064/FR-065: the connection-loss transition lives in the
-  // extracted branch-list-state module (markBranchDetailInterrupted).
-  assert.match(
-    branchListStateSource,
-    /function\s+markBranchDetailInterrupted\(state\)[\s\S]+state\.loading\s*=\s*false[\s\S]+state\.receivedFreshEntries\s*=\s*false/,
-    "expected connection loss to clear stale Branches loading flags",
-  );
-  assert.match(
-    branchListStateSource,
-    /Connection lost while loading branches/,
-    "expected initial branch inventory loss to surface a retryable error",
-  );
-  assert.match(
-    appSource,
-    /function\s+setConnectionState\(connected,\s*recoverSnapshots\s*=\s*false\)[\s\S]+failLoadingBranchesOnConnectionLoss\(windowId,\s*state\)[\s\S]+renderBranches\(windowId\)/,
-    "expected socket disconnect to re-render Branches after clearing stale loading",
-  );
-  // SPEC-2009 FR-064: reconnect self-heal re-requests interrupted Branches
-  // windows automatically — no manual Refresh needed.
-  assert.match(
-    appSource,
-    /branchWindowNeedsResync\(state\)[\s\S]+requestBranches\(windowId\)/,
-    "expected reconnect to auto re-hydrate interrupted Branches windows",
-  );
-});
-
-test("Branches detail-check state self-heals and retains last-known cleanup safety", () => {
-  assert.match(
-    branchListStateSource,
-    /export\s+function\s+branchLoadStatusSummary\(state\)/,
-    "expected Branches to derive a status summary from branch load state",
-  );
-  // SPEC-2009 FR-066: the interrupted detail check self-heals on reconnect, so
-  // the copy is reassuring rather than an alarming manual-refresh banner.
-  for (const copy of [
-    "Checking branch details",
-    "Reconnecting branch details",
-    "Recovering automatically",
-  ]) {
-    assert.ok(
-      branchListStateSource.includes(copy),
-      `expected Branches clarity copy: ${copy}`,
-    );
-  }
-  // First-load fallback only; carried-over rows keep their real badge.
-  assert.ok(appSource.includes("Safety unknown"), "expected first-load fallback copy");
-  // FR-066: the manual "Refresh to verify cleanup safety" copy is gone for good.
-  assert.ok(
-    !appSource.includes("Refresh to verify cleanup safety") &&
-      !branchListStateSource.includes("Refresh to verify cleanup safety"),
-    "expected the manual-refresh detail-check banner copy to be removed",
-  );
-  // FR-065: carried last-known badges are flagged stale so destructive
-  // selection stays gated on fresh verification.
-  assert.match(
-    branchListStateSource,
-    /cleanup_stale/,
-    "expected last-known retention to flag carried cleanup badges",
-  );
-  assert.doesNotMatch(
-    appSource,
-    /Cleanup status unavailable/,
-    "Branches rows should explain unknown safety instead of showing an unavailable cleanup placeholder",
-  );
-  assert.doesNotMatch(
-    appSource,
-    /state\.loading\s*\?\s*"loading"\s*:\s*"unknown"/,
-    "Branches cleanup badges should not collapse interrupted hydration into an ambiguous unknown label",
-  );
-  for (const selector of [
-    ".branch-notice-title",
-    ".branch-notice-detail",
-    ".branch-notice-hint",
-  ]) {
-    assert.ok(inlineStyle.includes(selector), `missing Branches status summary CSS: ${selector}`);
-  }
-  assert.match(
-    inlineStyle,
-    /\.branch-notice\[hidden\]\s*\{[\s\S]*display:\s*none/,
-    "hidden Branches notices must not leave an empty status band behind",
-  );
-});
-
-test("Branches detail-check checking state uses motion without animating static states", () => {
-  assert.match(
-    inlineStyle,
-    /@keyframes\s+branch-detail-check-sweep/,
-    "expected Branches checking summary to define a named sweep animation",
-  );
-  assert.match(
-    inlineStyle,
-    /@keyframes\s+branch-cleanup-checking-pulse/,
-    "expected Branches checking badge to define a named pulse animation",
-  );
-  assert.match(
-    inlineStyle,
-    /\.branch-notice\[data-branch-status="checking"\]::before[\s\S]+animation:\s*branch-detail-check-sweep/,
-    "expected only the checking summary notice to run the progress sweep",
-  );
-  assert.match(
-    inlineStyle,
-    /\.branch-cleanup-badge\.loading[\s\S]+animation:\s*branch-cleanup-checking-pulse/,
-    "expected only checking cleanup badges to pulse",
-  );
-
-  const reducedMotion = extractMediaBlocks(inlineStyle, "prefers-reduced-motion: reduce");
-  assert.match(
-    reducedMotion,
-    /branch-notice\[data-branch-status="checking"\]::before[\s\S]+animation:\s*none/,
-    "reduced-motion users must not get the checking summary sweep",
-  );
-  assert.match(
-    reducedMotion,
-    /branch-cleanup-badge\.loading[\s\S]+animation:\s*none/,
-    "reduced-motion users must not get the checking badge pulse",
   );
 });
 
@@ -2036,127 +1908,12 @@ test("Every keyframes-driven animation has a prefers-reduced-motion override", (
   }
 });
 
-test("Branch rows are keyboard-navigable with click + dblclick parity", () => {
-  // Branch rows are <div>s with both click (select) and dblclick (open
-  // launch wizard) handlers. Keyboard parity:
-  //   Enter / Space → select (same as click)
-  //   Cmd/Ctrl + Enter → activate (same as dblclick — open wizard)
-  // Without keyboard support, keyboard-only users could Tab to a row
-  // but couldn't pick branches or launch agents from the Branches
-  // surface at all.
-  assert.match(
-    branchesCleanupSource,
-    /row\.tabIndex\s*=\s*0[\s\S]*row\.setAttribute\("role",\s*"button"\)[\s\S]*createBranchRow|createBranchRow[\s\S]*row\.tabIndex\s*=\s*0[\s\S]*row\.setAttribute\("role",\s*"button"\)/,
-    "expected createBranchRow to set tabindex and role=button",
-  );
-  // The keydown handler must distinguish plain Enter/Space (select)
-  // from modified Enter (activate / open wizard).
-  assert.match(
-    branchesCleanupSource,
-    /event\.metaKey\s*\|\|\s*event\.ctrlKey[\s\S]*activate\(\)/,
-    "expected modified Enter to invoke activate (open launch wizard)",
-  );
-});
-
-test("Branches separates row actions from cleanup toolbar action", () => {
-  // SPEC-3064 Phase 3 (E6b): the Branches mount + row renderers moved into
-  // the branches cleanup surface (mountBranchesWindow / createBranchRow).
-  const branchesBlock = branchesCleanupSource
-    .split("function mountBranchesWindow(")
-    .at(1)
-    ?.split("function clearBranchCleanupForWindow(")
-    .at(0);
-
-  assert.ok(branchesBlock, "expected Branches surface render block");
-  assert.match(branchesBlock, /<div class="branch-heading">Repository branches<\/div>/);
-  assert.doesNotMatch(
-    branchesBlock,
-    /double-click to launch/i,
-    "Branches heading should not explain the double-click shortcut",
-  );
-  assert.match(
-    branchesBlock,
-    /data-action="open-branch-cleanup"/,
-    "cleanup remains a toolbar-level selection action",
-  );
-  assert.doesNotMatch(
-    branchesBlock,
-    /data-action="open-branch-resume"|data-action="open-branch-launch"/,
-    "Resume and Launch must not remain toolbar-level selected-branch actions",
-  );
-
-  assert.match(branchesCleanupSource, /branch-row-actions/, "branch rows must render action buttons");
-  assert.match(
-    branchesCleanupSource,
-    /setAttribute\("data-branch-row-action",\s*"resume"\)/,
-    "branch rows must expose a row-level Resume action",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /setAttribute\("data-branch-row-action",\s*"launch"\)/,
-    "branch rows must expose a row-level Launch action",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /entry\.resume\.available[\s\S]{0,500}?resumeButton\.disabled/,
-    "Resume row action must be disabled when the branch is not resumable",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /branchName[\s\S]{0,260}?kind:\s*"resume_branch_latest_agent"|kind:\s*"resume_branch_latest_agent"[\s\S]{0,260}?branchName/,
-    "row Resume action must send its own branch name",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /branchName[\s\S]{0,220}?kind:\s*"open_launch_wizard"|kind:\s*"open_launch_wizard"[\s\S]{0,220}?branchName/,
-    "row Launch action must send its own branch name",
-  );
-  assert.match(
-    branchesCleanupSource,
-    /row\.addEventListener\("dblclick",\s*activate\)/,
-    "branch row double-click remains a Launch Agent shortcut",
-  );
-});
-
-test("Branches row layout responds to minimized window width", () => {
-  assert.match(
-    inlineStyle,
-    /\.branch-list-root\s*{[\s\S]*container-type:\s*inline-size/,
-    "Branches list must own an inline-size container so minimized app windows drive row layout",
-  );
-
-  const minimizedBranchBlock = extractContainerBlocks(inlineStyle, "max-width: 900px");
-  assert.match(
-    minimizedBranchBlock,
-    /\.branch-row\s*{[\s\S]*grid-template-columns:\s*auto\s+minmax\(0,\s*1fr\)\s+auto/,
-    "minimized Branches rows should keep branch text wide and reserve one actions column",
-  );
-  assert.match(
-    minimizedBranchBlock,
-    /\.branch-meta\s*{[\s\S]*grid-column:\s*2\s*\/\s*4[\s\S]*grid-row:\s*2/,
-    "minimized Branches rows should move metadata below the branch text instead of squeezing it",
-  );
-  assert.match(
-    minimizedBranchBlock,
-    /\.branch-row-actions\s*{[\s\S]*grid-column:\s*3[\s\S]*grid-row:\s*1/,
-    "minimized Branches rows should keep Resume/Launch aligned on the top row",
-  );
-  assert.match(
-    inlineStyle,
-    /\.branch-upstream,\s*\n\.branch-date\s*{[\s\S]*white-space:\s*nowrap[\s\S]*text-overflow:\s*ellipsis/,
-    "branch upstream/date text should truncate instead of wrapping into vertical columns",
-  );
-});
-
 test("Keyboard-navigable rows have :focus-visible outlines", () => {
-  // After PRs #2464/#2465 made file-tree-row and branch-row keyboard-
-  // navigable, the rows could receive focus but had no visible outline
-  // — keyboard users couldn't see where focus was. Project tabs use
-  // the same div+role+tabindex pattern and need the same focus-visible
-  // treatment. Source-of-truth audit: every selector in app.js that
+  // Project tabs use the div+role+tabindex pattern, so keyboard users need
+  // a visible outline on them. Source-of-truth audit: every selector in app.js that
   // sets `tabIndex = 0` and `role="button"` must be in the CSS group.
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  for (const selector of [".project-tab", ".branch-row"]) {
+  for (const selector of [".project-tab"]) {
     const re = new RegExp(`:root\\[data-theme\\] \\${selector}:focus-visible`);
     assert.match(
       css,
@@ -3164,11 +2921,11 @@ test("agent-state telemetry never makes readable workspace windows translucent (
 
 test("non-terminal surface bodies still follow the overall theme (FR-013 boundary)", () => {
   // The Dark fix is scoped to .surface-terminal.  Other surfaces (Board /
-  // Logs / File Tree / Branches / Knowledge / Workspace / Agent Kanban /
+  // Logs / File Tree / Knowledge / Workspace / Agent Kanban /
   // Console / Mock / Profile) must keep tracking the active theme via --color-surface so tabbed windows
   // still flip body color when a non-terminal tab is selected.
   const otherSurfaceRule =
-    /(?:\.surface-(?:agent-kanban|branches|board|logs|knowledge|index|work|mock|profile)\s+\.window-body,?\s*)+\{[^}]*background:\s*var\(\s*--color-surface\s*\)/;
+    /(?:\.surface-(?:agent-kanban|board|logs|knowledge|index|work|mock|profile)\s+\.window-body,?\s*)+\{[^}]*background:\s*var\(\s*--color-surface\s*\)/;
   assert.match(
     inlineStyle,
     otherSurfaceRule,
@@ -3184,7 +2941,6 @@ test("mountWindowBody clears every known surface class before applying the activ
   for (const surfaceClass of [
     "surface-terminal",
     "surface-agent-kanban",
-    "surface-branches",
     "surface-board",
     "surface-logs",
     "surface-knowledge",
@@ -3203,7 +2959,6 @@ test("mountWindowBody clears every known surface class before applying the activ
 
 test("every readable non-terminal surface participates in the opaque window chrome grammar", () => {
   for (const surface of [
-    "branches",
     "board",
     "logs",
     "knowledge",
@@ -4503,34 +4258,6 @@ test("Operator telemetry key avoids JSON stringify allocation", () => {
   );
 });
 
-
-// SPEC-2356 — branch telemetry forwards only `branches` through the guarded
-// applyOperatorTelemetryCounts helper; the dead Sidebar Layers `git` counter is
-// retired (replaces develop's git-coupled branch telemetry assertion).
-test("branch_entries telemetry uses the guarded helper without the retired git layer (SPEC-2356)", () => {
-  const branchCase = appSource.match(/case\s+"branch_entries":[\s\S]*?break;/);
-  assert.ok(branchCase, "expected branch_entries receive case");
-  assert.match(branchCase[0], /branchEntriesViewModel\.update\(/);
-  assert.doesNotMatch(branchCase[0], /renderBranches\(|applyOperatorTelemetryCounts\(/);
-  assert.match(appSource, /branchEntriesViewModel\.subscribe\(state => state, renderBranchEntries\)/);
-  const view = extractFunctionBody(appSource, "renderBranchEntries");
-  assert.match(view, /renderBranches\(windowId\)[\s\S]*applyOperatorTelemetryCounts\(/);
-  assert.match(
-    view,
-    /applyOperatorTelemetryCounts\(\{\s*branches:\s*branchesCount,\s*\}\)/,
-    "branch telemetry must route through the guarded applyOperatorTelemetryCounts helper",
-  );
-  assert.doesNotMatch(
-    view,
-    /git:\s*branchesCount/,
-    "the dead Sidebar Layers git counter must no longer be forwarded",
-  );
-  assert.doesNotMatch(
-    view,
-    /window\.__operatorShell\?\.applyTelemetryCounts/,
-    "branch telemetry must not call applyTelemetryCounts directly",
-  );
-});
 
 test("Branch cleanup progress and result events are routed by app receive", () => {
   const cleanupCase = appSource.match(

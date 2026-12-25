@@ -189,8 +189,6 @@ fn frontend_bundle_source() -> &'static str {
         "\n",
         include_str!("../web/frontend-route.js"),
         "\n",
-        include_str!("../web/branch-list-state.js"),
-        "\n",
         include_str!("../web/board-surface.js"),
         "\n",
         include_str!("../web/agent-kanban-surface.js"),
@@ -220,8 +218,7 @@ fn frontend_bundle_source() -> &'static str {
         // app.js.
         include_str!("../web/launch-wizard-surface.js"),
         "\n",
-        // SPEC-3064 Phase 3 (E6b) — Branches window & cleanup surface moved
-        // out of app.js.
+        // SPEC-3064 Phase 3 (E6b) — branch cleanup moved out of app.js.
         include_str!("../web/branches-cleanup-surface.js"),
         "\n",
         // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface moved out
@@ -1997,26 +1994,9 @@ fn embedded_web_project_bar_includes_app_version_surface() {
 }
 
 #[test]
-fn embedded_web_branches_surface_includes_scope_filter_controls() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("data-branch-filter=\"local\""),
-        "expected Local branch filter control in embedded html",
-    );
-    assert!(
-        html.contains("data-branch-filter=\"remote\""),
-        "expected Remote branch filter control in embedded html",
-    );
-    assert!(
-        html.contains("data-branch-filter=\"all\""),
-        "expected All branch filter control in embedded html",
-    );
-}
-
-#[test]
 fn embedded_web_branches_surface_includes_cleanup_flow_contract() {
     let html = frontend_bundle_source();
+    let dialog = include_str!("../web-react/src/surfaces/BranchCleanupModal.jsx");
 
     assert!(
         html.contains("branch-cleanup-modal"),
@@ -2031,11 +2011,14 @@ fn embedded_web_branches_surface_includes_cleanup_flow_contract() {
         "expected branch cleanup result handler in embedded html",
     );
     assert!(
-        html.contains("target.reference"),
+        dialog.contains("target.reference"),
         "expected branch cleanup copy to render the actual merge target ref from the wire payload",
     );
     assert!(
-        !html.contains("merged to main") && !html.contains("merged to develop"),
+        [html, dialog]
+            .iter()
+            .all(|source| !source.contains("merged to main")
+                && !source.contains("merged to develop")),
         "expected cleanup copy to stop collapsing merge targets into abstract labels",
     );
     assert!(
@@ -2045,32 +2028,6 @@ fn embedded_web_branches_surface_includes_cleanup_flow_contract() {
     assert!(
         !html.contains("BRANCH_CLEANUP_TIMEOUT_MS"),
         "expected branch cleanup to avoid a hard-coded frontend failure timeout"
-    );
-}
-
-#[test]
-fn embedded_web_branches_surface_remains_branch_browser() {
-    // SPEC-3064 Phase 3 (E6b): the Branches mount moved into the branches
-    // cleanup surface module (mountBranchesWindow), so the render block is
-    // anchored on the extracted function instead of the app.js dispatch.
-    let html = frontend_bundle_source();
-    let branches_block = html
-        .split("function mountBranchesWindow(")
-        .nth(1)
-        .and_then(|tail| tail.split("function clearBranchCleanupForWindow(").next())
-        .expect("branches render block");
-
-    assert!(
-        branches_block.contains("Repository branches")
-            && branches_block.contains("branch-list")
-            && branches_block.contains("open-branch-cleanup"),
-        "expected Branches surface to stay branch-list oriented",
-    );
-    assert!(
-        !branches_block.contains("Planning Session")
-            && !branches_block.contains("active_work_projection")
-            && !branches_block.contains("workspace-card"),
-        "expected Branches surface not to render Workspace or Planning Session cards",
     );
 }
 
@@ -2142,97 +2099,6 @@ fn embedded_web_root_js_module_registry_covers_app_imports() {
             "expected root JS registry to include {module_path}",
         );
     }
-}
-
-#[test]
-fn embedded_web_branches_surface_keeps_loading_while_cleanup_hydration_is_pending() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("!entry.cleanup_ready"),
-        "expected embedded html to branch on cleanup hydration readiness",
-    );
-    assert!(
-        html.contains("const phase = String(event.phase || \"hydrated\").toLowerCase();"),
-        "expected branch entries handler to normalize the explicit event phase before using it",
-    );
-    assert!(
-        html.contains("state.loading = phase !== \"hydrated\";"),
-        "expected branch entries handler to derive loading state from the normalized phase",
-    );
-    assert!(
-        html.contains("Loading branch details"),
-        "expected embedded html to surface loading copy while branch hydration continues",
-    );
-}
-
-#[test]
-fn embedded_web_branches_surface_explains_detail_check_state() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("branchLoadStatusSummary"),
-        "expected Branches bundle to derive a compact load status summary",
-    );
-    for expected in [
-        "Checking branch details",
-        // SPEC-2009 FR-066: the interrupted detail check now self-heals on
-        // reconnect, so the copy is reassuring rather than alarming.
-        "Reconnecting branch details",
-        "Recovering automatically",
-        "Safety unknown",
-    ] {
-        assert!(
-            html.contains(expected),
-            "expected Branches bundle to include clarity copy: {expected}",
-        );
-    }
-    // FR-066: the manual "Refresh to verify cleanup safety" banner copy is
-    // gone — the detail check recovers without a user-driven refresh.
-    assert!(
-        !html.contains("Refresh to verify cleanup safety"),
-        "expected the manual-refresh detail-check banner copy to be removed",
-    );
-    assert!(
-        !html.contains("Cleanup status unavailable"),
-        "expected Branches bundle to avoid ambiguous cleanup unavailable copy",
-    );
-}
-
-#[test]
-fn embedded_web_branches_surface_animates_only_checking_detail_state() {
-    let html = frontend_bundle_source();
-
-    for expected in [
-        "@keyframes branch-detail-check-sweep",
-        "@keyframes branch-cleanup-checking-pulse",
-        r#".branch-notice[data-branch-status="checking"]::before"#,
-        ".branch-cleanup-badge.loading",
-        "prefers-reduced-motion: reduce",
-    ] {
-        assert!(
-            html.contains(expected),
-            "expected Branches bundle to include checking animation contract: {expected}",
-        );
-    }
-}
-
-#[test]
-fn embedded_web_branches_surface_keeps_inventory_failures_blocking_until_fresh_rows_arrive() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("state.receivedFreshEntries = false;"),
-        "expected each branch load request to reset fresh-entry tracking",
-    );
-    assert!(
-        html.contains("state.receivedFreshEntries = true;"),
-        "expected branch entries handler to mark when the current request delivered fresh rows",
-    );
-    assert!(
-        html.contains("if (state.receivedFreshEntries) {"),
-        "expected branch errors to downgrade to notices only after fresh rows were delivered",
-    );
 }
 
 #[test]
@@ -3175,7 +3041,7 @@ fn embedded_web_shared_bundle_keeps_user_facing_copy_english_only() {
                 && html.contains("Restore previous work or choose a new folder.")
                 && html.contains("Launch Agent")
                 && html.contains("Connected")
-                && html.contains("Reconnecting"),
+                && include_str!("../web-react/src/surfaces/ConnectionOverlay.jsx").contains("Reconnecting"),
             "expected shared frontend bundle to keep the browser and native user-facing copy on the English contract",
         );
     // SPEC-1933 NFR-005 exception: the System Settings > Language select
@@ -3208,12 +3074,11 @@ fn embedded_web_frontend_units_group_stateful_surfaces() {
                 && html.contains("workspaceWindowManager,")
                 && html.contains("terminalHost,")
                 && html.contains("launchWizardSurface,")
-                && html.contains("branchesFileTreeSurface,")
                 && html.contains("profileSurface,")
                 && html.contains("boardSurface,")
                 && html.contains("logsSurface,")
                 && html.contains("knowledgeSettingsSurface,"),
-            "expected frontend unit registry to expose the extracted transport, workspace, terminal, wizard, branches, Profile, Board, Logs, and knowledge/settings surfaces",
+            "expected frontend unit registry to expose the extracted transport, workspace, terminal, wizard, Profile, Board, Logs, and knowledge/settings surfaces",
         );
     assert!(
         !html.contains("window.__POC__"),
@@ -3367,7 +3232,6 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
     let html = frontend_styles_bundle();
 
     let panel_surfaces = [
-        ".surface-branches",
         ".surface-board",
         ".surface-logs",
         ".surface-knowledge",
@@ -3377,11 +3241,11 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
 
     for (anchor, role) in [
         (
-            ".workspace-window.surface-branches,",
+            ".workspace-window.surface-board,",
             "workspace-window background",
         ),
-        (".surface-branches .titlebar,", "titlebar background"),
-        (".surface-branches .window-body,", "window-body background"),
+        (".surface-board .titlebar,", "titlebar background"),
+        (".surface-board .window-body,", "window-body background"),
     ] {
         let rule_start = html
             .find(anchor)
@@ -3518,7 +3382,7 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
 
     // Each panel surface must reference the `.workspace-toolbar` primitive
     // through its window-mount output. Surface-specific deltas may be
-    // layered alongside (e.g. `.branch-toolbar`).
+    // layered alongside (e.g. `.kanban-toolbar`).
     let toolbar_count = js.matches("class=\"workspace-toolbar").count();
     assert!(
             toolbar_count >= 6,
@@ -3542,7 +3406,6 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     let scroll_adopters = [
         "knowledge-detail-scroll workspace-scroll",
         "board-timeline-scroll board-scroll-surface workspace-scroll",
-        "branch-scroll workspace-scroll",
     ];
     for needle in scroll_adopters {
         assert!(
