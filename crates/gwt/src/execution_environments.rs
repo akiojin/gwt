@@ -9,6 +9,8 @@
 //! ([`crate::issue_monitor::ProjectExecutionEnvironment`]). Agent priorities
 //! are machine-wide and are saved with the definitions they reference.
 
+pub mod model_servers;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
