@@ -309,3 +309,78 @@ fn a_folded_entry_of_work_is_unfolded_only_for_this_projects_session() {
         assert!(!refused["error"].as_str().unwrap().is_empty());
     }
 }
+
+/// SPEC task-conversation-screen FR-024: a task's records are read off the
+/// event loop, and the page hears when the project's messages changed.
+#[test]
+fn a_task_reads_what_was_put_on_record_about_it() {
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let temp = tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let mut at = fixture(temp.path());
+    for (body, owner) in [("ours", "#7"), ("theirs", "#8")] {
+        let entry = BoardEntry::new(
+            AuthorKind::Agent,
+            "codex",
+            BoardEntryKind::Decision,
+            body,
+            None,
+            None,
+            vec![],
+            vec![owner.to_string()],
+        );
+        post_entry(&at.repo, entry).unwrap();
+    }
+    let reply = at.reply(
+        serde_json::json!({"kind": "load_task_notes", "request_id": 4, "issue_number": 7}),
+        "task_notes",
+    );
+    assert_eq!(reply["request_id"], 4);
+    assert_eq!(reply["issue_number"], 7);
+    assert_eq!(reply["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["entries"][0]["body"], "ours");
+    assert!(reply.get("error").is_none() && reply.get("question").is_none());
+
+    // FR-016: the question that waits about this task, answered on its screen.
+    let asked = [8, 7].map(|issue| {
+        let input = gwt_core::decision_queue::Registration {
+            issue: Some(issue),
+            kind: Some("product".into()),
+            target: Some("tabs".into()),
+            question: Some("Which tab comes first?".into()),
+            materials: Some("The page has two tabs.".into()),
+            options: vec!["Issue".into(), "Logs".into()],
+            option_effects: Vec::new(),
+            recommendation: Some("Issue".into()),
+            reason: Some("It is read first.".into()),
+            session_id: Some("asker".into()),
+            from_pm: false,
+        };
+        gwt_core::decision_queue::register(&at.repo, &input)
+            .unwrap()
+            .item
+            .id
+    });
+    let notes = serde_json::json!({"kind": "load_task_notes", "request_id": 5, "issue_number": 7});
+    let reply = at.reply(notes.clone(), "task_notes");
+    assert_eq!(reply["question"]["id"], asked[1]);
+    assert_eq!(reply["question"]["recommendation"], "Issue");
+    let project = at.runtime.project_context_for_root(&at.repo).unwrap();
+    let answer = serde_json::json!({"kind": "answer_decision", "id": project.project_key.as_str(),
+        "request_id": 6, "decision_id": asked[1], "answer": "1. Issue"});
+    let result = at.reply(answer, "decision_result");
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["id"], project.project_key.as_str());
+    assert!(at.reply(notes, "task_notes").get("question").is_none());
+
+    let (refreshed, _) = super::super::board::run_board_projection_refresh(
+        at.runtime.board_projection_refresh_job(&at.repo),
+        Default::default(),
+    );
+    assert!(refreshed
+        .events
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::TaskNotesChanged {})));
+}

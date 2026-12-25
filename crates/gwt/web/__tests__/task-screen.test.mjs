@@ -17,13 +17,13 @@ function page({ windows = [agentWindow("w1")], inbox = {}, answer = "sent" } = {
   const model = createUiStateStore({ windows, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
   const sent = [], terminals = [], calls = [];
   const screen = createTaskScreen({
-    document,
+    document, project: "p",
     read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows } }] } },
       activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
-    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onBack: () => calls.push("list"),
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenDecisions: () => calls.push("decisions"), onBack: () => calls.push("list"),
   });
   const host = document.createElement("section");
   document.body.appendChild(host);
@@ -72,6 +72,66 @@ test("the screen reads its task when it is shown, and follows the page while it 
   at.close();
 });
 
+test("what agents put on record about the task stands in its conversation, and is read again when the messages change", () => {
+  const at = page(), asked = () => at.asked("load_task_notes");
+  const post = (id, minute, extra = {}) => ({ id, kind: "decision", author: "agent", origin_agent_name: "Mika", title: id, body: `about ${id}`, related_owners: ["#7"], created_at: `2026-12-25T01:0${minute}:00Z`, ...extra });
+  const shown = () => [...at.host.querySelectorAll("[data-note]")].map(node => node.dataset.note);
+  assert.equal(at.screen.receive({ kind: "task_notes_changed" }), true);
+  at.screen.open(7);
+  assert.equal(asked().length, 0, "a task that is not on the screen reads nothing");
+  at.screen.setHost(at.host);
+  assert.deepEqual(asked(), [{ kind: "load_task_notes", request_id: 1, issue_number: 7 }]);
+  at.screen.receive(reply(at.asked("load_session_history")[0]));
+  at.screen.receive({ kind: "task_notes_changed" });
+  at.screen.receive({ kind: "task_notes_changed" });
+  assert.equal(asked().length, 1, "one read at a time");
+  assert.equal(at.screen.receive({ kind: "task_notes", request_id: 1, issue_number: 7, entries: [post("tabs", 1)] }), true);
+  assert.deepEqual(shown(), ["tabs"]);
+  assert.equal(asked().length, 2, "a change during a read is read once after it");
+  at.screen.receive({ kind: "task_notes", request_id: 2, issue_number: 7, entries: [], error: "The messages could not be read." });
+  assert.deepEqual(shown(), ["tabs"], "a failed read takes nothing away");
+  at.screen.open(8);
+  assert.equal(asked().at(-1).issue_number, 8);
+  assert.equal(at.screen.receive({ kind: "task_notes", request_id: 2, issue_number: 7, entries: [post("late", 2)] }), false);
+  assert.deepEqual(shown(), []);
+  at.screen.connected();
+  assert.equal(asked().length, 4, "read again after the connection came back");
+  at.close();
+});
+
+test("the question a task waits with is answered under its conversation", () => {
+  const at = page(), asked = () => at.asked("answer_decision"), box = () => at.host.querySelector("[data-question]");
+  const question = { id: "d1", issue: 7, question: "Which tab comes first?", options: ["Issue", "Logs"], recommendation: "Logs" };
+  const notes = extra => at.screen.receive({ kind: "task_notes", request_id: at.asked("load_task_notes").at(-1).request_id, issue_number: 7, entries: [], ...extra });
+  const result = extra => at.screen.receive({ kind: "decision_result", id: "p", request_id: asked().at(-1).request_id, decision_id: "d1", action: "answer", ...extra });
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  at.screen.receive(reply(at.asked("load_session_history")[0]));
+  assert.equal(box(), null);
+  notes({ question, error: "The messages could not be read." });
+  assert.match(box().textContent, /Which tab comes first\?/);
+  assert.ok(box().querySelector('[data-option="1"]').classList.contains("primary"), "the recommended one leads");
+  at.click('[data-action="open-decisions"]');
+  assert.equal(at.calls.at(-1), "decisions");
+  at.click('[data-option="1"]');
+  const { request_id, ...sent } = asked()[0];
+  assert.deepEqual(sent, { kind: "answer_decision", id: "p", decision_id: "d1", answer: "2. Logs" });
+  assert.equal(box().querySelector('[data-option="0"]').disabled, true);
+  at.screen.receive({ kind: "task_notes_changed" });
+  notes({ question });
+  assert.equal(box().querySelector('[data-option="0"]').disabled, true, "a read meanwhile lets nothing be answered twice");
+  assert.equal(at.screen.receive({ kind: "decision_result", id: "elsewhere", request_id, decision_id: "d1", ok: true }), false);
+  assert.ok(box());
+  assert.equal(result({ ok: false, error: "Answered already." }), true);
+  assert.match(box().querySelector('[role="alert"]').textContent, /Answered already\./);
+  at.click('[data-option="0"]');
+  assert.equal(result({ ok: true }), true);
+  assert.equal(box(), null);
+  notes({ question });
+  assert.equal(box(), null, "a reply from before the answer does not ask again");
+  at.close();
+});
+
 test("a terminal goes back to its window when the screen leaves it", () => {
   const at = page();
   at.screen.open(7);
@@ -93,7 +153,7 @@ test("a task that could not start goes back into the queue from here", () => {
   at.screen.setHost(at.host);
   assert.match(at.host.querySelector("[data-task-failure]").textContent, /The disk is full\./);
   at.click('[data-action="retry"]');
-  assert.deepEqual(at.sent, [{ kind: "issue_monitor_requeue", issue_number: 8 }]);
+  assert.deepEqual(at.asked("issue_monitor_requeue"), [{ kind: "issue_monitor_requeue", issue_number: 8 }]);
   at.click('[data-action="open-issue"]');
   at.click('[data-action="back"]');
   assert.deepEqual(at.calls, ["open", "issue 8", "list"]);
