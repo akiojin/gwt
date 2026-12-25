@@ -850,11 +850,14 @@ GUI supervisor は起動・復旧時に別の製品版数の daemon を認証し
 呼び出しごとに確認します。
 
 `workspace.project_prune` は既定で `~/.gwt/projects` の退避候補を調べるだけです。
+180 日を超えて書き込みの無い store を一覧にします。
 候補の hash と `manifest_hash` を確認し、その hash と `dry_run:false` を渡すと
-対象を `~/.gwt/project-quarantine/<id>/` へ移動します。ファイルは削除しません。
+対象を `~/.gwt/project-quarantine/<id>/` へ移動します。`ids` を加えると、選んだ
+store だけを移動します。ファイルは削除しません。
 開いている project、稼働中 Session、PM、直近の書き込み、未知・破損状態は保持します。
 走査中に稼働情報が変わったドライランは `protection_changed:true` を返します。
-適用時は保護対象を再読込し、その後の変化があれば中断します。計画が変わった場合は
+適用時は、稼働情報が変わるたびに保護対象を読み直し、新しく保護対象になった store は
+移動しません。計画が変わった場合は
 ドライランをやり直します。退避先の manifest に復元対象が残り、
 gwt を閉じた後、元の hash の保存先が存在しない場合だけ元へ移動して復元できます。
 

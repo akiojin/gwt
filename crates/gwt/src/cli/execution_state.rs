@@ -640,9 +640,53 @@ struct GenerationTransactionContext {
     worktree_trusted_dir: PathBuf,
     owner_dir: PathBuf,
     owner: ExecutionOwnerKey,
+    /// The worktree no longer exists. Only the trusted store is written, so
+    /// the transaction cannot bring the directory back.
+    vanished: bool,
 }
 
 impl GenerationTransactionContext {
+    /// Resolve the worktree `binding_hash` names when nothing is left at its
+    /// path. The trusted store keeps the directory's records under a key of
+    /// that path; the recorded path has to hash back to the binding.
+    fn resolve_vanished(&self, binding_hash: &str) -> io::Result<Option<Self>> {
+        let trusted_root = self
+            .worktree_trusted_dir
+            .parent()
+            .ok_or_else(|| invalid_generation_data("missing trusted root"))?;
+        let physical = relocation::physical_binding(trusted_root, binding_hash)?;
+        let Some(key) = physical.get(..16) else {
+            return Ok(None);
+        };
+        let worktree_trusted_dir = trusted_root.join(key);
+        let Some(worktree) = crate::cli::trusted_store::recorded_worktree(&worktree_trusted_dir)?
+        else {
+            return Ok(None);
+        };
+        if canonical_worktree_binding_hash(&worktree) != physical || worktree.try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            worktree,
+            worktree_binding_hash: binding_hash.to_string(),
+            worktree_trusted_dir,
+            vanished: true,
+            ..self.clone()
+        }))
+    }
+
+    /// Hold the leases of [`with_generation_activation_leases`] for a context
+    /// that is already resolved.
+    fn with_leases<T>(&self, operation: impl FnOnce(&Self) -> io::Result<T>) -> io::Result<T> {
+        crate::cli::trusted_store::with_write_lease_for_resolved_dir(
+            &self.worktree_trusted_dir,
+            || {
+                self.validate_unchanged()?;
+                with_resolved_generation_owner_lease(self, operation)
+            },
+        )
+    }
+
     fn resolve(worktree: &Path, owner: ExecutionOwnerKey) -> io::Result<Self> {
         validate_owner(owner)?;
         let worktree =
@@ -674,10 +718,20 @@ impl GenerationTransactionContext {
             worktree_trusted_dir,
             owner_dir,
             owner,
+            vanished: false,
         })
     }
 
     fn validate_unchanged(&self) -> io::Result<()> {
+        if self.vanished {
+            return if self.worktree.try_exists()? {
+                Err(generation_conflict(
+                    "the missing execution generation worktree came back during the transaction",
+                ))
+            } else {
+                Ok(())
+            };
+        }
         let current_worktree = dunce::canonicalize(&self.worktree).map_err(|error| {
             generation_conflict(format!(
                 "execution generation worktree identity changed during transaction: {error}"
@@ -2658,6 +2712,61 @@ pub fn release_revoked_launch_generation(
     )
 }
 
+/// The current generation of `owner_number` when the worktree it is bound to
+/// is gone. The inventory the reapers read cannot name such a worktree.
+fn vanished_current_generation_context(
+    project_root: &Path,
+    owner_number: u64,
+) -> io::Result<Option<GenerationTransactionContext>> {
+    let mut caller = GenerationTransactionContext::resolve(
+        project_root,
+        ExecutionOwnerKey {
+            kind: ExecutionOwnerKind::Issue,
+            number: owner_number,
+        },
+    )?;
+    // Owner directories are keyed by number; the ledger names the kind.
+    let Some(ledger) = read_decoded_owner_ledger(&caller.owner_dir)? else {
+        return Ok(None);
+    };
+    caller.owner = ledger.owner;
+    let Some(current) = ledger.current_generation() else {
+        return Ok(None);
+    };
+    caller.resolve_vanished(&current.identity.worktree_binding_hash)
+}
+
+/// Whether the current generation of `owner_number` is bound to a worktree
+/// that no longer exists.
+pub fn current_generation_worktree_is_gone(project_root: &Path, owner_number: u64) -> bool {
+    vanished_current_generation_context(project_root, owner_number)
+        .is_ok_and(|context| context.is_some())
+}
+
+/// [`release_revoked_launch_generation`] for a generation whose worktree was
+/// deleted. `None` when its worktree still exists or cannot be named.
+pub fn release_revoked_vanished_launch_generation(
+    project_root: &Path,
+    owner_number: u64,
+    reason: &str,
+) -> io::Result<Option<LaunchGenerationRelease>> {
+    let Some(context) = vanished_current_generation_context(project_root, owner_number)? else {
+        return Ok(None);
+    };
+    context
+        .with_leases(|context| {
+            release_launch_generation_under_leases(
+                context,
+                LaunchGenerationReleaseAuthority::Revoked,
+                reason,
+                |holder_session_id, record| {
+                    revoked_live_holder_refusal(project_root, holder_session_id, record)
+                },
+            )
+        })
+        .map(Some)
+}
+
 fn revoked_live_holder_refusal(
     worktree: &Path,
     session_id: &str,
@@ -2795,123 +2904,147 @@ fn release_launch_generation(
     // would fail on a missing pointer for exactly the owners this exists for.
     let _ = heal_missing_generation_publication(worktree, owner);
     with_generation_activation_leases(worktree, owner, |context| {
-        let owner_ledger =
-            load_owner_generation_ledger_from_context(context)?.ok_or_else(|| {
-                io::Error::new(
-                    ErrorKind::NotFound,
-                    "owner generation ledger is not initialized",
-                )
-            })?;
-        let Some(owner_current) = owner_ledger.current_generation().cloned() else {
-            return Ok(LaunchGenerationRelease::NotHeld);
-        };
-        if owner_ledger.effective_status_for(&owner_current) != ExecutionControlStatus::Active {
-            return Ok(LaunchGenerationRelease::AlreadyTerminal {
-                generation_id: owner_current.identity.generation_id,
-            });
-        }
-        let mut ledger = load_generation_ledger_from_context(context)?.ok_or_else(|| {
+        release_launch_generation_under_leases(context, authority, reason, holder_refusal)
+    })
+}
+
+fn release_launch_generation_under_leases(
+    context: &GenerationTransactionContext,
+    authority: LaunchGenerationReleaseAuthority,
+    reason: &str,
+    holder_refusal: impl Fn(&str, &ExecutionControlRecord) -> Option<&'static str>,
+) -> io::Result<LaunchGenerationRelease> {
+    let owner = context.owner;
+    let owner_ledger = load_owner_generation_ledger_from_context(context)?.ok_or_else(|| {
+        io::Error::new(
+            ErrorKind::NotFound,
+            "owner generation ledger is not initialized",
+        )
+    })?;
+    let Some(owner_current) = owner_ledger.current_generation().cloned() else {
+        return Ok(LaunchGenerationRelease::NotHeld);
+    };
+    if owner_ledger.effective_status_for(&owner_current) != ExecutionControlStatus::Active {
+        return Ok(LaunchGenerationRelease::AlreadyTerminal {
+            generation_id: owner_current.identity.generation_id,
+        });
+    }
+    // A vanished worktree's publication may be gone or belong to a later
+    // owner. The owner ledger is the durable commit and is enough to end it.
+    let publishes = !context.vanished
+        || validate_worktree_generation_publication(context, &owner_ledger).is_ok();
+    let mut ledger = if publishes {
+        load_generation_ledger_from_context(context)?.ok_or_else(|| {
             invalid_generation_data(format!(
                 "{} release lost strict generation authority",
                 authority.noun()
             ))
-        })?;
-        let Some(current) = ledger.current_generation().cloned() else {
-            return Ok(LaunchGenerationRelease::NotHeld);
-        };
-        if current.identity.generation_id != owner_current.identity.generation_id
-            || current.identity.worktree_binding_hash != context.worktree_binding_hash
-            || ledger.effective_status_for(&current) != ExecutionControlStatus::Active
-        {
-            return Ok(LaunchGenerationRelease::Held {
-                generation_id: current.identity.generation_id,
-                detail: "the current generation changed under the release lease",
-            });
-        }
-        if current_generation_has_prepared_transaction(&ledger, &current.identity.generation_id) {
-            return Ok(LaunchGenerationRelease::Held {
-                generation_id: current.identity.generation_id,
-                detail: "a prepared successor or takeover transaction is still in flight",
-            });
-        }
-        let holder_session_id = current.identity.initial_session_id.clone();
-        let mut record = serde_json::from_str::<ExecutionControlRecord>(
-            ledger.effective_projection_for(&current),
-        )
-        .map(hydrate_recovery_envelopes)
-        .map_err(|error| {
-            invalid_generation_data(format!(
-                "{} Active projection is malformed: {error}",
-                authority.noun()
-            ))
-        })?;
-        if !integrity_ok(&record)
-            || record.owner_kind != owner.kind
-            || record.owner_number != owner.number
-            || record.primary_session_id != holder_session_id
-            || record.status != ExecutionControlStatus::Active
-            || record.settled_at.is_some()
-        {
-            return Ok(LaunchGenerationRelease::Held {
-                generation_id: current.identity.generation_id,
-                detail: "the Active projection no longer matches this generation",
-            });
-        }
-        // The authority's own precondition, read against the holder this
-        // generation names rather than the one a caller believed in, and
-        // against the record it just proved is the current Active one.
-        if let Some(detail) = holder_refusal(&holder_session_id, &record) {
-            return Ok(LaunchGenerationRelease::Held {
-                generation_id: current.identity.generation_id,
-                detail,
-            });
-        }
-        super::verification_record::archive_untracked_work_events_for_recovery(&context.worktree)?;
-        let operation_id = launch_release_operation_id(
-            authority,
-            &current.identity.generation_id,
-            &current.identity.session_binding_id,
-        );
-        let recorded_at = UtcTimestamp::now();
-        record.status = ExecutionControlStatus::Blocked;
-        record.blocked_reason = Some(reason.to_string());
-        record.missing_verification = Some(authority.missing_verification().to_string());
-        record.settled_at = Some(recorded_at);
-        let projection = serialized_execution_projection(&record)?;
-        append_lifecycle_event(
-            &mut ledger,
-            GenerationLifecycleEvent {
-                sequence: 0,
-                generation_id: current.identity.generation_id.clone(),
-                from_status: ExecutionControlStatus::Active,
-                to_status: ExecutionControlStatus::Blocked,
-                session_id: holder_session_id.clone(),
-                reason: reason.to_string(),
-                operation_id: Some(operation_id),
-                recorded_at,
-                execution_control_json: projection.clone(),
-                previous_event_hash: String::new(),
-                content_hash: String::new(),
-            },
-        );
-        stamp_generation_ledger(&mut ledger);
-        write_activated_generation(context, &ledger, &projection)?;
-        let readback = load_generation_ledger_from_context(context)?.ok_or_else(|| {
-            invalid_generation_data(format!(
-                "{} release lost generation authority",
-                authority.noun()
-            ))
-        })?;
-        if readback.current_effective_status() != Some(ExecutionControlStatus::Blocked) {
-            return Err(invalid_generation_data(format!(
-                "{} release readback is not Blocked",
-                authority.noun()
-            )));
-        }
-        Ok(LaunchGenerationRelease::Released {
+        })?
+    } else {
+        owner_ledger
+    };
+    let Some(current) = ledger.current_generation().cloned() else {
+        return Ok(LaunchGenerationRelease::NotHeld);
+    };
+    if current.identity.generation_id != owner_current.identity.generation_id
+        || current.identity.worktree_binding_hash != context.worktree_binding_hash
+        || ledger.effective_status_for(&current) != ExecutionControlStatus::Active
+    {
+        return Ok(LaunchGenerationRelease::Held {
             generation_id: current.identity.generation_id,
-            holder_session_id,
-        })
+            detail: "the current generation changed under the release lease",
+        });
+    }
+    if current_generation_has_prepared_transaction(&ledger, &current.identity.generation_id) {
+        return Ok(LaunchGenerationRelease::Held {
+            generation_id: current.identity.generation_id,
+            detail: "a prepared successor or takeover transaction is still in flight",
+        });
+    }
+    let holder_session_id = current.identity.initial_session_id.clone();
+    let mut record =
+        serde_json::from_str::<ExecutionControlRecord>(ledger.effective_projection_for(&current))
+            .map(hydrate_recovery_envelopes)
+            .map_err(|error| {
+                invalid_generation_data(format!(
+                    "{} Active projection is malformed: {error}",
+                    authority.noun()
+                ))
+            })?;
+    if !integrity_ok(&record)
+        || record.owner_kind != owner.kind
+        || record.owner_number != owner.number
+        || record.primary_session_id != holder_session_id
+        || record.status != ExecutionControlStatus::Active
+        || record.settled_at.is_some()
+    {
+        return Ok(LaunchGenerationRelease::Held {
+            generation_id: current.identity.generation_id,
+            detail: "the Active projection no longer matches this generation",
+        });
+    }
+    // The authority's own precondition, read against the holder this
+    // generation names rather than the one a caller believed in, and
+    // against the record it just proved is the current Active one.
+    if let Some(detail) = holder_refusal(&holder_session_id, &record) {
+        return Ok(LaunchGenerationRelease::Held {
+            generation_id: current.identity.generation_id,
+            detail,
+        });
+    }
+    if !context.vanished {
+        super::verification_record::archive_untracked_work_events_for_recovery(&context.worktree)?;
+    }
+    let operation_id = launch_release_operation_id(
+        authority,
+        &current.identity.generation_id,
+        &current.identity.session_binding_id,
+    );
+    let recorded_at = UtcTimestamp::now();
+    record.status = ExecutionControlStatus::Blocked;
+    record.blocked_reason = Some(reason.to_string());
+    record.missing_verification = Some(authority.missing_verification().to_string());
+    record.settled_at = Some(recorded_at);
+    let projection = serialized_execution_projection(&record)?;
+    append_lifecycle_event(
+        &mut ledger,
+        GenerationLifecycleEvent {
+            sequence: 0,
+            generation_id: current.identity.generation_id.clone(),
+            from_status: ExecutionControlStatus::Active,
+            to_status: ExecutionControlStatus::Blocked,
+            session_id: holder_session_id.clone(),
+            reason: reason.to_string(),
+            operation_id: Some(operation_id),
+            recorded_at,
+            execution_control_json: projection.clone(),
+            previous_event_hash: String::new(),
+            content_hash: String::new(),
+        },
+    );
+    stamp_generation_ledger(&mut ledger);
+    let readback = if publishes {
+        write_activated_generation(context, &ledger, &projection)?;
+        load_generation_ledger_from_context(context)?
+    } else {
+        write_owner_ledger(context, &ledger)?;
+        load_owner_generation_ledger_from_context(context)?
+    }
+    .ok_or_else(|| {
+        invalid_generation_data(format!(
+            "{} release lost generation authority",
+            authority.noun()
+        ))
+    })?;
+    if readback.current_effective_status() != Some(ExecutionControlStatus::Blocked) {
+        return Err(invalid_generation_data(format!(
+            "{} release readback is not Blocked",
+            authority.noun()
+        )));
+    }
+    Ok(LaunchGenerationRelease::Released {
+        generation_id: current.identity.generation_id,
+        holder_session_id,
     })
 }
 
@@ -3875,7 +4008,15 @@ fn diagnose_owner_with(
             ) || (holder_permits
                 && matches!(runtime, Some(ExactSessionRuntimeDisposition::Terminal(_))));
             diagnosis.reclaimable = runtime_releases;
-            if runtime_releases {
+            let worktree_is_gone =
+                runtime_releases && current_generation_worktree_is_gone(worktree, owner.number);
+            if worktree_is_gone {
+                diagnosis.recommended_recovery = "issue.monitor.stop".to_string();
+                diagnosis.recommended_recovery_reason = format!(
+                    "The holder and its worktree are gone, and the scan reaper only visits listed worktrees. The PM can release this generation with issue.monitor.stop params {{\"number\":{},\"reason\":\"release a generation whose worktree was deleted\"}}; generation_release in its answer reports the result.",
+                    owner.number,
+                );
+            } else if runtime_releases {
                 diagnosis.recommended_recovery = "generation-reaper".to_string();
                 diagnosis.recommended_recovery_reason =
                     "The holder is gone. The next Issues scan reaper releases this generation, and the launch after it succeeds."
@@ -8098,10 +8239,14 @@ fn generation_authority_hint(worktree: &Path) -> io::Result<Option<GenerationAut
     }))
 }
 
+/// The number of an owner no authority file could name. No Issue has it, and
+/// [`validate_owner`] refuses it.
+const UNKNOWN_OWNER_NUMBER: u64 = 0;
+
 fn invalid_generation_authority_record(hint: &GenerationAuthorityHint) -> ExecutionControlRecord {
     let owner = hint.owner.unwrap_or(ExecutionOwnerKey {
         kind: ExecutionOwnerKind::Issue,
-        number: 1,
+        number: UNKNOWN_OWNER_NUMBER,
     });
     let mut record = hint
         .projection
@@ -8357,13 +8502,7 @@ fn with_generation_activation_leases<T>(
     // Activation is the only owner-ledger transaction that also publishes
     // worktree-global authority. Keep the lock order global -> owner so it
     // matches the lifecycle writers and cannot deadlock with them.
-    crate::cli::trusted_store::with_write_lease_for_resolved_dir(
-        &context.worktree_trusted_dir,
-        || {
-            context.validate_unchanged()?;
-            with_resolved_generation_owner_lease(&context, operation)
-        },
-    )
+    context.with_leases(operation)
 }
 
 /// Fence an exact Work supersession against bound child launch without
@@ -8721,6 +8860,9 @@ fn write_generation_pointer(
         GENERATION_POINTER_FILE,
         &serialized,
     )?;
+    if context.vanished {
+        return Ok(());
+    }
     if let Err(error) =
         gwt_github::cache::write_atomic(&generation_pointer_path(&context.worktree), &serialized)
     {
@@ -8743,6 +8885,9 @@ fn write_execution_projection(
         "execution-control.json",
         projection.as_bytes(),
     )?;
+    if context.vanished {
+        return Ok(());
+    }
     if let Err(error) =
         gwt_github::cache::write_atomic(&state_path(&context.worktree), projection.as_bytes())
     {
@@ -10178,6 +10323,17 @@ pub fn prepared_execution_binding_matches(
     }) else {
         return Ok(false);
     };
+    // The audit only grows: a released takeover keeps its Prepared row, so the
+    // operation's newest row decides.
+    if latest_generation_takeover_attempt(
+        &ledger,
+        &attempt.request,
+        &context.worktree_binding_hash,
+    )?
+    .is_none_or(|latest| latest.status != GenerationTakeoverAttemptStatus::Prepared)
+    {
+        return Ok(false);
+    }
     let current = ledger.current_generation().ok_or_else(|| {
         invalid_generation_data("execution generation ledger current id is missing")
     })?;
@@ -11467,14 +11623,21 @@ fn recover_terminal_workspace_commit(
         .collect::<Vec<_>>();
     candidates.sort();
     candidates.dedup();
-    let [target] = candidates.as_slice() else {
-        return Err(generation_conflict(
-            "external operation's exact worktree is missing or ambiguous",
-        ));
-    };
+    let target = match candidates.as_slice() {
+        [target] => Some(GenerationTransactionContext::resolve(target, owner)?),
+        // A rejected operation only discards its pending save, so it does not
+        // need the deleted worktree back.
+        [] if expected.decision == ExternalWorkspaceCommitDecision::Reject => {
+            caller.resolve_vanished(&expected.worktree_binding_hash)?
+        }
+        _ => None,
+    }
+    .ok_or_else(|| {
+        generation_conflict("external operation's exact worktree is missing or ambiguous")
+    })?;
     // Use the target's global -> owner order even when the PM calls from
     // another worktree. Never take a global lease while holding an owner lease.
-    with_generation_activation_leases(target, owner, |context| {
+    target.with_leases(|context| {
         if context.owner_dir != caller.owner_dir {
             return Err(generation_conflict(
                 "external operation resolves outside the caller's repository",
@@ -11493,7 +11656,11 @@ fn recover_terminal_workspace_commit(
         let owner_label = owner.canonical_work_owner_label();
         let resolution =
             gwt_core::workspace_projection::resolve_workspace_state_external_commit_for_authority(
-                &context.worktree,
+                if context.vanished {
+                    &caller.worktree
+                } else {
+                    &context.worktree
+                },
                 operation_id,
                 expected.decision,
                 &ExternalWorkspaceCommitAuthority {
@@ -15378,8 +15545,10 @@ fn diagnose_with_mode(
         }
     };
 
-    snapshot.owner_kind = Some(record.owner_kind);
-    snapshot.owner_number = Some(record.owner_number);
+    if record.owner_number != UNKNOWN_OWNER_NUMBER {
+        snapshot.owner_kind = Some(record.owner_kind);
+        snapshot.owner_number = Some(record.owner_number);
+    }
     snapshot.blocked_reason.clone_from(&record.blocked_reason);
     snapshot
         .missing_verification
@@ -22795,10 +22964,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let _session_env = unset_live_session_env();
-        for activated in [true, false] {
+        for (activated, worktree_deleted) in [(true, false), (false, false), (false, true)] {
             let iteration_home = home
                 .path()
-                .join(if activated { "activated" } else { "aborted" });
+                .join(format!("activated-{activated}-deleted-{worktree_deleted}"));
             let _home = ScopedGwtHome::set(&iteration_home);
             let dir = tempfile::tempdir().unwrap();
             crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
@@ -22888,6 +23057,11 @@ mod tests {
                 abort_successor(&worktree, owner, &request, "launch failed").unwrap();
             }
             let authority_before = generation_authority_bytes(&worktree, owner);
+            if worktree_deleted {
+                gwt_git::worktree::WorktreeManager::new(dir.path())
+                    .remove_force(&worktree)
+                    .unwrap();
+            }
             let sessions_dir = gwt_core::paths::gwt_sessions_dir();
             assert!(!sessions_dir
                 .join(format!("{}.toml", request.initial_session_id))
@@ -22905,10 +23079,12 @@ mod tests {
             )
             .expect("terminal ledger decision must recover the matching Work transaction");
             assert_eq!(result.status, "external_commit_resolved");
-            assert_eq!(
-                generation_authority_bytes(&worktree, owner),
-                authority_before
-            );
+            if !worktree_deleted {
+                assert_eq!(
+                    generation_authority_bytes(&worktree, owner),
+                    authority_before
+                );
+            }
             assert_eq!(
                 gwt_core::workspace_projection::workspace_state_external_commit_resolution(
                     dir.path(),
@@ -22930,6 +23106,10 @@ mod tests {
                 UtcTimestamp::now(),
             )
             .expect("terminal receipt makes repeated recovery safe");
+            if worktree_deleted {
+                assert!(!worktree.exists(), "recovery must not recreate it");
+                continue;
+            }
 
             let mut ledger = load_owner_generation_ledger(&worktree, owner)
                 .unwrap()
@@ -24443,6 +24623,94 @@ mod tests {
         assert!(owner_ledger_bindings(owners_root, |_| {})
             .unwrap()
             .is_empty());
+    }
+
+    /// An authority marker nobody can read names no Issue. Showing a made-up
+    /// number would send a repair to somebody else's Issue.
+    #[test]
+    fn diagnosis_of_an_unreadable_owner_names_no_issue() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let pointer = generation_pointer_path(worktree.path());
+        fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+        fs::write(&pointer, b"{unreadable").unwrap();
+
+        let record = load(worktree.path()).unwrap().expect("fail-closed record");
+        assert!(!integrity_ok(&record));
+        let diagnosis = diagnose(worktree.path(), None);
+        assert_eq!(diagnosis.owner_kind, None);
+        assert_eq!(diagnosis.owner_number, None);
+    }
+
+    /// The reapers read listed worktrees only. A generation whose worktree was
+    /// deleted stays Active until somebody names it, and naming it must not
+    /// bring the directory back.
+    #[test]
+    fn revoked_launch_release_reaches_a_generation_whose_worktree_was_deleted() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session_env = unset_live_session_env();
+
+        // Once with the worktree's own publication, once after it was lost.
+        for (offset, publication_survives) in [(930, true), (931, false)] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let repo = tempfile::tempdir().unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
+            let worktree = repo.path().join("work").join("deleted");
+            let owner = ExecutionOwnerKey {
+                kind: generation_owner().kind,
+                number: generation_owner().number + offset,
+            };
+            let manager = gwt_git::worktree::WorktreeManager::new(repo.path());
+            manager
+                .create_from_base("HEAD", &format!("work/deleted-{offset}"), &worktree)
+                .unwrap();
+            let session_id = format!("deleted-worktree-holder-{offset}");
+            let (candidate, _) = startup_reaper_active_fixture(&worktree, owner, &session_id);
+            assert!(
+                release_revoked_vanished_launch_generation(repo.path(), owner.number, "revoked")
+                    .unwrap()
+                    .is_none(),
+                "a worktree that exists is released through its own lease"
+            );
+            let trusted_dir =
+                crate::cli::trusted_store::trusted_dir_for_worktree(&worktree).unwrap();
+            manager.remove_force(&worktree).unwrap();
+            if !publication_survives {
+                fs::remove_file(trusted_dir.join(GENERATION_POINTER_FILE)).unwrap();
+                fs::remove_file(trusted_dir.join("execution-control.json")).unwrap();
+            }
+
+            let diagnosis = diagnose_owner(repo.path(), owner);
+            assert_eq!(
+                diagnosis.recommended_recovery, "issue.monitor.stop",
+                "{diagnosis:?}"
+            );
+            assert_eq!(
+                release_revoked_vanished_launch_generation(repo.path(), owner.number, "revoked")
+                    .unwrap(),
+                Some(LaunchGenerationRelease::Released {
+                    generation_id: candidate.generation_id,
+                    holder_session_id: session_id,
+                })
+            );
+            assert_eq!(
+                load_owner_generation_ledger(repo.path(), owner)
+                    .unwrap()
+                    .unwrap()
+                    .current_effective_status(),
+                Some(ExecutionControlStatus::Blocked)
+            );
+            assert!(!worktree.exists(), "the release writes no worktree file");
+        }
     }
 
     /// Live and ambiguous exact runtime evidence are both zero-mutation
@@ -26992,8 +27260,36 @@ mod tests {
             reason: "test Prepared takeover".to_string(),
             requested_at: UtcTimestamp::now(),
         };
-        prepare_generation_takeover(takeover_worktree.path(), takeover_owner, &takeover_request)
+        let prepared = prepare_generation_takeover(
+            takeover_worktree.path(),
+            takeover_owner,
+            &takeover_request,
+        )
+        .unwrap();
+        let planned = load_owner_generation_ledger(takeover_worktree.path(), takeover_owner)
+            .unwrap()
+            .map(|ledger| {
+                build_generation_takeover(
+                    &ledger,
+                    &prepared.request,
+                    &canonical_worktree_binding_hash(
+                        &dunce::canonicalize(takeover_worktree.path()).unwrap(),
+                    ),
+                )
+                .unwrap()
+                .2
+            })
             .unwrap();
+        let still_prepared = || {
+            prepared_execution_binding_matches(
+                takeover_worktree.path(),
+                takeover_owner,
+                &takeover_request.to_session_id,
+                &planned,
+            )
+            .unwrap()
+        };
+        assert!(still_prepared());
         abort_generation_takeover(
             takeover_worktree.path(),
             takeover_owner,
@@ -27001,6 +27297,7 @@ mod tests {
             "test resolved takeover",
         )
         .unwrap();
+        assert!(!still_prepared(), "a released takeover is not Prepared");
 
         assert!(matches!(
             reap_startup_defunct_active_generation(
