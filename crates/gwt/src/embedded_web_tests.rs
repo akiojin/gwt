@@ -2154,8 +2154,8 @@ fn embedded_web_index_window_exposes_project_index_search_contract() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("data-cmd=\"open-index\""),
-        "expected sidebar to expose the Index command",
+        html.contains("case \"open-index\":"),
+        "expected the page to answer the Index command",
     );
     assert!(
         html.contains("search_project_index"),
@@ -2732,8 +2732,8 @@ fn embedded_web_sidebar_replaces_retired_window_navigation() {
     }
     for command in ["open-logs", "open-index", "open-profile"] {
         assert!(
-            html.contains(&format!("data-cmd=\"{command}\"")),
-            "sidebar must expose {command}"
+            html.contains(&format!("case \"{command}\":")),
+            "the page must answer {command}"
         );
     }
 }
@@ -4016,8 +4016,9 @@ fn embedded_web_pm_chat_is_bound_to_registered_pm_session() {
 fn embedded_web_pm_windows_mount_only_the_terminal() {
     let js = app_js();
     assert!(!js.contains("PmChat"));
-    assert!(js.contains("function openHomeDecisions("));
-    assert!(js.contains("HUB_DECISIONS_URL_PATH"));
+    // The project's page has the chat and the decisions as tabs of its own.
+    assert!(js.contains("createProjectChat({"));
+    assert!(js.contains("openDecisions: () => openSurface(\"needs\")"));
 }
 
 #[test]
