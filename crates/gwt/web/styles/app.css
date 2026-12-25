@@ -4416,6 +4416,7 @@ summary.profile-group-title:focus-visible {
      keep room for a few lines, and the screen scrolls to reach them. */
   .logs-root { overflow-y: auto; }
   .logs-timeline { flex-shrink: 0; min-height: 240px; }
+  .logs-foot { position: sticky; bottom: 0; background: var(--color-surface); }
   /* A smaller font makes iOS zoom the page when the field takes focus. */
   .logs-search-input { font-size: var(--type-md); }
 }
