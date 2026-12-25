@@ -207,8 +207,8 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   assert.match(appJs, /pmSettingsPanel\.subscribeProjectStatus[\s\S]{0,200}pmLauncherModel\.update/);
 });
 
-test("Choosing a Project Manager frames its exact terminal", () => {
-  assert.match(appJs, /onSelectPm: \(target\) => \{\s*if \(workspaceWindowById\(target\.window_id\)\?\.is_pm\) requestWindowFrame\(target\.window_id\)/);
+test("The Project Manager settings frame its exact terminal", () => {
+  assert.match(appJs, /createPmSettingsPanel\(\{[\s\S]{0,900}onOpenTerminal: windowId => requestWindowFrame\(windowId\)/);
 });
 
 test("FR-019: 死んだ server-driven center 契約は残さない", () => {

@@ -44,8 +44,6 @@ async function fixture({ onOpenWork = () => {}, onContinueSavedWork = () => {}, 
   return { surface, document, window, frames, flush, rosterModel, rosterController, activityModel, windowCatalogModel, scheduleModel, opened, reassigned, refreshed, switchModel, switched, saved, continued };
 }
 
-});
-
 test("Agents replaces the old terminal surface with the approved roster contract", () => {
   assert.match(source, /rosterModel/);
   assert.doesNotMatch(source, /agents-grid|agent-tile|All agents|Columns|openTab|localStorage|mountTerminal/);
