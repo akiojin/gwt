@@ -2204,19 +2204,6 @@ mod tests {
 
     #[test]
     fn test_snapshot_bytes_carries_incomplete_utf8_scalar_across_owner_output() {
-        #[derive(Default)]
-        struct ReplacementCallbacks {
-            replacements: usize,
-        }
-
-        impl vt100::Callbacks for ReplacementCallbacks {
-            fn unhandled_char(&mut self, _: &mut vt100::Screen, c: char) {
-                if c == '\u{fffd}' {
-                    self.replacements += 1;
-                }
-            }
-        }
-
         let _pty_guard = lock_pty_test();
         let mut pane = test_pane_with_rows("test-utf8-tail", 6, sleep_command("60"));
         pane.process_owner_output(b"before \xf0");
@@ -2227,12 +2214,7 @@ mod tests {
             snapshot.ends_with(b"\xf0\x9f\xa6"),
             "snapshot must carry the pending UTF-8 scalar prefix"
         );
-        let mut replay = vt100::Parser::new_with_callbacks(
-            6,
-            80,
-            SNAPSHOT_SCROLLBACK_REPLAY_LIMIT,
-            ReplacementCallbacks::default(),
-        );
+        let mut replay = vt100::Parser::new(6, 80, SNAPSHOT_SCROLLBACK_REPLAY_LIMIT);
         replay.process(&snapshot);
         let continuation = pane.process_owner_output(b"\x80 after");
         replay.process(&continuation.data);
@@ -2243,13 +2225,19 @@ mod tests {
             replay.screen().cursor_position(),
             pane.screen().cursor_position()
         );
-        assert_eq!(replay.callbacks().replacements, 0);
         assert_eq!(
             pane.snapshot_bytes(),
             pane.screen()
                 .snapshot_formatted(SNAPSHOT_SCROLLBACK_REPLAY_LIMIT)
         );
         let _ = pane.kill();
+    }
+
+    #[test]
+    fn undecodable_bytes_take_a_cell_like_in_the_page() {
+        let mut parser = vt100::Parser::new(2, 20, 0);
+        parser.process(b"a\xffb\xef\xbf\xbdc");
+        assert_eq!(parser.screen().contents(), "a\u{fffd}b\u{fffd}c");
     }
 
     #[test]

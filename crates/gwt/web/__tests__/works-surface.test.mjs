@@ -876,8 +876,8 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     window: {}, requestSocketSnapshots: () => events.push("resync"), workspaceWindowById: () => windows[0],
     Terminal: NativeTerminal, FitAddon: class {}, resolveTerminalTheme: () => ({}), resolveTerminalFontFamily: () => "mono", isBlinkBrowser: () => false,
     installTerminalViewportRefreshHandlers: () => noop, createTerminalSnapshotWriteCoordinator: () => ({}),
-    // app.js imports this gate. The eval of createTerminalRuntime does not see imports.
-    createTerminalInputCommitGate,
+    // app.js imports these. The eval of createTerminalRuntime does not see imports.
+    createTerminalInputCommitGate, installServerWidths: noop,
   };
   for (const name of ["renderedTerminalPackets", "decoderMap", "deferredTerminalSessions", "windowRuntimeStateMap", "windowRuntimeStateSinceMap", "renderedWindowElementKeys", "renderedRuntimeStatusKeys", "renderedAgentKanbanBodyKeys", "renderedIssuePreviewBodyKeys", "renderedIssueWindowHeaderKeys", "pendingSnapshotMap", "boardStateMap", "logStateMap"]) env[name] = new Map();
   const factory = new Function(...Object.keys(env), Object.values(definitions).join("\n") + `\nreturn { adapters: {${Object.entries(adapters).map(([key,value]) => `${key}:${value}`).join(",")}}, bind(surface){worksSurface=surface;}, workspace(next){appState=next;return renderWorkspace(next.tabs[0].workspace);}, create:createTerminalRuntime, leave(){setWorksHost(null);}, enter(){setWorksHost(document.querySelector("main"));} };`);
