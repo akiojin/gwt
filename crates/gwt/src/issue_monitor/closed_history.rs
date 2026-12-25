@@ -1065,7 +1065,6 @@ mod tests {
                         dependency_observations: Vec::new(),
                         delivery_id: format!("delivery-{issue}"),
                         issue_number: issue,
-                        selected_tier: None,
                         environment_switch: None,
                         branch_name: format!("work/issue-{issue}"),
                         linked_issue_kind: Default::default(),

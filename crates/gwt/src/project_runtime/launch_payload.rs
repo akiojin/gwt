@@ -23,8 +23,6 @@ pub struct OwnerLaunchMetadata {
     pub launch_feedback_context: Option<LaunchFeedbackContext>,
     pub manual_successor: Option<ManualSuccessorChoice>,
     #[serde(default)]
-    pub monitor_requested_tier: Option<u8>,
-    #[serde(default)]
     pub deliver_pending_autonomous_answer: bool,
 }
 

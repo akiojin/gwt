@@ -295,11 +295,7 @@ impl IssueMonitorPrefs {
         let candidates: Vec<_> = match pool.first() {
             // A registered agent at the head fixes the tool.
             Some(head) if head.agent_member_id.is_some() => vec![head.clone()],
-            _ => self
-                .effective_launch_tiers()
-                .into_iter()
-                .flatten()
-                .collect(),
+            _ => pool,
         };
         let mut seen = BTreeSet::new();
         candidates
@@ -811,27 +807,17 @@ impl IssueMonitorPrefs {
         })
     }
 
-    /// Order one tier's candidates by the project's environments and drop the
-    /// ones the project does not use.
-    pub(super) fn environment_tier(
-        &self,
-        tier: Vec<IssueMonitorLaunchProfile>,
-    ) -> Vec<IssueMonitorLaunchProfile> {
-        let Some(tools) =
-            self.saved_environment_tools(execution_environments::load().ok().as_ref())
-        else {
-            return tier;
-        };
-        let position = |profile: &IssueMonitorLaunchProfile| {
-            let tool = normalize_issue_monitor_provider(&profile.agent_id)?;
-            tools.iter().position(|listed| *listed == tool)
-        };
-        let mut tier: Vec<_> = tier
-            .into_iter()
-            .filter_map(|profile| Some((position(&profile)?, profile)))
-            .collect();
-        tier.sort_by_key(|(position, _)| *position);
-        tier.into_iter().map(|(_, profile)| profile).collect()
+    /// The launch candidates as they start now. Registered agents start with
+    /// the tools of the project's environments.
+    pub fn effective_launch_profiles(&self) -> Vec<IssueMonitorLaunchProfile> {
+        let pool = self.launch_profile_pool();
+        if pool
+            .first()
+            .is_some_and(|profile| profile.agent_member_id.is_some())
+        {
+            return self.agent_candidates_on_environment(pool, None, |_| true);
+        }
+        pool
     }
 }
 
@@ -1132,8 +1118,7 @@ mod tests {
         issue: u64,
     ) -> Option<(String, Option<String>, Option<String>)> {
         let candidate = prefs.member_launch_candidate(member, Some(issue))?;
-        let started =
-            execution_environments::candidate_as_started(prefs, candidate, Some(issue), false);
+        let started = execution_environments::candidate_as_started(prefs, candidate, Some(issue));
         Some((started.agent_id, started.model, started.reasoning))
     }
 
@@ -1368,7 +1353,7 @@ mod tests {
         let start = |prefs: &IssueMonitorPrefs, member: &str, issue: u64| {
             let candidate = prefs.member_launch_candidate(member, Some(issue)).unwrap();
             let started =
-                execution_environments::candidate_as_started(prefs, candidate, Some(issue), false);
+                execution_environments::candidate_as_started(prefs, candidate, Some(issue));
             (started.agent_id, started.fast_mode, started.codex_speed)
         };
         use gwt_agent::CodexSpeed::{Fast, Off};
@@ -1623,59 +1608,30 @@ mod tests {
     }
 
     #[test]
-    fn registered_agents_tiers_are_those_of_the_environment() {
+    fn registered_agents_start_with_the_tools_of_the_environment() {
         let mut prefs = roster_prefs();
-        prefs.launch_auto = true;
-        let tier_tools = |prefs: &IssueMonitorPrefs| -> Vec<(String, Option<String>)> {
-            prefs.effective_launch_tiers()[0]
+        let started_tools = |prefs: &IssueMonitorPrefs| -> Vec<(String, Option<String>)> {
+            prefs
+                .effective_launch_profiles()
                 .iter()
                 .map(|profile| (profile.agent_id.clone(), profile.agent_member_id.clone()))
                 .collect()
         };
         assert_eq!(
-            tier_tools(&prefs),
-            [("claude".to_string(), Some("m-claude".to_string()))]
+            started_tools(&prefs),
+            [
+                ("claude".to_string(), Some("m-claude".to_string())),
+                ("codex".to_string(), Some("m-codex".to_string())),
+            ]
         );
         prefs.execution_environments = listed(&[("codex", "codex")]);
         assert_eq!(
-            tier_tools(&prefs),
+            started_tools(&prefs),
             [
                 ("codex".to_string(), Some("m-claude".to_string())),
                 ("codex".to_string(), Some("m-codex".to_string())),
             ]
         );
-    }
-
-    #[test]
-    fn automatic_tiers_try_environments_in_the_list_order() {
-        let mut prefs = IssueMonitorPrefs {
-            launch_auto: true,
-            ..IssueMonitorPrefs::default()
-        };
-        let choose = |prefs: &IssueMonitorPrefs| {
-            let holds = prefs.launch_admission_provider_quota_holds();
-            prefs
-                .select_auto_launch_profile(42, false, None, |pool| {
-                    select_launch_profile(pool, &holds, None, NOW)
-                })
-                .map(|selection| selection.profile.agent_id)
-        };
-        assert_eq!(prefs.current_launch_tools(), ["codex", "claude"]);
-        assert_eq!(choose(&prefs).as_deref(), Some("codex"));
-
-        prefs.execution_environments = listed(&[("claude", "claude"), ("codex", "codex")]);
-        assert_eq!(choose(&prefs).as_deref(), Some("claude"));
-        prefs
-            .provider_quota_holds
-            .insert("claude".into(), LATER.into());
-        assert_eq!(choose(&prefs).as_deref(), Some("codex"));
-
-        prefs.provider_quota_holds.clear();
-        prefs.execution_environments = listed(&[("codex", "codex")]);
-        prefs
-            .provider_quota_holds
-            .insert("codex".into(), LATER.into());
-        assert_eq!(choose(&prefs), None, "claude is not in the list");
     }
 
     #[test]
