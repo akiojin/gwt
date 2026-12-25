@@ -280,7 +280,7 @@ class IssueTtlTests(unittest.TestCase):
             self.assertNotIn("source_all_closed", runner._read_issue_meta(db))
 
     def test_closed_spec_issues_keep_their_records(self):
-        # Their vectors place the `specs/` files in a search (FR-440).
+        # Their vectors place the specification files in a search (FR-440).
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
             cache = Path(tmp) / ".gwt/cache/issues/repo"
             self._write_cached_issue(cache, 1, "Plain", "body", [])
