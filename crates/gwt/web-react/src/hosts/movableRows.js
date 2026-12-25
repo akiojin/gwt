@@ -8,6 +8,8 @@ export function dragRow(event, list, id, onDrop) {
   const handle = event.currentTarget;
   const rows = [...list.children];
   const from = rows.findIndex(row => row.dataset.account === id);
+  // A row that is still sliding is measured where it comes to rest.
+  for (const row of rows) for (const slide of row.getAnimations?.() || []) slide.finish();
   const boxes = rows.map(row => row.getBoundingClientRect());
   const { height, top } = boxes[from];
   let to = from;

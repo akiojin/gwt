@@ -229,6 +229,7 @@ test.describe("Agents and accounts of this computer", () => {
     // The row itself moves, with its buttons or by its handle.
     await rows.nth(2).getByRole("button", { name: "Use Claude team@example.com earlier" }).click();
     await expect.poll(order).toEqual(["claude", "claude-2", "codex", "claude-3", "local:1"]);
+    await expect.poll(() => rows.evaluateAll(items => items.some(item => item.getAnimations().length > 0))).toBe(false);
     const handle = await rows.nth(0).locator(".gwt-account__grip").boundingBox();
     const below = await rows.nth(1).boundingBox();
     await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2);

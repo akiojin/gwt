@@ -49,7 +49,7 @@ test.describe("Accounts", () => {
     await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
     await nav.getByText("Tools", { exact: true }).click();
     await current("Tools");
-    await expect(page.locator('[data-settings-tab="supported-agents"]')).toHaveAttribute("aria-selected", "true");
+    await expect(surface(page).getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     await nav.getByText("Hooks").click();
     await current("Hooks");
