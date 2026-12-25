@@ -696,12 +696,8 @@ pub(crate) fn run_collect<E: CliEnv>(
             expected_hook_bin,
             repair,
         }) => {
-            let worktree = if purpose == Some(hook::health::HookDoctorPurpose::ManagedBrowser) {
-                gwt_core::paths::resolve_current_worktree_root(env.repo_path())
-            } else {
-                env.repo_path().to_path_buf()
-            };
-            let mut input = hook::health::ManagedHookHealthInput::new(&worktree);
+            let mut input =
+                hook::health::ManagedHookHealthInput::for_doctor(env.repo_path(), purpose);
             if let Some(path) = runtime_state_path {
                 input = input.with_runtime_state_path(path);
             }

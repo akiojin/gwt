@@ -1967,6 +1967,8 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(models).toContainText("Claude Code: fable. Codex: no model listed now.");
     await models.scrollIntoViewIfNeeded();
     await expect(models).toBeInViewport();
+    const [level, note] = [await proficiency.boundingBox(), await models.boundingBox()];
+    expect(note!.y - (level!.y + level!.height)).toBeLessThan(24);
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden]):not(.agents-surface--preview)");
     await page.screenshot({ path: info.outputPath("agents-proficiency-models-400.png") });
   });

@@ -1148,6 +1148,34 @@ mod tests {
     use std::{collections::BTreeMap, rc::Rc, sync::mpsc, time::Duration};
     use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
 
+    /// agent-seat-and-conversation FR-031 (Issue #9052): only a conversation
+    /// that starts from nothing is told what the one before it left.
+    #[test]
+    fn a_new_conversation_gets_the_handover_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let mut session = Session::new(root.path(), "work", AgentId::Codex);
+        session.took_over_from = Some("gone".into());
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let handover = |event, source: &str| {
+            let input = serde_json::json!({"source": source}).to_string();
+            conversation_handover(event, &input, root.path(), Some(&session.id), false)
+        };
+        let start = IntentBoundaryEvent::SessionStart;
+        assert!(handover(start, "startup")
+            .unwrap()
+            .starts_with("# You go on from another conversation"));
+        assert_eq!(handover(start, "resume"), None);
+        assert_eq!(handover(start, "compact"), None);
+        assert_eq!(
+            handover(IntentBoundaryEvent::UserPromptSubmit, "startup"),
+            None
+        );
+    }
+
     fn register_pm(worktree: &Path, session_id: &str) {
         crate::pm_registry::save_pm_prefs(
             &crate::board_read_receipts::project_store(worktree).join("project-state/agents.json"),

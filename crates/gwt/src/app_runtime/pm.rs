@@ -3608,8 +3608,11 @@ impl AppRuntime {
         let profile =
             profile.for_project_manager(&tool, member.as_ref().map(|member| &member.traits));
         let source = restart.and_then(|(sessions, id)| Self::saved_session(sessions, id));
+        // Without a conversation on record there is nothing to move, and the
+        // restart says why none is opened again.
         let conversation = source
             .as_ref()
+            .filter(|source| gwt::conversation_move::conversation_to_hand_over(source).is_some())
             .map(|source| conversation_move(source, &tool, place.account.as_deref(), place.left));
         let copy = match &conversation {
             Some(ConversationMove::Copy(transcript)) => Some(transcript.clone()),
@@ -3622,7 +3625,11 @@ impl AppRuntime {
         let (mut config, mut fallback) = Self::pm_launch_config_with_restart(
             worktree,
             &profile,
-            restart.filter(|_| conversation == Some(ConversationMove::Resume)),
+            restart.filter(|_| {
+                conversation
+                    .as_ref()
+                    .is_none_or(|conversation| *conversation == ConversationMove::Resume)
+            }),
             copy.clone(),
         );
         config.execution_account_id = place.account;

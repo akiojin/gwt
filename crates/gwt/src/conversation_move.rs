@@ -685,7 +685,7 @@ mod tests {
         };
     }
 
-    /// agent-seat-and-conversation AC-004, multi-account-pool-proxy AC-022.
+    /// agent-seat-and-conversation AC-004, multi-account-pool-proxy AC-023.
     #[test]
     fn a_short_claude_conversation_is_copied_to_another_contract_and_a_long_one_starts_over() {
         isolated!(root);
