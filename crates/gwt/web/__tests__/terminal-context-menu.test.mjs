@@ -123,10 +123,12 @@ test("terminal context menu dismisses without paste on outside input and Escape"
   assert.equal(fixture.menu(), null);
 
   fixture.openContextMenu();
+  assert.ok(fixture.menu());
   fixture.document.dispatchEvent(keyEvent(fixture.window, "Escape"));
   assert.equal(fixture.menu(), null);
 
   fixture.openContextMenu();
+  assert.ok(fixture.menu());
   fixture.window.dispatchEvent(new fixture.window.Event("blur"));
   assert.equal(fixture.menu(), null);
 

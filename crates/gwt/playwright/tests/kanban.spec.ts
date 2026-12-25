@@ -259,6 +259,40 @@ test.describe("Issue Bridge load recovery", () => {
     await page.screenshot({ path: info.outputPath("knowledge-error-completion.png") });
   });
 
+  test("Issue #9177 a half-written comment keeps its text, selection and focus while the issue updates", async ({ page }, info) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const theme = info.project.name.includes("light") ? "light" : "dark";
+    const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
+    if (!base) await installEmbeddedRoutes(page);
+    await installIssueBridgeBackend(page, { theme });
+    await page.goto(base ? new URL("/p/0123456789abcdef", base).href : APP_URL);
+    const surface = page.locator(".surface-knowledge");
+    await surface.locator('[data-issue-number="3096"]').click();
+    const pane = surface.locator(".knowledge-detail-pane");
+    await expect(pane).toContainText("Issue Bridge detail body");
+    const draft = pane.locator('[data-issue-draft="comment:3096"]');
+    await draft.fill("half written");
+    await draft.evaluate((field: HTMLTextAreaElement) => { field.focus(); field.setSelectionRange(5, 12); (field as any).__kept = true; });
+    const state = () => draft.evaluate((field: HTMLTextAreaElement) => ({ text: field.value, selection: [field.selectionStart, field.selectionEnd],
+      focused: document.activeElement === field, kept: (field as any).__kept === true }));
+    const typed = { text: "half written", selection: [5, 12], focused: true, kept: true };
+    expect(await state()).toEqual(typed);
+    for (let round = 0; round < 10; round++) {
+      await page.evaluate(round => {
+        const request = window.__knowledgeLoadMessages.find(message => message.kind === "load_knowledge_bridge");
+        window.__issueBridgeFixtureSocket.emit({ ...request, kind: "knowledge_entries", entries: [
+          { number: 3096, title: `Updated ${round}`, state: "open", labels: ["bug"], is_spec: false, monitor_state: "needs_human" },
+        ], selected_number: 3096, refresh_enabled: true });
+      }, round);
+    }
+    await expect(surface.locator('[data-issue-number="3096"] .knowledge-row-title')).toHaveText("Updated 9");
+    expect(await state()).toEqual(typed);
+    expect(errors, "zero console/page errors").toEqual([]);
+    await page.screenshot({ path: info.outputPath("issue-draft-kept.png") });
+  });
+
   test("Issue #5016 detail completions render shared state and retain focus", async ({ page }, info) => {
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));

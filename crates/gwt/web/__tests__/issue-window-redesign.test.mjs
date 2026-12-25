@@ -11,11 +11,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
-import { importKnowledgeSurface, openTasksMenu } from "./knowledge-surface-module.mjs";
+import { openTasksMenu } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "t" });
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function entry(number, monitorState, extra = {}) {
   return {
@@ -477,8 +477,8 @@ test("AC-25: the detail pane renders in FR-023 order ", async (t) => {
 
   const sections = [...pane.querySelectorAll(".issue-detail-body details.knowledge-section")];
   assert.equal(sections.length, 2);
-  assert.equal(sections[0].open, true, "the summary section is expanded");
-  assert.equal(sections[1].open, false, "other sections are folded to their heading");
+  assert.equal(sections[0].hasAttribute("open"), true, "the summary section is expanded");
+  assert.equal(sections[1].hasAttribute("open"), false, "other sections are folded to their heading");
 
   order[3].querySelector('[data-action="move-to-top"]').click();
   assert.deepEqual(sent.at(-1), {

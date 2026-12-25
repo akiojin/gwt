@@ -12,12 +12,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createAgentActivityModel } from "../agent-activity-model.js";
-import { importKnowledgeSurface } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
-const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "preview-test" });
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function knowledgeEntry(number) {
   return {
@@ -270,7 +269,8 @@ test("Issue #5396: list reloads and identical details retain the preview DOM", a
   fixture.surface.applyKnowledgeReceiveEvent({ ...completion,
     detail: { ...completion.detail, sections: [{ title: "Description", body: "Changed body" }] },
   });
-  assert.ok(pane.querySelector(".knowledge-section") !== section, "changed content still renders");
+  assert.match(pane.querySelector(".knowledge-section-body").textContent, /Changed body/, "changed content still renders");
+  assert.equal(section.open, false, "and it stays folded, as the person left it");
   const error = { kind: "knowledge_error", id: request.id, knowledge_kind: "issue",
     request_id: request.request_id, message: "Detail unavailable" };
   fixture.surface.applyKnowledgeReceiveEvent(error);

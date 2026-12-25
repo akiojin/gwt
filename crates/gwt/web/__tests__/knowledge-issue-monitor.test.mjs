@@ -9,11 +9,10 @@ import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { monitorDiagnostic } from "../agent-completion-notifications.js";
 import { createAgentActivityModel } from "../agent-activity-model.js";
-import { importKnowledgeSurface } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "resume-test" });
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function knowledgeEntry(number, monitorState, queuePosition = null, options = {}) {
   return {
@@ -228,11 +227,9 @@ test("Issue #5287: a failed Issue renderer displays and reports the cause, then 
 
 for (const stage of ["load", "render"]) {
   test(`Issue #5287: detail-only ${stage} failure stays visible and reaches diagnostics`, async (t) => {
+    let broken = false;
     const { body, surface, load, sent, reports, opened } = await makeFixture({
-      createNode(...args) {
-        if (args[1] === "knowledge-section") throw new Error("detail Markdown failed");
-        return createNode(globalThis.document, ...args);
-      },
+      specsForIssue: () => { if (broken) throw new Error("detail specs failed"); return []; },
     });
     t.after(() => surface.clearKnowledgeBridgeState("win-1"));
     surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue",
@@ -243,9 +240,10 @@ for (const stage of ["load", "render"]) {
     if (stage === "load") {
       surface.applyKnowledgeReceiveEvent({ ...event, kind: "knowledge_error", message: "detail load failed" });
     } else {
+      broken = true;
       assert.throws(() => surface.applyKnowledgeReceiveEvent({ ...event, kind: "knowledge_detail",
         detail: { number: 5287, title: "Detail", state: "open", labels: [],
-          sections: [{ title: "Description", body: "Markdown" }], related_works: [] } }), /detail Markdown failed/);
+          sections: [{ title: "Description", body: "Markdown" }], related_works: [] } }), /detail specs failed/);
     }
     assert.match(body.querySelector('.knowledge-detail-pane .knowledge-notification-badge')?.textContent || "", /Issue .* failed.*Details/);
     assert.doesNotMatch(body.querySelector(".knowledge-detail-pane").textContent, /detail .* failed/);
@@ -256,6 +254,27 @@ for (const stage of ["load", "render"]) {
       && message.message.includes("detail")));
   });
 }
+
+test("Issue #5287: a body React cannot draw says so in its place, and the next answer is drawn", async (t) => {
+  const { body, surface, load, sent, reports } = await makeFixture();
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue",
+    request_id: load.request_id, entries: [knowledgeEntry(5287, "queued", 1)], refresh_enabled: true });
+  const read = section => {
+    surface.requestKnowledgeDetail("win-1", "issue", 5287);
+    const request = sent.findLast(message => message.kind === "select_knowledge_bridge_entry");
+    surface.applyKnowledgeReceiveEvent({ id: "win-1", knowledge_kind: "issue", request_id: request.request_id, kind: "knowledge_detail",
+      detail: { number: 5287, title: "Detail", state: "open", labels: [], sections: [{ title: "Description", body: "Text", ...section }], related_works: [] } });
+  };
+  read({ body_tree: [{ type: "paragraph", children: "not a list" }] });
+  await new Promise(resolve => setTimeout(resolve));
+  const pane = body.querySelector(".knowledge-detail-pane");
+  assert.match(pane.textContent, /^Issue rendering failed · Details$/);
+  assert.ok(reports.some(report => report.key === "issue-window:win-1:render" && /map is not a function/.test(report.message)));
+  assert.equal(sent.filter(message => message.kind === "report_knowledge_error" && message.stage === "render").length, 1);
+  read({ body: "Readable again" });
+  assert.match(pane.querySelector(".knowledge-section-body").textContent, /Readable again/);
+});
 
 test("a failed Issue window renderer does not leave another window on the previous inbox", async (t) => {
   let failRow = false;

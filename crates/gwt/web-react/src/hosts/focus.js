@@ -29,3 +29,11 @@ export function revealNotification(entry) {
   entry.scrollIntoView?.({ block: "nearest" });
   focusWithoutScroll(entry);
 }
+
+// Takes the reader to a block further down, for the keyboard too.
+export function goToSection(section) {
+  if (!section) return;
+  section.setAttribute("tabindex", "-1");
+  section.scrollIntoView?.({ block: "start" });
+  focusElement(section);
+}

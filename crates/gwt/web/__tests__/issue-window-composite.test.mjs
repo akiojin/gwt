@@ -13,7 +13,6 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
-import { importKnowledgeSurface } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
@@ -21,7 +20,7 @@ const tokensCss = readFileSync(resolve(here, "../styles/tokens.css"), "utf8");
 const typographyCss = readFileSync(resolve(here, "../styles/typography.css"), "utf8");
 const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
 
-const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "row-test" });
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function knowledgeEntry(number, overrides = {}) {
   return {

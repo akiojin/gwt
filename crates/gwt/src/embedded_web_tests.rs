@@ -2072,7 +2072,7 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected issue launch wizard event in embedded html",
     );
     assert!(
-        html.contains("Refresh cached knowledge"),
+        html.contains("Refresh cached work items"),
         "expected knowledge bridge refresh affordance to describe cache-backed reloads",
     );
     assert!(
@@ -2084,11 +2084,11 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected Kanban bridge requests to omit legacy issue list scope",
     );
     assert!(
-        html.contains("Loading cache-backed data"),
+        html.contains("Loading cache-backed work items"),
         "expected knowledge bridge loading copy to describe cache-backed reads",
     );
     assert!(
-        html.contains("No cached items"),
+        html.contains("No cached work items"),
         "expected knowledge bridge empty copy to stay cache-backed",
     );
     assert!(
@@ -2119,15 +2119,9 @@ fn embedded_web_knowledge_bridge_surface_uses_semantic_search_contract() {
         html.contains("request_id"),
         "expected semantic search requests to carry request ids for stale-response guards",
     );
-    let knowledge_status_block = html
-        .split("function renderKnowledgeStatusOnly")
-        .nth(1)
-        .and_then(|tail| tail.split("function renderIssueRow").next())
-        .expect("knowledge status renderer");
     assert!(
-        knowledge_status_block.contains("!issueSurface && state.searching")
-            && knowledge_status_block.contains("Searching semantic index"),
-        "expected semantic progress to stay invisible on the Issue/SPEC surface",
+        !html.contains("Searching semantic index"),
+        "expected semantic progress to stay invisible on the Issue surface",
     );
     let direct_send_block = js_braced_block_after(html, "function sendKnowledgeSemanticSearchNow(")
         .expect("semantic direct-send helper");
@@ -3330,11 +3324,11 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     // Each panel surface must reference the `.workspace-toolbar` primitive
     // through its window-mount output. Surface-specific deltas may be
     // layered alongside (e.g. `.kanban-toolbar`).
-    let toolbar_count = js.matches("class=\"workspace-toolbar").count();
+    // The panels drawn by React use the same class from their own files.
     assert!(
-            toolbar_count >= 3,
-            "expected at least 3 panel surfaces to mount with the `.workspace-toolbar` primitive, found {toolbar_count}",
-        );
+        js.contains("class=\"workspace-toolbar kanban-toolbar is-stacked\""),
+        "expected the Issue window to mount with the `.workspace-toolbar` primitive",
+    );
 
     // Stacked modifier replaces the old `.knowledge-toolbar` override.
     assert!(
@@ -3351,13 +3345,18 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     }
 
     let scroll_adopters = [
-        "knowledge-detail-scroll workspace-scroll",
-        "board-timeline-scroll board-scroll-surface workspace-scroll",
+        (
+            include_str!("../web-react/src/surfaces/IssueDetail.jsx"),
+            "knowledge-detail-scroll workspace-scroll",
+        ),
+        (
+            include_str!("../web-react/src/surfaces/BoardFrame.jsx"),
+            "board-timeline-scroll board-scroll-surface workspace-scroll",
+        ),
     ];
-    let board_frame = include_str!("../web-react/src/surfaces/BoardFrame.jsx");
-    for needle in scroll_adopters {
+    for (source, needle) in scroll_adopters {
         assert!(
-                js.contains(needle) || board_frame.contains(needle),
+                source.contains(needle),
                 "expected window-mount output to compose `{needle}` so scroll regions share the primitive",
             );
     }

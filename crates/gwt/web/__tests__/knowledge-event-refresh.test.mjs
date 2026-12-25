@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { importKnowledgeSurface } from "./knowledge-surface-module.mjs";
 
-const surfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { edit: source => process.env.KNOWLEDGE_MEASURE_SOURCE
-  ? readFileSync(process.env.KNOWLEDGE_MEASURE_SOURCE, "utf8") : source });
+async function surfaceModule() {
+  const source = readFileSync(process.env.KNOWLEDGE_MEASURE_SOURCE ||
+    new URL("../knowledge-kanban-surface.js", import.meta.url), "utf8")
+    .replace(/from "\.?\/([^"]+)"/g, (_, name) => `from "${new URL(`../${name}`, import.meta.url).href}"`);
+  return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+}
 
 function clock(t) {
   let now = 0;
