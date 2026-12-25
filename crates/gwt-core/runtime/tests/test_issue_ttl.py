@@ -127,23 +127,29 @@ class IssueTtlTests(unittest.TestCase):
                 )
             self.assertTrue(result["ok"], result)
 
-            meta_path = cache_root / "2867" / "meta.json"
-            meta = json.loads(meta_path.read_text())
-            meta["state"] = "closed"
-            meta_path.write_text(json.dumps(meta))
+            # A closed Issue leaves the source, so the record count differs.
+            for field, value, reason in (
+                ("labels", ["bug", "ui"], "source_cache_changed"),
+                ("state", "closed", "count_mismatch"),
+            ):
+                with self.subTest(field=field):
+                    meta_path = cache_root / "2867" / "meta.json"
+                    meta = json.loads(meta_path.read_text())
+                    meta[field] = value
+                    meta_path.write_text(json.dumps(meta))
 
-            with mock.patch.dict(os.environ, {"HOME": tmp}, clear=False):
-                status = runner.action_status_v2(
-                    repo_hash="abc1234567890def",
-                    worktree_hash=None,
-                    db_root=db_root,
-                )
+                    with mock.patch.dict(os.environ, {"HOME": tmp}, clear=False):
+                        status = runner.action_status_v2(
+                            repo_hash="abc1234567890def",
+                            worktree_hash=None,
+                            db_root=db_root,
+                        )
 
-            issues = status["status"]["issues"]
-            self.assertFalse(issues["healthy"], issues)
-            self.assertTrue(issues["repair_required"], issues)
-            self.assertEqual(issues["reason"], "source_cache_changed")
-            self.assertTrue(issues["source_drift"], issues)
+                    issues = status["status"]["issues"]
+                    self.assertFalse(issues["healthy"], issues)
+                    self.assertTrue(issues["repair_required"], issues)
+                    self.assertEqual(issues["reason"], reason)
+                    self.assertTrue(issues["source_drift"], issues)
 
     def test_status_reports_count_mismatch_when_issue_cache_outgrows_index(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -224,41 +230,65 @@ class IssueTtlTests(unittest.TestCase):
             self.assertEqual(issues["reason"], "count_mismatch")
             self.assertFalse(issues["source_drift"], issues)
 
-    def test_search_issues_rebuilds_after_cached_issue_state_changes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db_root = Path(tmp) / "index_root"
-            cache_root = Path(tmp) / ".gwt" / "cache" / "issues" / "abc1234567890def"
-            self._write_cached_issue(cache_root, 2867, "Recent Projects", "cache body", ["bug"])
+    def _set_cached_state(self, root: Path, number: int, state: str):
+        path = root / str(number) / "meta.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "state": state}))
 
-            with mock.patch.dict(os.environ, {"HOME": tmp}, clear=False):
-                result = runner.action_index_issues_v2(
-                    repo_hash="abc1234567890def",
-                    project_root=tmp,
-                    db_root=db_root,
-                    respect_ttl=False,
-                )
-            self.assertTrue(result["ok"], result)
+    def test_a_closed_issue_leaves_the_search_and_the_index(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            root = Path(tmp)
+            repo = "abc1234567890def"
+            cache = root / ".gwt/cache/issues" / repo
+            args = dict(repo_hash=repo, project_root=tmp, db_root=root / "index")
+            db = runner.resolve_db_path(repo, None, "issues", args["db_root"])
 
-            meta_path = cache_root / "2867" / "meta.json"
-            meta = json.loads(meta_path.read_text())
-            meta["state"] = "closed"
-            meta_path.write_text(json.dumps(meta))
+            def found():
+                result = runner.action_search_v2(
+                    action="search-issues", worktree_hash=None, query="Recent Projects",
+                    n_results=5, **args)
+                self.assertTrue(result["ok"], result)
+                return {item["number"] for item in result["issueResults"]}
 
-            with mock.patch.dict(os.environ, {"HOME": tmp}, clear=False):
-                search = runner.action_search_v2(
-                    action="search-issues",
-                    repo_hash="abc1234567890def",
-                    worktree_hash=None,
-                    project_root=tmp,
-                    query="Recent Projects",
-                    n_results=5,
-                    no_auto_build=False,
-                    db_root=db_root,
-                )
+            self._write_cached_issue(cache, 1, "Recent Projects", "body", ["bug"])
+            self._write_cached_issue(cache, 2, "Recent windows", "body", [])
+            self.assertEqual(found(), {1, 2})
 
-            self.assertTrue(search["ok"], search)
-            self.assertEqual(search["issueResults"][0]["number"], 2867)
-            self.assertEqual(search["issueResults"][0]["state"], "closed")
+            # Before any rebuild, the old index still holds the closed Issue.
+            self._set_cached_state(cache, 1, "closed")
+            served = runner.action_search_multi_v2(
+                repo, None, tmp, "Recent Projects", 5, ["issues"], db_root=args["db_root"])
+            self.assertEqual(served["scopes"]["issues"]["state"], "stale", served)
+            self.assertEqual(
+                [item["number"] for item in served["scope_results"]["issues"]["issueResults"]], [2])
+            self.assertEqual(set(runner._active_issue_members(db)), {"1", "2"})
+
+            self.assertEqual(found(), {2})
+            self.assertEqual(set(runner._active_issue_members(db)), {"2"})
+            self.assertTrue((cache / "1/body.md").is_file(), "only the index drops the Issue")
+
+            # The last open Issue closes: an empty index is then complete.
+            self._set_cached_state(cache, 2, "closed")
+            self.assertEqual(found(), set())
+            self.assertEqual(runner._active_issue_members(db), {})
+            health = runner._issue_status_v2(repo, args["db_root"])
+            self.assertTrue(health["healthy"], health)
+            self.assertTrue(runner._read_issue_meta(db)["source_all_closed"])
+            self.assertTrue(runner.action_index_issues_v2(**args, respect_ttl=True)["skipped"])
+
+            self._set_cached_state(cache, 1, "open")
+            self.assertEqual(found(), {1})
+            self.assertNotIn("source_all_closed", runner._read_issue_meta(db))
+
+    def test_closed_spec_issues_keep_their_records(self):
+        # Their vectors place the `specs/` files in a search (FR-440).
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            cache = Path(tmp) / ".gwt/cache/issues/repo"
+            self._write_cached_issue(cache, 1, "Plain", "body", [])
+            self._write_cached_issue(cache, 2, "Spec", "<!-- gwt-spec id=2 version=1 -->\nwhy", [])
+            for number in (1, 2):
+                self._set_cached_state(cache, number, "closed")
+            self.assertEqual([record["id"] for record in runner._load_issue_records("repo")],
+                             ["spec-2:chunk-0"])
 
     def test_status_v2_returns_ttl_remaining_seconds(self):
         with tempfile.TemporaryDirectory() as tmp:
