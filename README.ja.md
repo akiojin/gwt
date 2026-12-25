@@ -665,6 +665,7 @@ gwt は PTY をドレインしてから graceful shutdown を実行します。t
 この節と[英語版](README.md#gwtd-operations-and-daemon)を operation、daemon の使い方、
 互換性に関する利用者向け説明の正本とします。
 `gwtd` operation は stdin JSON envelope で処理され、gwt のメインウィンドウは起動しません。
+gwt が起動したエージェントとシェルでは、同じコマンドを `gwtctl` の名前でも呼べます。
 承認が必要な operation では OS のネイティブダイアログが表示されることがあります。
 
 ```bash
