@@ -672,9 +672,6 @@ impl AgentRoster {
     ) -> Result<(), String> {
         while self.workforce() < size {
             self.add(history, Some(canonical_tool(agent_id)?), None)?;
-            if let Some(member) = self.members.last_mut() {
-                member.place = true;
-            }
         }
         self.validate()
     }
@@ -1019,7 +1016,24 @@ pub fn ensure_places(count: usize) -> io::Result<()> {
         if path.try_exists()? {
             // The list is one for all projects, so any of them can extend it.
             return crate::issue_monitor::try_mutate_issue_monitor_prefs(&path, |prefs| {
-                resize_shared_roster(prefs, count).map_err(io::Error::other)
+                let members = |prefs: &crate::IssueMonitorPrefs| {
+                    prefs
+                        .agent_roster
+                        .as_ref()
+                        .map_or(0, |roster| roster.members.len())
+                };
+                let before = members(prefs);
+                resize_shared_roster(prefs, count).map_err(io::Error::other)?;
+                // The first agent of a project is one a person can see and
+                // rename; only what is added here is a mere place.
+                for member in prefs
+                    .agent_roster
+                    .iter_mut()
+                    .flat_map(|roster| roster.members.iter_mut().skip(before))
+                {
+                    member.place = true;
+                }
+                Ok(())
             })
             .map(|_| ());
         }
