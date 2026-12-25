@@ -2,7 +2,7 @@
 id: runtime-environment-model
 title: "実行環境モデル（ツール × つなぎ先）"
 area: core
-version: 24
+version: 25
 revision: 1
 status: current
 depends_on:
@@ -94,9 +94,13 @@ supersedes_issues: []
 |---|---|---|
 | Claude Code | `ANTHROPIC_BASE_URL`（`https://api.z.ai/api/anthropic`）と `ANTHROPIC_AUTH_TOKEN`、モデルの役割ごとの環境変数 | 同じ環境変数に、入れた URL と、あればキーを渡す（Anthropic の Messages の形で話せる接続先だけ） |
 | Codex | 起動の設定の上書きで、`model_providers` に 1 件足す（`https://api.z.ai/api/v1`、`env_key`） | 同じ形に、入れた URL と、あればキーを渡す（Responses の形で話せる接続先だけ） |
-| Qwen Code | 選べない（使ってよいかを Z.ai の説明で確かめるまで） | 環境変数 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL` に、入れた URL、あればキー、選んだモデルを渡す |
+| Qwen Code | 選べない（使ってよいかを Z.ai の説明で確かめるまで） | 話す形を引数 `--auth-type`（`openai`、Messages だけの接続先では `anthropic`）で決め、環境変数 `OPENAI_BASE_URL` と `OPENAI_API_KEY`（Messages では `ANTHROPIC_BASE_URL` と `ANTHROPIC_API_KEY`）に、入れた URL とキー、引数 `--model` に選んだモデルを渡す。Responses だけの接続先では `OPENAI_WIRE_API=responses` も渡す |
 | Hermes Agent | `--provider zai` と `GLM_API_KEY`、`GLM_BASE_URL` | `--provider openai-api` と `OPENAI_BASE_URL`、`OPENAI_API_KEY` |
 | OpenCode | 起動ごとの設定で `provider` に 1 件足し、`baseURL` と `{env:…}` のキーを渡す | 同じ形 |
+
+  - キーの無い接続先で、キーが無いと始まらないツール（Claude Code、Qwen Code）には、キーではない決まった文字を渡す。渡さないと、Claude Code は利用者自身のログインの情報を、その接続先へ送るおそれがある。
+  - 利用者の環境にある、ほかのサービスのキー、接続先、追加のヘッダーは、この起動から外す。
+  - モデルは、役割ごとの環境変数を含めて、選んだ 1 つにそろえる。接続先が知らない名前を頼まないためである。
 
 - **FR-038**: 使った分の支払いになるつなぎ先は、足せるが、自動では使わない（FR-031）。キーだけでは支払い方を見分けられないサービス（Z.ai など）は、枠のあるプランのキーだと利用者が選んだ時だけ、自動で使う。手元のモデルは支払いが無いものとして扱う。
 - **FR-039**: モデルの対応表に無いつなぎ先は、手で始める時だけ使え、担当と PM の自動の起動には使わない。理由を行に示す。
@@ -221,6 +225,7 @@ supersedes_issues: []
 
 ## 変更履歴
 
+- v25 r1（2026-12-25、#9052）：FR-037 の Qwen Code への渡し方を直した。環境変数だけでは話す形が決まらず、利用者の設定の値が使われるので、引数で決める（Qwen Code の公式の model-providers の説明。2026-11-28 の写し）。キーの無い接続先と、ほかのサービスの値を外す決まりを足した。
 - v24 r1（2026-12-25、#7007、#8149）：意味変更。手元のモデルが任意のキーを持てるようにし、Qwen Code への渡し方を足した（FR-035・FR-037）。
 - v23 r1（2026-12-25、#7007、#8149）：意味変更。「ツール」と「アカウント」の 2 つに戻すオーナー決定を、FR-004・FR-026・FR-027・AC-020 に反映した。
 - v22 r1（2026-12-25、#7007、#8149）：意味変更。担当の登録をなくすオーナー決定を反映し、担当の並びと担当ごとの順に関わる要件に印を付けた。
