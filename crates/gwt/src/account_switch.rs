@@ -526,6 +526,19 @@ mod tests {
             assert_eq!(config.resume_session_id.as_deref(), conversation);
             assert!(start(&mut config, Some(&session)).unwrap().is_some());
         }
+        // A launch built elsewhere, like Resume of a Work, is held to it too.
+        for (mode, predecessor) in [
+            (gwt_agent::SessionMode::Resume, Some(session.id.as_str())),
+            (gwt_agent::SessionMode::Continue, Some(session.id.as_str())),
+            (gwt_agent::SessionMode::Normal, None),
+        ] {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::ClaudeCode)
+                .session_mode(mode)
+                .build();
+            crate::session_launch::stay_on_model_server(&mut config, &session);
+            assert_eq!(config.predecessor_session_id.as_deref(), predecessor);
+            assert!(start(&mut config, Some(&session)).unwrap().is_some());
+        }
         // Another conversation does not come here.
         let mut foreign = new(AgentId::ClaudeCode, Some("model-server-work"));
         foreign.resume_session_id = Some("of-another-account".into());
