@@ -29437,7 +29437,7 @@ exit 1
             .exclusion_reason
             .as_deref()
             .unwrap()
-            .contains("labels are read"));
+            .contains("an earlier version saved"));
         assert_eq!(
             label_cached.prefs().pending_launch_deliveries,
             held.pending_launch_deliveries
@@ -29588,7 +29588,7 @@ exit 1
             .exclusion_reason
             .as_deref()
             .unwrap()
-            .contains("not selected"));
+            .contains("an earlier version saved"));
         assert_eq!(persisted.pending_effects.iter().filter(|effect| matches!(
             &effect.payload, crate::IssueMonitorEffectPayload::ReleaseClaim { issue_number: 48, claim_id, owner }
                 if claim_id == "claim-48" && owner == "owner"
@@ -29738,14 +29738,15 @@ exit 1
         ));
         let mut restored = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), persisted);
         restored.set_source_repository(Some(("akiojin", "gwt")));
-        let mut allowed = candidates[5].clone();
-        allowed.labels.push("server".into());
-        restored.record_candidate(allowed);
+        assert!(!restored.local_terminal_queue_numbers().contains(&48));
+        // Queued again, it starts whatever its labels are.
+        restored.terminal_queue_push(&[48], "operator", &now);
+        restored.record_candidate(candidates[5].clone());
         assert!(restored.apply_confirmed_claim(
             48,
-            "allowed-claim",
+            "requeued-claim",
             "owner",
-            "allowed-effect",
+            "requeued-effect",
             &now
         ));
         assert_eq!(restored.attempt_count(48), 1);

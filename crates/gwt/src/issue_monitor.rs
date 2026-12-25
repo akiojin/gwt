@@ -6083,9 +6083,10 @@ pub struct IssueMonitorState {
     allowed_labels: Vec<String>,
     #[serde(default)]
     allowed_labels_review: Option<BTreeSet<u64>>,
-    /// This process settled the review; a rebase onto an older save keeps it.
+    /// What this process left after settling the review; a rebase onto an older
+    /// save keeps it.
     #[serde(default)]
-    allowed_labels_reviewed: bool,
+    allowed_labels_settled: Option<BTreeSet<u64>>,
     #[serde(default)]
     label_excluded_issues: BTreeSet<u64>,
     /// Issue #7845: GitHub's sub-issue parent of each Issue in the last live
@@ -9859,7 +9860,7 @@ impl IssueMonitorState {
             active_launches: Vec::new(),
             allowed_labels: Vec::new(),
             allowed_labels_review: None,
-            allowed_labels_reviewed: false,
+            allowed_labels_settled: None,
             label_excluded_issues: BTreeSet::new(),
             issue_parents: BTreeMap::new(),
             sub_issue_exclusions: Vec::new(),
@@ -13913,10 +13914,16 @@ impl IssueMonitorState {
         self.environments_known = disk.environments_known.clone();
         self.environments_off = disk.environments_off.clone();
         self.allowed_labels = disk.allowed_labels.clone();
-        self.allowed_labels_review = if self.allowed_labels_reviewed {
-            Some(BTreeSet::new())
-        } else {
-            disk.pending_allowed_labels_review()
+        let pending = disk.pending_allowed_labels_review();
+        self.allowed_labels_review = match self.allowed_labels_settled.as_mut() {
+            Some(settled) => {
+                // Whatever left the review on disk since then stays out of it.
+                if let Some(pending) = pending {
+                    settled.retain(|number| pending.contains(number));
+                }
+                Some(settled.clone())
+            }
+            None => pending,
         };
         self.apply_terminal_queue_retirements();
         self.apply_priority_order_to_queue();
@@ -18056,8 +18063,10 @@ impl IssueMonitorState {
                                 self.candidate_exclusion(&item.issue)
                                     .map(|(_, reason)| reason)
                                     .or_else(|| {
-                                        (!self.allows_issue_labels(&item.issue))
-                                            .then(|| "held until its labels are read".to_string())
+                                        (!self.allows_issue_labels(&item.issue)).then(|| {
+                                            "held by the labels an earlier version saved"
+                                                .to_string()
+                                        })
                                     })
                             })
                         } else {
@@ -21973,7 +21982,7 @@ impl IssueMonitorState {
                 (!allowed).then(|| {
                     (
                         MonitorInboxState::Skipped,
-                        "held until its labels are read".to_string(),
+                        "held by the labels an earlier version saved".to_string(),
                     )
                 })
             })
@@ -22489,9 +22498,14 @@ impl IssueMonitorState {
     }
 
     /// A complete live list shows the labels of every open Issue, so nothing is
-    /// left to review after it.
+    /// left to review after it, except a held Issue whose launch is already on
+    /// its way: it stays until the scan's commit has cancelled that launch.
     fn settle_allowed_labels_review(&mut self, issues: &[IssueMonitorIssue]) {
-        if self.allowed_labels_review.is_none() || self.allowed_labels_reviewed {
+        if self
+            .allowed_labels_review
+            .as_ref()
+            .is_none_or(BTreeSet::is_empty)
+        {
             return;
         }
         let held = issues
@@ -22500,6 +22514,12 @@ impl IssueMonitorState {
                 issue.state == IssueMonitorIssueState::Open && !self.allows_issue_labels(issue)
             })
             .map(|issue| issue.number)
+            .collect::<BTreeSet<_>>();
+        let remaining = self
+            .pending_launch_deliveries
+            .iter()
+            .map(|delivery| delivery.issue_number)
+            .filter(|number| held.contains(number))
             .collect::<BTreeSet<_>>();
         let held = self
             .terminal_queues
@@ -22510,9 +22530,8 @@ impl IssueMonitorState {
             .cloned()
             .collect();
         self.retire_terminal_queue_entries(held);
-        self.allowed_labels_review = Some(BTreeSet::new());
-        self.allowed_labels_reviewed = true;
-        self.label_excluded_issues.clear();
+        self.allowed_labels_review = Some(remaining.clone());
+        self.allowed_labels_settled = Some(remaining);
     }
 
     /// Issue #7845: replace the sub-issue parents with the last live list's.
@@ -22667,7 +22686,13 @@ impl IssueMonitorState {
         for number in issue_numbers {
             self.terminal_queue_retirements.remove(number);
             // Someone chose it now, whatever its labels are.
-            if let Some(review) = self.allowed_labels_review.as_mut() {
+            for review in [
+                &mut self.allowed_labels_review,
+                &mut self.allowed_labels_settled,
+            ]
+            .into_iter()
+            .flatten()
+            {
                 review.remove(number);
             }
             self.label_excluded_issues.remove(number);
