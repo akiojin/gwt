@@ -12,6 +12,7 @@ use super::{
     },
 };
 use crate as gwt;
+use crate::launch_stage::LaunchStage;
 use crate::{
     agent_capability::AgentCapabilityIssuer,
     docker_launch::{
@@ -21,7 +22,8 @@ use crate::{
         DockerLaunchBinding,
     },
     launch_runtime::{
-        apply_windows_host_shell_wrapper, install_launch_gwt_bin_env, resolve_launch_worktree,
+        apply_windows_host_shell_wrapper, install_launch_gwt_bin_env,
+        resolve_and_hold_launch_worktree,
     },
     refresh_managed_gwt_assets_for_agent_with_codex_hook_discovery_mode,
     session_launch::recovery::{
@@ -89,6 +91,7 @@ pub struct AgentLaunchInput {
 
 /// Public display updates emitted while owner-local launch preparation runs.
 pub enum AgentLaunchEvent {
+    Stage(LaunchStage),
     Progress {
         message: String,
     },
@@ -222,6 +225,29 @@ pub(super) fn check_launch_permission(
     Ok(record)
 }
 
+/// Give a resumed agent the words it reads first.
+///
+/// `after_handoff` means the last argument is already the handoff text of a
+/// new conversation; the words then follow it, because a tool takes one prompt.
+pub fn append_first_message(
+    config: &mut gwt_agent::LaunchConfig,
+    text: String,
+    after_handoff: bool,
+) {
+    let text = if after_handoff {
+        format!("{}\n\n{text}", config.args.pop().unwrap_or_default())
+    } else {
+        text
+    };
+    // A long text would not fit the command line, and one that starts with a
+    // dash would be read as an option. Both travel in a file.
+    if text.chars().count() > 4_096 || text.starts_with('-') {
+        config.pending_initial_prompt = Some(text);
+    } else {
+        config.append_initial_prompt(text);
+    }
+}
+
 /// Prepare the durable Session and process command on the owner's blocking worker.
 pub fn prepare_agent_launch(
     input: AgentLaunchInput,
@@ -278,10 +304,9 @@ pub fn prepare_agent_launch(
             );
         }
         let phase = LaunchPhaseTimer::start("worktree");
-        emit(AgentLaunchEvent::Progress {
-            message: "Preparing worktree...".to_string(),
-        });
-        resolve_launch_worktree(Path::new(&project_root), &mut config)?;
+        emit(AgentLaunchEvent::Stage(LaunchStage::Worktree));
+        let worktree_hold =
+            resolve_and_hold_launch_worktree(Path::new(&project_root), &mut config)?;
         let managed_codex_worktree = if issue_monitor_trust_candidate.is_some()
             && config.agent_id == gwt_agent::AgentId::Codex
         {
@@ -304,18 +329,16 @@ pub fn prepare_agent_launch(
         phase.finish();
 
         let phase = LaunchPhaseTimer::start("docker");
-        emit(AgentLaunchEvent::Progress {
-            message: "Starting Docker service...".to_string(),
-        });
-        let docker_launch_binding =
-            prepare_docker_runtime_for_launch(Path::new(&project_root), &mut config)?;
+        let docker_launch_binding = prepare_docker_runtime_for_launch(
+            Path::new(&project_root),
+            &mut config,
+            &mut |stage| emit(AgentLaunchEvent::Stage(stage)),
+        )?;
         phases.mark("docker");
         phase.finish();
 
         let phase = LaunchPhaseTimer::start("environment");
-        emit(AgentLaunchEvent::Progress {
-            message: "Configuring work...".to_string(),
-        });
+        emit(AgentLaunchEvent::Stage(LaunchStage::Configuration));
         let worktree_path = gwt_core::paths::normalize_windows_child_process_path(
             &config
                 .working_dir
@@ -480,6 +503,20 @@ pub fn prepare_agent_launch(
         }
 
         install_launch_gwt_bin_env(&mut config.env_vars, config.runtime_target)?;
+        gwt::github_apps::seat::prepare(
+            Path::new(&project_root),
+            if pm_launch {
+                Some(gwt::github_apps::AppHolder::Pm)
+            } else {
+                config.env_vars.get("GWT_AGENT_MEMBER_ID").map(|member_id| {
+                    gwt::github_apps::AppHolder::Member {
+                        member_id: member_id.clone(),
+                    }
+                })
+            },
+            config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker,
+            &mut config.env_vars,
+        )?;
         // SPEC #1921 Phase 86 (#3813): resolve the resource policy and
         // build parallelism before Docker materializes the exec environment
         // so container agents receive the same budget variables.
@@ -525,6 +562,9 @@ pub fn prepare_agent_launch(
         let agent_id = config.agent_id.clone();
         let mut session =
             initialize_launch_session(&worktree_path, Path::new(&project_root), &config);
+        if let Some(source) = predecessor.as_ref().filter(|_| config.automatic_restore) {
+            session.inherit_interruption_count(source);
+        }
         gwt::account_switch::record_launch_account(
             &mut session,
             predecessor.as_ref(),
@@ -970,6 +1010,19 @@ pub fn prepare_agent_launch(
         if let Some(token) = copilot_token {
             spawn_env.insert(gwt::account_homes::COPILOT_TOKEN_ENV.into(), token);
         }
+        // The PM's config homes stand in its runtime directory, beside the
+        // skills and hooks that were just written there.
+        if let Some(runtime) = pm_provider_runtime_dir(&config) {
+            spawn_env.extend(
+                gwt_agent::launch::worktree_config_env(
+                    &config.agent_id,
+                    &runtime,
+                    config.skip_permissions,
+                )
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value)),
+            );
+        }
         let process_launch = ProcessLaunch {
             initial_prompt_file,
             command: config.command.clone(),
@@ -978,6 +1031,7 @@ pub fn prepare_agent_launch(
             remove_env: config.remove_env.clone(),
             cwd: pm_provider_runtime_dir(&config).or_else(|| config.working_dir.clone()),
             resource_policy,
+            worktree_hold,
         };
         // Issue #3490 AC-1: without a Backend Override profile every Codex
         // process shares the user's `~/.codex`, and two of them
@@ -1002,6 +1056,7 @@ pub fn prepare_agent_launch(
             phases.mark("codex_pace");
             phase.finish();
         }
+        emit(AgentLaunchEvent::Stage(LaunchStage::AgentStart));
         Ok((
             process_launch,
             session_id,
@@ -2258,5 +2313,31 @@ mod grok_repository_trust_tests {
             None
         );
         assert_eq!(config.args, original);
+    }
+}
+
+#[cfg(test)]
+mod first_message_tests {
+    use super::append_first_message;
+
+    #[test]
+    fn words_a_command_line_cannot_carry_travel_in_a_file() {
+        let build = || {
+            gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+                .session_mode(gwt_agent::SessionMode::Resume)
+                .resume_session_id("conversation")
+                .build()
+        };
+        let mut config = build();
+        append_first_message(&mut config, "Go on.".into(), false);
+        assert_eq!(config.args.last().map(String::as_str), Some("Go on."));
+        assert_eq!(config.pending_initial_prompt, None);
+
+        for text in ["- fix the list".to_string(), "x".repeat(4_097)] {
+            let mut config = build();
+            append_first_message(&mut config, text.clone(), false);
+            assert_eq!(config.args, build().args);
+            assert_eq!(config.pending_initial_prompt, Some(text));
+        }
     }
 }

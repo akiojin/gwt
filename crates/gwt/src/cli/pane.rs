@@ -783,6 +783,12 @@ async fn send_pane_input_guarded(
             )
         })?;
 
+    // What is typed into the overall PM's pane counts as the owner's words and
+    // may be passed on to every project (#8152).
+    if crate::overall_pm::session_is_overall_pm(&session_id).unwrap_or(false) {
+        return Err("the overall PM cannot type into its own pane".into());
+    }
+
     let windows = request_window_list(ws_url, project_root).await?;
     let window_id = resolve_send_target(&windows, requested_id, &session_id)?;
     let line = ensure_trailing_submit(text);

@@ -658,6 +658,23 @@ impl CandidateSnapshot {
         result
     }
 
+    /// The confirmed candidates at the head of the queue whose revision is the
+    /// one the last complete reconciliation applied (FR-8651-3). One behind a
+    /// candidate that has to wait never overtakes it (FR-8651-13).
+    pub fn confirmed_as_reconciled(&self, monitor: &IssueMonitorState) -> BTreeSet<u64> {
+        self.queue
+            .iter()
+            .filter(|number| self.confirmed.contains(number))
+            .take_while(|number| {
+                self.rows
+                    .get(number)
+                    .and_then(|row| row.evidence.launch.as_ref())
+                    .is_some_and(|launch| is_reconciled_revision(monitor, &launch.value.issue))
+            })
+            .copied()
+            .collect()
+    }
+
     pub fn current_for(
         &self,
         set: &crate::issue_cache::MonitorWorkingSet,
@@ -2630,29 +2647,18 @@ fn load_open_pr_launch_observations(
         .iter()
         .filter(|issue| {
             // Queue labels alone are observations, not local launch admission.
-            // Retain candidates that urgent/refill or settlement recovery may
-            // admit during this scan, even before they have local membership.
+            // Retain candidates that settlement recovery may admit during this
+            // scan, even before they have local membership.
             issue.state == IssueMonitorIssueState::Open
-                && (prefs.terminal_queue_auto_refill
-                    || local.is_some_and(|queue| {
-                        queue
-                            .entries
-                            .iter()
-                            .any(|entry| entry.number == issue.number)
-                    })
-                    || issue
-                        .labels
+                && (local.is_some_and(|queue| {
+                    queue
+                        .entries
                         .iter()
-                        .any(|label| label.eq_ignore_ascii_case("urgent"))
-                    || prefs
-                        .urgent_queue
-                        .grants
-                        .get(&issue.number)
-                        .is_some_and(|grant| grant.label_present)
-                    || prefs
-                        .merged_issue_settlements
-                        .iter()
-                        .any(|settlement| settlement.issue_number == issue.number))
+                        .any(|entry| entry.number == issue.number)
+                }) || prefs
+                    .merged_issue_settlements
+                    .iter()
+                    .any(|settlement| settlement.issue_number == issue.number))
         })
         .collect();
     if candidates.is_empty() {
@@ -3391,6 +3397,7 @@ pub fn scan_loaded_issue_monitor_candidates_for_project_tab(
     if let Some(observed_at) = &loaded.open_pr_observed_at {
         monitor.reconcile_open_pr_holds(&loaded.open_pr_observations, observed_at);
     }
+    monitor.require_known_authors();
     // The scan reconciles credential identity before planning claims. The
     // usage poller reads transcripts separately for usage telemetry.
     let usage_config = gwt_config::Settings::load().unwrap_or_default().usage;
@@ -3492,17 +3499,19 @@ pub fn revision_confirmed_candidates(
     loaded
         .issues
         .iter()
-        .filter(|live| {
-            live.state == IssueMonitorIssueState::Open
-                && live.updated_at.is_some()
-                && monitor.inbox_item(live.number).is_some_and(|item| {
-                    item.issue.updated_at == live.updated_at
-                        && item.issue.state == live.state
-                        && item.issue.labels == live.labels
-                })
-        })
+        .filter(|live| is_reconciled_revision(monitor, live))
         .map(|live| live.number)
         .collect()
+}
+
+fn is_reconciled_revision(monitor: &IssueMonitorState, live: &IssueMonitorIssue) -> bool {
+    live.state == IssueMonitorIssueState::Open
+        && live.updated_at.is_some()
+        && monitor.inbox_item(live.number).is_some_and(|item| {
+            item.issue.updated_at == live.updated_at
+                && item.issue.state == live.state
+                && item.issue.labels == live.labels
+        })
 }
 
 /// Issue #3933 AC-2 (review follow-up): read one candidate's authoritative state
@@ -5278,6 +5287,25 @@ pub fn bind_issue_monitor_source_repository(monitor: &mut IssueMonitorState, pro
     );
 }
 
+/// Take over what the user answered, and who can write, before a scan plans.
+/// A failed read keeps what is known; it never lets an unknown author through.
+pub fn refresh_start_gate_for_scan(
+    monitor: &mut IssueMonitorState,
+    project_root: &Path,
+    owner: &str,
+    repo: &str,
+) {
+    let refreshed = crate::issue_monitor::refresh_start_gate(project_root, monitor, || {
+        run_budgeted_readback_stage(IssueMonitorScanStage::CandidateLoad, || {
+            gwt_git::repository_writers::fetch(owner, repo)
+        })
+        .map_err(|error| error.to_string())
+    });
+    if let Err(error) = refreshed {
+        tracing::warn!(%error, "what waits for the user's answer could not be refreshed");
+    }
+}
+
 /// Issue #6096: resolve a GitHub `origin` from the repository's Git config
 /// files before spawning `git remote get-url origin`. Launch admission binds
 /// the source on every attempt, and one Git spawn costs seconds on a loaded
@@ -6425,8 +6453,9 @@ pub(crate) mod tests {
                 .iter()
                 .map(|entry| entry.number)
                 .collect::<Vec<_>>(),
-            vec![2, 1]
+            vec![1, 2]
         );
+        assert_eq!(projection.entries[0].assigned_by.as_deref(), Some("other"));
     }
 
     #[test]
@@ -6589,7 +6618,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             linked.keys().copied().collect::<Vec<_>>(),
-            vec![42, 44, 45, 46]
+            vec![42, 46],
+            "an urgent label does not nominate local PR reads either"
         );
         assert!(observations.get(&42).is_some_and(Option::is_some));
         assert!(
@@ -6606,27 +6636,6 @@ pub(crate) mod tests {
             .unwrap()
             .replace('"', "")
             .contains("pr view 8 "));
-
-        prefs.terminal_queue_auto_refill = true;
-        let (_, _, refill) = load_open_pr_launch_observations(
-            &repo_path,
-            "issue6877",
-            "launch-frontier",
-            &issues,
-            &prefs,
-            &mut |_| {},
-        );
-        assert_eq!(
-            refill.keys().copied().collect::<Vec<_>>(),
-            (42..=47).collect::<Vec<_>>()
-        );
-        assert!(
-            std::fs::read_to_string(&calls)
-                .unwrap()
-                .replace('"', "")
-                .contains("pr view 8 "),
-            "refill refreshes the formerly unselected hold"
-        );
     }
 
     #[test]
@@ -6721,6 +6730,7 @@ pub(crate) mod tests {
             issue_parents: Default::default(),
         };
         let mut monitor = test_monitor(Default::default());
+        monitor.terminal_queue_push(&[7], "operator", "2026-10-03T00:00:00Z");
         scan_loaded_issue_monitor_candidates(&mut monitor, &loaded, &repo, "2026-10-03T00:00:00Z");
         let status = monitor.status_view();
         let entry = status
@@ -6885,12 +6895,12 @@ pub(crate) mod tests {
             CommentSnapshot {
                 id: CommentId(701),
                 body: "<!-- artifact:tasks BEGIN part=1/2 -->\n- [x] T-001\n<!-- artifact:tasks END part=1/2 -->".into(),
-                updated_at: UpdatedAt::new(updated_at),
+                updated_at: UpdatedAt::new(updated_at), origin: None,
             },
             CommentSnapshot {
                 id: CommentId(702),
                 body: "<!-- artifact:tasks BEGIN part=2/2 -->\n- [ ] T-002\n<!-- artifact:tasks END part=2/2 -->".into(),
-                updated_at: UpdatedAt::new(updated_at),
+                updated_at: UpdatedAt::new(updated_at), origin: None,
             },
         ];
         snapshot
@@ -7471,7 +7481,7 @@ pub(crate) mod tests {
                             id: CommentId(700),
                             body: "<!-- artifact:plan BEGIN -->\nPlan body\n<!-- artifact:plan END -->"
                                 .to_string(),
-                            updated_at: UpdatedAt::new("2026-08-05T10:00:00Z"),
+                            updated_at: UpdatedAt::new("2026-08-05T10:00:00Z"), origin: None,
                         }],
                     })
                     .map_err(|error| error.to_string())
@@ -7536,6 +7546,7 @@ pub(crate) mod tests {
             },
         );
         monitor.inbox.push(crate::IssueMonitorInboxItem {
+            start_waits: Vec::new(),
             dependency: None,
             issue: issue(42),
             state: MonitorInboxState::Launched,
@@ -7813,7 +7824,6 @@ pub(crate) mod tests {
         let selection = crate::select_launch_profile(
             monitor.launch_profile_pool(),
             &Default::default(),
-            &[],
             None,
             "2026-07-02T00:00:10Z",
         );
@@ -9320,7 +9330,6 @@ pub(crate) mod tests {
             assert_eq!(committed.active_count(), 0, "{case}");
             let mut restored =
                 test_monitor_with_prefs(IssueMonitorConfig::default(), committed.prefs());
-            restored.set_terminal_queue_auto_refill(true, 1);
             scan_loaded_issue_monitor_candidates_for_project_tab(
                 &mut restored,
                 &loaded,
@@ -9605,6 +9614,7 @@ pub(crate) mod tests {
                     id: CommentId(comment_id),
                     body: wrapped,
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 }],
             )
         } else {
@@ -9786,6 +9796,7 @@ pub(crate) mod tests {
                            <!-- artifact:plan END -->"
                         .to_string(),
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 },
                 CommentSnapshot {
                     id: CommentId(spec_comment),
@@ -9794,6 +9805,7 @@ pub(crate) mod tests {
                          <!-- artifact:spec END -->"
                     ),
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 },
             ],
         };
@@ -10281,6 +10293,7 @@ pub(crate) mod tests {
             id: gwt_github::client::CommentId(1),
             body: "Keep the existing discussion".into(),
             updated_at: source.updated_at.clone(),
+            origin: None,
         }];
         assert!(cache
             .write_snapshot_with_receipt(&source)

@@ -111,9 +111,9 @@ test("AC-1: Home is the conversation with the PM and carries no project status o
   assert.match(first.textContent, /I recommend: Approve and start\. Nothing else changes by waiting\./);
   assert.match(first.textContent, /Only this project is affected\./);
   assert.equal(first.querySelector("dl, table, h2, h3"), null, "no card structure inside a message");
-  // The header's PM entry counts the same decisions Home shows.
+  // The header's Needs you entry counts the same decisions Home shows.
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "3 decisions waiting");
-  assert.equal(document.querySelector('.app-head [data-destination="pm"] .app-head__count').textContent, "3");
+  assert.equal(document.querySelector('[data-destination="decisions"] .app-head__count').textContent, "3");
   // No project list, link, execution status or owner health is part of Home.
   for (const selector of ["a[href^='/p/']", "[data-hub-list]", "[data-project-execution]", "[data-project-health]", "[data-close-project]"]) {
     assert.equal(home().querySelector(selector), null, `${selector} must not appear on Home`);
@@ -167,7 +167,7 @@ test("AC-2: an option in the PM's message answers the decision of its own projec
   assert.equal(resolved.nextElementSibling.hasAttribute("data-home-greeting"), true);
   assert.match(resolved.querySelector("summary").textContent, /Resolved.*Fix the mapping and continue the import\?.*Fix and continue/);
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
-  assert.equal(document.querySelector('.app-head [data-destination="pm"] .app-head__count').textContent, "2");
+  assert.equal(document.querySelector('[data-destination="decisions"] .app-head__count').textContent, "2");
 });
 
 test("AC-2: a refused answer keeps the decision open and says why", async () => {
@@ -248,7 +248,7 @@ test("AC-4: Decide later moves the decision to the queue's tail and keeps it cou
   assert.equal(topics().length, 2);
   assert.equal(topics()[0].querySelector('[role="status"]').textContent, "Kept waiting. Nothing was decided.");
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
-  assert.equal(document.querySelector('.app-head [data-destination="pm"] .app-head__count').textContent, "2");
+  assert.equal(document.querySelector('[data-destination="decisions"] .app-head__count').textContent, "2");
 });
 
 test("AC-4: the count is the queues' own waiting count, never a recount of the topics", () => {
@@ -260,7 +260,7 @@ test("AC-4: the count is the queues' own waiting count, never a recount of the t
   assert.equal(topics()[0].querySelector("[data-home-option]"), null);
   assert.ok(topics()[0].querySelector("[data-home-reply]"));
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "1 decision waiting");
-  assert.equal(document.querySelector('.app-head [data-destination="pm"] .app-head__count').textContent, "1");
+  assert.equal(document.querySelector('[data-destination="decisions"] .app-head__count').textContent, "1");
 });
 
 test("a reply goes through the one composer, to the topic it names", async () => {
@@ -384,10 +384,10 @@ test("AC-3: twenty open projects stay one conversation, and Projects is one step
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "1 decision waiting");
   assert.equal(home().querySelectorAll("[data-home-project] option").length, 21, "every open project can be addressed");
   assert.equal(home().querySelector("a[href^='/p/']"), null, "no project list on Home");
-  await click(document.querySelector('.app-head [data-destination="projects"]'));
+  await click(document.querySelector('[data-destination="projects"]'));
   assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
-  assert.equal(document.querySelectorAll('[data-hub-list="open"] a').length, 20);
-  await click(document.querySelector('.app-head [data-destination="pm"]'));
+  assert.equal(document.querySelectorAll('[data-hub-list="open"] a.gwt-hub__project').length, 20);
+  await click(document.querySelector('[data-destination="pm"]'));
   assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
 });
 

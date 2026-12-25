@@ -37,14 +37,13 @@ test('typed model content selects the renderer across surfaces', async ({ page }
   await page.addInitScript(value => localStorage.setItem('gwt:ui:theme', value), theme);
   await gotoEmbeddedModules(page);
   const style = await page.addStyleTag({ content: `
-    body { height: auto !important; overflow: auto !important; }
+    body { display: block !important; height: auto !important; overflow: auto !important; }
     body > :not(#typed-content-host):not(script) { display: none !important; }
     #typed-content-host { display: grid; gap: var(--space-3); padding: var(--space-3); background: var(--color-canvas); color: var(--color-text); }
     #typed-content-host > section { height: 820px; min-height: 0; border: 1px solid var(--color-border); background: var(--color-surface); overflow: auto; }
     #typed-content-host > section > h2 { margin: var(--space-2); }
     #typed-content-host [data-factory-root] { position: relative; contain: layout paint; height: 760px; }
     #typed-content-host .window-body { position: relative; inset: auto; height: 100%; }
-    #typed-content-host .release-notes-window { position: relative; inset: auto; transform: none; width: 100%; height: 760px; max-width: none; max-height: none; }
   ` });
   try {
     // Controlled factory acceptance against the checkout's hosted modules.
@@ -123,11 +122,11 @@ test('typed model content selects the renderer across surfaces', async ({ page }
 
       const releaseRoot = mount('release', 'Release Notes');
       const release = releaseModule.createReleaseNotesWindow({ document, send: noop });
-      cleanup.push(() => release.close());
       release.handlePayload({ entries: [{ version: '9.0.0', date: '2026-10-21', sections: [
         { ...markdown, heading: 'Markdown' }, { heading: 'Legacy items', items: [literal] },
       ] }] });
-      releaseRoot.append(release._state.root);
+      release.setVisible(true);
+      releaseRoot.append(release.element);
       return { literal,
         types: [board.boardStateMap.get(boardWindow.id).entries.map((row: any) => row.content.type),
           knowledge.knowledgeBridgeStateMap.get(knowledgeWindow.id).detail.sections.map((section: any) => section.content.type)] };
@@ -135,12 +134,12 @@ test('typed model content selects the renderer across surfaces', async ({ page }
     expect(evidence.types).toEqual([Array(4).fill('markdown_tree'), Array(2).fill('markdown_tree')]);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const host = page.locator('#typed-content-host');
-    await host.locator('[data-surface="knowledge"] .knowledge-section').last().locator('summary').click();
+    await host.locator('[data-surface="knowledge"] details.knowledge-section').last().locator('summary').click();
     for (const surface of ['board', 'knowledge', 'release']) {
       const panel = host.locator(`:scope > [data-surface="${surface}"]`);
       await expect(panel.locator('.knowledge-markdown-body strong')).toHaveCount(surface === 'board' ? 2 : 1);
       await expect(panel.locator('.knowledge-markdown-body strong').first()).toBeVisible();
-      const plaintext = surface === 'release' ? panel.locator('.release-notes-section li') : panel.locator('.knowledge-markdown-body.is-plaintext');
+      const plaintext = surface === 'release' ? panel.locator('.gwt-updates__detail > section > ul > li') : panel.locator('.knowledge-markdown-body.is-plaintext');
       await expect(plaintext).toHaveCount(surface === 'board' ? 2 : 1);
       for (const body of await plaintext.all()) await expect(body).toHaveText(evidence.literal);
       await expect(plaintext.first()).toBeVisible();

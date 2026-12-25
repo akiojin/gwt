@@ -19,6 +19,41 @@ pub struct Status {
     /// Issue #7248: the last settled apply, shown in Settings status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_apply_result: Option<gwt_core::update::UpdateApplyResult>,
+    /// SPEC release-notes-window FR-030: the downloaded release of this install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_update: Option<StagedUpdate>,
+}
+
+/// A downloaded release that waits to be applied by the running executable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedUpdate {
+    pub version: String,
+    /// The user put it off, so the next launch of this executable applies it.
+    /// An automatic, held or older release is staged but never promised.
+    pub applies_on_next_start: bool,
+}
+
+/// What the pending manifest says about this executable. A payload another
+/// executable staged belongs to that install and is not reported here.
+pub fn staged_update() -> Option<StagedUpdate> {
+    use gwt_core::update;
+    let manifest = update::load_pending_update_manifest()?;
+    let exe = std::env::current_exe().ok()?;
+    let target = manifest.target_for(&exe);
+    if target == update::PendingUpdateTarget::AnotherExecutable {
+        return None;
+    }
+    let applies_on_next_start = target == update::PendingUpdateTarget::ThisExecutable
+        && update::pending_version_is_newer(&manifest.version, &update::effective_current_version())
+        // Automatic releases follow another rule at startup, so ask only
+        // whether the user's own choice permits it.
+        && manifest.permits_startup_apply(false, false)
+        && update::load_update_resume_marker()
+            .is_none_or(|marker| marker.to_version != manifest.version);
+    Some(StagedUpdate {
+        version: manifest.version,
+        applies_on_next_start,
+    })
 }
 
 /// Read the global preference and this project's effective admission hold.
@@ -46,6 +81,7 @@ pub fn status(project_root: &Path) -> io::Result<Status> {
         auto_apply_updates_effective: auto_apply_updates.unwrap_or(false),
         update_drain,
         last_apply_result: gwt_core::update::load_update_apply_result(),
+        staged_update: staged_update(),
     })
 }
 
@@ -78,7 +114,7 @@ fn decode_stored_project_prefs(
     if let Some(continuity) = value.get("last_auto_max_active_agents").cloned() {
         value["max_active_agents"] = continuity;
     }
-    let mut prefs: IssueMonitorPrefs = serde_json::from_value(value)?;
+    let mut prefs = IssueMonitorPrefs::from_stored(value)?;
     if let Some(drain) = prefs.update_drain.as_mut().filter(|drain| {
         drain.reason == IssueMonitorUpdateDrainReason::Auto && drain.automatic.is_none()
     }) {
@@ -132,11 +168,11 @@ fn set_with_legacy_reset(
     let enabled =
         Settings::persist_auto_apply_updates(&path, |configured| match (value, configured) {
             (Some(enabled), _) | (None, Some(enabled)) => Ok(enabled),
-            (None, None) => legacy_projects_enabled(untrusted_project).map_err(|error| {
-                gwt_config::ConfigError::ParseError {
+            (None, None) => legacy_projects_enabled(untrusted_project)
+                .map(|legacy| legacy.enabled)
+                .map_err(|error| gwt_config::ConfigError::ParseError {
                     reason: error.to_string(),
-                }
-            }),
+                }),
         })
         .map_err(io::Error::other)?;
     Ok(enabled)
@@ -145,6 +181,12 @@ fn set_with_legacy_reset(
 pub fn migrate() -> io::Result<bool> {
     if let Some(enabled) = configured()? {
         return Ok(enabled);
+    }
+    let legacy = legacy_projects_enabled(None)?;
+    if legacy.skipped_unreadable && !legacy.enabled {
+        // The unreadable project may hold the ON that decides this, so it
+        // stays undecided until that project can be read or a save forces it.
+        return Ok(false);
     }
     set(None)
 }
@@ -174,29 +216,56 @@ pub(crate) fn migrate_before_project_save(
             // its replacement baseline. Trusted legacy ON elsewhere survives.
             set_with_legacy_reset(None, Some(path))?;
         } else {
-            migrate()?;
+            set(None)?;
         }
     }
     Ok(())
 }
 
-fn legacy_projects_enabled(untrusted_project: Option<&Path>) -> io::Result<bool> {
+#[derive(Default)]
+struct LegacyProjects {
+    enabled: bool,
+    skipped_unreadable: bool,
+}
+
+fn legacy_projects_enabled(untrusted_project: Option<&Path>) -> io::Result<LegacyProjects> {
     let entries = match fs::read_dir(gwt_core::paths::gwt_projects_dir()) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(LegacyProjects::default())
+        }
         Err(error) => return Err(error),
     };
-    let mut enabled = false;
+    let mut legacy = LegacyProjects::default();
     for entry in entries {
-        let path = entry?.path().join("project-state/issue-monitor.json");
+        let project = entry?.path();
+        // Finder drops files such as .DS_Store beside the project folders.
+        if !project.is_dir() {
+            continue;
+        }
+        let path = project.join("project-state/issue-monitor.json");
         if untrusted_project == Some(path.as_path()) {
             continue;
         }
-        if let Some(prefs) = legacy_project_prefs(&path)? {
-            enabled |= prefs.auto_apply_updates.unwrap_or(prefs.autonomous_mode);
+        match legacy_project_prefs(&path) {
+            Ok(Some(prefs)) => {
+                legacy.enabled |= prefs.auto_apply_updates.unwrap_or(prefs.autonomous_mode);
+            }
+            Ok(None) => {}
+            // One unreadable project must not stop every settings save. It
+            // counts as OFF, the side that never restarts the app unasked.
+            Err(error) => {
+                legacy.skipped_unreadable = true;
+                tracing::warn!(
+                    target: "gwt::update",
+                    path = %path.display(),
+                    %error,
+                    "skipped an unreadable project while migrating the automatic update setting"
+                );
+            }
         }
     }
-    Ok(enabled)
+    Ok(legacy)
 }
 
 fn legacy_project_prefs(path: &Path) -> io::Result<Option<LegacyPrefs>> {
@@ -264,6 +333,55 @@ mod tests {
             "legacy ON cannot re-enable explicit OFF"
         );
         assert_eq!(super::configured().unwrap(), Some(false));
+    }
+
+    #[test]
+    fn migration_and_project_saves_skip_entries_that_are_not_readable_projects() {
+        for (readable_on, migrate_first) in [(true, true), (true, false), (false, true)] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            // The shared agent limit has its own migration, which must be done.
+            crate::machine_agent_settings::ensure_migrated().unwrap();
+            let projects = gwt_core::paths::gwt_projects_dir();
+            let prefs_path = |name: &str| {
+                let path = projects.join(name).join("project-state/issue-monitor.json");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                path
+            };
+            fs::write(
+                prefs_path("readable"),
+                serde_json::json!({"auto_apply_updates": readable_on}).to_string(),
+            )
+            .unwrap();
+            fs::write(prefs_path("broken"), "{").unwrap();
+            fs::write(projects.join(".DS_Store"), b"finder").unwrap();
+            fs::create_dir_all(projects.join("odd")).unwrap();
+            fs::write(projects.join("odd/project-state"), b"a file").unwrap();
+
+            if migrate_first {
+                assert_eq!(super::migrate().unwrap(), readable_on);
+            } else {
+                let saved = prefs_path("saved");
+                fs::write(&saved, "{}").unwrap();
+                crate::issue_monitor::save_issue_monitor_prefs(
+                    &saved,
+                    &crate::issue_monitor::IssueMonitorPrefs::default(),
+                )
+                .unwrap();
+            }
+            // A read leaves an OFF that the unreadable project could still
+            // overturn undecided; a save has to settle it.
+            let undecided = migrate_first && !readable_on;
+            assert_eq!(
+                super::configured().unwrap(),
+                (!undecided).then_some(readable_on)
+            );
+            assert_eq!(
+                fs::read_to_string(prefs_path("broken")).unwrap(),
+                "{",
+                "a skipped project keeps its bytes"
+            );
+        }
     }
 
     #[test]
@@ -370,6 +488,7 @@ mod tests {
             recorded_at: "2026-10-05T19:12:00Z".into(),
             message: Some("version mismatch".into()),
             notify_on_gui_startup: false,
+            target_exe: None,
         };
         gwt_core::update::persist_update_apply_result(&failure).unwrap();
         let status = super::status(&project_root).unwrap();
@@ -418,6 +537,51 @@ mod tests {
                     .update_drain,
                 prefs.update_drain
             );
+        }
+    }
+
+    // SPEC release-notes-window AC-037.
+    #[test]
+    fn staged_update_promises_the_next_start_only_for_a_release_the_user_put_off() {
+        use gwt_core::update::PendingUpdateOrigin::{Automatic, ManualLater};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        assert_eq!(super::staged_update(), None);
+        let payload = home.path().join("staged-gwt");
+        fs::write(&payload, b"staged payload").unwrap();
+        let this = std::env::current_exe().ok();
+        let other = Some(home.path().join("another-gwt"));
+        for (version, origin, deferred, target, expected) in [
+            ("999.0.0", ManualLater, false, &this, Some(true)),
+            ("999.0.0", Automatic, false, &this, Some(false)),
+            ("999.0.0", ManualLater, true, &this, Some(false)),
+            ("0.0.1", ManualLater, false, &this, Some(false)),
+            ("999.0.0", ManualLater, false, &None, Some(false)),
+            ("999.0.0", ManualLater, false, &other, None),
+        ] {
+            // Staging the same version again keeps its origin and hold.
+            gwt_core::update::clear_pending_update_manifest().unwrap();
+            gwt_core::update::persist_pending_update_manifest(
+                &gwt_core::update::PendingUpdateManifest {
+                    version: version.into(),
+                    asset_url: "https://example.invalid/update".into(),
+                    payload: gwt_core::update::PreparedPayload::PortableBinary {
+                        path: payload.clone(),
+                    },
+                    downloaded_at: "2026-12-25T00:00:00Z".into(),
+                    origin,
+                    auto_apply_deferred: deferred,
+                    target_exe: target.clone(),
+                },
+            )
+            .unwrap();
+            let staged = super::staged_update();
+            assert_eq!(
+                staged.as_ref().map(|staged| staged.applies_on_next_start),
+                expected,
+                "{version} {origin:?} deferred={deferred} target={target:?}"
+            );
+            assert!(staged.is_none_or(|staged| staged.version == version));
         }
     }
 

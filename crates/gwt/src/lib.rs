@@ -23,6 +23,8 @@ pub mod autonomous_handoff;
 pub mod backend_service;
 pub mod board_audience;
 pub mod board_discussion_sync;
+pub mod board_discussion_view;
+pub mod board_discussions;
 pub mod board_provider;
 pub mod board_read_receipts;
 pub mod board_remote;
@@ -43,13 +45,17 @@ pub mod disk_space;
 pub mod error_report;
 pub mod execution_environments;
 pub mod first_run_setup;
+pub mod github_apps;
 pub mod gui_single_instance;
+mod gwtctl;
 pub mod handlers;
+pub mod host_operations;
 pub mod index_resources;
 pub mod index_search;
 mod index_status_projection;
 pub mod index_worker;
 pub mod issue_cache;
+pub mod issue_edit;
 pub mod issue_monitor;
 pub mod issue_monitor_authz;
 pub mod issue_monitor_ci;
@@ -60,11 +66,13 @@ pub mod issue_monitor_review_check;
 pub mod issue_monitor_settlement;
 pub mod issue_monitor_worker;
 pub mod knowledge_bridge;
+pub mod launch_stage;
 mod launch_trace;
 pub mod launch_wizard;
 mod local_control;
 pub mod machine_agent_admission;
 pub mod machine_agent_settings;
+pub mod machine_memory_guard;
 pub mod managed_assets;
 pub mod memory_pressure;
 pub mod migration;
@@ -75,15 +83,18 @@ pub mod mobile_host;
 pub mod mobile_input_permit;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
+pub mod monitor_issue_state;
 pub mod native_app;
 pub mod native_notification_permission;
 pub mod native_notifications;
+pub mod overall_pm;
 #[doc(hidden)]
 pub mod perf;
 pub mod persistence;
 pub mod pm_activity;
 pub mod pm_conversation;
 pub mod pm_current;
+pub mod pm_limit;
 pub mod pm_planning;
 pub mod pm_policy;
 pub mod pm_registry;
@@ -95,6 +106,7 @@ pub mod project_execution_policy;
 pub mod project_notifications;
 pub mod project_open_control;
 pub mod project_runtime;
+pub mod project_specs;
 pub mod project_store_maintenance;
 pub mod project_transport;
 pub mod project_work_events;
@@ -102,17 +114,25 @@ pub mod protocol;
 pub mod provider_reset;
 pub mod pty_start_gate;
 pub mod recovery_delivery;
+pub mod request_task_sharing;
 pub mod runtime_daemon_events;
 pub mod runtime_gc;
+pub mod seat_host;
+pub mod session_history;
 pub mod session_inventory;
+pub mod session_output;
+pub mod setup_checks;
+pub mod spec_assignments;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod start_work;
 pub mod system_settings;
+pub mod terminal_gwtd;
 pub mod themes;
 pub mod update_control;
 pub mod update_drain;
 pub mod update_settings;
+pub mod usage_collection;
 pub mod user_hooks;
 pub mod web_protocol_enums;
 pub mod window_registry;
@@ -185,7 +205,7 @@ pub use custom_agents_service::{
 };
 pub use daemon_runtime::{HookForwardTarget, RuntimeHookEvent, RuntimeHookEventKind};
 pub use gwt_agent::{ClaudeCodeOpenaiCompatInput, PresetDefinition, PresetId};
-pub use index_search::{search_project_index, work_advisory};
+pub use index_search::{search_project_index, work_advisory, IndexSearchError};
 pub use index_worker::{
     aggregate_current_worktree_index_status_for_path,
     aggregate_current_worktree_index_status_with_inventory,
@@ -194,19 +214,19 @@ pub use index_worker::{
     collect_unhealthy_rebuild_targets_for_project_root, default_rebuild_runner,
     global_aggregated_status_cache, list_worktree_probe_inputs, manual_rebuild_runner,
     parse_scope_health, rebuild_index_target, AggregatedStatusCache, IndexRebuildRunnerFn,
-    IndexRebuildScope, IndexRebuildSpawner, ProjectIndexScopes, ProjectIndexStatusState,
-    ProjectIndexStatusView, RebuildProgress, RebuildTarget, ScopeHealthView, WorktreeMeta,
-    WorktreeProbeInput, WorktreeProbeOutcome,
+    IndexRebuildScope, IndexRebuildSpawner, ProjectIndexRebuildCell, ProjectIndexRebuildState,
+    ProjectIndexScopes, ProjectIndexStatusState, ProjectIndexStatusView, RebuildProgress,
+    RebuildTarget, ScopeHealthView, WorktreeMeta, WorktreeProbeInput, WorktreeProbeOutcome,
 };
 pub use issue_monitor::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs,
-    append_issue_monitor_requeue_reason, bind_autonomous_handoff_delivery_target_from_prefs,
-    claim_alongside_launch, clear_issue_monitor_authority_fence, clear_wait_on_record,
-    decide_merged_issue_settlement, declare_wait_on_record,
-    establish_issue_monitor_authority_fence, fail_launch_reservation,
-    fail_waiting_alongside_launch, first_reasoning, invalidate_wait_on_record,
-    is_auto_improve_candidate, is_legacy_git_launch_failure_for_project,
-    issue_monitor_authority_fence_path, issue_monitor_launch_delivery_requeue_reason,
+    append_issue_monitor_delivery_notes, append_issue_monitor_requeue_reason,
+    bind_autonomous_handoff_delivery_target_from_prefs, claim_alongside_launch,
+    clear_issue_monitor_authority_fence, clear_wait_on_record, decide_merged_issue_settlement,
+    declare_wait_on_record, establish_issue_monitor_authority_fence, fail_launch_reservation,
+    fail_waiting_alongside_launch, first_reasoning, hold_until_first_order,
+    invalidate_wait_on_record, is_auto_improve_candidate, is_legacy_git_launch_failure_for_project,
+    issue_monitor_authority_fence_path, issue_monitor_launch_delivery_notes,
     issue_monitor_launch_plan, issue_monitor_launch_profile_pool_summary,
     issue_monitor_launch_profile_summary, issue_monitor_launch_prompt,
     issue_monitor_launch_prompt_for_base, issue_monitor_launch_prompt_with_requeue_reason,
@@ -222,23 +242,23 @@ pub use issue_monitor::{
     record_autonomous_handoff_delivery_failure_from_prefs, record_autonomous_question_handoff,
     refuse_issue_restores, save_issue_monitor_prefs, scan_issue_monitor_candidates,
     scan_issue_monitor_candidates_with_provenance, select_launch_profile,
-    take_autonomous_resume_prompt_from_prefs, try_acquire_issue_monitor_local_fallback_lease,
-    try_mutate_issue_monitor_prefs, try_mutate_issue_monitor_prefs_without_authority_fence,
-    AutonomousHandoffDeliveryAttempt, AutonomousHandoffDeliveryFailureOutcome,
-    AutonomousHandoffDeliveryPreparation, AutonomousHandoffResumption, AutonomousIssueRecord,
-    AutonomousPendingQuestion, AutonomousPhase, AutonomousReviewDispatch,
-    AutonomousSteeringRequest, AutonomousWaitDeclaration, AutonomousWaitInvalidation,
-    AutonomousWaitOutcome, DeliveringExit, EligibilityDecision, IssueMonitorAgentStatus,
-    IssueMonitorAuthorityFence, IssueMonitorAuthorityFenceState, IssueMonitorAuthorityLease,
-    IssueMonitorCandidateSource, IssueMonitorClaimIdentity, IssueMonitorConfig,
-    IssueMonitorControlReceipt, IssueMonitorEffectAttemptKey, IssueMonitorEffectPayload,
-    IssueMonitorEffectState, IssueMonitorExecutionSettlement, IssueMonitorFailedIssue,
-    IssueMonitorFailoverOutcome, IssueMonitorFailure, IssueMonitorFailureClass,
-    IssueMonitorIdleKind, IssueMonitorIdlePaneClose, IssueMonitorIdleReconciliation,
-    IssueMonitorIdleReleaseRequest, IssueMonitorIdleWindow, IssueMonitorInboxItem,
-    IssueMonitorIssue, IssueMonitorIssueState, IssueMonitorLaunchBindingReconciliation,
-    IssueMonitorLaunchIdentity, IssueMonitorLaunchPlan, IssueMonitorLaunchProfile,
-    IssueMonitorLaunchProfileCandidate, IssueMonitorLaunchProfilePatch,
+    take_autonomous_resume_prompt_from_prefs, take_start_answers,
+    try_acquire_issue_monitor_local_fallback_lease, try_mutate_issue_monitor_prefs,
+    try_mutate_issue_monitor_prefs_without_authority_fence, AutonomousHandoffDeliveryAttempt,
+    AutonomousHandoffDeliveryFailureOutcome, AutonomousHandoffDeliveryPreparation,
+    AutonomousHandoffResumption, AutonomousIssueRecord, AutonomousPendingQuestion, AutonomousPhase,
+    AutonomousReviewDispatch, AutonomousSteeringRequest, AutonomousWaitDeclaration,
+    AutonomousWaitInvalidation, AutonomousWaitOutcome, DeliveringExit, EligibilityDecision,
+    IssueMonitorAgentStatus, IssueMonitorAuthorityFence, IssueMonitorAuthorityFenceState,
+    IssueMonitorAuthorityLease, IssueMonitorCandidateSource, IssueMonitorClaimIdentity,
+    IssueMonitorConfig, IssueMonitorControlReceipt, IssueMonitorEffectAttemptKey,
+    IssueMonitorEffectPayload, IssueMonitorEffectState, IssueMonitorExecutionSettlement,
+    IssueMonitorFailedIssue, IssueMonitorFailoverOutcome, IssueMonitorFailure,
+    IssueMonitorFailureClass, IssueMonitorIdleKind, IssueMonitorIdlePaneClose,
+    IssueMonitorIdleReconciliation, IssueMonitorIdleReleaseRequest, IssueMonitorIdleWindow,
+    IssueMonitorInboxItem, IssueMonitorIssue, IssueMonitorIssueState,
+    IssueMonitorLaunchBindingReconciliation, IssueMonitorLaunchIdentity, IssueMonitorLaunchPlan,
+    IssueMonitorLaunchProfile, IssueMonitorLaunchProfileCandidate, IssueMonitorLaunchProfilePatch,
     IssueMonitorLaunchProfileSource, IssueMonitorLaunchProfileSwitchError,
     IssueMonitorLaunchRequest, IssueMonitorLaunchSessionStrategy, IssueMonitorLaunchedIssue,
     IssueMonitorLaunchingIssue, IssueMonitorPrefs, IssueMonitorPrefsReset,
@@ -253,12 +273,12 @@ pub use issue_monitor::{
     IssueMonitorStopTarget, IssueMonitorTerminalWindowFacts, IssueMonitorUpdateDrain,
     IssueMonitorUpdateDrainControl, IssueMonitorUpdateDrainReason, IssueMonitorWaitSummary,
     IssueMonitorWindowObservation, IssueMonitorWindowSnapshot, IssueReadinessFailure,
-    IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord, LaunchProfileSelection,
-    LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement, MergedIssueSettlementAction,
-    MonitorInboxState, NeedsHumanKind, PendingIssueMonitorEffect, ProjectExecutionEnvironment,
-    WorkSettingsAuthor, AUTONOMOUS_WAIT_MAX_SECS, IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS,
-    LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION, STRANDED_LAUNCHED_ROW_GRACE_SECS,
-    UPDATE_DRAIN_RELEASE_OPERATION,
+    IssueStartGate, IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord,
+    LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement,
+    MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind, PendingIssueMonitorEffect,
+    ProjectExecutionEnvironment, WorkSettingsAuthor, AUTONOMOUS_WAIT_MAX_SECS,
+    IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS, LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
+    STRANDED_LAUNCHED_ROW_GRACE_SECS, UPDATE_DRAIN_RELEASE_OPERATION,
 };
 pub use knowledge_bridge::{
     load_knowledge_bridge, load_knowledge_bridge_detail, refresh_knowledge_bridge_cache,
@@ -313,10 +333,10 @@ pub use protocol::{
     AgentPastContributorView, AgentRosterMemberView, AgentRosterView, AgentWorkFactsView,
     AppStateView, AttachmentProgressPhase, BackendEvent, BranchEntriesPhase, ContentLimits,
     ContinueWorkOutcomeKind, CustomAgentErrorCode, DecisionCountView, FileAttachment,
-    FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView,
-    HomeProjectConversationView, HubProjectView, HubStateView, IndexSearchMatchMode,
-    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LocalAgentActivityAgentView,
-    LocalAgentActivityView, LogScopeSelection, ManagedHookHealthView,
+    FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView, HomeIssueView,
+    HomeProjectConversationView, HomeSessionView, HubProjectView, HubStateView,
+    IndexSearchMatchMode, IndexSearchResult, IndexSearchScope, IndexSearchTarget,
+    LocalAgentActivityAgentView, LocalAgentActivityView, LogScopeSelection, ManagedHookHealthView,
     ManagedHookPendingDiscussionView, ManagedHookPendingGoalView, ManagedHookSlowHandlerView,
     PmAgentOption, ProfileEntryView, ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView,
     ProjectTabView, RecentProjectView, RunningAgentSummary, UiTraceEntry, UiTracePayload,

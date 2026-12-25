@@ -62,6 +62,12 @@ fn handle_with_observation(
     mark_playwright_hook_dispatcher_entry();
     diagnostics::begin_event();
     let _deadline = enter_event_deadline(event, started);
+    let nested = run_value(event, "hook-origin", || {
+        super::hook_origin::nested_agent(input)
+    });
+    if let Some(agent) = nested {
+        return handle_nested_event(event, input, worktree_root, agent, started);
+    }
     *completion = run_value(event, "begin-hook-event", || {
         super::runtime_state::begin_hook_event(worktree_root, event, input)
     });
@@ -83,7 +89,20 @@ fn handle_with_observation(
     };
     let result = result.map(|output| match IntentBoundaryEvent::from_name(event) {
         Some(intent_event) => {
-            append_pm_standing_context(output, intent_event, worktree_root, is_pm)
+            let output = append_pm_standing_context(output, intent_event, worktree_root, is_pm);
+            let context = is_pm
+                .then(|| {
+                    run_value(event, "overall-pm-context", || {
+                        super::overall_pm::context(
+                            intent_event,
+                            input,
+                            worktree_root,
+                            current_session,
+                        )
+                    })
+                })
+                .flatten();
+            append_additional_context(output, intent_event, context)
         }
         None => output,
     });
@@ -128,6 +147,51 @@ fn handle_with_observation(
         started.elapsed(),
         if result.is_ok() { "ok" } else { "error" },
         diagnostics::event_metrics(additional_context_bytes),
+    );
+    result
+}
+
+/// An event of a CLI that runs inside the session. The refusals and the user's
+/// scripts apply to it like to any other event. The session's state, records
+/// and Stop gates belong to the session's own CLI, so it leaves them alone.
+fn handle_nested_event(
+    event: &str,
+    input: &str,
+    worktree_root: &Path,
+    agent: &str,
+    started: Instant,
+) -> Result<HookOutput, HookError> {
+    let result = match event {
+        "PreToolUse" => run_step(event, "autonomous-question-guard", || {
+            autonomous_question_guard::handle_with_input(input)
+        })
+        .and_then(|guard| {
+            if guard != HookOutput::Silent {
+                return Ok(guard);
+            }
+            run_step(event, "workflow-policy", || {
+                workflow_policy::handle_with_input(input)
+            })
+        }),
+        "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "Stop" => Ok(HookOutput::Silent),
+        other => Err(HookError::InvalidEvent(other.to_string())),
+    };
+    diagnostics::record_unattributed_event(worktree_root, event, agent);
+    if result.is_ok() {
+        run_value(event, "user-hooks", || {
+            crate::user_hooks::run_for_event(worktree_root, event)
+        });
+    }
+    diagnostics::record_event_total(
+        event,
+        started.elapsed(),
+        if result.is_ok() { "ok" } else { "error" },
+        diagnostics::event_metrics(
+            result
+                .as_ref()
+                .map(additional_context_bytes)
+                .unwrap_or_default(),
+        ),
     );
     result
 }
@@ -697,7 +761,7 @@ fn handle_post_tool_use(
     Ok(HookOutput::Silent)
 }
 
-/// One lazily-evaluated Stop-check in [`handle_stop`]'s chain.
+/// One Stop-check in [`handle_stop`]'s list.
 type StopCheck<'a> = Box<dyn FnOnce() -> HookOutput + 'a>;
 
 fn handle_stop(
@@ -707,6 +771,11 @@ fn handle_stop(
     current_session: Option<&str>,
     completion: Option<&super::runtime_state::HookCompletionContext>,
 ) -> Result<HookOutput, HookError> {
+    // The app looks for what a PM left behind as soon as it learns that the
+    // turn ended, so the answer is recorded first.
+    run_value(event, "overall-pm-answer", || {
+        super::overall_pm::handle_stop(input, worktree_root, current_session)
+    });
     run_step(event, "runtime-state", || {
         crate::daemon_runtime::handle_runtime_state_owned(event, input, completion).map(|_| ())
     })?;
@@ -720,8 +789,8 @@ fn handle_stop(
     let reminder = run_step(event, "board-reminder", || {
         board_reminder::handle_with_input(event, input)
     })?;
-    // Evaluate the stop-checks lazily, one at a time: the first StopBlock
-    // wins and the remaining checks must NOT run.
+    // Every check runs once and one response names everything that holds this
+    // Stop, so settling one reason never uncovers the next one.
     let stop_checks: [(&str, StopCheck<'_>); 11] = [
         (
             "pm-reporting-stop-check",
@@ -819,17 +888,27 @@ fn handle_stop(
         ),
     ];
     let mut stop_warnings = Vec::new();
+    let mut stop_reasons = Vec::new();
     for (handler, check) in stop_checks {
-        let output = run_value(event, handler, check);
-        if let HookOutput::SystemMessage(warning) = &output {
-            stop_warnings.push(warning.clone());
+        // The PM loop continues a turn that has nothing left to settle, and
+        // counts that continuation. It never joins another reason.
+        if handler == "pm-loop-stop-check" && !stop_reasons.is_empty() {
+            continue;
         }
-        if matches!(output, HookOutput::StopBlock { .. }) {
-            run_step(event, "blocked-stop-runtime-state", || {
-                crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
-            })?;
-            return Ok(append_stop_warning(output, stop_warnings));
+        match run_value(event, handler, check) {
+            HookOutput::SystemMessage(warning) => stop_warnings.push(warning),
+            HookOutput::StopBlock { reason } => stop_reasons.push(reason),
+            _ => {}
         }
+    }
+    if let Some(reason) = combined_stop_reason(stop_reasons) {
+        run_step(event, "blocked-stop-runtime-state", || {
+            crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
+        })?;
+        return Ok(append_stop_warning(
+            HookOutput::stop_block(reason),
+            stop_warnings,
+        ));
     }
     run_step(event, "completed-stop", || match completion {
         Some(completion) => completion.finish_stop(false).map(|_| ()),
@@ -837,6 +916,23 @@ fn handle_stop(
     })?;
 
     Ok(append_stop_warning(reminder, stop_warnings))
+}
+
+/// One text for every reason that holds a Stop, in the order of the checks.
+fn combined_stop_reason(mut reasons: Vec<String>) -> Option<String> {
+    if reasons.len() < 2 {
+        return reasons.pop();
+    }
+    let count = reasons.len();
+    let list = reasons
+        .iter()
+        .enumerate()
+        .map(|(index, reason)| format!("({}/{count}) {reason}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Some(format!(
+        "{count} checks hold this Stop. Settle all of them, starting with the first:\n\n{list}"
+    ))
 }
 
 fn append_stop_warning(output: HookOutput, warnings: Vec<String>) -> HookOutput {
@@ -883,7 +979,10 @@ fn run_value<T>(event: &str, handler: &str, operation: impl FnOnce() -> T) -> T 
 
 fn load_pending_goal_for_hook_worktree(worktree_root: &Path) -> Option<PendingDiscussionGoal> {
     let resolved_worktree_root = gwt_core::paths::resolve_current_worktree_root(worktree_root);
-    load_pending_goal(&resolved_worktree_root).ok().flatten()
+    let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+    load_pending_goal(&resolved_worktree_root, session_id.as_deref())
+        .ok()
+        .flatten()
 }
 
 fn load_pending_goal_for_hook_worktree_with_session(
@@ -891,7 +990,7 @@ fn load_pending_goal_for_hook_worktree_with_session(
     prepared_session: Option<&gwt_agent::Session>,
 ) -> Option<PendingDiscussionGoal> {
     if let Some(session) = prepared_session {
-        return load_pending_goal_from_worktree_files(&session.worktree_path)
+        return load_pending_goal_from_worktree_files(&session.worktree_path, Some(&session.id))
             .ok()
             .flatten();
     }
@@ -904,6 +1003,7 @@ fn additional_context_bytes(output: &HookOutput) -> usize {
         | HookOutput::PreToolUseAdditionalContext(text) => text.len(),
         HookOutput::PreToolUsePermission { .. }
         | HookOutput::SystemMessage(_)
+        | HookOutput::HermesContext(_)
         | HookOutput::Silent
         | HookOutput::StopBlock { .. } => 0,
     }
@@ -2817,6 +2917,113 @@ mod tests {
             .contains("Standing user instructions unavailable"));
     }
 
+    /// #8152: the owner's words go from Home to a project's PM and its answer
+    /// comes back, with nothing but the hooks both PMs already run.
+    #[test]
+    fn an_answer_travels_back_to_the_overall_pm_through_the_hooks() {
+        use crate::overall_pm::{self, conversation, delivery, record::Sent};
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+        let project = home.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let overall = overall_pm::prepare_home().unwrap();
+        let checkout = |root: &Path, session: &str| {
+            let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(root);
+            std::fs::create_dir_all(&worktree).unwrap();
+            register_pm(&worktree, session);
+            worktree
+        };
+        let (project_pm, overall_worktree) = (
+            checkout(&project, "project-pm"),
+            checkout(&overall, "overall-pm"),
+        );
+        let hook = |event: &str, worktree: &Path, session: &str, input: Value| {
+            let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, session);
+            let output =
+                handle_with_input(event, &input.to_string(), worktree, Some(session)).unwrap();
+            let mut text = Vec::new();
+            output.serialize_to(&mut text).unwrap();
+            String::from_utf8(text).unwrap()
+        };
+        let prompt = |text: &str| serde_json::json!({"prompt": text});
+        let answer = |text: &str| serde_json::json!({"last_assistant_message": text});
+
+        // While it is off, neither PM notices anything.
+        hook("UserPromptSubmit", &project_pm, "project-pm", prompt("Hi"));
+        hook("Stop", &project_pm, "project-pm", answer("Hello."));
+        assert!(overall_pm::record::conversation()
+            .unwrap()
+            .outcomes
+            .is_empty());
+
+        overall_pm::set_enabled(true).unwrap();
+        let hand_out = |session: &str| {
+            let next = delivery::waiting().unwrap().remove(0);
+            assert!(delivery::claim(&next.id, session).unwrap().is_some());
+            delivery::written(&next.id).unwrap();
+        };
+        let said = conversation::say("Fix the login", None).unwrap();
+        hand_out("overall-pm");
+        let context = hook(
+            "UserPromptSubmit",
+            &overall_worktree,
+            "overall-pm",
+            prompt("Fix the login"),
+        );
+        assert!(context.contains(&said.id), "{context}");
+        let to = Sent {
+            project: overall_pm::project_key(&project),
+            part: None,
+            theme: None,
+        };
+        conversation::forward(Vec::new(), vec![to], |_| false).unwrap();
+        let stop = hook(
+            "Stop",
+            &overall_worktree,
+            "overall-pm",
+            answer("Passed on."),
+        );
+        assert!(
+            !stop.contains("Q&A report") && !stop.contains("theme decision"),
+            "the overall PM has no Issues to keep them in: {stop}"
+        );
+
+        hand_out("project-pm");
+        let context = hook(
+            "UserPromptSubmit",
+            &project_pm,
+            "project-pm",
+            prompt("Fix the login"),
+        );
+        assert!(context.contains("written on Home"), "{context}");
+        hook("Stop", &project_pm, "project-pm", answer("Fixed."));
+
+        let waiting = delivery::waiting().unwrap();
+        assert_eq!(waiting.len(), 1);
+        let notice = waiting[0].prompt().unwrap();
+        let context = hook(
+            "UserPromptSubmit",
+            &overall_worktree,
+            "overall-pm",
+            prompt(&notice),
+        );
+        assert!(context.contains("Fixed."), "{context}");
+        let resumed = hook(
+            "SessionStart",
+            &overall_worktree,
+            "overall-pm",
+            serde_json::json!({"source": "compact"}),
+        );
+        assert!(resumed.contains("Passed on."), "{resumed}");
+    }
+
     #[test]
     fn peer_messages_reach_only_registered_pm_prompts_without_consumption() {
         use gwt_core::{
@@ -3445,6 +3652,18 @@ mod tests {
             !matches!(output, HookOutput::StopBlock { .. }),
             "settled execution must pass Stop, got {output:?}"
         );
+    }
+
+    #[test]
+    fn one_stop_response_names_every_reason_in_order() {
+        assert_eq!(combined_stop_reason(Vec::new()), None);
+        assert_eq!(
+            combined_stop_reason(vec!["only".into()]).as_deref(),
+            Some("only")
+        );
+        let text = combined_stop_reason(vec!["first".into(), "second".into()]).unwrap();
+        assert!(text.starts_with("2 checks hold this Stop."), "{text}");
+        assert!(text.ends_with("(1/2) first\n\n(2/2) second"), "{text}");
     }
 
     #[test]

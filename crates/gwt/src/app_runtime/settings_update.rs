@@ -497,6 +497,7 @@ impl AppRuntime {
             resolved_channel: routing.channel,
             signed_in: routing.signed_in,
             message,
+            discussion: gwt::board_discussion_sync::view(path),
         }
     }
 
@@ -521,6 +522,26 @@ impl AppRuntime {
             Err(error) => Some(format!("Failed to save OAuth port: {error}")),
         };
         self.board_auth_status_events(client_id, message)
+    }
+
+    /// Save the canonical Board's switch and category, then reply with the
+    /// refreshed view.
+    pub(super) fn board_discussions_update_events(
+        &self,
+        client_id: ClientId,
+        enabled: Option<bool>,
+        category: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let message = match gwt_config::Settings::global_config_path() {
+            None => "unable to resolve home directory (`~/.gwt/config.toml`)".to_string(),
+            Some(path) => {
+                match gwt::system_settings::write_board_discussions(&path, enabled, category) {
+                    Ok(()) => "Saved Board sharing settings.".to_string(),
+                    Err(error) => format!("Failed to save Board sharing settings: {error}"),
+                }
+            }
+        };
+        self.board_auth_status_events(client_id, Some(message))
     }
 
     /// SPEC-2963: begin OAuth sign-in for a remote Board provider by opening the
@@ -727,7 +748,7 @@ impl AppRuntime {
                 let result = gwt_core::update::UpdateManager::new()
                     .check_manual_for_executable(current_exe.as_deref());
                 let previous_failure =
-                    gwt_core::update::load_update_apply_result().filter(|result| {
+                    gwt_core::update::load_own_update_apply_result().filter(|result| {
                         result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
                     });
                 proxy.send(UserEvent::ManualUpdateChecked {
@@ -889,6 +910,25 @@ impl AppRuntime {
         }
     }
 
+    /// Start the automatic download again once its wait is over, unless a
+    /// cancel, a success, a newer failure or another version replaced it.
+    pub(crate) fn retry_automatic_update_download(
+        &mut self,
+        retry: &crate::update_front_door::AutomaticDownloadRetry,
+    ) {
+        let still_pending = matches!(
+            self.pending_update.as_ref(),
+            Some(gwt_core::update::UpdateState::Available { latest, .. })
+                if latest == retry.version()
+        );
+        if still_pending
+            && self.update_download_in_flight.is_none()
+            && self.automatic_update_retry.as_ref() == Some(retry)
+        {
+            self.start_automatic_update_download();
+        }
+    }
+
     pub(crate) fn automatic_updates_enabled(&self) -> bool {
         self.automatic_update_skip_reason().is_none()
     }
@@ -936,12 +976,14 @@ impl AppRuntime {
                     auto_apply_updates: configured,
                     auto_apply_updates_effective: configured.unwrap_or(false),
                     update_drain: None,
-                    last_apply_result: gwt_core::update::load_update_apply_result(),
+                    last_apply_result: gwt_core::update::load_own_update_apply_result(),
+                    staged_update: gwt::update_settings::staged_update(),
                 })
             }
         };
         match status {
             Ok(mut status) => {
+                status.last_apply_result = gwt_core::update::load_own_update_apply_result();
                 if let Some(drain) = status.update_drain.as_mut() {
                     if drain.blocking.is_empty() {
                         if let Some(cached) = project_root
@@ -1105,6 +1147,13 @@ impl AppRuntime {
         }) {
             self.update_download_retry = None;
         }
+        if self
+            .automatic_update_retry
+            .as_ref()
+            .is_some_and(|retry| retry.version() == version)
+        {
+            self.automatic_update_retry = None;
+        }
         if active.as_ref() == Some(&version) {
             if let Some(cancel) = &self.update_download_cancel {
                 cancel.send_replace(true);
@@ -1210,6 +1259,7 @@ impl AppRuntime {
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
         let mut issue_numbers = std::collections::BTreeSet::new();
         let mut unresolved_sessions = Vec::new();
+        let mut running_sessions = Vec::new();
         for pane in panes.iter().filter(|pane| {
             !pane.resident_pm
                 && matches!(
@@ -1218,6 +1268,12 @@ impl AppRuntime {
                         | gwt::persistence::WindowState::Starting
                 )
         }) {
+            // An agent that is still starting cannot be handed over yet.
+            if pane.state == gwt::persistence::WindowState::Running {
+                if let Some(active) = self.active_agent_sessions.get(&pane.window_id) {
+                    running_sessions.push(active.session_id.clone());
+                }
+            }
             let issue = self
                 .active_agent_sessions
                 .get(&pane.window_id)
@@ -1303,10 +1359,15 @@ impl AppRuntime {
                         }
                     }
                 }
+                let hosted = gwt::seat_host::hosted_sessions();
                 Ok(BackendEvent::UpdateRestartImpact {
                     request_id: request_id.clone(),
                     blocking,
                     issue_numbers: issue_numbers.into_iter().collect(),
+                    continuing_agents: running_sessions
+                        .iter()
+                        .filter(|session| hosted.contains(*session))
+                        .count(),
                     error: None,
                 })
             })();
@@ -1314,6 +1375,7 @@ impl AppRuntime {
                 request_id,
                 blocking: Vec::new(),
                 issue_numbers: Vec::new(),
+                continuing_agents: 0,
                 error: Some(reason),
             });
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(

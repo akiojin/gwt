@@ -2,7 +2,7 @@
 id: workspace-persistence
 title: ワークスペース永続化 — スキーマ・復元・マイグレーション・pause ルール
 area: workspace
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -79,6 +79,7 @@ supersedes_issues:
 - **FR-006**: `save_workspace_state(path, state)` は保存先 directory を作成し、pretty JSON で `workspace.json` を書き出す。
 - **FR-007**: schema 拡張で追加したフィールドは `serde(default)` または同等の default 関数で後方互換を維持する。
 - **FR-008**: 旧 PoC `workspace.json` の migration は #2013 の session migration と連動し、project-scoped `workspace.json` を生成する。
+- **FR-009**: 起動時と project を開く時、`workspace.json` または `session.json` の中身が読めない場合は、そのファイルを同じ場所の `<名前>.unreadable-<一意の値>` へ移し、記録に残して、空の状態で続ける。読めない 1 件のために gwt 全体の起動や他の project の復元を止めない。移せない場合は、次の保存で唯一の控えを上書きしないように、エラーで止める。`agent-names.jsonl` の読めない行は、その行だけを飛ばし、ファイルはそのまま残す。端末共通の担当数の設定（`machine-state/agent-settings.json`）が読めない場合は、保存のたびに残す控えの値で続ける。控えも読めない場合は、上限が分からないので自動起動を止めたままにし、画面からの明示の設定で直せるようにする。
 
 ## 受け入れ基準
 
@@ -88,6 +89,7 @@ supersedes_issues:
 - **AC-004**: 非 Git path でも project-scoped 保存先が安定して決まる（原典 SC-004）。
 - **AC-005**: `persistence::tests` の互換・restore・path テストが通過する（原典 SC-005）。
 - **AC-006**: 異なる状態を保存した 2 プロジェクトを開いたまま gwt を終了し、再起動すると、各プロジェクトの状態が混在せずに復元される。復元ロード直後の Shell・Agent は `Exited` で、ロード自体はプロセスを起動しない。（検証方法：再起動前の保存内容と再起動後の各プロジェクトの状態を照合し、#1921 の再開判定とは分けて起動の有無を確認する）
+- **AC-007**: 2 つの project のうち 1 つの `workspace.json` が壊れていても、もう 1 つの project はウィンドウつきで復元され、壊れたファイルの中身は別名で残る（FR-009）。
 
 ## 非機能要件
 
@@ -126,6 +128,7 @@ PersistedWorkspaceState
 
 ## 変更履歴
 
+- v3 r1（2026-12-24）：意味変更。FR-009 と AC-007 を追加。読めない保存ファイルが 1 つあっても gwt の起動と他の project の復元を続ける。
 - v2 r1（2026-12-14、B-13、#8615）：US-1・US-2、FR-001・FR-002、NF-002 のキャンバス配置部分を廃止。プロジェクト別の永続化と旧データの互換性を維持し、再起動時の復元を AC-006 に明記した。
 
 - v1（2026-12-04、#8148）：Issue #2020 から転記。本文版（project-scoped 分割後の現行形）を正とし、PoC 期の旧版仕様（2026-04-15 コメント、単一ファイル `PersistedAppState` 形式）は本文版に置き換え済みとして記録する。2026-05-10 の completion reconciliation で project-scoped path・missing-file default・schema 互換・legacy PoC migration split・上書き guard・legacy Memo drop・restore pause・process 自動起動境界が検証済み（persistence::tests 18/18、restored_process_window 2/2）。

@@ -21,6 +21,7 @@
 //! tree enumeration is checkout-free and unique-commit deduplicated. Callers
 //! run this off the UI thread.
 
+mod incremental;
 mod local_payloads;
 mod surviving_copies;
 
@@ -824,6 +825,63 @@ pub fn ingest_project_work_events_paths_with_inventory(
     summary
 }
 
+/// Take the Work history in with the engine `[work_history]` names.
+pub fn ingest_project_work_events(
+    project_root: &Path,
+    work_items_path: &Path,
+    state_path: &Path,
+    inventory: Option<&[crate::worktree_inventory::WorktreeEntry]>,
+    engine: gwt_config::WorkHistoryEngine,
+) -> WorkEventsIngestSummary {
+    let complete = || {
+        ingest_project_work_events_paths_with_inventory(
+            project_root,
+            work_items_path,
+            state_path,
+            inventory,
+        )
+    };
+    if engine == gwt_config::WorkHistoryEngine::Full {
+        return complete();
+    }
+    let started = std::time::Instant::now();
+    let pass = || incremental::ingest(project_root, work_items_path, state_path, inventory);
+    let mut outcome = pass();
+    if matches!(&outcome, Ok(incremental::Outcome::NeedsRecovery)) {
+        // The recovery folds what the sources still hold; the pass after it
+        // adds what only the corpus does.
+        let recovered = complete();
+        if recovered.load_error.is_some() {
+            return recovered;
+        }
+        outcome = pass().map(|outcome| match outcome {
+            incremental::Outcome::Done(summary) => {
+                incremental::Outcome::Done(WorkEventsIngestSummary {
+                    projection_rebuilt: true,
+                    rebuild_trigger: recovered.rebuild_trigger.clone(),
+                    events_applied: summary.events_applied + recovered.events_applied,
+                    ..summary
+                })
+            }
+            incremental::Outcome::NeedsRecovery => incremental::Outcome::Done(recovered.clone()),
+        });
+    }
+    let summary = match outcome {
+        Ok(incremental::Outcome::Done(summary)) => summary,
+        Ok(incremental::Outcome::NeedsRecovery) => WorkEventsIngestSummary::default(),
+        Err(gwt_core::error::GwtError::WorkspaceStateLoad(error)) => WorkEventsIngestSummary {
+            load_error: Some(error),
+            ..WorkEventsIngestSummary::default()
+        },
+        Err(error) => {
+            tracing::warn!(%error, "work history: pass failed; the next one starts over");
+            WorkEventsIngestSummary::default()
+        }
+    };
+    record_ingest_perf(&summary, started.elapsed());
+    summary
+}
+
 #[derive(Clone, Copy)]
 struct CloseProofRepair<'a> {
     work_id: &'a str,
@@ -1363,7 +1421,7 @@ where
                             (scan.snapshot.clone(), discovered.count > 0),
                         );
                         for blob in blobs {
-                            if is_work_event_writer_temp_residue(Path::new(&blob.path)) {
+                            if is_ignorable_work_event_store_entry(Path::new(&blob.path)) {
                                 continue;
                             }
                             let kind = match work_event_source_kind_for_ref_path(&blob.path) {
@@ -1485,6 +1543,10 @@ where
             .map(str::to_owned)
             .collect::<Vec<_>>();
         let mut relocated = HashSet::new();
+        let held_shards = available
+            .keys()
+            .filter_map(|(_, suffix)| event_shard_name(suffix))
+            .collect::<HashSet<_>>();
         let shared_incomplete = known_groups.iter().any(|group| {
             store.group_sources(group).is_none_or(|sources| {
                 let incomplete = sources.iter().any(|(key, fingerprint)| {
@@ -1501,6 +1563,7 @@ where
                         &known_groups,
                     )
                     .is_some_and(|target| relocated.insert(target))
+                    && !vanished_group_is_held_elsewhere(group, sources, &available, &held_shards)
             })
         });
         let local_incomplete = close_path.as_ref().is_some_and(|path| {
@@ -2169,7 +2232,7 @@ fn read_ref_batch(
                 let entries = descriptors
                     .iter()
                     .filter(|descriptor| {
-                        !is_work_event_writer_temp_residue(Path::new(&descriptor.path))
+                        !is_ignorable_work_event_store_entry(Path::new(&descriptor.path))
                     })
                     .map(|descriptor| {
                         all_oids.insert(descriptor.oid.as_str());
@@ -2419,7 +2482,7 @@ fn reload_changed_rebuild_refs(
             descriptors
                 .iter()
                 .flatten()
-                .filter(|entry| !is_work_event_writer_temp_residue(Path::new(&entry.path)))
+                .filter(|entry| !is_ignorable_work_event_store_entry(Path::new(&entry.path)))
                 .map(|entry| entry.oid.clone())
                 .collect()
         },
@@ -2428,7 +2491,7 @@ fn reload_changed_rebuild_refs(
     for (scan, blobs) in changed.iter().zip(by_ref) {
         let mut discovered = BTreeMap::new();
         for blob in blobs {
-            if is_work_event_writer_temp_residue(Path::new(&blob.path)) {
+            if is_ignorable_work_event_store_entry(Path::new(&blob.path)) {
                 continue;
             }
             let kind = work_event_source_kind_for_ref_path(&blob.path)?;
@@ -2785,7 +2848,7 @@ fn scan_worktree_entry(
         for store_entry in store_entries {
             let file_type = store_entry.file_type()?;
             if file_type.is_file() {
-                if is_work_event_writer_temp_residue(&store_entry.path()) {
+                if is_ignorable_work_event_store_entry(&store_entry.path()) {
                     continue;
                 }
                 facts.flat_count += 1;
@@ -2879,7 +2942,7 @@ fn push_bucket_shards(
                         entry.path().display()
                     )));
                 }
-                if is_work_event_writer_temp_residue(&entry.path()) {
+                if is_ignorable_work_event_store_entry(&entry.path()) {
                     continue;
                 }
                 if let Some(shard) = scanned_shard(&entry)? {
@@ -3302,10 +3365,15 @@ fn is_work_event_bucket_name(name: &std::ffi::OsStr) -> bool {
     })
 }
 
-fn is_work_event_writer_temp_residue(path: &Path) -> bool {
+/// An entry that is no event: a writer's own temporary file, or the marker a
+/// file manager leaves in every folder it shows.
+fn is_ignorable_work_event_store_entry(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
+    if matches!(name, ".DS_Store" | "Thumbs.db") {
+        return true;
+    }
     let Some(rest) = name.strip_prefix('.') else {
         return false;
     };
@@ -3351,6 +3419,40 @@ fn origin_ref_execution_container(refname: &str) -> Option<WorkspaceExecutionCon
 /// The intake group of a source key (see `work_events_intake_group_of`).
 fn source_group(key: &str) -> &str {
     work_events_intake_group_of(key).unwrap_or(SOURCE_WORKTREE)
+}
+
+/// The name of an event's own file. It is the digest of the event's id, and
+/// the file never changes once written, so wherever a source holds that name it
+/// holds that event.
+fn event_shard_name(suffix: &str) -> Option<&str> {
+    let name = suffix.rsplit(['/', '\\']).next()?;
+    let digest = name.strip_suffix(".jsonl")?;
+    (digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+    .then_some(name)
+}
+
+/// Whether a worktree or branch that is gone took no event with it. Both go
+/// away in ordinary work once their events are merged. One that still exists
+/// but lost a file is damage, and so is an event no other source holds.
+fn vanished_group_is_held_elsewhere(
+    group: &str,
+    sources: &BTreeMap<String, String>,
+    available: &HashMap<(&str, &str), &[u8; 32]>,
+    held_shards: &HashSet<&str>,
+) -> bool {
+    let vanished = match group.strip_prefix(SOURCE_WORKTREE) {
+        Some(path) => Path::new(path).try_exists().is_ok_and(|exists| !exists),
+        None => !available.keys().any(|(current, _)| *current == group),
+    };
+    vanished
+        && sources.keys().all(|key| {
+            SourceKey::split(key)
+                .and_then(|(_, suffix)| event_shard_name(suffix))
+                .is_some_and(|name| held_shards.contains(name))
+        })
 }
 
 // Only substitute an absent worktree as a whole. Replay the original
@@ -4026,7 +4128,7 @@ mod tests {
     use sha2::Digest;
     use std::process::Command;
 
-    fn run(cmd: &mut Command) {
+    pub(super) fn run(cmd: &mut Command) {
         let output = cmd.output().expect("git command should run");
         assert!(
             output.status.success(),
@@ -4036,7 +4138,7 @@ mod tests {
         );
     }
 
-    fn init_repo(path: &Path) {
+    pub(super) fn init_repo(path: &Path) {
         run(gwt_core::process::hidden_command("git")
             .args(["init", "--initial-branch=main"])
             .current_dir(path));
@@ -4051,7 +4153,7 @@ mod tests {
             .current_dir(path));
     }
 
-    fn event_line(id: &str, work_id: &str, title: &str, updated_at: &str) -> String {
+    pub(super) fn event_line(id: &str, work_id: &str, title: &str, updated_at: &str) -> String {
         format!(
             "{{\"id\":\"{id}\",\"work_item_id\":\"{work_id}\",\"kind\":\"start\",\"updated_at\":\"{updated_at}\",\"title\":\"{title}\",\"status_category\":\"active\"}}"
         )
@@ -5480,7 +5582,7 @@ mod tests {
         std::fs::create_dir_all(repo.join(".gwt/work")).expect("complete local source discovery");
     }
 
-    fn folded_work_items(work_items_path: &Path) -> serde_json::Value {
+    pub(super) fn folded_work_items(work_items_path: &Path) -> serde_json::Value {
         let projection =
             gwt_core::workspace_projection::load_workspace_work_items_from_path(work_items_path)
                 .unwrap()
@@ -5750,7 +5852,7 @@ mod tests {
         files
     }
 
-    fn write_shard(worktree: &Path, id: &str, work_id: &str) -> PathBuf {
+    pub(super) fn write_shard(worktree: &Path, id: &str, work_id: &str) -> PathBuf {
         let event = event_line(id, work_id, "Grouped intake work", "2026-09-15T01:00:00Z");
         let digest = format!("{:x}", sha2::Sha256::digest(id.as_bytes()));
         let shard = worktree
@@ -6955,7 +7057,8 @@ mod tests {
         let old = temp.path().join("old");
         let new = temp.path().join("new");
         inventory[0].path = old.clone();
-        write_shard(&old, "evt-move", "work-move");
+        let shard = write_shard(&old, "evt-move", "work-move");
+        let shard = shard.strip_prefix(&old).unwrap().to_path_buf();
         let works = temp.path().join("state/works.json");
         let state = temp.path().join("state/work-events-intake.json");
         let ingest = |entries: &[crate::worktree_inventory::WorktreeEntry]| {
@@ -6964,10 +7067,14 @@ mod tests {
         assert!(ingest(&inventory).projection_rebuilt);
         std::fs::write(&works, b"{").unwrap();
         std::fs::rename(&old, &new).unwrap();
-        inventory[0].path = new;
-        let branch = inventory[0].branch.replace("wrong-branch".into());
-        assert!(!ingest(&inventory).projection_rebuilt);
-        inventory[0].branch = branch;
+        inventory[0].path = new.clone();
+        let aside = temp.path().join("aside.jsonl");
+        std::fs::rename(new.join(&shard), &aside).unwrap();
+        assert!(
+            !ingest(&inventory).projection_rebuilt,
+            "its event did not come along"
+        );
+        std::fs::rename(&aside, new.join(&shard)).unwrap();
         let moved = ingest(&inventory);
         assert!(moved.projection_rebuilt, "{moved:?}");
         assert!(moved.load_error.is_none());
@@ -7005,6 +7112,63 @@ mod tests {
         assert!(!retry.projection_rebuilt);
         assert_eq!(std::fs::read(&works).unwrap(), corrupt);
         assert_eq!(load_work_events_intake_state(&state), intake_before);
+    }
+
+    /// Worktrees are removed once their branch is merged. That must not stand
+    /// in the way of a recovery, unless one took an event with it.
+    #[test]
+    fn corrupt_projection_is_rebuilt_after_a_worktree_whose_events_are_held_elsewhere_is_gone() {
+        for (extra, recovers) in [(None, true), (Some("evt-only-there"), false)] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+            let repo = temp.path().join("repo");
+            std::fs::create_dir_all(&repo).expect("repo dir");
+            init_repo(&repo);
+            write_shard(&repo, "evt-shared", "work-shared");
+            let merged = temp.path().join("merged");
+            run(gwt_core::process::hidden_command("git")
+                .args(["worktree", "add", "-q", "-b", "work/merged"])
+                .arg(&merged)
+                .current_dir(&repo));
+            write_shard(&merged, "evt-shared", "work-shared");
+            if let Some(extra) = extra {
+                write_shard(&merged, extra, "work-only-there");
+            }
+            let works = temp.path().join("state/works.json");
+            let state = temp.path().join("state/work-events-intake.json");
+            assert!(ingest_project_work_events_paths(&repo, &works, &state).projection_rebuilt);
+            run(gwt_core::process::hidden_command("git")
+                .args(["worktree", "remove", "--force"])
+                .arg(&merged)
+                .current_dir(&repo));
+            std::fs::write(&works, b"{\"work_items\":").expect("corrupt projection");
+
+            let result = ingest_project_work_events_paths(&repo, &works, &state);
+
+            assert_eq!(result.projection_rebuilt, recovers, "{extra:?}");
+        }
+    }
+
+    /// Finder writes its marker into every folder it shows.
+    #[test]
+    fn a_file_manager_marker_in_the_event_store_is_not_a_damaged_event() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        init_repo(&repo);
+        let shard = write_shard(&repo, "evt-kept", "work-kept");
+        let bucket = shard.parent().unwrap();
+        for directory in [bucket, bucket.parent().unwrap()] {
+            std::fs::write(directory.join(".DS_Store"), b"marker").expect("marker");
+        }
+        let works = temp.path().join("state/works.json");
+        let state = temp.path().join("state/work-events-intake.json");
+
+        let result = ingest_project_work_events_paths(&repo, &works, &state);
+
+        assert!(result.projection_rebuilt);
+        assert_eq!(result.events_applied, 1);
     }
 
     #[test]

@@ -339,6 +339,34 @@ fn issue_5646_restart_preview_reports_twelve_agents_and_issues_without_applying(
     for number in 1..=12 {
         insert_test_pane_runtime(&mut runtime, &format!("tab-1::agent-{number}"));
     }
+    // Two agents have a Session, and only the first runs in a seat host.
+    for number in 1..=2 {
+        let window_id = format!("tab-1::agent-{number}");
+        runtime.active_agent_sessions.insert(
+            window_id.clone(),
+            ActiveAgentSession {
+                window_id,
+                session_id: format!("session-{number}"),
+                agent_id: "codex".into(),
+                branch_name: "work/hosted".into(),
+                display_name: "Codex".into(),
+                worktree_path: repo.clone(),
+                agent_project_root: repo.display().to_string(),
+                runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                tab_id: "tab-1".into(),
+            },
+        );
+    }
+    for session in ["session-1", "session-elsewhere"] {
+        let seat = gwt_core::paths::gwt_seats_dir().join(session);
+        fs::create_dir_all(&seat).unwrap();
+        let record = serde_json::json!({
+            "protocol": 1, "version": "1", "seat_id": session, "socket": seat.join("s"),
+            "token": "t", "host_pid": 1, "child_pid": 1, "started_at_ms": 1,
+            "labels": {"session_id": session},
+        });
+        fs::write(seat.join("seat.json"), record.to_string()).unwrap();
+    }
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     assert!(runtime
@@ -355,7 +383,7 @@ fn issue_5646_restart_preview_reports_twelve_agents_and_issues_without_applying(
         .expect("preview reply");
     assert!(
         matches!(&dispatch[0].event, BackendEvent::UpdateRestartImpact {
-        request_id, blocking, issue_numbers, error: None,
+        request_id, blocking, issue_numbers, continuing_agents: 1, error: None,
     } if request_id == "preview-1" && blocking.len() == 12 && issue_numbers == &(5601..=5612).collect::<Vec<_>>())
     );
     assert!(events
@@ -3444,6 +3472,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     let events = runtime.handle_frontend_event_in_scope(
         "hub-client".into(),
         FrontendEvent::SetProjectAutonomy {
+            automatic: false,
             force_stop: None,
             project_key: Some(other_key.clone()),
             running: false,
@@ -3465,6 +3494,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     runtime.handle_frontend_event_in_scope(
         "first-client".into(),
         FrontendEvent::SetProjectAutonomy {
+            automatic: false,
             force_stop: None,
             project_key: Some(other_key.clone()),
             running: true,
@@ -3477,6 +3507,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
     runtime.handle_frontend_event_in_scope(
         "other-client".into(),
         FrontendEvent::SetProjectAutonomy {
+            automatic: false,
             force_stop: None,
             project_key: None,
             running: true,
@@ -3510,6 +3541,7 @@ fn app_runtime_project_autonomy_start_without_profile_keeps_pm_stopped() {
     let events = runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SetProjectAutonomy {
+            automatic: false,
             force_stop: None,
             project_key: None,
             running: true,
@@ -3667,6 +3699,41 @@ fn app_runtime_project_autonomy_force_stop_checks_deadline_and_target() {
             .monitor_enabled,
         "the newer status still owns the Hub"
     );
+
+    // Run a second, independent drain. A capacity sample published after the
+    // stop worker reads prefs still carries the pre-stop count and target.
+    gwt::save_issue_monitor_prefs(&path, &prefs).unwrap();
+    let draining = gwt::IssueMonitorState::with_prefs(Default::default(), prefs).status_view();
+    assert!(draining.drain.is_some());
+    runtime.remember_issue_monitor_status(Some(&repo), &draining);
+    runtime.handle_frontend_event("client".into(), request(1, "tab-1::agent-live"));
+    let (context, revision, _) = runtime.capacity_observation_contexts().pop().unwrap();
+    let mut measured = draining;
+    measured.agent_capacity.reason = "new capacity sample".into();
+    let update = gwt::agent_capacity::CapacityUpdate::from_status(&measured);
+    let events = run_worker(&runtime, &|| {
+        assert_eq!(
+            runtime
+                .issue_monitor_capacity_changed_events(&context, revision, update.clone())
+                .len(),
+            1
+        );
+    });
+    assert!(!active());
+    assert!(tasks.lock().unwrap().is_empty(), "no second stop or retry");
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::IssueMonitorToast { .. })));
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::IssueMonitorStatus { status }
+            if status.active_count == 0 && status.drain.is_none()
+                && status.agent_capacity == measured.agent_capacity
+    )));
+    let hub = runtime.hub_state_view();
+    let autonomy = hub.projects[0].autonomy.as_ref().unwrap();
+    assert_eq!(autonomy.active_agents, 0);
+    assert!(autonomy.drain.is_none());
 }
 
 #[test]
@@ -3769,7 +3836,7 @@ fn issue8903_after_owner_close(
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let (mut runtime, recorded) = sample_runtime_with_events(root, vec![tab], Some("tab-1"));
     let context = runtime.project_context("tab-1").unwrap();
-    let pending = runtime.set_project_autonomy_events(&context, "hub".into(), false, None);
+    let pending = runtime.set_project_autonomy_events(&context, "hub".into(), false, false, None);
     assert_issue8903_hub_stop(&pending, 1);
     if cleanup {
         // An unrelated outstanding release makes the disabled tick run its
@@ -3984,4 +4051,69 @@ fn a_project_docker_change_keeps_the_value_it_does_not_name() {
         change(serde_json::json!({"docker_lifecycle_intent": "Restart"})),
         (None, None)
     );
+}
+
+/// Issue #3200 (issue-monitor-autonomous-mode FR-172): a project from before
+/// automatic work was the default is told once at Start, then runs with it. A
+/// mode the user set afterwards stays as it is.
+#[test]
+fn app_runtime_project_start_turns_automatic_work_on_after_one_notice() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    gwt::save_issue_monitor_prefs(
+        &path,
+        &gwt::IssueMonitorPrefs {
+            launch_auto: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let notice = |runtime: &AppRuntime| {
+        let autonomy = runtime.hub_state_view().projects.remove(0).autonomy;
+        autonomy.unwrap().start_notice
+    };
+    let mode = || {
+        let prefs = gwt::load_issue_monitor_prefs(&path).unwrap();
+        (prefs.enabled, prefs.autonomous_mode)
+    };
+    let set = |runtime: &mut AppRuntime, running, automatic| {
+        runtime.handle_frontend_event(
+            "client-1".to_string(),
+            FrontendEvent::SetProjectAutonomy {
+                automatic,
+                force_stop: None,
+                project_key: None,
+                running,
+            },
+        );
+    };
+
+    assert!(notice(&runtime));
+    // A screen that does not know the notice starts the project as before.
+    set(&mut runtime, true, false);
+    assert_eq!(mode(), (true, false));
+    assert!(notice(&runtime), "still not told");
+    set(&mut runtime, false, false);
+
+    set(&mut runtime, true, true);
+    assert_eq!(mode(), (true, true));
+    assert!(!notice(&runtime));
+
+    runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::SetIssueMonitorAutonomousMode { enabled: false },
+    );
+    set(&mut runtime, false, false);
+    assert!(!notice(&runtime), "told once per project");
+    set(&mut runtime, true, true);
+    assert_eq!(mode(), (true, false), "the user turned it off");
 }

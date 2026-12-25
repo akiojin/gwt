@@ -24,9 +24,10 @@ const ADOPTABLE_TOOLS: [&str; 5] = ["claude", "codex", "grok", "gh", "agy"];
 
 /// Runtime options a session starts with.
 ///
-/// Skip permissions and Fast mode moved to the agent (Issue #4777,
-/// agent-registry FR-042). One saved here earlier reaches only an agent with
-/// no setting of its own, and can only be cleared.
+/// An environment no longer takes a model, Skip permissions or Fast mode
+/// (Issue #4777, agent-registry FR-042 and FR-043). A saved model still
+/// replaces the agent's own; a saved Fast mode reaches only an agent with no
+/// speed of its own. Each can only be cleared.
 ///
 /// An unset option (`None`, a `false` switch) leaves the launch
 /// candidate's own value in place, so creating an environment never changes
@@ -187,6 +188,9 @@ pub fn carries_own_account(tool: &str) -> bool {
                 | gwt_agent::AgentId::GrokBuild
                 | gwt_agent::AgentId::Antigravity
                 | gwt_agent::AgentId::Copilot
+                | gwt_agent::AgentId::MuseCode
+                | gwt_agent::AgentId::QwenCode
+                | gwt_agent::AgentId::ZCode
         )
     )
 }
@@ -698,17 +702,18 @@ impl Store {
         }
         if let Some(mut runtime) = runtime {
             let saved = &environment.runtime;
-            if (runtime.skip_permissions && !saved.skip_permissions)
-                || (runtime.fast_mode && !saved.fast_mode)
-            {
-                return Err(Refusal(
-                    "Skip permissions and Fast mode cannot be turned on here. Fast mode is set on each agent: open Agents and choose Speed.".into(),
-                ));
-            }
             runtime.model = runtime
                 .model
                 .map(|model| model.trim().to_string())
                 .filter(|model| !model.is_empty());
+            if (runtime.model.is_some() && runtime.model != saved.model)
+                || (runtime.skip_permissions && !saved.skip_permissions)
+                || (runtime.fast_mode && !saved.fast_mode)
+            {
+                return Err(Refusal(
+                    "Model, Skip permissions and Fast mode cannot be set here. Model and Fast mode are set on each agent: open Agents and choose Model and Speed.".into(),
+                ));
+            }
             environment.runtime = runtime;
         }
         Ok(environment)
@@ -1302,7 +1307,7 @@ mod tests {
     fn refused_pool_tools_leave_the_store_unchanged() {
         let mut store = store_with(&["agy"]);
         let before = store.clone();
-        for tool in ["agy", "qwen", "hermes"] {
+        for tool in ["agy", "qwen", "hermes", "muse", "zcode"] {
             assert!(Store::pool_add_refusal(tool).is_some());
             assert!(store.add_pool_account(tool).is_err());
         }
@@ -1550,15 +1555,14 @@ mod tests {
         let mut store = store_with(&["claude"]);
         store.register_via("claude", "hermes", None).unwrap();
         let runtime = RuntimeOptions {
-            model: Some("  opus ".into()),
+            model: Some("opus".into()),
             ..RuntimeOptions::default()
         };
 
         let saved = store
-            .update_environment("claude", Some("Work"), Some(runtime.clone()))
+            .update_environment("claude", Some("Work"), Some(RuntimeOptions::default()))
             .expect("the account's own tool is editable");
         assert_eq!(saved.name, "Work");
-        assert_eq!(saved.runtime.model.as_deref(), Some("opus"));
 
         let refusal = store
             .update_environment("claude:hermes", None, Some(runtime))
@@ -1578,6 +1582,7 @@ mod tests {
     #[test]
     fn an_empty_model_means_the_tool_default() {
         let mut store = store_with(&["codex"]);
+        store.environments[0].runtime.model = Some("gpt-5.5".into());
         let runtime = RuntimeOptions {
             model: Some("   ".into()),
             ..RuntimeOptions::default()
@@ -1984,35 +1989,45 @@ mod tests {
     }
 
     /// Issue #4777, runtime-environment-model FR-008: an environment no longer
-    /// takes these two. A value saved earlier can only be cleared.
+    /// takes these three. A value saved earlier can only be cleared.
     #[test]
     fn an_environment_refuses_new_agent_settings_and_can_clear_saved_ones() {
         let mut store = store_with(&["claude"]);
         let on = RuntimeOptions {
+            model: Some("opus".into()),
             skip_permissions: true,
             fast_mode: true,
             ..RuntimeOptions::default()
         };
-        let refusal = store
-            .update_environment("claude", None, Some(on.clone()))
-            .unwrap_err();
-        assert!(refusal.0.contains("each agent"), "{refusal}");
-        // Agents offer Speed only (agent-registry FR-042).
-        assert!(!refusal.0.contains("choose Permissions"), "{refusal}");
-        assert_eq!(
-            store.environment("claude").unwrap().runtime,
-            RuntimeOptions::default()
-        );
+        let model_only = |model: &str| RuntimeOptions {
+            model: Some(model.into()),
+            ..RuntimeOptions::default()
+        };
+        for new in [on.clone(), model_only("opus")] {
+            let refusal = store
+                .update_environment("claude", None, Some(new))
+                .unwrap_err();
+            assert!(refusal.0.contains("choose Model and Speed"), "{refusal}");
+            // Agents offer no Permissions (agent-registry FR-042).
+            assert!(!refusal.0.contains("choose Permissions"), "{refusal}");
+            assert_eq!(
+                store.environment("claude").unwrap().runtime,
+                RuntimeOptions::default()
+            );
+        }
 
         store.environments[0].runtime = on.clone();
-        let with_model = RuntimeOptions {
-            model: Some("opus".into()),
+        store
+            .update_environment("claude", None, Some(model_only("sonnet")))
+            .expect_err("a saved model cannot be replaced");
+        let docker = RuntimeOptions {
+            runtime_target: Some(gwt_agent::LaunchRuntimeTarget::Docker),
             ..on
         };
         let saved = store
-            .update_environment("claude", None, Some(with_model.clone()))
-            .expect("changing the model keeps what was saved");
-        assert_eq!(saved.runtime, with_model);
+            .update_environment("claude", None, Some(docker.clone()))
+            .expect("changing where it runs keeps what was saved");
+        assert_eq!(saved.runtime, docker);
         let cleared = store
             .update_environment("claude", None, Some(RuntimeOptions::default()))
             .unwrap();

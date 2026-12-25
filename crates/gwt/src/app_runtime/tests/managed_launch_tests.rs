@@ -3165,6 +3165,14 @@ fn automatic_restore_without_monitor_owner_does_not_recover_predecessor_authorit
     source
         .save(&gwt_core::paths::gwt_sessions_dir())
         .expect("save exact automatic restore source");
+    let cache_dir = gwt_core::paths::gwt_cache_dir();
+    gwt::project_runtime::installation::record_issue_branch_link_with_cache_dir(
+        &source.worktree_path,
+        &source.branch,
+        42,
+        &cache_dir,
+    )
+    .expect("record the branch link of the predecessor launch");
     let id = owner.pane_id("unattributed-restore");
     let checkpoint = owner_fixture_block_on(
         owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
@@ -3211,6 +3219,12 @@ fn automatic_restore_without_monitor_owner_does_not_recover_predecessor_authorit
         assert!(session.execution_binding.is_none());
         assert_ne!(session.id, source.id);
     }
+    assert_eq!(
+        crate::app_runtime::load_issue_branch_links(&source.worktree_path, &cache_dir)
+            .get(&source.branch),
+        Some(&42),
+        "an unattributed restore must not erase which Issue the branch belongs to"
+    );
 }
 
 #[test]
@@ -3683,14 +3697,8 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     // `stop_window_runtime` kills without waiting (Issue #3705); Windows
     // TerminateProcess is asynchronous, so the observed children may still be
     // listed briefly. Wait for each exact child to exit before re-observing.
-    let deadline = Instant::now() + TEST_PTY_STOP_SETTLEMENT_TIMEOUT;
     for row in &inventory.sessions {
         while gwt::process::exact_pty_process_tree_is_alive(row.child_pid, row.child_started_at) {
-            assert!(
-                Instant::now() < deadline,
-                "stopped direct agent child {} did not exit before the deadline",
-                row.child_pid
-            );
             thread::sleep(TEST_PTY_STOP_SETTLEMENT_POLL_INTERVAL);
         }
     }
@@ -3699,6 +3707,71 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
             .sessions
             .is_empty()
     );
+}
+
+/// SPEC #3340 FR-013, FR-035: words written to a stopped agent are the first
+/// thing its resumed conversation reads, and what the agent showed last stays
+/// readable after its window is gone.
+#[test]
+fn a_restarted_agent_reads_the_written_words_first_and_leaves_its_output() {
+    use gwt::project_runtime::{events::OwnerCommand, test_support::OwnerLaunchStage};
+
+    let _lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let _custom = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let (owner, source, _) = managed_bound_resume_source(temp.path());
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    assert!(
+        gwt::session_output::load(&sessions, &source.id).is_some(),
+        "the closed predecessor left its last output"
+    );
+    let restore = |id: String, operation: &str| OwnerCommand::RestoreSavedSession {
+        id,
+        operation_id: operation.into(),
+        source_session_id: source.id.clone(),
+        expected_source: Box::new(source.clone()),
+        origin: gwt_agent::SessionLaunchOrigin::UserRestart,
+        cols: 80,
+        rows: 24,
+    };
+    let id = owner.pane_id("written-words");
+    let checkpoint = owner_fixture_block_on(
+        owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+    )
+    .unwrap();
+    let (receipt, session) = owner_fixture_block_on(async {
+        tokio::join!(
+            owner.command(
+                restore(id.clone(), "restart-with-words")
+                    .with_first_message(Some("Continue with the second file.".into()))
+            ),
+            async {
+                // test-hygiene: allow-wall-clock-deadline hang guard for the actual owner materialization checkpoint
+                let evidence = tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+                    .await
+                    .unwrap();
+                checkpoint.release();
+                evidence.session.expect("actual restarted Session")
+            }
+        )
+    });
+    let incarnation = receipt.unwrap()["incarnation"].as_u64().unwrap();
+    let pane = owner_fixture_block_on(owner.probe(&id, incarnation)).unwrap();
+    pane_control_tests::control_close(&owner, &pane);
+    // A health check takes no words: they would start nothing.
+    let refused = owner_fixture_block_on(
+        owner.command(OwnerCommand::Health.with_first_message(Some("lost".into()))),
+    );
+    owner_fixture_block_on(Arc::try_unwrap(owner).ok().unwrap().shutdown());
+
+    assert_eq!(
+        session.launch_args.last().map(String::as_str),
+        Some("Continue with the second file.")
+    );
+    assert!(refused.unwrap_err().contains("first message"));
 }
 
 #[test]
@@ -4950,7 +5023,7 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
 
     let failure = runtime.issue_monitor_failure_for_window(
         &window_id,
-        CLAUDE_USAGE_LIMIT_SCREEN,
+        &current_claude_usage_limit_screen(),
         gwt_agent::SessionMode::Normal,
     );
 
@@ -4968,7 +5041,7 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
     );
     assert!(
         resets_at.is_some(),
-        "`resets Aug 20 at 6am` carries a usable instant even without a year"
+        "a month and day carry a usable instant even without a year"
     );
 }
 

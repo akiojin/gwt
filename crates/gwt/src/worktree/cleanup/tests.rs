@@ -86,7 +86,7 @@ impl Fixture {
 
     fn save_closures(&self, records: Vec<IssueClosureRecord>) {
         let prefs = crate::issue_monitor::IssueMonitorPrefs {
-            closure_records: records,
+            closure_records: records.into(),
             ..Default::default()
         };
         crate::save_issue_monitor_prefs(
@@ -362,6 +362,40 @@ fn keeps_a_worktree_that_holds_anything_else() {
         assert!(kept.contains(reason), "{reason}: {kept}");
         assert!(worktree.is_dir(), "{reason}");
     }
+}
+
+/// The hooks gwt generates in the directory `core.hooksPath` names do not keep
+/// a worktree; a hook beside them that gwt did not write does.
+#[test]
+fn only_the_generated_git_hooks_are_disposable() {
+    let fixture = Fixture::new();
+    Fixture::write(&fixture.repo, ".husky/pre-commit", "exit 0\n");
+    git(&fixture.repo, &["add", "."]);
+    git(&fixture.repo, &["commit", "-q", "-m", "hooks"]);
+    git(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+    );
+    git(&fixture.repo, &["config", "core.hooksPath", ".husky/_"]);
+    fixture.save_closures(vec![record(1, CLOSED)]);
+    let worktree = fixture.worktree(1);
+    gwt_skills::materialize_managed_git_hooks(&worktree).expect("generated hooks");
+    let foreign = ".husky/_/pre-push";
+    Fixture::write(&worktree, foreign, "#!/usr/bin/env sh\nexit 0\n");
+
+    let kept = fixture.clean(WorktreeCleanupMode::Auto, 1);
+    assert_eq!(kept.outcome, CleanupOutcome::Kept, "{kept:?}");
+    let reason = kept.reason.expect("reason");
+    assert!(
+        reason.ends_with(&format!("unrecognized local files: {foreign}")),
+        "names the foreign hook only: {reason}"
+    );
+    assert!(worktree.join(foreign).is_file());
+
+    std::fs::remove_file(worktree.join(foreign)).expect("foreign hook gone");
+    let removed = fixture.clean(WorktreeCleanupMode::Auto, 1);
+    assert_eq!(removed.outcome, CleanupOutcome::Removed, "{removed:?}");
+    assert!(!worktree.exists());
 }
 
 /// The scan's view can be minutes old: the project's own store decides.

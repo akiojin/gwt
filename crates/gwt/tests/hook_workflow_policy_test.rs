@@ -1373,3 +1373,48 @@ fn the_spec_survey_gate_leaves_the_survey_and_other_operations_open() {
         );
     }
 }
+
+/// The managed Codex hook refuses the direct forms a repository declares, with
+/// no hook of the repository's own (#8670).
+#[test]
+fn codex_tool_calls_follow_the_bans_the_repository_declares() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dunce::canonicalize(dir.path()).unwrap();
+    let repo = home.join("repo");
+    std::fs::create_dir_all(repo.join(".codex")).unwrap();
+    assert!(gwt_core::process::hidden_command("git")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap()
+        .success());
+    let payload = home.join("payload.json");
+    let run = |command: &str| {
+        let call = serde_json::json!({
+            "session_id": "s", "turn_id": "t", "cwd": repo, "tool_name": "Bash",
+            "tool_input": {"command": command}
+        });
+        std::fs::write(&payload, call.to_string()).unwrap();
+        let output = gwt_core::process::hidden_command(env!("CARGO_BIN_EXE_gwtd"))
+            .args(["hook", "event", "PreToolUse"])
+            .current_dir(&repo)
+            .stdin(std::fs::File::open(&payload).unwrap())
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("CODEX_HOME", home.join(".codex"))
+            .env_remove("GWT_SESSION_ID")
+            .env_remove("GWT_SESSION_RUNTIME_PATH")
+            .env_remove("GWT_PROJECT_ROOT")
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(!run("git reset --hard").contains("deny"));
+    std::fs::write(
+        repo.join(".codex/gwt-direct-bans.json"),
+        r#"{"bans":["RESET"]}"#,
+    )
+    .unwrap();
+    assert!(run("git reset --hard").contains("gwt DENY-RESET"));
+    assert!(!run("git reset").contains("deny"));
+}

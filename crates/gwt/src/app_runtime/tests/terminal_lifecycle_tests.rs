@@ -248,9 +248,7 @@ fn startup_orphan_intake_prune_dispatch_returns_before_inspection_finishes() {
     .expect("spawn startup recovery worker");
 
     assert_eq!(
-        started_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("worker started"),
+        started_rx.recv().expect("worker started"),
         repo
     );
     assert!(
@@ -381,9 +379,7 @@ fn planned_orphan_intake_path_is_not_queued_for_auto_resume_while_prune_is_block
         },
     )
     .expect("spawn blocked prune worker");
-    started_rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("prune worker reached barrier");
+    started_rx.recv().expect("prune worker reached barrier");
 
     runtime.queue_startup_auto_resume_sessions(&planned_paths);
 
@@ -2942,6 +2938,61 @@ fn client_pane_snapshot_repair_replies_with_snapshots_for_known_panes_only() {
         other => panic!("expected TerminalSnapshot, got {other:?}"),
     }
     close_test_owner_runtime(&mut runtime, &shell_id);
+}
+
+// Issue #6476: a phone gets its own Project's tab and that Project's panes.
+#[test]
+fn mobile_resync_answers_from_the_requested_project_only() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let tabs = ["tab-1", "tab-2"].map(|id| {
+        let root = temp.path().join(id);
+        fs::create_dir_all(&root).expect("project");
+        sample_project_tab(id, id, root, ProjectKind::Git, &[WindowPreset::Shell])
+    });
+    let mut runtime = sample_runtime(temp.path(), tabs.into(), Some("tab-1"));
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    let pane = combined_window_id("tab-2", "shell-1");
+    for tab in ["tab-1", "tab-2"] {
+        let pane = combined_window_id(tab, "shell-1");
+        insert_test_pane_runtime(&mut runtime, &pane);
+        process_test_owner_output(&mut runtime, &pane, tab.as_bytes());
+    }
+    let project = runtime.project_tab_incarnations["tab-2"]
+        .project_key
+        .clone();
+    let (reply, mut tabs) = tokio::sync::mpsc::channel(1);
+    let mut request = gwt::mobile_transport::MobileResync {
+        client_id: "mobile-1".into(),
+        project: project.clone(),
+        reply,
+    };
+    let mut events = runtime.mobile_resync_events(&request);
+    events.extend(drain_owner_snapshot_completions(&mut runtime));
+    let tab = tabs.try_recv().expect("the Project's tab");
+    assert_eq!(tab.project_key, project.as_str());
+    assert_eq!(tab.workspace.windows[0].id, pane);
+    let snapshots: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            BackendEvent::TerminalSnapshot { id, .. } => {
+                Some((id, &event.target, &event.terminal_project))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(snapshots.len(), 1);
+    let (id, target, owner) = snapshots[0];
+    assert_eq!(id, &pane);
+    assert!(matches!(target, DispatchTarget::Client(client) if client == "mobile-1"));
+    assert_eq!(owner.as_ref(), Some(&project));
+
+    request.project = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+    assert!(runtime.mobile_resync_events(&request).is_empty());
+    assert!(tabs.try_recv().is_err(), "an unknown Project gets nothing");
+    for tab in ["tab-1", "tab-2"] {
+        close_test_owner_runtime(&mut runtime, &combined_window_id(tab, "shell-1"));
+    }
 }
 
 // Issue #4095 AC-1 / AC-2: a snapshot serialized while the PTY reader is ahead

@@ -1,0 +1,496 @@
+//! How a Board post looks on GitHub Discussions.
+//!
+//! A comment starts with one hidden line of metadata, followed by a readable
+//! heading and the post itself. Everything that leaves the machine passes the
+//! privacy masks here, and what only means something on this machine (Session
+//! ids, worktree form, recovery ids) is not sent at all.
+
+use std::{path::Path, sync::OnceLock};
+
+use gwt_core::{
+    coordination::{
+        AuthorKind, BoardDiscussionAct, BoardEntry, BoardEntryKind, BoardMention,
+        BoardMentionTargetKind,
+    },
+    feedback::mask_shared_text,
+    timestamp::UtcTimestamp,
+};
+use gwt_github::client::http::DiscussionComment;
+use serde::{Deserialize, Serialize};
+
+const POST: &str = "<!-- gwt-board:v2 ";
+const TOPIC: &str = "<!-- gwt-board-topic:v2 ";
+const END: &str = " -->";
+const BODY: &str = "<!-- gwt-board-body -->";
+/// GitHub refuses bodies over 65,536 characters; leave room for the metadata.
+const MAX_BODY_BYTES: usize = 60_000;
+const REMOTE_COMMENT_ID: &str = "github-discussion-comment:";
+
+/// The Discussion a post belongs to: one per Issue, plus one for the posts of
+/// a project that concern no Issue (FR-006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopicKey {
+    Issue(u64),
+    Project,
+}
+
+impl TopicKey {
+    pub fn of(owners: &[String]) -> Self {
+        owners
+            .iter()
+            .find_map(|owner| {
+                let owner = owner.trim();
+                let owner = owner.strip_prefix("SPEC-").unwrap_or(owner);
+                owner.trim_start_matches('#').parse().ok()
+            })
+            .map_or(Self::Project, Self::Issue)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct TopicMeta {
+    topic: TopicKey,
+}
+
+pub fn topic_title(key: TopicKey, issue_title: Option<&str>, root: &Path) -> String {
+    let title = match (key, issue_title) {
+        (TopicKey::Issue(number), Some(title)) => {
+            format!("#{number} {}", one_line(&mask_shared_text(title, root)))
+        }
+        (TopicKey::Issue(number), None) => format!("#{number}"),
+        (TopicKey::Project, _) => "gwt Board".to_string(),
+    };
+    title.chars().take(100).collect()
+}
+
+pub fn topic_body(key: TopicKey) -> String {
+    let meta = hidden_json(&TopicMeta { topic: key });
+    let about = match key {
+        TopicKey::Issue(number) => format!("Agent posts about #{number}, shared by gwt."),
+        TopicKey::Project => "Agent posts that concern no single Issue, shared by gwt.".into(),
+    };
+    format!("{TOPIC}{meta}{END}\n{about}")
+}
+
+pub fn read_topic(body: &str) -> Option<TopicKey> {
+    let (meta, _) = body.trim_start().strip_prefix(TOPIC)?.split_once(END)?;
+    Some(serde_json::from_str::<TopicMeta>(meta).ok()?.topic)
+}
+
+/// Kinds outside the fixed allowlist travel only as part of this record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ClosedQuestion {
+    question_id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Meta {
+    id: String,
+    kind: BoardEntryKind,
+    author_kind: AuthorKind,
+    author: String,
+    created_at: UtcTimestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    closed_question: Option<ClosedQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    discussion: Option<BoardDiscussionAct>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resolves: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    topics: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    owners: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mentions: Vec<BoardMention>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    audience: Vec<String>,
+}
+
+/// `Err` when the post cannot fit one comment; it then stays local and is
+/// shown as not sent instead of losing its end silently.
+pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result<String, String> {
+    let mask = |text: &str| mask_shared_text(text, root);
+    let mask_all = |values: &[String]| values.iter().map(|value| mask(value)).collect::<Vec<_>>();
+    let optional = |value: &Option<String>| value.as_deref().map(mask);
+    let meta = Meta {
+        id: entry.id.clone(),
+        kind: entry.kind.clone(),
+        author_kind: entry.author_kind.clone(),
+        author: mask(&entry.author),
+        created_at: entry.created_at,
+        closed_question: question.map(|id| ClosedQuestion {
+            question_id: id.to_string(),
+        }),
+        discussion: entry.discussion.clone().map(|act| mask_act(act, &mask)),
+        parent: entry.parent_id.clone(),
+        resolves: entry.resolves_entry_ids.clone(),
+        title: optional(&entry.title),
+        title_summary: optional(&entry.title_summary),
+        state: optional(&entry.state),
+        agent: optional(&entry.origin_agent_id),
+        agent_name: optional(&entry.origin_agent_name),
+        branch: optional(&entry.origin_branch),
+        topics: mask_all(&entry.related_topics),
+        owners: mask_all(&entry.related_owners),
+        targets: mask_all(&entry.target_owners),
+        mentions: entry
+            .mentions
+            .iter()
+            .filter(|mention| mention.target_kind != BoardMentionTargetKind::Session)
+            .map(|mention| BoardMention {
+                target: mask(&mention.target),
+                label: mention.label.as_deref().map(mask),
+                ..mention.clone()
+            })
+            .collect(),
+        audience: mask_all(&entry.audience),
+    };
+    let label = match (question, &entry.discussion) {
+        (None, _) => entry.kind.as_str(),
+        (Some(id), _) if id == entry.id => "closed question",
+        (_, Some(BoardDiscussionAct::CloseQuestion { .. })) => "closing",
+        _ => "answer",
+    };
+    let author = mask(&entry.author_display_name());
+    let mut comment = format!(
+        "{POST}{}{END}\n**{}** · {label}\n",
+        hidden_json(&meta),
+        heading(&author)
+    );
+    if let Some(title) = &meta.title {
+        comment.push_str(&format!("\n### {}\n", heading(title)));
+    }
+    comment.push_str(&format!("\n{BODY}\n{}", quiet_mentions(&mask(&entry.body))));
+    if comment.len() > MAX_BODY_BYTES {
+        return Err("too_long".into());
+    }
+    Ok(comment)
+}
+
+fn mask_act(act: BoardDiscussionAct, mask: &impl Fn(&str) -> String) -> BoardDiscussionAct {
+    let all = |values: Vec<String>| values.iter().map(|value| mask(value)).collect();
+    match act {
+        BoardDiscussionAct::CloseQuestion {
+            question_id,
+            ending,
+            evidence,
+        } => BoardDiscussionAct::CloseQuestion {
+            question_id,
+            ending,
+            evidence: all(evidence),
+        },
+        BoardDiscussionAct::AddEvidence {
+            disagreement_id,
+            evidence,
+        } => BoardDiscussionAct::AddEvidence {
+            disagreement_id,
+            evidence: all(evidence),
+        },
+        BoardDiscussionAct::CloseDisagreement {
+            disagreement_id,
+            ending,
+            evidence,
+        } => BoardDiscussionAct::CloseDisagreement {
+            disagreement_id,
+            ending,
+            evidence: all(evidence),
+        },
+        act @ (BoardDiscussionAct::AskQuestion | BoardDiscussionAct::OpenDisagreement { .. }) => {
+            act
+        }
+    }
+}
+
+/// Read one comment of a repository-trusted author. `topic` and `parent` place
+/// a comment a person wrote on GitHub; a gwt post carries its own.
+pub fn decode(
+    comment: &DiscussionComment,
+    topic: TopicKey,
+    parent: Option<&str>,
+    received_at: UtcTimestamp,
+) -> Option<BoardEntry> {
+    let text = comment.body.replace("\r\n", "\n");
+    let Some(rest) = text.trim_start().strip_prefix(POST) else {
+        return person_wrote(comment, &text, topic, parent, received_at);
+    };
+    let (meta, rest) = rest.split_once(END)?;
+    let meta: Meta = serde_json::from_str(meta).ok()?;
+    let (_, body) = rest.split_once(BODY)?;
+    let body = body.trim().replace("@\u{200b}", "@");
+    let allowed = meta.kind.is_remote_shareable() || meta.closed_question.is_some();
+    if !allowed || meta.id.trim().is_empty() || body.is_empty() {
+        return None;
+    }
+    let mut entry = BoardEntry::new(
+        meta.author_kind,
+        meta.author,
+        meta.kind,
+        body,
+        meta.state,
+        meta.parent,
+        meta.topics,
+        meta.owners,
+    );
+    entry.id = meta.id;
+    // A sender's fast clock must not pin its post to the end of the Board.
+    entry.created_at = meta.created_at.min(comment.created_at);
+    // Readers catch up by update time, so a late arrival must look new.
+    entry.updated_at = received_at;
+    entry.resolves_entry_ids = meta.resolves;
+    entry.title = meta.title;
+    entry.title_summary = meta.title_summary;
+    entry.origin_agent_id = meta.agent;
+    entry.origin_agent_name = meta.agent_name;
+    entry.origin_branch = meta.branch;
+    entry.target_owners = meta.targets;
+    entry.mentions = meta
+        .mentions
+        .into_iter()
+        .filter(|mention| mention.target_kind != BoardMentionTargetKind::Session)
+        .collect();
+    entry.audience = meta.audience;
+    entry.discussion = meta.discussion;
+    Some(entry)
+}
+
+fn person_wrote(
+    comment: &DiscussionComment,
+    text: &str,
+    topic: TopicKey,
+    parent: Option<&str>,
+    received_at: UtcTimestamp,
+) -> Option<BoardEntry> {
+    let body = text.trim();
+    if body.is_empty() || body.len() > MAX_BODY_BYTES {
+        return None;
+    }
+    let owners = match topic {
+        TopicKey::Issue(number) => vec![number.to_string()],
+        TopicKey::Project => vec![],
+    };
+    let mut entry = BoardEntry::new(
+        AuthorKind::User,
+        &comment.author,
+        BoardEntryKind::Decision,
+        body,
+        None,
+        parent.map(str::to_string),
+        vec![],
+        owners,
+    );
+    entry.id = format!("{REMOTE_COMMENT_ID}{}", comment.id);
+    entry.created_at = comment.created_at;
+    entry.updated_at = received_at;
+    Some(entry)
+}
+
+/// JSON that can sit inside an HTML comment: no `>` to end it early.
+fn hidden_json(value: &impl Serialize) -> String {
+    serde_json::to_string(value)
+        .expect("Board metadata serializes")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A heading must neither open a comment nor notify an account.
+fn heading(text: &str) -> String {
+    quiet_mentions(&one_line(text).replace('<', "‹").replace('`', "'"))
+}
+
+/// An agent writing `@name` means a teammate or a package, not a GitHub
+/// account. Outside code a zero-width space keeps GitHub from notifying one;
+/// inside code GitHub ignores it and the text must stay copyable.
+fn quiet_mentions(text: &str) -> String {
+    static MENTION: OnceLock<regex::Regex> = OnceLock::new();
+    let mention = MENTION
+        .get_or_init(|| regex::Regex::new(r"(^|[^\w/@.])@(\w)").expect("GitHub account mention"));
+    let mut fenced = false;
+    let mut quiet = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            fenced = !fenced;
+            quiet.push_str(line);
+        } else if fenced {
+            quiet.push_str(line);
+        } else {
+            for (index, part) in line.split('`').enumerate() {
+                if index > 0 {
+                    quiet.push('`');
+                }
+                if index % 2 == 0 {
+                    quiet.push_str(&mention.replace_all(part, "${1}@\u{200b}${2}"));
+                } else {
+                    quiet.push_str(part);
+                }
+            }
+        }
+    }
+    quiet
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gwt_core::coordination::QuestionEnding;
+
+    fn entry(kind: BoardEntryKind, body: &str) -> BoardEntry {
+        BoardEntry::new(
+            AuthorKind::Agent,
+            "codex",
+            kind,
+            body,
+            None,
+            None,
+            vec![],
+            vec!["8151".into()],
+        )
+    }
+
+    fn comment(body: String) -> DiscussionComment {
+        DiscussionComment {
+            id: "C_1".into(),
+            body,
+            author: "owner".into(),
+            created_at: UtcTimestamp::now(),
+        }
+    }
+
+    fn read(body: String) -> Option<BoardEntry> {
+        decode(&comment(body), TopicKey::Project, None, UtcTimestamp::now())
+    }
+
+    #[test]
+    fn a_post_survives_the_round_trip_and_leaves_machine_details_behind() {
+        let root = Path::new("/Users/someone/app");
+        let mut post = entry(
+            BoardEntryKind::Decision,
+            "Ends early --> <!-- gwt-board-body --> `@types/node` and @someone\n```\n@keep\n```",
+        );
+        post.title = Some("A <!-- title --> @owner".into());
+        post.parent_id = Some("parent".into());
+        post.resolves_entry_ids = vec!["blocked-1".into()];
+        post.origin_session_id = Some("session-secret".into());
+        post.origin_branch = Some("feat/x".into());
+        post.mentions = vec![
+            BoardMention::new(BoardMentionTargetKind::Session, "session-secret"),
+            BoardMention::new(BoardMentionTargetKind::Branch, "feat/x"),
+        ];
+        let sent = encode(&post, None, root).unwrap();
+        assert!(!sent.contains("session-secret"));
+        assert!(sent.contains("`@types/node` and @\u{200b}someone"));
+        assert!(sent.contains("\n@keep\n"));
+        assert!(sent.contains("### A ‹!-- title --> @\u{200b}owner"));
+
+        let back = read(sent.replace('\n', "\r\n")).unwrap();
+        assert_eq!(back.id, post.id);
+        assert_eq!(back.body, post.body);
+        assert_eq!(back.title, post.title);
+        assert_eq!(back.parent_id, post.parent_id);
+        assert_eq!(back.resolves_entry_ids, post.resolves_entry_ids);
+        assert_eq!(back.related_owners, post.related_owners);
+        assert_eq!(back.origin_session_id, None);
+        assert_eq!(back.mentions.len(), 1);
+    }
+
+    #[test]
+    fn nothing_private_leaves_in_the_text_or_in_the_hidden_line() {
+        let token = format!("ghp_{}", "b2".repeat(18));
+        let mut post = entry(
+            BoardEntryKind::Handoff,
+            &format!("{token} me@example.com /Users/someone/app/src/a.rs /home/someone/x"),
+        );
+        post.title = Some(format!("uses {token}"));
+        post.title_summary = Some("mail me@example.com".into());
+        post.state = Some("API_PASS=hunter2".into());
+        post.author = "me@example.com".into();
+        post.discussion = Some(BoardDiscussionAct::CloseQuestion {
+            question_id: "q".into(),
+            ending: QuestionEnding::Resolved,
+            evidence: vec!["/home/someone/proof.txt".into()],
+        });
+        let sent = encode(&post, None, Path::new("/Users/someone/app")).unwrap();
+        for private in [token.as_str(), "example.com", "someone", "hunter2"] {
+            assert!(!sent.contains(private), "{private} in {sent}");
+        }
+        assert!(sent.contains("src/a.rs"));
+    }
+
+    #[test]
+    fn only_the_fixed_kinds_and_closed_questions_are_read() {
+        let root = Path::new("/r");
+        let status = entry(BoardEntryKind::Status, "local only");
+        assert!(read(encode(&status, None, root).unwrap()).is_none());
+        let answer = encode(&status, Some("q-1"), root).unwrap();
+        assert!(answer.contains("· answer"));
+        assert_eq!(read(answer).unwrap().kind, BoardEntryKind::Status);
+        assert!(read(format!("{POST}{{broken{END}\n{BODY}\nx")).is_none());
+        assert!(encode(
+            &entry(BoardEntryKind::Decision, &"x".repeat(MAX_BODY_BYTES)),
+            None,
+            root
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_comment_written_on_github_becomes_a_stable_reply() {
+        let read = |body: &str| {
+            decode(
+                &comment(body.into()),
+                TopicKey::Issue(7),
+                Some("parent"),
+                UtcTimestamp::now(),
+            )
+        };
+        let entry = read(" Looks good \n").unwrap();
+        assert_eq!(entry.id, "github-discussion-comment:C_1");
+        assert_eq!(entry.author, "owner");
+        assert_eq!(entry.author_kind, AuthorKind::User);
+        assert_eq!(entry.body, "Looks good");
+        assert_eq!(entry.parent_id.as_deref(), Some("parent"));
+        assert_eq!(entry.related_owners, ["7"]);
+        assert!(read("  ").is_none());
+    }
+
+    #[test]
+    fn topics_are_found_by_their_marker_not_their_title() {
+        for key in [TopicKey::Issue(8151), TopicKey::Project] {
+            assert_eq!(read_topic(&topic_body(key)), Some(key));
+        }
+        assert_eq!(read_topic("#8151 a person's topic"), None);
+        assert_eq!(TopicKey::of(&["#12".into()]), TopicKey::Issue(12));
+        assert_eq!(TopicKey::of(&["SPEC-12".into()]), TopicKey::Issue(12));
+        assert_eq!(
+            TopicKey::of(&["team".into(), "9".into()]),
+            TopicKey::Issue(9)
+        );
+        assert_eq!(TopicKey::of(&["team".into()]), TopicKey::Project);
+        let title = topic_title(
+            TopicKey::Issue(8151),
+            Some("[Board]\n of /Users/me/app"),
+            Path::new("/r"),
+        );
+        assert_eq!(title, "#8151 [Board] of [REDACTED PATH]");
+    }
+}

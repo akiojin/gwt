@@ -348,6 +348,9 @@ pub enum UnreadableReason {
     DigestMismatch,
     /// The transaction cannot replay without a skipped line.
     DependsOnUnreadable,
+    /// The writer was stopped in the middle of the last line. Nobody was told
+    /// that it was saved.
+    Unfinished,
 }
 
 impl ReportJournal {
@@ -546,7 +549,7 @@ fn apply_transaction(journal: &mut ReportJournal, transaction: Transaction) -> R
 }
 
 pub(super) fn read_journal(file: &mut File, path: &Path) -> Result<ReportJournal> {
-    check_tail(file)?;
+    let (complete, unfinished) = crate::torn_tail::find(file)?;
     file.seek(SeekFrom::Start(0))?;
     let mut journal = ReportJournal::default();
     let mut ids = BTreeSet::new();
@@ -555,9 +558,14 @@ pub(super) fn read_journal(file: &mut File, path: &Path) -> Result<ReportJournal
     // decoded, any later replay failure is taken to depend on it.
     let mut tainted: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut undecoded_skip: Option<usize> = None;
-    for (index, line) in BufReader::new(file).split(b'\n').enumerate() {
+    let mut lines = 0;
+    for (index, line) in BufReader::new(Read::take(file, complete))
+        .split(b'\n')
+        .enumerate()
+    {
         let line = line?;
         let number = index + 1;
+        lines = number;
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
@@ -623,6 +631,13 @@ pub(super) fn read_journal(file: &mut File, path: &Path) -> Result<ReportJournal
             }
         }
     }
+    if unfinished.is_some() {
+        journal.unreadable.push(UnreadableLine {
+            line: lines + 1,
+            reason: UnreadableReason::Unfinished,
+            depends_on: None,
+        });
+    }
     if !journal.unreadable.is_empty() {
         tracing::warn!(
             path = %path.display(),
@@ -642,18 +657,6 @@ fn transaction_keys(transaction: &Transaction) -> Vec<(String, String)> {
         .collect()
 }
 
-fn check_tail(file: &mut File) -> Result<()> {
-    if file.metadata()?.len() != 0 {
-        file.seek(SeekFrom::End(-1))?;
-        let mut byte = [0];
-        file.read_exact(&mut byte)?;
-        if byte != *b"\n" {
-            return invalid("incomplete PM report record (missing newline); preserve journal and recover explicitly");
-        }
-    }
-    Ok(())
-}
-
 pub fn load_report_journal(repo: &Path) -> Result<ReportJournal> {
     let path = reports_path(repo);
     let mut file = match File::open(&path) {
@@ -664,7 +667,6 @@ pub fn load_report_journal(repo: &Path) -> Result<ReportJournal> {
         Err(error) => return Err(error.into()),
     };
     FileExt::lock_shared(&file)?;
-    check_tail(&mut file)?;
     read_journal(&mut file, &path)
 }
 
@@ -679,7 +681,7 @@ pub fn post_submission(repo: &Path, input: &Submission) -> Result<PostingReceipt
         .write(true)
         .open(&path)?;
     file.lock_exclusive()?;
-    check_tail(&mut file)?;
+    crate::torn_tail::settle(&mut file, &path)?;
     let journal = read_journal(&mut file, &path)?;
     if let Some(previous) = journal.requests.get(&input.request_id) {
         if previous != input {

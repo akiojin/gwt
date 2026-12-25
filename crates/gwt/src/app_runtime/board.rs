@@ -58,6 +58,7 @@ pub struct BoardPostRequest {
     pub(crate) target_workspace: Option<String>,
     /// SPEC-2959: post to the General lane (broadcast, empty audience).
     pub(crate) broadcast: bool,
+    pub(crate) discussion: Option<coordination::BoardDiscussionAct>,
 }
 
 impl AppRuntime {
@@ -78,6 +79,7 @@ impl AppRuntime {
             mentions,
             target_workspace,
             broadcast,
+            discussion,
         } = request;
 
         let Some(address) = self.window_lookup.get(&id) else {
@@ -155,6 +157,16 @@ impl AppRuntime {
         draft.mentions = mentions;
         if let Some(audience) = audience {
             draft.audience = audience;
+        }
+        if let Some(act) = discussion {
+            if let Err(message) =
+                gwt::board_discussion_view::attach(&tab.project_root, &mut draft, act)
+            {
+                return vec![OutboundEvent::reply(
+                    client_id,
+                    BackendEvent::BoardError { id, message },
+                )];
+            }
         }
         let entry = match draft.finalize() {
             Ok(entry) => entry,
@@ -235,6 +247,36 @@ impl AppRuntime {
                     message: error.to_string(),
                 },
             )],
+        }
+    }
+
+    pub(crate) fn retry_board_sharing_events(
+        &mut self,
+        client_id: &str,
+        id: &str,
+    ) -> Vec<OutboundEvent> {
+        let tab_id = match self.board_surface_context(id) {
+            Ok(tab_id) => tab_id,
+            Err(message) => return board_error(client_id, id, message),
+        };
+        let Some(project_root) = self.tab(&tab_id).map(|tab| tab.project_root.clone()) else {
+            return board_error(client_id, id, "Project tab not found");
+        };
+        let started = self.blocking_tasks.try_spawn(move || {
+            // Only gwtd can write as the agents' own Apps.
+            if gwt::github_apps::identity::writer_for(&project_root, true)
+                .map_or(true, |writer| writer.is_some())
+            {
+                gwt::board_discussions::retry_in_gwtd(&project_root);
+                return;
+            }
+            if let Some(report) = gwt::board_discussions::sync_now(&project_root, true) {
+                publish_board_change(&project_root, report.received);
+            }
+        });
+        match started {
+            Ok(()) => Vec::new(),
+            Err(error) => board_error(client_id, id, error.to_string()),
         }
     }
 
@@ -477,14 +519,26 @@ fn board_snapshot_events(
     match snapshot_result {
         Ok(snapshot) => {
             let entries = snapshot.board.entries;
-            vec![OutboundEvent::reply(
+            let mut events = vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::BoardEntries {
                     id: id.to_string(),
                     entries,
                     has_more_before: snapshot.board.has_more_before,
                 },
-            )]
+            )];
+            events.extend(
+                gwt::board_discussion_view::load_for_screen(project_root).map(|state| {
+                    OutboundEvent::reply(
+                        client_id,
+                        BackendEvent::BoardDiscussionState {
+                            id: id.to_string(),
+                            state,
+                        },
+                    )
+                }),
+            );
+            events
         }
         Err(error) => vec![board_read_error(client_id, id, error.to_string())],
     }
@@ -913,7 +967,21 @@ pub(crate) fn run_board_projection_refresh(
                 })
         })
         .collect();
+    let discussion = (!job.windows.is_empty())
+        .then(|| gwt::board_discussion_view::load_for_screen(&job.project_root))
+        .flatten();
     for window in job.windows {
+        // Sent with every refresh, even when no post is new: a post that just
+        // reached GitHub changes only this.
+        if let Some(state) = &discussion {
+            refreshed.events.push(OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::BoardDiscussionState {
+                    id: window.window_id.clone(),
+                    state: state.clone(),
+                },
+            ));
+        }
         let scope = if window.all_view {
             coordination::BoardAudienceScope::All
         } else {

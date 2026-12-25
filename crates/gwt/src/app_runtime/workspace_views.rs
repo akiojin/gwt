@@ -4994,8 +4994,6 @@ fn agent_roster_view_from_snapshot(
             },
             reasoning: session.reasoning_level.clone(),
             environment: environment.map(|environment| environment.name.clone()),
-            environment_model: environment
-                .and_then(|environment| environment.runtime.model.clone()),
             issue_number: session.linked_issue_number,
             title,
             result: Some(format!("{:?}", session.status)),
@@ -5481,6 +5479,7 @@ impl AppRuntime {
         };
         let read = matches!(action, gwt::agent_names::AgentRosterAction::Read);
         let select_pm = matches!(action, gwt::agent_names::AgentRosterAction::SelectPm { .. });
+        let remove = matches!(action, gwt::agent_names::AgentRosterAction::Remove { .. });
         let pm_capture = (read || select_pm)
             .then(|| self.pm_status_read_capture(context))
             .flatten();
@@ -5524,6 +5523,9 @@ impl AppRuntime {
                     };
                     (prefs, error)
                 };
+            if remove && error.is_none() {
+                gwt::github_apps::follow_deleted_agents();
+            }
             let event = if let Some(prefs) = prefs {
                 match gwt_agent::session_ledger::load_sessions_shared(&sessions_dir) {
                     Ok(sessions) => {
@@ -5826,7 +5828,7 @@ impl AppRuntime {
         let response_id = request_id.clone();
         let proxy = self.proxy.for_project(context.clone());
         match self.blocking_tasks.try_spawn(move || {
-            let measurement = crate::usage_poller::landed_metric_for_project(&root);
+            let measurement = gwt::usage_collection::landed_metric_for_project(&root);
             let event = BackendEvent::LandedMetric {
                 project_key: response_key.to_string(),
                 request_id: response_id,
@@ -7966,16 +7968,8 @@ mod bounded_cache_merge_tests {
         };
         gwt::execution_environments::mutate(|store| {
             store.register_account("codex");
-            store
-                .update_environment(
-                    "codex",
-                    Some("Codex pool"),
-                    Some(gwt::execution_environments::RuntimeOptions {
-                        model: Some("environment-model".into()),
-                        ..Default::default()
-                    }),
-                )
-                .map_err(std::io::Error::from)?;
+            store.environments[0].name = "Codex pool".into();
+            store.environments[0].runtime.model = Some("environment-model".into());
             Ok(())
         })
         .unwrap();
@@ -8014,10 +8008,9 @@ mod bounded_cache_merge_tests {
         let recorded = history(codex);
         assert_eq!(recorded["reasoning"], "high");
         assert_eq!(recorded["environment"], "Codex pool");
-        assert_eq!(recorded["environment_model"], "environment-model");
         assert!(
-            recorded["model"].is_null(),
-            "the environment's model never rewrites the session's recorded model"
+            recorded["model"].is_null() && !recorded.to_string().contains("environment-model"),
+            "Issue #4777 AC-HIST1: a model saved on the environment is not the session's own"
         );
         // Issue #9052: a model that stood in is named with the requested one.
         let mut substituted = unregistered.clone();
@@ -8039,7 +8032,6 @@ mod bounded_cache_merge_tests {
         let unknown = history(unregistered);
         assert!(unknown["reasoning"].is_null());
         assert!(unknown["environment"].is_null());
-        assert!(unknown["environment_model"].is_null());
     }
 
     #[test]

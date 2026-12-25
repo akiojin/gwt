@@ -394,7 +394,7 @@ fn work_events_equal_except_path(left: &WorkEvent, right: &WorkEvent) -> bool {
     *left == right
 }
 
-fn is_close_kind(event: &WorkEvent) -> bool {
+pub(crate) fn is_close_kind(event: &WorkEvent) -> bool {
     matches!(
         event.kind,
         WorkEventKind::Pause | WorkEventKind::Done | WorkEventKind::Discard
@@ -664,7 +664,7 @@ pub(crate) fn refold_work_events_projection(
     refold_work_events_projection_with_keys(previous, incoming)
 }
 
-fn refold_work_events_projection_with_keys(
+pub(crate) fn refold_work_events_projection_with_keys(
     previous: &WorkItemsProjection,
     incoming: Vec<(WorkEvent, String)>,
 ) -> Result<WorkItemsProjection> {
@@ -1061,12 +1061,8 @@ where
     let (shared_contents, metadata) = load_shared_contents()?;
     let close_content = snapshot.local_content()?;
     let close_fingerprint = close_content.map(content_fingerprint);
-    let (report, mut candidate, _) = prepare_rebuilt_work_events(
-        Ok(Some(previous)),
-        shared_contents,
-        close_content,
-        Vec::new(),
-    )?;
+    let (report, mut candidate, _) =
+        prepare_rebuilt_work_events(Ok(Some(previous)), shared_contents, close_content)?;
     if report.skipped_invalid > 0 || report.skipped_opaque > 0 {
         return Err(GwtError::Other(
             "close proof repair refused: complete readable event history is required".into(),
@@ -1162,7 +1158,7 @@ fn publish_rebuilt_work_events(
         ));
     }
     let (report, projection, corrupt_state) =
-        prepare_rebuilt_work_events(previous, shared_sources, close_content, Vec::new())?;
+        prepare_rebuilt_work_events(previous, shared_sources, close_content)?;
     if proof_recovery && (report.skipped_invalid > 0 || report.skipped_opaque > 0) {
         return Err(GwtError::Other(
             "close projection proof recovery refused: complete readable event history is required"
@@ -1177,48 +1173,53 @@ fn publish_rebuilt_work_events(
     Ok(report)
 }
 
-/// Issue #3524 (folded into #3606): rebuild without taking the projection lock,
-/// for a caller that already holds it across a wider transaction.
+/// Issue #3524 (folded into #3606): fold the records of absorbed stores into
+/// this store's own projection without taking the projection lock, for a
+/// caller that already holds it across a wider transaction.
 ///
 /// The store consolidation has to hold the `works.lock` of the canonical store
-/// *and* of every store it quarantines for the whole move-then-rebuild
-/// sequence. Re-entering `with_workspace_work_items_lock`
-/// from inside that transaction would deadlock against the lock the caller
-/// already owns, so this entry point is lock-free by contract.
+/// *and* of every store it quarantines for the whole move-then-fold sequence.
+/// Re-entering `with_workspace_work_items_lock` from inside that transaction
+/// would deadlock against the lock the caller already owns, so this entry point
+/// is lock-free by contract.
+///
+/// The stored projection is the base, not an input to be reproduced: its events
+/// live in worktree shards and the history corpus, which the caller does not
+/// read. `close_content` still has to hold this store's complete machine-local
+/// log, because the published close proof is built from this fold alone.
 ///
 /// `extra_legacy_items` are eventless rows from another store's projection.
 /// They merge exactly like this store's own eventless rows, which is what keeps
 /// a legacy Work that never had a durable event from disappearing in the fold.
-pub(crate) fn rebuild_work_events_contents_locked<'a>(
+pub(crate) fn absorb_work_events_contents_locked<'a>(
     work_items_path: &Path,
     shared_contents: impl IntoIterator<Item = &'a str>,
     close_content: Option<&str>,
     extra_legacy_items: Vec<WorkItem>,
-) -> Result<WorkEventsIntakeReport> {
-    let shared_sources = shared_contents
-        .into_iter()
-        .map(|content| SharedWorkEventsSource::new(content, None))
-        .collect::<Vec<_>>();
-    rebuild_work_event_sources_locked_with_legacy(
-        work_items_path,
-        shared_sources,
-        close_content,
-        extra_legacy_items,
-    )
-}
-
-fn rebuild_work_event_sources_locked_with_legacy(
-    work_items_path: &Path,
-    shared_sources: Vec<SharedWorkEventsSource>,
-    close_content: Option<&str>,
-    extra_legacy_items: Vec<WorkItem>,
-) -> Result<WorkEventsIntakeReport> {
-    let (report, mut projection, corrupt_state) = prepare_rebuilt_work_events(
-        load_workspace_work_items_from_path(work_items_path),
-        shared_sources,
-        close_content,
-        extra_legacy_items,
+) -> Result<()> {
+    let previous = load_workspace_work_items_from_path(work_items_path)?
+        .unwrap_or_else(|| WorkItemsProjection::empty(UtcTimestamp::now()));
+    let mut incoming = collect_shared_work_event_sources(
+        shared_contents
+            .into_iter()
+            .map(|content| SharedWorkEventsSource::new(content, None)),
+        &mut WorkEventsIntakeReport::default(),
     )?;
+    if let Some(content) = close_content {
+        incoming.extend(collect_machine_local_work_events(content)?);
+    }
+    let mut projection = refold_work_events_projection_with_keys(&previous, incoming)?;
+    // This store's own eventless rows are already in, so when a consolidation
+    // carries a row for the same id from another store the local snapshot is
+    // the one that establishes the legacy base and the foreign row merges into
+    // it.
+    for item in extra_legacy_items {
+        merge_eventless_legacy_item(&mut projection, item);
+    }
+    projection
+        .work_items
+        .sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+    projection.updated_at = UtcTimestamp::now();
     crate::workspace_projection::apply_workspace_container_detachments(
         work_items_path,
         &mut projection,
@@ -1226,18 +1227,13 @@ fn rebuild_work_event_sources_locked_with_legacy(
     crate::workspace_projection::save_workspace_work_items_projection_after_rebuild(
         work_items_path,
         &projection,
-    )?;
-    if let Some(error) = corrupt_state {
-        tracing::warn!(%error, "work events rebuild: recovered corrupt projection from complete event history");
-    }
-    Ok(report)
+    )
 }
 
 fn prepare_rebuilt_work_events(
     previous: Result<Option<WorkItemsProjection>>,
     shared_sources: impl IntoIterator<Item = SharedWorkEventsSource>,
     close_content: Option<&str>,
-    extra_legacy_items: Vec<WorkItem>,
 ) -> Result<(
     WorkEventsIntakeReport,
     WorkItemsProjection,
@@ -1255,15 +1251,11 @@ fn prepare_rebuilt_work_events(
         Err(error) => return Err(error),
     };
     let previous_updated_at = previous.as_ref().map(|projection| projection.updated_at);
-    let mut eventless_items = previous
+    let eventless_items = previous
         .into_iter()
         .flat_map(|projection| projection.work_items)
         .filter(|item| item.events.is_empty() || item.legacy_metadata_authoritative)
         .collect::<Vec<_>>();
-    // This store's own eventless rows go first, so when a consolidation carries
-    // a row for the same id from another store the local snapshot is the one
-    // that establishes the legacy base and the foreign row merges into it.
-    eventless_items.extend(extra_legacy_items);
 
     let mut report = WorkEventsIntakeReport::default();
     let mut incoming = collect_shared_work_event_sources(shared_sources, &mut report)?;

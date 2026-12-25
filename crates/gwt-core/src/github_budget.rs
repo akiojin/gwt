@@ -343,9 +343,13 @@ impl BudgetLedger {
         }
     }
 
-    /// The machine-wide ledger under `~/.gwt/github-budget/`.
+    /// The machine-wide ledger under `~/.gwt/github-budget/`. GitHub counts
+    /// each account alone, so an agent's own App has a ledger of its own
+    /// (github-identity-separation FR-025).
     pub fn global() -> Self {
-        Self::at(&crate::paths::gwt_home().join(BUDGET_DIR_NAME))
+        Self::at(&crate::github_identity::budget_dir(
+            &crate::paths::gwt_home().join(BUDGET_DIR_NAME),
+        ))
     }
 
     pub fn dir(&self) -> &Path {
@@ -369,6 +373,36 @@ impl BudgetLedger {
             resource: resource.to_string(),
             source: source.to_string(),
             calls: 1,
+            cost: 1,
+        });
+    }
+
+    /// Record one `gh` run with `args`. A conditional read starts without a
+    /// charge (SPEC #4093 FR-003); see [`Self::record_changed_response`].
+    pub fn record_gh_spawn<S: AsRef<str>>(&self, args: &[S], source: &str, now: UtcTimestamp) {
+        let Some(resource) = github_quota::classify_gh_args(args).resource_name() else {
+            return;
+        };
+        self.append_record(SpawnRecord {
+            at: now,
+            resource: resource.to_string(),
+            source: source.to_string(),
+            calls: 1,
+            cost: u64::from(!crate::github_conditional::is_conditional(args)),
+        });
+    }
+
+    /// Charge the conditional read `args` whose response had changed. A `304`
+    /// is never charged.
+    pub fn record_changed_response<S: AsRef<str>>(&self, args: &[S], now: UtcTimestamp) {
+        let Some(resource) = github_quota::classify_gh_args(args).resource_name() else {
+            return;
+        };
+        self.append_record(SpawnRecord {
+            at: now,
+            resource: resource.to_string(),
+            source: spawn_source(args),
+            calls: 0,
             cost: 1,
         });
     }
@@ -476,8 +510,9 @@ impl BudgetLedger {
     /// Issue #3928 AC-1: an unmeasured refusal — the secondary limit, where
     /// GitHub reports the hourly budget as untouched — gets a window from the
     /// exponential schedule ([`backoff_secs`]) keyed by how many refusals in a
-    /// row this one is. A measured primary exhaustion keeps GitHub's own reset.
-    /// Either way an active window is never shortened.
+    /// row this one is, or the later reset the refusal itself named. A measured
+    /// primary exhaustion keeps GitHub's own reset. Either way an active window
+    /// is never shortened.
     pub fn record_block(&self, block: &RateLimitBlock, now: UtcTimestamp) -> RateLimitBlock {
         let mut blocks = self.read_blocks();
         let previous = blocks.get(&block.resource).cloned();
@@ -493,7 +528,9 @@ impl BudgetLedger {
         let mut reset_at = if measured_primary {
             block.reset_at
         } else {
-            now + Duration::seconds(backoff_secs(consecutive_refusals))
+            block
+                .reset_at
+                .max(now + Duration::seconds(backoff_secs(consecutive_refusals)))
         };
         if let Some(observed) = &previous {
             reset_at = reset_at.max(observed.reset_at);

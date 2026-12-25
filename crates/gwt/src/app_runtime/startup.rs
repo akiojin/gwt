@@ -160,6 +160,8 @@ pub(super) enum RestoreRefusal {
     LaunchNotStarted,
     WindowClosed,
     WindowNotOpen,
+    /// The agent was interrupted again after its one automatic resume.
+    InterruptedRepeatedly,
     NotAutoResumeCandidate,
     Stale,
     /// The Session carries no conversation handle gwt could hand the agent
@@ -204,6 +206,7 @@ impl RestoreRefusal {
             Self::LaunchNotStarted => "launch_not_started".to_string(),
             Self::WindowClosed => "window_closed".to_string(),
             Self::WindowNotOpen => "window_not_open".to_string(),
+            Self::InterruptedRepeatedly => "interrupted_repeatedly".to_string(),
             Self::NotAutoResumeCandidate => "not_auto_resume_candidate".to_string(),
             Self::Stale => "stale".to_string(),
             Self::NoResumeSession => "no_resume_session".to_string(),
@@ -244,6 +247,7 @@ impl RestoreRefusal {
             "worktree_already_restoring" => Self::WorktreeAlreadyRestoring,
             "worktree_missing" => Self::WorktreeMissing,
             "window_closed" => Self::WindowNotOpen,
+            "interrupted_repeatedly" => Self::InterruptedRepeatedly,
             "needs_human" => Self::MonitorHold("needs_human"),
             "failure_hold" => Self::MonitorHold("failure_hold"),
             "launch_revoked" => Self::MonitorHold("launch_revoked"),
@@ -467,7 +471,7 @@ fn spawn_startup_orphan_intake_prune(plans: Vec<(PathBuf, OrphanIntakePrunePlan)
     });
 }
 
-fn session_project_scope_hash(session: &gwt_agent::Session) -> Option<String> {
+pub(super) fn session_project_scope_hash(session: &gwt_agent::Session) -> Option<String> {
     session
         .repo_hash
         .as_deref()
@@ -506,6 +510,8 @@ pub(super) struct StartupRestoreFacts {
     pub has_placeholder: bool,
     /// [`startup_auto_resume_window_was_open`].
     pub window_was_open: bool,
+    /// [`gwt_agent::Session::interrupted_repeatedly`].
+    pub interrupted_repeatedly: bool,
     /// [`gwt_agent::Session::exact_auto_resume_candidate`].
     pub auto_resume_candidate: bool,
     /// The project was open when an in-place update began (Issue #4038 AC-4).
@@ -515,8 +521,10 @@ pub(super) struct StartupRestoreFacts {
     pub has_resume_session: bool,
     /// Another Session already claimed the same conversation handle.
     pub duplicate_resume_session: bool,
-    /// Issue #4441 (AC-2): a newer window for the same owner Issue is already
-    /// admitted, and this one holds no assignment of its own (Issue #8949).
+    /// Issue #4441 (AC-2): the scheduler launched this window without anybody
+    /// asking, a newer window for the same owner Issue is already admitted, and
+    /// this one holds no assignment of its own (Issue #8949). A window a person
+    /// opened is never a duplicate (execution-gate-removal FR-006).
     pub duplicate_owner_issue: bool,
     pub already_running: bool,
 }
@@ -564,6 +572,9 @@ pub(super) fn startup_restore_selection(facts: StartupRestoreFacts) -> Result<()
     }
     if !facts.resumes_after_update && !facts.fresh {
         return Err(RestoreRefusal::Stale);
+    }
+    if facts.interrupted_repeatedly {
+        return Err(RestoreRefusal::InterruptedRepeatedly);
     }
     // Issue #4143 (AC-2): a Session with no conversation handle cannot be
     // resumed, so restoring it only produces a pane that sits idle.
@@ -743,6 +754,7 @@ impl AppRuntime {
         }) {
             tracing::warn!(%error, "Execution account import could not be scheduled");
         }
+        self.schedule_sign_in_removal();
         // Issue #4378 AC-1: list each project's worktrees once. The startup
         // ingest, its reconcile and the orphan intake prune plan reuse this
         // inventory instead of listing again (one `git worktree list` is
@@ -1023,6 +1035,8 @@ impl AppRuntime {
                 worktree_exists: session.worktree_path.is_dir(),
                 has_placeholder: placeholder_tab.is_some(),
                 window_was_open: startup_auto_resume_window_was_open(&session),
+                interrupted_repeatedly: session.interrupted_repeatedly()
+                    && !gwt::pm_registry::is_pm_worktree(&session.worktree_path),
                 auto_resume_candidate: session.exact_auto_resume_candidate(),
                 resumes_after_update,
                 fresh: startup_auto_resume_is_fresh(&session, now),
@@ -1030,7 +1044,8 @@ impl AppRuntime {
                 duplicate_resume_session: native_session_id
                     .as_deref()
                     .is_some_and(|native| resumed_native_sessions.contains(native)),
-                duplicate_owner_issue: !assigned.contains(&session.id)
+                duplicate_owner_issue: session.launch_route == gwt_agent::LaunchRoute::Autonomous
+                    && !assigned.contains(&session.id)
                     && session
                         .linked_issue_number
                         .is_some_and(|issue| restored_owner_issues.contains(&issue)),
@@ -1678,6 +1693,9 @@ impl AppRuntime {
         // surface-ready round trip, where a client is guaranteed to listen.
         let mut events = self.update_resume_notice_events();
         for context in self.project_contexts() {
+            if self.waits_for_running_seats(&context) {
+                continue;
+            }
             let restores = self.project_state_mut(&context).and_then(|state| {
                 (state.project_views.view_count() > 0
                     && !state.project_views.deferred_restores.is_empty())
@@ -1695,7 +1713,16 @@ impl AppRuntime {
             self.startup_auto_resume_ready_pending = true;
             return events;
         }
-        let pending = std::mem::take(&mut self.pending_startup_auto_resume_sessions);
+        let mut pending = std::mem::take(&mut self.pending_startup_auto_resume_sessions);
+        pending.retain(|item| {
+            let waits = self
+                .project_context(&item.tab_id)
+                .is_some_and(|context| self.waits_for_running_seats(&context));
+            if waits {
+                self.pending_startup_auto_resume_sessions.push(item.clone());
+            }
+            !waits
+        });
         if pending.is_empty() {
             events.extend(self.startup_auto_resume_admitted_events(Vec::new()));
             return events;
@@ -1902,6 +1929,16 @@ impl AppRuntime {
                                 && state.startup_pm_wait_until.is_none()
                         })
                 });
+            if self
+                .active_agent_sessions
+                .values()
+                .any(|active| active.session_id == pending_session.session.id)
+            {
+                summary
+                    .admission
+                    .refuse(&pending_session.session.id, RestoreRefusal::AlreadyRunning);
+                continue;
+            }
             if !pending_session.session.worktree_path.is_dir() {
                 refused_seats.extend(self.refused_issue_seat(
                     &pending_session.tab_id,
@@ -2013,11 +2050,12 @@ impl AppRuntime {
                 continue;
             }
             budget.record();
+            if self.start_pm_after_seat_wait(&tab_id) {
+                continue;
+            }
             processed = true;
-            events.extend(self.ensure_pm_agent_for_tab(
-                &tab_id,
-                crate::app_runtime::pm::PmEnsureTrigger::Automatic,
-            ));
+            let trigger = self.queued_pm_ensure_trigger(&tab_id);
+            events.extend(self.ensure_pm_agent_for_tab(&tab_id, trigger));
         }
         if processed {
             for state in self.project_states.values() {
@@ -2373,13 +2411,15 @@ impl AppRuntime {
         tab_id: &str,
         restores: Vec<PreparedProjectWindowRestore>,
     ) -> Vec<OutboundEvent> {
-        if self.agent_maintenance.busy {
-            if let Some(context) = self.project_context(tab_id) {
-                if let Some(state) = self.project_state_mut(&context) {
-                    state.project_views.deferred_restores.extend(restores);
-                }
+        let context = self.project_context(tab_id);
+        let seat_wait = context
+            .as_ref()
+            .is_some_and(|context| self.waits_for_running_seats(context));
+        if self.agent_maintenance.busy || seat_wait {
+            if let Some(state) = context.and_then(|context| self.project_state_mut(&context)) {
+                state.project_views.deferred_restores.extend(restores);
             }
-            self.agent_maintenance.deferred_startup_ready = true;
+            self.agent_maintenance.deferred_startup_ready |= self.agent_maintenance.busy;
             return Vec::new();
         }
         let mut events = Vec::new();
@@ -2643,7 +2683,10 @@ impl AppRuntime {
         } else {
             HashSet::new()
         };
-        let level = if applied { "info" } else { "error" };
+        let level = match settlement.outcome {
+            gwt_core::update::UpdateResumeOutcome::VersionMismatch { .. } => "error",
+            _ => "info",
+        };
         tracing::info!(
             target: "gwt::startup",
             outcome = ?settlement.outcome,

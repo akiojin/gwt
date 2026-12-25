@@ -227,12 +227,13 @@ test.describe("Legacy SPEC preset Work Item compatibility", () => {
     );
     await expect(page.locator(".surface-knowledge .knowledge-search")).toHaveAttribute(
       "placeholder",
-      "Semantic search work items",
+      "Search by number, title or meaning",
     );
     await expect(page.locator(".surface-knowledge .kanban-board")).toHaveCount(0);
-    // SPEC #4499 AC-1 / AC-18: no open/closed filter; a closed item sits in Done.
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(6);
+    // SPEC #4499 AC-1 / AC-18: no open/closed filter; a closed item waits behind the Done filter.
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
     await expect(page.getByText("SPEC Issue Kanban View")).toBeVisible();
+    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
     await expect(
       page.locator(".surface-knowledge [data-queue-column='done'] .knowledge-row[data-issue-number='2470']"),
     ).toBeVisible();
@@ -498,7 +499,7 @@ test.describe("Issue Bridge load recovery", () => {
     await installIssueBridgeBackend(page, { includeRelatedWork: true, theme });
     // With browser-check, every asset is served by the fresh checkout process.
     await page.goto(liveBase ? new URL("/p/0123456789abcdef", liveBase).href : APP_URL);
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const loads = () => page.evaluate(() => window.__knowledgeLoadMessages
       .filter(message => message.kind === "load_knowledge_bridge").length);
@@ -601,7 +602,7 @@ test.describe("Issue Bridge load recovery", () => {
             await nativePage.goto(liveBase ? new URL("/p/0123456789abcdef", liveBase).href : APP_URL);
             await expect.poll(() => nativePage.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
             await expect.poll(() => nativePage.evaluate(() =>
-              document.querySelectorAll(".surface-knowledge .knowledge-row").length)).toBe(5);
+              document.querySelectorAll(".surface-knowledge .knowledge-row").length)).toBe(4);
             const beforeNativeAssociation = await nativePage.evaluate(() => window.__knowledgeLoadMessages
               .filter(message => message.kind === "load_knowledge_bridge").length);
             await nativePage.evaluate(work => window.__issueBridgeFixtureSocket.emit({
@@ -652,7 +653,7 @@ test.describe("Issue Bridge load recovery", () => {
       await page.locator('.op-rail__surface[data-surface="issues"]').click();
       await expect.poll(loads).toBe(beforeHidden + 1);
     }
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     expect(errors).toEqual([]);
     await page.screenshot({ path: testInfo.outputPath("knowledge-event-refresh.png") });
   });
@@ -666,7 +667,7 @@ test.describe("Issue Bridge load recovery", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installIssueBridgeBackend(page, { theme });
     await page.goto(liveBase ? new URL("p/0123456789abcdef", liveBase).href : APP_URL);
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await page.evaluate(() => {
       window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status: {
@@ -756,17 +757,19 @@ test.describe("Issue Bridge load recovery", () => {
     );
     await expect(page.locator(".surface-knowledge .kanban-board")).toHaveCount(0);
     await expect(page.locator(".surface-knowledge .kanban-column")).toHaveCount(0);
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await expect(page.locator(".surface-knowledge .knowledge-heading")).toHaveText(
       "Cached work items",
     );
     await expect(page.locator(".surface-knowledge .knowledge-search")).toHaveAttribute(
       "placeholder",
-      "Semantic search work items",
+      "Search by number, title or meaning",
     );
+    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
     await expect(
       page.locator(".surface-knowledge [data-queue-column='done'] .knowledge-row[data-issue-number='3094']"),
     ).toBeVisible();
+    await page.locator('.surface-knowledge [data-issue-list-filter="open"]').click();
     await expect(page.getByText("Design-required work item shares Issue list")).toBeVisible();
     await expect(page.getByText("(plain)")).toHaveCount(0);
     expect(await page.evaluate(() => {
@@ -800,16 +803,16 @@ test.describe("Issue Bridge load recovery", () => {
         entry.number === 3096 ? { ...entry, title: "List survived stale response" } : entry) });
     });
     await expect(row.locator(".knowledge-row-title")).toHaveText("List survived stale response");
-    await expect(surface.locator(".knowledge-row")).toHaveCount(5);
+    await expect(surface.locator(".knowledge-row")).toHaveCount(4);
     await expect(row).toHaveClass(/selected/);
     await expect(search).toBeFocused();
     expect(errors, "zero console/page errors").toEqual([]);
     await page.screenshot({ path: info.outputPath("knowledge-list-receipt.png") });
   });
 
-  // SPEC #4499 AC-1 / AC-18: the open/closed/all filter is gone; the Done column
-  // carries closed issues, so every cached issue is on the board.
-  test("closed issues sit in the Done column with no state filter", async ({
+  // SPEC issue-window-sole-work-surface FR-047: the list opens on the open
+  // issues; the closed ones that are already cached show under Done.
+  test("closed issues wait behind the Done filter", async ({
     page,
   }) => {
     await installEmbeddedRoutes(page);
@@ -817,9 +820,11 @@ test.describe("Issue Bridge load recovery", () => {
 
     await page.goto(APP_URL);
 
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await expect(page.locator(".surface-knowledge [data-issue-filter]")).toHaveCount(0);
     const done = page.locator(".surface-knowledge [data-queue-column='done']");
+    await expect(done).toBeHidden();
+    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
     await expect(done.locator(".knowledge-row")).toHaveCount(1);
     await expect(done).toContainText("Closed issue hidden by default");
   });
@@ -858,7 +863,7 @@ test.describe("Issue Bridge load recovery", () => {
 
     await page.goto(base ? new URL(new URL(APP_URL).pathname, base).toString() : APP_URL);
 
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await page.locator(".surface-knowledge .knowledge-row[data-issue-number='3095']").click();
     await expect(
       page.locator(".surface-knowledge .knowledge-detail-pane"),
@@ -926,7 +931,7 @@ test.describe("Issue Bridge load recovery", () => {
     await page.goto(APP_URL);
 
     await expect(page.locator(".surface-knowledge .knowledge-list")).toBeVisible();
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
   });
 
   test("manual refresh recovers after an empty cache load deadline", async ({ page }, testInfo) => {
@@ -953,7 +958,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(page.getByRole("button", { name: /^Issue load failed/ })).toBeVisible();
     await refresh.click();
 
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await expect(page.getByRole("button", { name: /^Issue load failed/ })).toHaveCount(0);
     expect(errors, "zero console/page errors").toEqual([]);
   });
@@ -1115,7 +1120,7 @@ test.describe("Issue Bridge load recovery", () => {
       '[data-action="monitor-auto-apply"]',
       '[data-action="monitor-capacity-auto"]',
     ]) await expect(issueSurface.locator(selector)).toHaveCount(0);
-    await expect(issueSurface.getByRole("switch", { name: "Auto-refill", exact: true })).toBeVisible();
+    await expect(issueSurface.getByRole("switch", { name: "Autonomous mode", exact: true })).toBeVisible();
     // Issue #7728 AC-2: Issues has no own Start/Stop; it follows the project stop/start.
     await expect(issueSurface.locator('[data-action="monitor-toggle"]')).toHaveCount(0);
     // Issue #3561: the Autonomous control is a WAI-ARIA switch that shows the
@@ -1241,7 +1246,7 @@ test.describe("Issue Bridge load recovery", () => {
     const outage = page.locator('.notification-center__item[data-error-key="issue-monitor:agent_blackout"]');
     await expect(outage).toBeFocused();
     await expect(outage).toContainText("the fleet has been down since");
-    await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
     await expect(issueSurface.locator(".knowledge-monitor-error")).toHaveCount(
       0,
     );
@@ -1286,7 +1291,7 @@ test.describe("Issue Bridge load recovery", () => {
 
     const issueSurface = page.locator(".surface-knowledge");
     const root = issueSurface.locator(".issue-bridge-root");
-    await expect(issueSurface.locator(".knowledge-row")).toHaveCount(5);
+    await expect(issueSurface.locator(".knowledge-row")).toHaveCount(4);
 
     // AC-23: exactly two bands; the removed rows are not in the DOM.
     await expect(root.locator(":scope > .workspace-toolbar")).toHaveCount(1);
@@ -1431,7 +1436,7 @@ test.describe("Issue Bridge load recovery", () => {
     const errorNotice = page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "issue #3785: scan failed" });
     await expect(errorNotice).toBeFocused();
     await expect(errorNotice).toContainText("issue #3785: scan failed");
-    await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
     expect(await root.evaluate((node) => node.childElementCount)).toBe(rootChildren);
 
     const messages = await page.evaluate(() => window.__knowledgeLoadMessages);
@@ -1478,7 +1483,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(page.locator(".surface-knowledge .knowledge-heading")).toHaveText(
       "Cached work items",
     );
-    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
+    await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await issues.locator('.knowledge-row[data-issue-number="3095"] .knowledge-row-select').click();
     await expect(issues.locator(".knowledge-detail-pane")).toContainText("Issue Bridge detail body");
     expect(await page.evaluate(() => window.__knowledgeLoadMessages

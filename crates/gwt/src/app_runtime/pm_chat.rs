@@ -524,8 +524,13 @@ impl AppRuntime {
                 Some(text) => queue::answer(&root, &task_decision, text, queue::AnsweredBy::User),
                 None => queue::defer(&root, &task_decision),
             };
+            let question = outcome.as_ref().ok().map(|item| item.question.clone());
             let error = outcome.err().map(|error| error.to_string());
             if error.is_none() && answer.is_some() {
+                // Before the PM hears of it, so that what it starts can start.
+                if let Err(error) = gwt::take_start_answers(&root) {
+                    tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
+                }
                 if let Ok(deliveries) = queue::pending_deliveries(&root) {
                     proxy.send(UserEvent::DecisionAnswersPending {
                         project_root: root.clone(),
@@ -545,6 +550,18 @@ impl AppRuntime {
                     decisions: gwt::pm_current::load_decisions(&root),
                 },
             )]));
+            // After the answer is on its way: a busy record must not hold it.
+            if let (Some(question), Some(text), true) =
+                (question, &answer, gwt::overall_pm::enabled())
+            {
+                if let Err(error) = gwt::overall_pm::conversation::note_decision(
+                    &gwt::overall_pm::project_key(&root),
+                    &question,
+                    text,
+                ) {
+                    tracing::warn!(%error, "the overall PM was not told of an answered decision");
+                }
+            }
         });
         match spawn {
             Ok(()) => Vec::new(),

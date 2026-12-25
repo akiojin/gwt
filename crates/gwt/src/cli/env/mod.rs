@@ -109,6 +109,9 @@ pub trait CliEnv {
         &mut self,
         number: u64,
     ) -> io::Result<gwt_git::pr_status::PrCompletionSnapshot>;
+    /// Whether this PR merged `reviewed_sha` with every required check passed.
+    /// The error names what is missing.
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String>;
     /// Fresh evidence pinned to this project's canonical GitHub repository.
     fn fetch_auto_merge_pr(
         &mut self,
@@ -222,6 +225,18 @@ pub trait CliEnv {
     fn github_repository(&self) -> io::Result<(String, String)>;
     fn release_policy_context(&mut self) -> io::Result<crate::cli::ReleasePolicyContext> {
         super::actions::release_policy::context(self.repo_path())
+    }
+    /// Issue #8617: `Ok` only when repository administration runs under a PM
+    /// GitHub App identity that no other Session can obtain. No such identity
+    /// exists yet, so production refuses. The change that opens this route also
+    /// confirms, before each write, that an added check is really published,
+    /// that a stronger rule leaves automatic delivery working, and that
+    /// a security feature is free for this repository.
+    fn require_isolated_administration(&self) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the PM may carry this out only through a PM-only GitHub App identity, which is not set up",
+        ))
     }
     fn pm_settings_snapshot(
         &mut self,
@@ -378,6 +393,42 @@ impl<'a, C: IssueClient> IssueClient for ClientRef<'a, C> {
     ) -> Result<Vec<gwt_github::client::SpecSummary>, gwt_github::client::ApiError> {
         self.inner.list_spec_issues(filter)
     }
+
+    fn list_themes(
+        &self,
+    ) -> Result<gwt_github::client::ThemeListing, gwt_github::client::ApiError> {
+        self.inner.list_themes()
+    }
+
+    fn fetch_issue_placement(
+        &self,
+        number: IssueNumber,
+    ) -> Result<gwt_github::client::IssuePlacement, gwt_github::client::ApiError> {
+        self.inner.fetch_issue_placement(number)
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.inner.add_sub_issue(parent, issue, replace_parent)
+    }
+
+    fn remove_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.inner.remove_sub_issue(parent, issue)
+    }
+
+    fn list_recent_open_issues(
+        &self,
+    ) -> Result<Vec<gwt_github::client::IssueSnapshot>, gwt_github::client::ApiError> {
+        self.inner.list_recent_open_issues()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -415,6 +466,11 @@ pub fn dispatch<E: CliEnv>(env: &mut E, args: &[String]) -> i32 {
 
     if top_verb.is_empty() {
         return super::json_envelope::dispatch(env, prog);
+    }
+    if top_verb == "__internal" {
+        if let Some(code) = crate::github_apps::worker::dispatch(env, &rest) {
+            return code;
+        }
     }
 
     let parse_result = match top_verb {

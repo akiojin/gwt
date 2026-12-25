@@ -9,10 +9,9 @@
 use std::path::Path;
 
 use gwt_agent::{
-    is_secret_env_key, list_presets as agent_list_presets, load_custom_agents_from_path,
-    load_stored_custom_agents_from_path, save_stored_custom_agents_to_path, seed_agent,
-    CustomCodingAgent, PresetDefinition, PresetError, PresetId, StoredCustomAgent,
-    REDACTED_PLACEHOLDER,
+    edit_stored_custom_agents_at_path, is_secret_env_key, list_presets as agent_list_presets,
+    load_custom_agents_from_path, seed_agent, CustomCodingAgent, PresetDefinition, PresetError,
+    PresetId, StoredCustomAgent, REDACTED_PLACEHOLDER,
 };
 use gwt_ai::models_probe::{list_model_ids_blocking, ProbeError};
 use serde_json::Value;
@@ -100,13 +99,20 @@ pub fn add_external_agent(
         }
     }
 
-    let mut entries = load_stored_custom_agents_from_path(config_path)?;
-    if entries.iter().any(|entry| entry.agent.id == agent.id) {
-        return Err(CustomAgentsServiceError::Duplicate(agent.id));
-    }
-    entries.push(StoredCustomAgent::new(agent.clone()));
-    save_stored_custom_agents_to_path(config_path, &entries)?;
-    Ok(agent)
+    add_entry(config_path, agent)
+}
+
+fn add_entry(
+    config_path: &Path,
+    agent: CustomCodingAgent,
+) -> Result<CustomCodingAgent, CustomAgentsServiceError> {
+    edit_stored_custom_agents_at_path(config_path, |entries| {
+        if entries.iter().any(|entry| entry.agent.id == agent.id) {
+            return Err(CustomAgentsServiceError::Duplicate(agent.id));
+        }
+        entries.push(StoredCustomAgent::new(agent.clone()));
+        Ok(agent)
+    })
 }
 
 /// Persist a new custom agent seeded from the selected preset. Fails if the id
@@ -121,14 +127,7 @@ pub fn add_from_preset(
 ) -> Result<CustomCodingAgent, CustomAgentsServiceError> {
     let agent = seed_agent(preset_id, payload)?;
 
-    let mut entries = load_stored_custom_agents_from_path(config_path)?;
-    if entries.iter().any(|entry| entry.agent.id == agent.id) {
-        return Err(CustomAgentsServiceError::Duplicate(agent.id));
-    }
-
-    entries.push(StoredCustomAgent::new(agent.clone()));
-    save_stored_custom_agents_to_path(config_path, &entries)?;
-    Ok(agent)
+    add_entry(config_path, agent)
 }
 
 /// Update an existing custom agent in place. The agent id must match an
@@ -145,19 +144,18 @@ pub fn update_custom_agent(
             updated.id
         )));
     }
-    let mut entries = load_stored_custom_agents_from_path(config_path)?;
-    let Some(entry) = entries
-        .iter_mut()
-        .find(|entry| entry.agent.id == updated.id)
-    else {
-        return Err(CustomAgentsServiceError::NotFound(updated.id));
-    };
-    let mut updated = updated;
-    preserve_redacted_secret_env_values(&mut updated, &entry.agent);
-    entry.agent = updated;
-    let saved = entry.agent.clone();
-    save_stored_custom_agents_to_path(config_path, &entries)?;
-    Ok(saved)
+    edit_stored_custom_agents_at_path(config_path, |entries| {
+        let Some(entry) = entries
+            .iter_mut()
+            .find(|entry| entry.agent.id == updated.id)
+        else {
+            return Err(CustomAgentsServiceError::NotFound(updated.id));
+        };
+        let mut updated = updated;
+        preserve_redacted_secret_env_values(&mut updated, &entry.agent);
+        entry.agent = updated.clone();
+        Ok(updated)
+    })
 }
 
 fn preserve_redacted_secret_env_values(
@@ -213,14 +211,14 @@ pub fn delete_custom_agent(
     config_path: &Path,
     agent_id: &str,
 ) -> Result<(), CustomAgentsServiceError> {
-    let mut entries = load_stored_custom_agents_from_path(config_path)?;
-    let original_len = entries.len();
-    entries.retain(|entry| entry.agent.id != agent_id);
-    if entries.len() == original_len {
-        return Err(CustomAgentsServiceError::NotFound(agent_id.to_string()));
-    }
-    save_stored_custom_agents_to_path(config_path, &entries)?;
-    Ok(())
+    edit_stored_custom_agents_at_path(config_path, |entries| {
+        let original_len = entries.len();
+        entries.retain(|entry| entry.agent.id != agent_id);
+        if entries.len() == original_len {
+            return Err(CustomAgentsServiceError::NotFound(agent_id.to_string()));
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -579,5 +577,25 @@ mod tests {
         agent.id = String::new();
         let err = add_external_agent(&path, agent).unwrap_err();
         assert!(matches!(err, CustomAgentsServiceError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn overlapping_changes_all_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let (path, start) = (&path, &start);
+                scope.spawn(move || {
+                    let mut input = sample_input();
+                    input.id = format!("agent-{index}");
+                    start.wait();
+                    add_sample_from_preset(path, &input).unwrap();
+                });
+            }
+        });
+        let saved = list_custom_agents(&path).unwrap();
+        assert_eq!(saved.len(), 8, "a change was overwritten: {saved:?}");
     }
 }

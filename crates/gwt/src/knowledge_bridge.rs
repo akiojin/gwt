@@ -200,6 +200,19 @@ pub struct KnowledgeDetailSection {
     /// so the frontend never receives host-built HTML.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub body_tree: Vec<MarkdownBlock>,
+    /// Set when the section is an Issue comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<KnowledgeCommentView>,
+}
+
+/// Who wrote an Issue comment and when. Both are absent for a comment cached
+/// before gwt kept them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeCommentView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,20 +411,25 @@ fn canonical_semantic_search_with_runner<R: CanonicalProjectIndexSearchRunner + 
         .map_err(semantic_failure_from_index_error)?;
     let mut hits = Vec::new();
     for result in outcome.results {
-        let number = match (result.scope, result.target) {
+        let numbers = match (result.scope, result.target) {
             (IndexSearchScope::Issues, IndexSearchTarget::Issue { number })
                 if kind == KnowledgeKind::Issue =>
             {
-                number
+                vec![number]
             }
-            (IndexSearchScope::Specs, IndexSearchTarget::Spec { spec_id }) => spec_id,
+            (IndexSearchScope::Specs, IndexSearchTarget::Spec { spec_id }) => vec![spec_id],
+            // This list shows Issues, so a file stands for the ones it came from.
+            (IndexSearchScope::Specs, IndexSearchTarget::SpecFile { issue_numbers, .. }) => {
+                issue_numbers
+            }
             _ => continue,
         };
-        hits.push(SemanticSearchHit {
+        hits.extend(numbers.into_iter().map(|number| SemanticSearchHit {
             number,
             distance: result.distance,
-        });
+        }));
         if hits.len() >= limit {
+            hits.truncate(limit);
             break;
         }
     }
@@ -487,6 +505,37 @@ pub fn load_knowledge_bridge(
         linked_branches,
         selected_number,
     ))
+}
+
+/// SPEC issue-window-sole-work-surface FR-036: the detail of one Issue that a
+/// link points to and the cache does not hold, such as one closed long ago.
+/// It is read from GitHub once and kept nowhere.
+pub fn fetch_uncached_issue_detail(
+    repo_path: &Path,
+    client: &dyn gwt_github::IssueClient,
+    number: u64,
+) -> Result<KnowledgeDetailView, String> {
+    match client.fetch(gwt_github::IssueNumber(number), None) {
+        Ok(gwt_github::FetchResult::Updated(snapshot)) => Ok(work_item_detail_view(
+            &CacheEntry::from_snapshot(snapshot),
+            &load_linked_branches(repo_path),
+        )),
+        Ok(gwt_github::FetchResult::NotModified) => {
+            Err(format!("GitHub did not return Issue #{number}."))
+        }
+        Err(error) => Err(format!(
+            "Issue #{number} could not be read from GitHub: {error}"
+        )),
+    }
+}
+
+/// Whether the cache holds this Issue.
+pub fn issue_is_cached(repo_path: &Path, number: u64) -> bool {
+    issue_cache_root_for_repo_path(repo_path).is_some_and(|root| {
+        Cache::new(root)
+            .load_entry(gwt_github::IssueNumber(number))
+            .is_some()
+    })
 }
 
 /// Cache-backed single-entry detail (SPEC #3170 FR-102, T-947): reads
@@ -1062,6 +1111,7 @@ fn knowledge_detail_section(
         title: title.into(),
         body_tree: markdown_to_tree(&body),
         body,
+        comment: None,
     }
 }
 
@@ -1165,10 +1215,14 @@ fn issue_detail_view(
         if comment_body.is_empty() {
             continue;
         }
-        sections.push(knowledge_detail_section(
-            format!("Comment {}", index + 1),
-            comment_body,
-        ));
+        let origin = comment.origin.as_ref();
+        sections.push(KnowledgeDetailSection {
+            comment: Some(KnowledgeCommentView {
+                author: origin.and_then(|origin| origin.author_login.clone()),
+                created_at: origin.map(|origin| origin.created_at.clone()),
+            }),
+            ..knowledge_detail_section(format!("Comment {}", index + 1), comment_body)
+        });
     }
     if let Some(branches) = linked_branches.filter(|branches| !branches.is_empty()) {
         sections.push(knowledge_detail_section(
@@ -1507,14 +1561,6 @@ mod tests {
         cwd_log: &Path,
         project_root_log: &Path,
     ) {
-        use std::os::unix::fs::PermissionsExt;
-
-        let legacy_python = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
-            .join(".gwt")
-            .join("runtime")
-            .join("chroma-venv")
-            .join("bin")
-            .join("python3");
         let script = format!(
             "#!/bin/sh\n\
 for arg in \"$@\"; do\n\
@@ -1561,17 +1607,7 @@ exit 1\n",
             expected_cwd.display(),
             expected_cwd.display()
         );
-        let pythons: [PathBuf; 2] = [
-            legacy_python,
-            gwt_core::runtime::project_index_python_path(),
-        ];
-        for python in pythons {
-            fs::create_dir_all(python.parent().expect("fake python parent"))
-                .expect("create fake python dir");
-            fs::write(&python, &script).expect("write fake python");
-            fs::set_permissions(&python, fs::Permissions::from_mode(0o755))
-                .expect("chmod fake python");
-        }
+        gwt_core::test_support::write_fake_project_index_python(&script);
     }
 
     fn issue_snapshot(
@@ -1593,8 +1629,35 @@ exit 1\n",
                 id: CommentId(41),
                 body: "Follow-up detail".to_string(),
                 updated_at: UpdatedAt::new("2026-04-20T12:35:00Z"),
+                origin: None,
             }],
         }
+    }
+
+    /// AC-048: a link to an Issue the cache does not hold shows it once.
+    #[test]
+    fn an_uncached_issue_is_read_from_github_and_not_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        init_repo(&repo);
+        let client = gwt_github::FakeIssueClient::new();
+        client.seed(issue_snapshot(
+            9,
+            "Closed long ago",
+            "Body",
+            &[],
+            IssueState::Closed,
+        ));
+        let detail = fetch_uncached_issue_detail(&repo, &client, 9).unwrap();
+        assert_eq!(detail.title, "Closed long ago");
+        assert_eq!(detail.sections.len(), 2);
+        assert_eq!(
+            detail.sections[1].comment,
+            Some(KnowledgeCommentView::default())
+        );
+        assert!(!issue_is_cached(&repo, 9));
+        assert!(fetch_uncached_issue_detail(&repo, &client, 10).is_err());
     }
 
     fn spec_snapshot(number: u64) -> IssueSnapshot {
@@ -2180,8 +2243,50 @@ Extra context.
             match_mode: Some(crate::protocol::IndexSearchMatchMode::Semantic),
             matched_terms: Vec::new(),
             missing_terms: Vec::new(),
+            excerpt: None,
             target,
         }
+    }
+
+    #[test]
+    fn a_spec_file_stands_for_the_issues_it_was_written_from() {
+        let runner = FakeCanonicalProjectIndexRunner::new(Ok(
+            crate::index_search::ProjectIndexSearchOutcome {
+                results: vec![
+                    project_index_result(
+                        crate::protocol::IndexSearchScope::Specs,
+                        crate::protocol::IndexSearchTarget::SpecFile {
+                            id: "logs-window".to_string(),
+                            path: "specs/gui/logs-window.md".to_string(),
+                            issue_numbers: vec![2019, 2011],
+                        },
+                        0.01,
+                    ),
+                    project_index_result(
+                        crate::protocol::IndexSearchScope::Specs,
+                        crate::protocol::IndexSearchTarget::SpecFile {
+                            id: "new-window".to_string(),
+                            path: "specs/gui/new-window.md".to_string(),
+                            issue_numbers: Vec::new(),
+                        },
+                        0.02,
+                    ),
+                ],
+                ..Default::default()
+            },
+        ));
+        let numbers: Vec<u64> = canonical_semantic_search_with_runner(
+            &runner,
+            Path::new("canonical-repo"),
+            KnowledgeKind::Spec,
+            "logs",
+            10,
+        )
+        .expect("spec search")
+        .into_iter()
+        .map(|hit| hit.number)
+        .collect();
+        assert_eq!(numbers, [2019, 2011]);
     }
 
     #[test]
@@ -2354,8 +2459,6 @@ Extra context.
     /// and accepting repair/index actions (SPEC #3170 T-944/T-945).
     #[cfg(unix)]
     fn write_fake_canonical_batch_python(payload: &str, log: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-
         let script = format!(
             "#!/bin/sh\n\
 for arg in \"$@\"; do\n\
@@ -2385,23 +2488,7 @@ exit 1\n",
             log = log.display(),
             payload = payload,
         );
-        let legacy_python = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
-            .join(".gwt")
-            .join("runtime")
-            .join("chroma-venv")
-            .join("bin")
-            .join("python3");
-        let pythons: [PathBuf; 2] = [
-            legacy_python,
-            gwt_core::runtime::project_index_python_path(),
-        ];
-        for python in pythons {
-            fs::create_dir_all(python.parent().expect("fake python parent"))
-                .expect("create fake python dir");
-            fs::write(&python, &script).expect("write fake python");
-            fs::set_permissions(&python, fs::Permissions::from_mode(0o755))
-                .expect("chmod fake python");
-        }
+        gwt_core::test_support::write_fake_project_index_python(&script);
     }
 
     #[cfg(unix)]

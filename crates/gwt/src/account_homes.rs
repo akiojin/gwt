@@ -301,6 +301,34 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
     }
 }
 
+/// Whether this account signs in with an API key alone, so using it is billed
+/// per request instead of drawing on a plan. Only Codex records this in a file.
+pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Account) -> bool {
+    if resolve_agent_id(&account.tool) != Some(AgentId::Codex) {
+        return false;
+    }
+    let home = match account.credential_home.as_deref() {
+        Some(home) => PathBuf::from(home),
+        None => match gwt_config::home::user_home() {
+            Some(user_home) => user_home.join(".codex"),
+            None => return false,
+        },
+    };
+    fs::read(home.join("auth.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|auth| codex_auth_uses_api_key(&auth))
+}
+
+fn codex_auth_uses_api_key(auth: &Value) -> bool {
+    if let Some(mode) = auth["auth_mode"].as_str() {
+        return mode.eq_ignore_ascii_case("apikey");
+    }
+    has_secret(&auth["OPENAI_API_KEY"])
+        && !has_secret(&auth["tokens"]["access_token"])
+        && !has_secret(&auth["tokens"]["refresh_token"])
+}
+
 fn credential_paths(agent: &AgentId) -> &[&str] {
     match agent {
         AgentId::ClaudeCode => &[".credentials.json", ".claude.json"],
@@ -324,9 +352,6 @@ fn has_secret(value: &Value) -> bool {
 }
 
 fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
-    if cfg!(test) || gwt_config::home::gwt_home_override().is_some() {
-        return false;
-    }
     let (args, credential_overrides): (&[&str], &[&str]) = match agent {
         AgentId::ClaudeCode => (&["auth", "status", "--json"], CLAUDE_AUTH_OVERRIDES),
         AgentId::Codex => (&["login", "status"], CODEX_AUTH_OVERRIDES),
@@ -337,10 +362,38 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     if agent == &AgentId::ClaudeCode && !home.unwrap_or(user_home).join(".claude.json").is_file() {
         return false;
     }
-    let Some(key) = home_env_key(agent.command()) else {
-        return false;
-    };
-    let mut options = SpawnOptions::new("Check local CLI sign-in")
+    account_cli(
+        agent,
+        home,
+        user_home,
+        "Check local CLI sign-in",
+        args,
+        credential_overrides,
+    )
+    .is_some_and(|output| {
+        output.success()
+            && (agent != &AgentId::ClaudeCode
+                || serde_json::from_str::<Value>(&output.stdout)
+                    .is_ok_and(|body| body["loggedIn"].as_bool() == Some(true)))
+    })
+}
+
+/// Run the provider's own command against one account home, isolated from the
+/// credentials in this process's environment. Never in a test or a relocated
+/// gwt home, which must not reach the person's real sign-ins.
+fn account_cli(
+    agent: &AgentId,
+    home: Option<&Path>,
+    user_home: &Path,
+    label: &str,
+    args: &[&str],
+    credential_overrides: &[&str],
+) -> Option<process_console::SpawnOutput> {
+    if cfg!(test) || gwt_config::home::gwt_home_override().is_some() {
+        return None;
+    }
+    let key = home_env_key(agent.command())?;
+    let mut options = SpawnOptions::new(label)
         .env("HOME", user_home)
         .env("USERPROFILE", user_home)
         .current_dir(user_home.to_path_buf())
@@ -354,20 +407,15 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     for key in credential_overrides {
         options = options.env_remove(key);
     }
-    let result = spawn_logged_blocking_with_deadline(
+    spawn_logged_blocking_with_deadline(
         &process_console::global(),
         ProcessKind::AgentBootstrap,
         agent.command(),
         args,
         options,
         Instant::now() + PROBE_TIMEOUT,
-    );
-    result.is_ok_and(|output| {
-        output.success()
-            && (agent != &AgentId::ClaudeCode
-                || serde_json::from_str::<Value>(&output.stdout)
-                    .is_ok_and(|body| body["loggedIn"].as_bool() == Some(true)))
-    })
+    )
+    .ok()
 }
 
 /// Verified provider program and optional in-memory credential for its child.
@@ -510,6 +558,9 @@ pub(crate) fn save_copilot_token(_id: &str, _token: &str, _replace: bool) -> io:
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn remove_copilot_token(_id: &str) {}
+
+mod sign_in_removal;
+pub use sign_in_removal::{remove_requested_sign_ins, request_sign_in_removal};
 
 fn copilot_executable(
     env: &HashMap<String, String>,
@@ -1100,6 +1151,42 @@ mod tests {
             assert!(!has_file_sign_in(tool, &root));
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
+        }
+    }
+
+    #[test]
+    fn a_codex_account_with_only_an_api_key_is_billed_per_request() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("account");
+        fs::create_dir(&root).unwrap();
+        let account = |tool: &str| crate::execution_environments::Account {
+            id: "fixture".into(),
+            tool: tool.into(),
+            name: "Fixture".into(),
+            credential_home: Some(root.to_str().unwrap().into()),
+            added_at: None,
+            origin: None,
+            sign_in_identity: None,
+        };
+        assert!(!is_billed_by_api_key(&account("codex")), "not signed in");
+        for (auth, billed) in [
+            (r#"{"OPENAI_API_KEY":"fixture"}"#, true),
+            (r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#, true),
+            (r#"{"tokens":{"refresh_token":"fixture"}}"#, false),
+            (
+                r#"{"OPENAI_API_KEY":"fixture","tokens":{"access_token":"fixture"}}"#,
+                false,
+            ),
+            (
+                r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"fixture"}}"#,
+                false,
+            ),
+            ("{", false),
+        ] {
+            fs::write(root.join("auth.json"), auth).unwrap();
+            assert_eq!(is_billed_by_api_key(&account("codex")), billed, "{auth}");
+            assert!(!is_billed_by_api_key(&account("claude")));
         }
     }
 

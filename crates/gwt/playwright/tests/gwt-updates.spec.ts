@@ -1,0 +1,139 @@
+// SPEC release-notes-window FR-026..FR-034: the "gwt updates" screen shows the
+// version in use, the state of its update and every release, and applies
+// nothing without the update dialog's confirmation.
+import { test, expect } from "@playwright/test";
+import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+
+type Message = Record<string, any>;
+
+const CHECKED_AT = "2026-12-23T01:00:00Z";
+const paragraph = (text: string) => ({ children: [{ type: "paragraph", children: [{ type: "text", text }] }] });
+const section = (heading: string, items: string[]) => ({
+  heading, items, body_tree: [{ type: "list", ordered: false, items: items.map(paragraph) }],
+});
+const ENTRIES = [
+  { version: "9.62.0", date: "2026-12-23", sections: [
+    section("Features", ["Show the record and plan of each agent, with the reason it waits and what it needs next", "Split notifications by what they need"]),
+    section("Bug Fixes", ["Resume a paused session"]),
+  ] },
+  { version: "9.61.0", date: "2026-12-20", sections: [section("Bug Fixes", ["Keep the window while the event loop lives"])] },
+  { version: "9.60.0", date: "2026-12-14", sections: [section("Features", ["Add a list of themes"])] },
+];
+
+async function openProject(page: any, theme: string) {
+  const errors: string[] = [];
+  page.on("console", (message: any) => { if (message.type() === "error") errors.push(message.text()); });
+  page.on("pageerror", (error: Error) => errors.push(error.message));
+  await page.addInitScript((value: string) => localStorage.setItem("gwt:ui:theme", value), theme);
+  await installEmbeddedRoutes(page);
+  const sent: Message[] = [];
+  const host: { send: (event: Message) => void; status: Message } = {
+    send: () => { throw new Error("the project socket is not open"); },
+    status: { auto_apply_updates: false, auto_apply_updates_effective: false, update_drain: null },
+  };
+  await page.routeWebSocket(/\/ws(?:\?|$)/, (socket: any) => {
+    // The Hub socket of a project page stays silent in this fixture.
+    if (!new URL(socket.url()).searchParams.has("repo_hash")) return;
+    host.send = event => socket.send(JSON.stringify(event));
+    const settings = () => host.send({ kind: "update_settings", project_root: "/fixture", status: host.status });
+    socket.onMessage((raw: unknown) => {
+      if (typeof raw !== "string") return;
+      const message = JSON.parse(raw);
+      sent.push(message);
+      if (message.kind === "open_release_notes") {
+        host.send({ kind: "release_notes_payload", id: message.id, current_version: "9.61.0",
+          focus_version: message.focus_version, entries: ENTRIES });
+      }
+      if (message.kind === "get_update_settings") settings();
+      if (message.kind === "set_auto_apply_updates") {
+        host.status = { ...host.status, auto_apply_updates: message.enabled, auto_apply_updates_effective: message.enabled };
+        settings();
+      }
+    });
+    host.send({ kind: "workspace_state", workspace: {
+      app_version: "9.61.0",
+      tabs: [{ id: "tab-1", title: "Update Fixture", project_key: APP_PROJECT_KEY, project_root: "/fixture", kind: "git",
+        workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] } }],
+      active_tab_id: "tab-1", recent_projects: [],
+    } });
+    host.send({ kind: "update_state", state: "available", current: "9.61.0", latest: "9.62.0",
+      asset_url: "https://example.test/asset", release_url: "https://example.test/release", checked_at: CHECKED_AT });
+  });
+  await page.goto(APP_URL);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await expect(page.locator("#app-version")).toContainText("9.62.0");
+  await page.locator("#app-version").click();
+  const screen = page.locator("#release-notes-window");
+  await expect(screen.getByRole("heading", { level: 1, name: "gwt updates" })).toBeVisible();
+  return { errors, host, screen, sent, kinds: (kind: string) => sent.filter(message => message.kind === kind) };
+}
+
+test("the screen shows the update and its notes, and fits every width", async ({ page }, info) => {
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  const { errors, screen, kinds } = await openProject(page, theme);
+  await expect(screen.locator("[data-updates-version]")).toHaveText("9.61.0");
+  await expect(screen.locator("[data-updates-status]")).toHaveText("Update available (9.62.0)");
+  const newest = screen.locator('.gwt-updates__release[data-version="9.62.0"]');
+  await expect(newest.getByRole("button", { expanded: true })).toBeVisible();
+  await expect(newest).toContainText("Split notifications by what they need");
+  // The corner notice would say the same thing twice.
+  await expect(page.locator("#update-cta")).toBeHidden();
+
+  for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height });
+    await expect(screen.locator("[data-updates-apply]")).toBeVisible();
+    const overflow = await page.evaluate(() => {
+      const root = document.getElementById("release-notes-window")!;
+      return Math.max(root.scrollWidth - root.clientWidth, document.documentElement.scrollWidth - window.innerWidth);
+    });
+    expect(overflow, `nothing scrolls sideways at ${width}px`).toBeLessThanOrEqual(0);
+    const path = info.outputPath(`gwt-updates-${width}.png`);
+    await page.screenshot({ path });
+    await info.attach(`gwt-updates-${width}`, { path, contentType: "image/png" });
+  }
+
+  const autoUpdate = screen.getByRole("switch", { name: "Update automatically" });
+  await expect(autoUpdate).toHaveAttribute("aria-checked", "false");
+  await autoUpdate.click();
+  await expect(autoUpdate).toHaveAttribute("aria-checked", "true");
+  expect(kinds("set_auto_apply_updates")).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+
+test("an update waits for the next start, and a restart asks first", async ({ page }, info) => {
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  const { errors, host, screen, kinds } = await openProject(page, theme);
+
+  await screen.getByRole("button", { name: "Update when gwt next opens" }).click();
+  await expect.poll(() => kinds("apply_update_start").length).toBe(1);
+  host.status = { ...host.status, staged_update: { version: "9.62.0", applies_on_next_start: true } };
+  host.send({ kind: "update_ready", version: "9.62.0", asset_path: "/asset" });
+  await expect.poll(() => kinds("apply_update_later").length).toBe(1);
+  host.send({ kind: "update_apply_pending_persisted", version: "9.62.0" });
+  await expect(screen.locator("[data-updates-reserved]")).toHaveText("Updates when gwt next opens");
+  await expect(page.locator("#update-modal")).toHaveCount(0);
+
+  await screen.getByRole("button", { name: "Update now" }).click();
+  const modal = page.locator("#update-modal");
+  await expect(modal).toHaveAttribute("data-state", "ready");
+  expect(kinds("apply_update_restart_now"), "the dialog is the only place that restarts gwt").toEqual([]);
+  const path = info.outputPath("gwt-updates-confirm.png");
+  await page.screenshot({ path });
+  await info.attach("gwt-updates-confirm", { path, contentType: "image/png" });
+  expect(errors).toEqual([]);
+});
+
+test("a downgrade is confirmed before anything is requested", async ({ page }, info) => {
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  const { errors, screen, kinds } = await openProject(page, theme);
+  const older = screen.locator('.gwt-updates__release[data-version="9.60.0"]');
+  await older.getByRole("button", { expanded: false }).click();
+  await older.getByRole("button", { name: "Downgrade to v9.60.0" }).click();
+  const dialog = page.getByRole("dialog", { name: "Downgrade to v9.60.0?" });
+  await expect(dialog).toContainText("Data formats are not guaranteed");
+  expect(kinds("apply_update_to_version")).toEqual([]);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(kinds("apply_update_to_version")).toEqual([]);
+  expect(errors).toEqual([]);
+});

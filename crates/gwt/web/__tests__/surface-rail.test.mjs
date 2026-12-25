@@ -79,7 +79,7 @@ test("Issue #8708 separates project navigation from application tools", () => {
   const { document } = parseHTML(html);
   const surfacesGroup = document.getElementById("op-rail");
   assert.deepEqual(Array.from(surfacesGroup.querySelectorAll("button"), item =>
-    item.dataset.surface || item.dataset.cmd), ["themes", "issues", "agents", "board", "open-index"]);
+    item.dataset.surface || item.dataset.cmd), ["themes", "issues", "works", "agents", "board", "specs", "notifications", "open-index"]);
   const tools = document.getElementById("app-tools");
   assert.deepEqual(Array.from(tools.querySelectorAll("button"), item =>
     item.dataset.surface || item.dataset.cmd || item.id),
@@ -88,11 +88,11 @@ test("Issue #8708 separates project navigation from application tools", () => {
   const items = Array.from(surfacesGroup.querySelectorAll("[data-surface]"));
   assert.deepEqual(
     items.map((item) => item.dataset.surface),
-    ["themes", "issues", "agents", "board"],
+    ["themes", "issues", "works", "agents", "board", "specs", "notifications"],
   );
   assert.deepEqual(
     items.map((item) => item.querySelector(".op-rail__surface-label")?.textContent.trim()),
-    ["Themes", "Issues", "Agent history", "Board"],
+    ["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs", "Notifications"],
   );
   for (const item of items) {
     assert.equal(item.tagName, "BUTTON");
@@ -123,6 +123,15 @@ test("applySurfaceSelection presses exactly the selected surface", async () => {
   assert.deepEqual(pressed(), []);
   applySurfaceSelection(document, null);
   assert.deepEqual(pressed(), []);
+  // A window with an entry of its own is marked there, not on its host.
+  const own = () => [...document.querySelectorAll("[data-window-preset]")]
+    .filter(item => item.getAttribute("aria-pressed") === "true").map(item => item.dataset.windowPreset);
+  for (const [surface, preset] of [["settings", "logs"], ["settings", "profile"], ["issues", "index"]]) {
+    applySurfaceSelection(document, surface, preset);
+    assert.deepEqual([pressed(), own()], [[], [preset]]);
+  }
+  applySurfaceSelection(document, "settings", "settings");
+  assert.deepEqual([pressed(), own()], [["settings"], []]);
 });
 
 test("installSurfaceRail asks the host to open the clicked surface", async () => {
@@ -138,17 +147,18 @@ test("installSurfaceRail asks the host to open the clicked surface", async () =>
   assert.deepEqual(opened, ["settings", "agents", "board", "issues"]);
 });
 
-test("the rail is 64px wide and turns into a top strip at 860px and below", () => {
-  assert.match(componentsCss, /grid-template-columns:\s*64px 1fr;/);
+test("the navigation is one column beside the page and a sheet above the tabs at 860px and below", () => {
+  assert.match(componentsCss, /grid-template-columns:\s*var\(--app-side-width\) 1fr;/);
   const narrow = componentsCss.match(/@media \(max-width: 860px\) \{([\s\S]*?)\n\}/);
   assert.ok(narrow, "expected a max-width: 860px block in components.css");
-  assert.match(narrow[1], /grid-template-areas:[\s\S]*"rail"/);
-  assert.match(narrow[1], /\.workspace-tools \{[^}]*flex-direction: row;/);
+  assert.match(narrow[1], /grid-template-areas:[\s\S]*"tabs"/);
+  assert.match(narrow[1], /\.workspace-tools \{\s*display: none;/);
+  assert.match(narrow[1], /\.workspace-tools:has\(~ \.app-tabs \[aria-expanded="true"\]\) \{[^}]*position: fixed;/);
 });
 
 test("the selected surface is marked by a 2px accent edge, not only by color", () => {
   assert.match(
     componentsCss,
-    /\.op-rail__surface\[aria-pressed="true"\] \{[^}]*border-left-color: var\(--color-state-active\);/,
+    /\.op-rail__surface\[aria-pressed="true"\] \{[^}]*border-left-color: var\(--color-accent\);/,
   );
 });

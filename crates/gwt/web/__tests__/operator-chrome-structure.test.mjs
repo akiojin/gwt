@@ -109,12 +109,12 @@ const frontendStyle = `${inlineStyle}\n${componentsStyle}`;
 test("Issue #6476: narrow project chrome keeps Operator tokens and shared controls", () => {
   const mobile = extractMediaBlocks(componentsStyle, "max-width: 600px");
   assert.match(mobile, /\.project-bar/, "project actions need a narrow-screen layout");
-  assert.match(mobile, /\.op-rail__group\s*\{[^}]*width:\s*100%/, "each scope gets its own row on phones");
-  assert.match(mobile, /\.op-rail__item\s*\{[^}]*min-height:\s*44px/, "rail entries keep 44px touch targets");
+  const sheet = extractMediaBlocks(componentsStyle, "max-width: 860px");
+  assert.match(sheet, /\.workspace-tools \.op-rail__surface,\s*\.workspace-tools \.app-head__item\s*\{[^}]*min-height:\s*44px/, "navigation entries keep 44px touch targets");
   assert.doesNotMatch(mobile, /\.workspace-tools\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
-  assert.ok(document.querySelector(".project-actions > #theme-toggle-island.react-island"));
+  assert.ok(document.querySelector(".app-side__pm > #theme-toggle-island.react-island"));
   assert.ok(document.querySelector("#split-view-button"));
   assert.ok(document.querySelector("#close-project-button"));
 });
@@ -439,11 +439,11 @@ test("Command Rail retains navigation and direct surface entries without retired
   const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Project screens", "Application tools"]);
+  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
   for (const id of ["window-list-button", "window-list-panel", "op-rail-window-count", "add-button", "preset-modal"]) {
     assert.equal(Boolean(document.getElementById(id)), false, `${id} must be removed`);
   }
-  for (const [command, label] of [["open-logs", "Logs"], ["open-index", "Index"], ["open-profile", "Env vars"]]) {
+  for (const [command, label] of [["open-logs", "Logs"], ["open-index", "Search"], ["open-profile", "Env vars"]]) {
     const entry = document.querySelector(`.op-rail__item[data-cmd="${command}"]`);
     assert.ok(entry, `${label} must remain directly reachable`);
     assert.equal(entry.textContent.trim().endsWith(label), true);
@@ -1479,11 +1479,11 @@ test("modal buttons follow the ghost / primary / destructive hierarchy (SPEC-303
     /:root\[data-theme\] \.wizard-button\s*\{[^}]*background:\s*transparent/,
     "base .wizard-button must be ghost (transparent background)",
   );
-  // Primary stays the single solid accent.
+  // Primary stays the single solid fill.
   assert.match(
     css,
-    /:root\[data-theme\] \.wizard-button\.primary\s*\{[^}]*var\(--color-state-active\)/,
-    ".wizard-button.primary keeps the solid accent treatment",
+    /:root\[data-theme\] \.wizard-button\.primary\s*\{[^}]*background:\s*var\(--color-button-bg\)/,
+    ".wizard-button.primary keeps the solid button treatment",
   );
   // Destructive becomes a red-tinted ghost on the WCAG-checked blocked token.
   assert.match(
@@ -4573,7 +4573,7 @@ test("app.css must not redeclare display for the Workspace overview shell", () =
   assert.match(shellBlock, /display\s*:\s*grid/, "components.css owns the grid layout");
 });
 
-// --- SPEC #3206 v2: notification center (bell + unread badge + drawer) ---
+// --- SPEC #3206: notification center (bell + unread badge + screen) ---
 
 test("SPEC #3206 v2: the notification bell lives in the shared header, not the rail (FR-009, Issue #7740)", () => {
   // app-chrome.test.mjs owns the bell's own contract (id, count, aria state).
@@ -4584,10 +4584,10 @@ test("SPEC #3206 v2: the notification bell lives in the shared header, not the r
   const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
     (group) => group.getAttribute("aria-label"),
   );
-  assert.deepEqual(groups, ["Project screens", "Application tools"]);
+  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
 });
 
-test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle, Esc closes, badge is wired (FR-009 / FR-014)", () => {
+test("SPEC #3206: the bell and op:command toggle the hosted Notifications screen, and Esc leaves it (FR-009 / FR-010)", () => {
   assert.match(
     appSource,
     /case "toggle-notifications":\s*\n\s*notificationCenter\.toggle\(\);/,
@@ -4595,20 +4595,20 @@ test("SPEC #3206 v2: bell → op:command toggle-notifications → drawer toggle,
   );
   assert.match(
     appSource,
-    /if \(notificationCenter\.isOpen\(\)\) \{\s*\n\s*notificationCenter\.close\(\);\s*\n\s*event\.preventDefault\(\);/,
-    "Esc closes the drawer through the shared keydown chain",
+    /if \(notificationCenter\.isOpen\(\) && splitSurfaces\.activeSurface\(\) === "notifications"\) \{\s*\n\s*notificationCenter\.close\(\);\s*\n\s*event\.preventDefault\(\);/,
+    "Esc leaves the screen, unless another pane of a split view is in use",
   );
   assert.match(appSource, /import \{ createNotificationCenter \} from "\/notification-center\.js";/);
-  assert.match(appSource, /const notificationCenter = createNotificationCenter\(\{\s*document/);
+  assert.match(appSource, /const notificationCenter = createNotificationCenter\(\{/);
   assert.match(
     appSource,
-    /notificationCenter\.mount\(document\.body\)/,
-    "drawer mounts on body, never inside the rail stacking context",
+    /onNotificationsHost: host => notificationCenter\.setHost\(host\)/,
+    "the screen is one of the hosted surfaces",
   );
   assert.match(
     appSource,
     /const syncNotificationBell = \(\) => appChrome\.setNotifications\(\{[\s\S]{0,300}notificationCenter\.onUnreadChange\(syncNotificationBell\);\s*notificationCenter\.onOpenChange\(syncNotificationBell\);/,
-    "unread and drawer changes re-render the header bell",
+    "unread changes and the shown screen re-render the header bell",
   );
 });
 
@@ -4630,38 +4630,28 @@ test("SPEC #3206 v2: notification-center / badge CSS only references defined Ope
       assert.ok(defined.has(m[1]), `notification center references undefined token ${m[1]}: ${block.trim().split("\n")[0]}`);
     }
   }
-  // Issue #3979 — triage rows: the rim is driven by the row's severity (which
-  // the level maps onto), not by the level itself, and the same severity also
-  // shapes the marker chip so color is never the only cue.
-  assert.match(frontendStyle, /\.notification-center__item\[data-severity="critical"\]\s*\{[^}]*--color-state-blocked/);
-  assert.match(frontendStyle, /\.notification-center__item\[data-severity="warning"\]\s*\{[^}]*--color-state-needs-input/);
-  assert.match(frontendStyle, /\.notification-center__severity\[data-severity="critical"\]\s*\{[^}]*border-radius/);
+  // Issue #3979: the mark of a failure has its own color as well as its shape.
+  assert.match(frontendStyle, /\.notification-center__severity\[data-icon="error"\]\s*\{[^}]*--color-state-blocked/);
   assert.match(frontendStyle, /\.app-head__error\s*\{[^}]*--color-state-blocked/);
-  // history scrolls inside the drawer body
-  assert.match(frontendStyle, /\.notification-center__body\s*\{[^}]*overflow-y:\s*auto/);
+  // The screen scrolls on its own and covers nothing.
+  assert.match(frontendStyle, /\n\.notification-center\s*\{[^}]*overflow:\s*hidden auto/);
+  assert.doesNotMatch(frontendStyle, /\.notification-center[^{}]*\{[^}]*(?:z-index|position:\s*fixed)/);
   // User ruling 2026-09-04: errors are read in ONE place, so the Issue
   // surface carries no indicator of its own — its CSS must not ship.
   assert.doesNotMatch(frontendStyle, /surface-error-indicator/);
 });
 
-test("SPEC #3206 v2: the --z-* ladder keeps the persistent drawer below the transient notice stack (FR-015)", () => {
+test("SPEC #3206: the --z-* ladder keeps the transient notice stack above the rail and the modals (FR-015)", () => {
   const tokensCss = readFileSync(resolve(here, "../styles/tokens.css"), "utf8");
   const bareRoot = tokensCss.match(/(?:^|\n):root\s*\{([^}]*)\}/)?.[1] ?? "";
   const z = {};
   for (const m of bareRoot.matchAll(/(--z-[a-z0-9-]+)\s*:\s*(\d+)\s*;/g)) {
     z[m[1]] = Number(m[2]);
   }
-  for (const name of ["--z-rail", "--z-notification-center", "--z-modal", "--z-notice-stack"]) {
+  for (const name of ["--z-rail", "--z-modal", "--z-notice-stack"]) {
     assert.ok(Number.isFinite(z[name]), `${name} must be defined as a number in the bare :root block`);
   }
-  assert.ok(z["--z-rail"] < z["--z-notification-center"], "drawer sits above the rail");
-  assert.ok(z["--z-notification-center"] < z["--z-modal"], "modals still cover the drawer");
-  assert.ok(z["--z-notification-center"] < z["--z-notice-stack"], "persistent UI never covers transient alerts");
-  assert.match(
-    frontendStyle,
-    /\.notification-center-drawer\s*\{[^}]*z-index:\s*var\(--z-notification-center\)/,
-    "the drawer takes its tier from the token, not a raw number",
-  );
+  assert.ok(z["--z-rail"] < z["--z-notice-stack"], "persistent UI never covers transient alerts");
   assert.match(
     frontendStyle,
     /\.operator-notice-stack\s*\{[^}]*z-index:\s*var\(--z-notice-stack\)/,
@@ -4684,7 +4674,7 @@ test("Issue #7646: the shared header opens the agent ledger", () => {
   assert.equal(document.getElementById("open-agents-button"), null, "the old top-bar entry is gone");
   assert.match(appSource, /agents: \(\) => openAgents\("ledger"\),/);
   // Issue #7649: the rail's Agents is the project's agents screen.
-  assert.match(appSource, /surface === "agents" \? openAgents\("project"\) : openSurface\(surface\)/);
+  assert.match(appSource, /surface === "agents" \? openAgents\("project"\)\s*: [\s\S]{0,120}: openSurface\(surface\)/);
 });
 
 // Issue #8516: the strip never wraps or overflows; long values are cut with an
@@ -4697,7 +4687,7 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
   assert.match(rule(".op-status-strip"), /white-space:\s*nowrap/);
   assert.match(rule(".op-status-strip__cell"), /min-width:\s*0/);
   assert.match(rule(".op-status-strip__value"), /text-overflow:\s*ellipsis/);
-  assert.match(css, /@media \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
+  assert.match(css, /@container status-strip \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
   const { document } = parseHTML(indexHtml);
   for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);

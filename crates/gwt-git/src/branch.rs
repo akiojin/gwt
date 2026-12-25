@@ -485,24 +485,254 @@ pub fn list_gone_branches(repo_path: &Path) -> Result<HashSet<String>> {
     Ok(gone)
 }
 
-/// Deletes the local branch `name` (FR-018f). When `force` is true the call
-/// uses `git branch -D`, otherwise `git branch -d` (which refuses to delete
-/// unmerged branches). The function is a no-op when the branch does not
-/// exist so cleanup runs remain idempotent against half-cleaned state.
-pub fn delete_local_branch(repo_path: &Path, name: &str, force: bool) -> Result<()> {
-    if !ref_exists(repo_path, &format!("refs/heads/{name}"))? {
-        return Ok(());
+/// What became of a branch that was to be deleted at one exact commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchDeletion {
+    /// Gone, also when it was gone before.
+    Deleted,
+    /// Untouched, or put back; why.
+    Kept(String),
+}
+
+/// Delete the local branch `name` only while it still is `tip`, the commit
+/// that was judged, and no worktree has it checked out.
+///
+/// `git branch -D` cannot check the tip, and `git update-ref` does not look at
+/// worktrees. The deletion is prepared first: Git then holds the lock of the
+/// ref, so nobody can commit to the branch or move it while the worktrees are
+/// listed. A checkout takes no lock of the ref, so one that came after the
+/// list is looked for once more, and the branch is put back for it.
+pub fn delete_local_branch_at(repo_path: &Path, name: &str, tip: &str) -> Result<BranchDeletion> {
+    delete_local_branch_at_with(repo_path, name, tip, || {})
+}
+
+fn delete_local_branch_at_with(
+    repo_path: &Path,
+    name: &str,
+    tip: &str,
+    before_commit: impl FnOnce(),
+) -> Result<BranchDeletion> {
+    let refname = format!("refs/heads/{name}");
+    let deletion = match PreparedRefDeletion::prepare(repo_path, &refname, tip) {
+        Ok(deletion) => deletion,
+        Err(error) => {
+            return match local_branch_tip(repo_path, name)? {
+                None => Ok(BranchDeletion::Deleted),
+                Some(current) if current != tip => Ok(BranchDeletion::Kept(format!(
+                    "it moved from {tip} to {current} after it was checked"
+                ))),
+                Some(_) => Err(error),
+            }
+        }
+    };
+    let checked_out = || -> std::result::Result<(), String> {
+        let worktrees = crate::WorktreeManager::new(repo_path)
+            .list()
+            .map_err(|error| format!("git worktree list failed: {error}"))?;
+        if let Some(info) = worktrees
+            .iter()
+            .find(|info| info.branch.as_deref() == Some(name))
+        {
+            return Err(format!(
+                "it was just checked out in {}",
+                info.path.display()
+            ));
+        }
+        match branch_is_being_rewritten(repo_path, name) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err("a rebase or bisect of it is under way".to_string()),
+            Err(error) => Err(format!("rebase state unknown: {error}")),
+        }
+    };
+    if let Err(reason) = checked_out() {
+        // Dropping the transaction aborts it.
+        return Ok(BranchDeletion::Kept(reason));
     }
+    before_commit();
+    deletion.commit()?;
+    if let Err(reason) = checked_out() {
+        // The empty old value: only if nobody made the branch again meanwhile.
+        let restored = run_git_scrubbed(repo_path, &["update-ref", &refname, tip, ""])?;
+        if !restored.status.success() {
+            return Err(GwtError::Git(format!(
+                "{reason}, and branch {name} was not put back at {tip}: {}",
+                String::from_utf8_lossy(&restored.stderr).trim()
+            )));
+        }
+        return Ok(BranchDeletion::Kept(reason));
+    }
+    // `git branch -D` drops these settings too; there may be none.
+    run_git_scrubbed(
+        repo_path,
+        &["config", "--remove-section", &format!("branch.{name}")],
+    )?;
+    Ok(BranchDeletion::Deleted)
+}
 
-    let flag = if force { "-D" } else { "-d" };
-    let output = gwt_core::process::run_git_logged(&["branch", flag, name], Some(repo_path))
-        .map_err(|e| GwtError::Git(format!("branch {flag}: {e}")))?;
-
+/// Whether a worktree is rebasing or bisecting `name`. Git lists it as detached
+/// meanwhile, and moves or checks out the branch when it is done.
+fn branch_is_being_rewritten(repo_path: &Path, name: &str) -> std::io::Result<bool> {
+    let output = gwt_core::process::run_git_logged_scrubbed(
+        &["rev-parse", "--git-common-dir"],
+        Some(repo_path),
+    )?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        return Err(GwtError::Git(format!("branch {flag} {name}: {stderr}")));
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
     }
-    Ok(())
+    let common = repo_path.join(String::from_utf8_lossy(&output.stdout).trim());
+    let mut git_dirs = vec![common.clone()];
+    match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => {
+            for entry in entries {
+                git_dirs.push(entry?.path());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    for (git_dir, file) in git_dirs.iter().flat_map(|git_dir| {
+        [
+            "rebase-merge/head-name",
+            "rebase-apply/head-name",
+            "BISECT_START",
+        ]
+        .map(|file| (git_dir, file))
+    }) {
+        match std::fs::read_to_string(git_dir.join(file)) {
+            Ok(head) => {
+                let head = head.trim();
+                if head.strip_prefix("refs/heads/").unwrap_or(head) == name {
+                    return Ok(true);
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
+/// The commit `refs/heads/<name>` points to, or `None` without such a branch.
+pub(crate) fn local_branch_tip(repo_path: &Path, name: &str) -> Result<Option<String>> {
+    let output = run_git_scrubbed(
+        repo_path,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ],
+    )?;
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
+}
+
+fn run_git_scrubbed(repo_path: &Path, args: &[&str]) -> Result<std::process::Output> {
+    gwt_core::process::run_git_logged_scrubbed(args, Some(repo_path))
+        .map_err(|error| GwtError::Git(format!("git {}: {error}", args.join(" "))))
+}
+
+/// A ref deletion Git has verified and locked, but not carried out. Git undoes
+/// it when its input ends, so a crash or an early return changes nothing.
+struct PreparedRefDeletion {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    /// Open until Git exits: it reports the commit here as well.
+    stdout: Option<std::io::BufReader<std::process::ChildStdout>>,
+}
+
+impl PreparedRefDeletion {
+    fn prepare(repo_path: &Path, refname: &str, tip: &str) -> Result<Self> {
+        use std::io::BufRead;
+        use std::process::Stdio;
+
+        let mut command = gwt_core::process::hidden_command("git");
+        command
+            .args(["update-ref", "--stdin"])
+            .current_dir(repo_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        gwt_core::process::scrub_git_env(&mut command);
+        let mut child = command
+            .spawn()
+            .map_err(|error| GwtError::Git(format!("git update-ref: {error}")))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().map(std::io::BufReader::new);
+        let mut deletion = Self {
+            child,
+            stdin,
+            stdout,
+        };
+        // `no-deref`: not the branch a symbolic one points to.
+        let sent = deletion.send(&format!(
+            "start\noption no-deref\ndelete {refname} {tip}\nprepare\n"
+        ));
+        let prepared = sent.is_ok()
+            && deletion.stdout.as_mut().is_some_and(|stdout| {
+                stdout
+                    .lines()
+                    .map_while(std::result::Result::ok)
+                    .any(|line| line == "prepare: ok")
+            });
+        if prepared {
+            return Ok(deletion);
+        }
+        Err(deletion.failure())
+    }
+
+    fn send(&mut self, lines: &str) -> std::io::Result<()> {
+        use std::io::Write;
+
+        match self.stdin.as_mut() {
+            Some(stdin) => stdin
+                .write_all(lines.as_bytes())
+                .and_then(|()| stdin.flush()),
+            None => Err(std::io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+
+    fn commit(mut self) -> Result<()> {
+        let sent = self.send("commit\n");
+        self.stdin = None;
+        if let Some(stdout) = self.stdout.as_mut() {
+            let _ = std::io::copy(stdout, &mut std::io::sink());
+        }
+        let status = self
+            .child
+            .wait()
+            .map_err(|error| GwtError::Git(format!("git update-ref: {error}")))?;
+        if sent.is_ok() && status.success() {
+            return Ok(());
+        }
+        Err(self.failure())
+    }
+
+    fn failure(&mut self) -> GwtError {
+        use std::io::Read;
+
+        self.stdin = None;
+        let mut stderr = String::new();
+        if let Some(mut pipe) = self.child.stderr.take() {
+            let _ = pipe.read_to_string(&mut stderr);
+        }
+        GwtError::Git(format!("git update-ref: {}", stderr.trim()))
+    }
+}
+
+impl Drop for PreparedRefDeletion {
+    fn drop(&mut self) {
+        self.stdin = None;
+        let _ = self.child.wait();
+    }
 }
 
 /// Returns true when `git rev-parse --verify <ref>` succeeds.
@@ -1548,30 +1778,120 @@ mod tests {
         assert!(gone.is_empty());
     }
 
-    #[test]
-    fn delete_local_branch_force_removes_unmerged_branch() {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = tmp.path();
-        init_named_repo(repo);
-        run(&["checkout", "-b", "feature/del"], repo);
-        make_commit(repo, "a.txt", "a", "feat: a");
-        run(&["checkout", "main"], repo);
-
-        delete_local_branch(repo, "feature/del", true).unwrap();
-
-        let branches = list_branches(repo).unwrap();
-        assert!(!branches
-            .iter()
-            .any(|b| b.name == "feature/del" && b.is_local));
+    fn branch_names(repo: &Path) -> Vec<String> {
+        list_branches(repo)
+            .unwrap()
+            .into_iter()
+            .filter(|branch| branch.is_local)
+            .map(|branch| branch.name)
+            .collect()
     }
 
     #[test]
-    fn delete_local_branch_is_noop_for_missing_branch() {
+    fn delete_local_branch_at_deletes_exactly_the_judged_commit() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path();
         init_named_repo(repo);
-        // Should not error even though the branch does not exist.
-        delete_local_branch(repo, "feature/nope", true).unwrap();
+        run(&["branch", "feature/del"], repo);
+        run(&["config", "branch.feature/del.remote", "origin"], repo);
+        let judged = local_branch_tip(repo, "feature/del").unwrap().unwrap();
+        run(&["checkout", "-q", "feature/del"], repo);
+        make_commit(repo, "a.txt", "a", "feat: a");
+        run(&["checkout", "-q", "main"], repo);
+
+        let kept = delete_local_branch_at(repo, "feature/del", &judged).unwrap();
+        assert!(
+            matches!(&kept, BranchDeletion::Kept(reason) if reason.contains("it moved from")),
+            "{kept:?}"
+        );
+        assert!(branch_names(repo).contains(&"feature/del".to_string()));
+
+        let tip = local_branch_tip(repo, "feature/del").unwrap().unwrap();
+        for _ in 0..2 {
+            // The second time it is already gone.
+            assert_eq!(
+                delete_local_branch_at(repo, "feature/del", &tip).unwrap(),
+                BranchDeletion::Deleted
+            );
+        }
+        assert!(!branch_names(repo).contains(&"feature/del".to_string()));
+        assert!(
+            !run_git_scrubbed(repo, &["config", "branch.feature/del.remote"])
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    /// Issue #9053: a checkout takes no lock of the ref, so it can still come
+    /// between the last look and the deletion. It gets its branch back, and
+    /// until the deletion is decided nobody can commit to the branch.
+    #[test]
+    fn delete_local_branch_at_gives_the_branch_back_to_a_late_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = &tmp.path().join("repo");
+        std::fs::create_dir(repo).unwrap();
+        init_named_repo(repo);
+        run(&["branch", "feature/late"], repo);
+        let tip = local_branch_tip(repo, "feature/late").unwrap().unwrap();
+        let late = tmp.path().join("late");
+        let late_arg = late.to_str().unwrap();
+        run(&["worktree", "add", "-q", "--detach", late_arg], repo);
+        let mut committed = None;
+
+        let kept = delete_local_branch_at_with(repo, "feature/late", &tip, || {
+            run(&["checkout", "-q", "feature/late"], &late);
+            committed = Some(
+                run_git_scrubbed(&late, &["commit", "-q", "--allow-empty", "-m", "late"])
+                    .unwrap()
+                    .status
+                    .success(),
+            );
+        })
+        .unwrap();
+
+        assert_eq!(committed, Some(false), "the ref is locked");
+        assert!(
+            matches!(&kept, BranchDeletion::Kept(reason) if reason.contains("just checked out")),
+            "{kept:?}"
+        );
+        assert_eq!(
+            local_branch_tip(repo, "feature/late").unwrap().as_deref(),
+            Some(tip.as_str())
+        );
+        // Checked out from the start: not even deleted for a moment.
+        let kept = delete_local_branch_at_with(repo, "feature/late", &tip, || {
+            panic!("the deletion must not get this far")
+        })
+        .unwrap();
+        assert!(matches!(kept, BranchDeletion::Kept(_)), "{kept:?}");
+        run(&["commit", "-q", "--allow-empty", "-m", "after"], &late);
+    }
+
+    /// Git lists a worktree in the middle of a rebase as detached.
+    #[test]
+    fn delete_local_branch_at_keeps_a_branch_that_is_being_rebased() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        init_named_repo(repo);
+        run(&["checkout", "-q", "-b", "feature/rebase"], repo);
+        make_commit(repo, "a.txt", "branch", "feat: branch");
+        let tip = local_branch_tip(repo, "feature/rebase").unwrap().unwrap();
+        run(&["checkout", "-q", "main"], repo);
+        make_commit(repo, "a.txt", "main", "feat: main");
+        run(&["checkout", "-q", "feature/rebase"], repo);
+        assert!(!run_git_scrubbed(repo, &["rebase", "main"])
+            .unwrap()
+            .status
+            .success());
+
+        let kept = delete_local_branch_at(repo, "feature/rebase", &tip).unwrap();
+
+        assert!(
+            matches!(&kept, BranchDeletion::Kept(reason) if reason.contains("rebase")),
+            "{kept:?}"
+        );
+        assert!(branch_names(repo).contains(&"feature/rebase".to_string()));
     }
 
     #[test]

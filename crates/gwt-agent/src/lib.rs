@@ -18,6 +18,7 @@ pub mod permission_mode;
 pub mod prepare;
 pub mod presets;
 pub mod runtime_gc;
+pub mod runtime_takeover;
 pub mod session;
 mod session_bridge;
 pub mod session_ledger;
@@ -39,7 +40,8 @@ pub use audit::{
 };
 pub use backend::{AgentBackendProfile, BuiltinAgentId};
 pub use backend_store::{
-    add_backend, delete_backend, load_backends_for_agent, save_backends_for_agent, update_backend,
+    add_backend, delete_backend, edit_backends_for_agent, load_backends_for_agent,
+    save_backends_for_agent, update_backend,
 };
 pub use claude_capabilities::{
     claude_capability_snapshot, claude_ultracode_supported, claude_workflows_enabled,
@@ -57,6 +59,7 @@ pub use launch::{
     canonical_launch_args, codex_reasoning_effort, normalize_launch_args, validate_native_tuning,
     AgentLaunchBuilder, CodexSpeed, ExecutionLaunchIntent, LaunchConfig,
     ManualLaunchRuntimeEvidence, ManualLaunchRuntimeProof, ManualLaunchSuccessorPredecessor,
+    HERMES_INITIAL_PROMPT_ENV,
 };
 pub use permission_mode::{
     decide as decide_permission_mode, provider_key, provider_skip_mapping,
@@ -66,7 +69,7 @@ pub use permission_mode::{
 };
 pub use prepare::{
     branch_worktree_path, check_codex_config, check_idle_host_runner_health,
-    hook_forward_url_for_launch_runtime, install_launch_gwt_bin_env,
+    docker_bundle_target_arch, hook_forward_url_for_launch_runtime, install_launch_gwt_bin_env,
     install_launch_gwt_bin_env_with_lookup, is_codex_config_preflight_failure,
     is_transient_launch_failure, missing_launcher_binary_detail,
     pane_websocket_url_for_launch_runtime, prepare_agent_launch,
@@ -118,8 +121,9 @@ pub use session::{
     GWT_SESSION_RUNTIME_PATH_ENV,
 };
 pub use store::{
-    load_custom_agents_from_path, load_stored_custom_agents_from_path,
-    save_stored_custom_agents_to_path, StoredCustomAgent, DISABLE_GLOBAL_CUSTOM_AGENTS_ENV,
+    edit_stored_custom_agents_at_path, load_custom_agents_from_path,
+    load_stored_custom_agents_from_path, save_stored_custom_agents_to_path, StoredCustomAgent,
+    DISABLE_GLOBAL_CUSTOM_AGENTS_ENV,
 };
 pub use types::{
     builtin_agent_descriptor_for_command, builtin_agent_descriptors, resolve_agent_id, AgentColor,

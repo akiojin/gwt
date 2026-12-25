@@ -65,6 +65,7 @@ fn sample_issue_snapshot(number: u64, labels: &[&str]) -> gwt_github::client::Is
             id: gwt_github::client::CommentId(9),
             body: "comment".to_string(),
             updated_at: gwt_github::client::UpdatedAt::new("2026-04-20T00:01:00Z"),
+            origin: None,
         }],
     }
 }
@@ -120,7 +121,7 @@ match args.as_slice() {
         println!("[{{\"name\":\"CI\",\"state\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"detailsUrl\":\"https://example.test/checks/12\",\"startedAt\":\"2026-04-20T00:00:00Z\",\"completedAt\":\"2026-04-20T00:01:00Z\"}}]");
         ExitCode::SUCCESS
     }
-    [run, view, run_id, log_flag] if run == "run" && view == "view" && log_flag == "--log" => {
+    [run, view, run_id, log_flag, ..] if run == "run" && view == "view" && log_flag == "--log" => {
         println!("run log {run_id}");
         ExitCode::SUCCESS
     }
@@ -342,6 +343,31 @@ fn lazy_issue_client_defers_resolution_until_first_issue_call() {
         Err(gwt_github::client::ApiError::Unauthorized)
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// The trait answers "unsupported" for what a wrapper forgets to forward, and
+/// `gwtd` reaches GitHub only through these wrappers.
+#[test]
+fn cli_clients_forward_the_theme_operations() {
+    fn unsupported(client: &dyn IssueClient) -> Vec<String> {
+        let (theme, issue) = (IssueNumber(1), IssueNumber(2));
+        [
+            client.list_themes().map(drop),
+            client.fetch_issue_placement(theme).map(drop),
+            client.add_sub_issue(theme, issue, false),
+            client.remove_sub_issue(theme, issue),
+            client.list_recent_open_issues().map(drop),
+        ]
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| error.to_string()))
+        .filter(|error| error.contains("unsupported"))
+        .collect()
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let lazy = LazyIssueClient::new_with_factory("akiojin", "gwt", failing_factory(calls));
+    assert!(unsupported(&lazy).is_empty());
+    let fake = FakeIssueClient::new();
+    assert!(unsupported(&ClientRef { inner: &fake }).is_empty());
 }
 
 #[test]
@@ -849,21 +875,13 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
     )
     .unwrap();
 
-    let checks_before = json!({"strict":true,"checks":[
-        {"context":"Rust","app_id":73},{"context":"Old","app_id":-1}
-    ]});
-    let checks_after = json!({"strict":true,"checks":[
-        {"context":"Rust","app_id":73},{"context":"Frontend","app_id":null}
-    ]});
     let audit_path = authority::audit_path(repo.path());
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = requests.clone();
-    let initial_checks = checks_before.clone();
     let server_audit_path = audit_path.clone();
     let app = axum::Router::new().fallback(
         move |method: Method, uri: Uri, headers: HeaderMap, body: String| {
             let captured = captured.clone();
-            let initial_checks = initial_checks.clone();
             let audit_path = server_audit_path.clone();
             async move {
                 let payload: Value = if body.is_empty() {
@@ -889,29 +907,12 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
                             "pageInfo":{"endCursor":null,"hasNextPage":false}
                         }
                     }}}),
-                    (
-                        "GET",
-                        "/repos/akiojin/gwt/branches/develop/protection/required_status_checks",
-                    ) => initial_checks,
-                    (
-                        "PATCH",
-                        "/repos/akiojin/gwt/branches/develop/protection/required_status_checks",
-                    ) => {
-                        let mut updated = initial_checks;
-                        updated["checks"] = payload["checks"].clone();
-                        for check in updated["checks"].as_array_mut().unwrap() {
-                            if check.get("app_id").is_none() { check["app_id"] = Value::Null; }
-                        }
-                        updated
-                    },
                     ("GET", "/repos/akiojin/gwt/pulls/7") => json!({"number":7,"state":"closed","merged":false,"base":{"repo":{"full_name":"akiojin/gwt"}}}),
                     ("PATCH", "/repos/akiojin/gwt/pulls/7") => json!({"number":7,"state":"open","merged":false,"base":{"repo":{"full_name":"akiojin/gwt"}}}),
                     ("GET", "/repos/akiojin/gwt/pulls/8") => json!({"number":8,"state":"open","merged":false,"base":{"repo":{"full_name":"akiojin/gwt"}}}),
                     ("POST", "/repos/akiojin/gwt/pulls/8/reviews") => json!({"id":29,"state":"COMMENTED","body":"Review notes","pull_request_url":"https://api.github.com/repos/akiojin/gwt/pulls/8"}),
                     ("GET", "/repos/akiojin/gwt/releases/tags/v1") => json!({"id":17,"url":"https://api.github.com/repos/akiojin/gwt/releases/17","tag_name":"v1","target_commitish":"main","draft":false,"body":"Old notes"}),
                     ("PATCH", "/repos/akiojin/gwt/releases/17") => json!({"id":17,"url":"https://api.github.com/repos/akiojin/gwt/releases/17","tag_name":"v1","target_commitish":"main","draft":false,"body":"Corrected notes"}),
-                    ("GET", "/repos/akiojin/gwt") => json!({"id":42,"full_name":"akiojin/gwt","description":"Old","has_discussions":false,"allow_merge_commit":true}),
-                    ("PATCH", "/repos/akiojin/gwt") => json!({"id":42,"full_name":"akiojin/gwt","description":"Updated","has_discussions":true,"allow_merge_commit":true}),
                     _ => Value::Null,
                 };
                 let status = if response.is_null() {
@@ -1001,18 +1002,52 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
         ("akiojin", "gwt", 17)
     );
 
-    let checks = OperationIntent {
-        operation: "repository.required_checks.update".into(),
-        params: json!({"branch":"develop","add":["Frontend"],"remove":["Old"]}),
-    };
-    let approval = approve(&checks);
-    let (code, output) = run(&mut env, &checks, &approval.id).unwrap();
-    assert_eq!(code, 0);
-    let checks_result: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(checks_result["before"], checks_before);
-    assert_eq!(checks_result["after"], checks_after);
+    // Issue #8617: repository administration never reaches GitHub from here,
+    // not even with a recorded approval, and leaves that approval unused.
+    let request_count = requests.lock().unwrap().len();
+    for (operation, params) in [
+        (
+            "repository.required_checks.update",
+            json!({"branch":"develop","add":["Frontend"],"remove":["Old"]}),
+        ),
+        (
+            "repository.required_checks.update",
+            json!({"branch":"develop","add":["Frontend"]}),
+        ),
+        (
+            "repository.branch_protection.update",
+            json!({"branch":"develop","allow_force_pushes":false}),
+        ),
+        (
+            "repository.settings.set",
+            json!({"description":"Updated","has_discussions":true}),
+        ),
+        ("repository.settings.set", json!({"description":"Updated"})),
+    ] {
+        let intent = OperationIntent {
+            operation: operation.into(),
+            params,
+        };
+        let approval = approve(&intent);
+        let refused = run(&mut env, &intent, &approval.id)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("refused") && refused.contains("The owner"),
+            "{refused}"
+        );
+        assert!(
+            !authority::approvals(repo.path())
+                .unwrap()
+                .iter()
+                .find(|entry| entry.id == approval.id)
+                .unwrap()
+                .consumed
+        );
+    }
+    assert_eq!(requests.lock().unwrap().len(), request_count);
 
-    let mut results = vec![discussion_result, checks_result];
+    let mut results = vec![discussion_result];
     for (operation, params, changed_key, expected) in [
         ("pr.reopen", json!({"number":7}), "state", json!("open")),
         (
@@ -1026,12 +1061,6 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
             json!({"tag":"v1","body":"Corrected notes"}),
             "body",
             json!("Corrected notes"),
-        ),
-        (
-            "repository.settings.set",
-            json!({"description":"Updated","has_discussions":true}),
-            "description",
-            json!("Updated"),
         ),
     ] {
         let intent = OperationIntent {
@@ -1109,22 +1138,12 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
         vec![
             ("POST", "/graphql"),
             ("POST", "/graphql"),
-            (
-                "GET",
-                "/repos/akiojin/gwt/branches/develop/protection/required_status_checks"
-            ),
-            (
-                "PATCH",
-                "/repos/akiojin/gwt/branches/develop/protection/required_status_checks"
-            ),
             ("GET", "/repos/akiojin/gwt/pulls/7"),
             ("PATCH", "/repos/akiojin/gwt/pulls/7"),
             ("GET", "/repos/akiojin/gwt/pulls/8"),
             ("POST", "/repos/akiojin/gwt/pulls/8/reviews"),
             ("GET", "/repos/akiojin/gwt/releases/tags/v1"),
             ("PATCH", "/repos/akiojin/gwt/releases/17"),
-            ("GET", "/repos/akiojin/gwt"),
-            ("PATCH", "/repos/akiojin/gwt"),
         ]
     );
     assert_eq!(
@@ -1135,27 +1154,17 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
         requests[1].3["variables"],
         json!({"repositoryId":"R_gwt","categoryId":"C_general","title":"Coordination","body":"Board updates"})
     );
+    assert_eq!(requests[3].3, json!({"state":"open"}));
     assert_eq!(
-        requests[3].3,
-        json!({"checks":[{"context":"Rust","app_id":73},{"context":"Frontend"}]})
-    );
-    assert_eq!(requests[5].3, json!({"state":"open"}));
-    assert_eq!(
-        requests[7].3,
+        requests[5].3,
         json!({"event":"COMMENT","body":"Review notes"})
     );
-    assert_eq!(requests[9].3, json!({"body":"Corrected notes"}));
-    assert_eq!(
-        requests[11].3,
-        json!({"description":"Updated","has_discussions":true})
-    );
+    assert_eq!(requests[7].3, json!({"body":"Corrected notes"}));
     for (index, operation) in [
         (1, "discussion.create"),
-        (3, "repository.required_checks.update"),
-        (5, "pr.reopen"),
-        (7, "pr.review.submit"),
-        (9, "release.metadata.set"),
-        (11, "repository.settings.set"),
+        (3, "pr.reopen"),
+        (5, "pr.review.submit"),
+        (7, "release.metadata.set"),
     ] {
         assert_eq!(
             requests[index].4["event"], "authorized",

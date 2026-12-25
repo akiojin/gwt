@@ -27,13 +27,14 @@ pub(crate) fn prepare_owner_shell_launch(
     project_root: &Path,
     config: &mut crate::launch_wizard::ShellLaunchConfig,
     current: &AtomicBool,
-    mut progress: impl FnMut(&str),
+    mut progress: impl FnMut(crate::launch_stage::LaunchStage),
 ) -> Result<ProcessLaunch, String> {
     if !current.load(Ordering::Acquire) {
         return Err("shell launch cancelled before preparation".into());
     }
-    progress("Preparing worktree...");
-    crate::launch_runtime::resolve_shell_launch_worktree(project_root, config)?;
+    progress(crate::launch_stage::LaunchStage::Worktree);
+    let worktree_hold =
+        crate::launch_runtime::resolve_and_hold_shell_launch_worktree(project_root, config)?;
     let worktree_path = config
         .working_dir
         .clone()
@@ -58,13 +59,15 @@ pub(crate) fn prepare_owner_shell_launch(
     )?
     .with_project_root(&worktree_path)
     .apply_to_parts(&mut config.env_vars, &mut config.remove_env);
-    if config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker {
-        progress("Starting Docker service...");
-    }
-    let launch = crate::launch_runtime::build_shell_process_launch(project_root, config)?;
+    let mut launch = crate::launch_runtime::build_shell_process_launch_with_stages(
+        project_root,
+        config,
+        &mut progress,
+    )?;
     if !current.load(Ordering::Acquire) {
         return Err("shell launch cancelled before PTY spawn".into());
     }
+    launch.worktree_hold = worktree_hold;
     Ok(launch)
 }
 
@@ -93,6 +96,11 @@ pub(crate) struct OwnerRestoreRefusal {
     pub retryable: bool,
 }
 
+/// Shown on the paused window of a conversation that needs a person now.
+pub const INTERRUPTED_REPEATEDLY_DETAIL: &str =
+    "This agent was interrupted again after it had been resumed automatically, \
+     so it stays paused. Resume it when you want it to try again.";
+
 /// Known restore admission decisions that do not describe a failed launch.
 pub fn is_expected_restore_exclusion(code: &str) -> bool {
     matches!(
@@ -113,6 +121,7 @@ pub fn is_expected_restore_exclusion(code: &str) -> bool {
             | "launch_revoked"
             | "unregistered_pm"
             | "window_closed"
+            | "interrupted_repeatedly"
     )
 }
 
@@ -376,20 +385,55 @@ pub fn landed_restore_refusal(
     project_root: &Path,
     placeholder_known_empty: bool,
 ) -> Option<&'static str> {
+    // `None`: Git could not compare, as when the branch is not on the remote.
+    let landed_on = |base: &str| {
+        gwt_core::process::run_git_logged(
+            &[
+                "merge-base",
+                "--is-ancestor",
+                "HEAD",
+                &format!("refs/remotes/{base}"),
+            ],
+            Some(&session.worktree_path),
+        )
+        .ok()
+        .and_then(|output| match output.status.code() {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        })
+    };
+    // Every restored session asks this at startup, so a repository with
+    // `develop` answers with one Git process.
+    let landed = || {
+        landed_on("origin/develop").unwrap_or_else(|| {
+            let base = gwt_git::integration_base_ref(project_root);
+            base != "origin/develop" && landed_on(&base) == Some(true)
+        })
+    };
+    // Work that was never committed is not on the base, whatever HEAD says
+    // (AC-049). gwt's own records are not such work. Without Git's answer the
+    // landing stays unproven.
+    let clean = || {
+        gwt_core::process::run_git_logged(
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--",
+                ".",
+                crate::cli::delivery_paths::BOOKKEEPING_GIT_EXCLUDE,
+            ],
+            Some(&session.worktree_path),
+        )
+        .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
+    };
     if !crate::pm_registry::registered_pm_worktree_authority(
         project_root,
         &session.id,
         &session.worktree_path,
-    ) && gwt_core::process::run_git_logged(
-        &[
-            "merge-base",
-            "--is-ancestor",
-            "HEAD",
-            "refs/remotes/origin/develop",
-        ],
-        Some(&session.worktree_path),
-    )
-    .is_ok_and(|output| output.status.success())
+    ) && landed()
+        && clean()
     {
         Some(if placeholder_known_empty {
             "empty_landed_worktree"
@@ -611,6 +655,13 @@ pub(crate) fn prepare_owner_saved_session_restore(
         ));
     }
     if restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore {
+        if !is_pm && session.interrupted_repeatedly() {
+            return Err(restore.refuse(
+                "interrupted_repeatedly",
+                INTERRUPTED_REPEATEDLY_DETAIL,
+                false,
+            ));
+        }
         if !session.restore_window_on_startup {
             // Issue #6991: an expected exclusion, not a launch failure. A
             // non-Stopped status still passes the GUI's legacy "window was
@@ -830,9 +881,8 @@ pub(crate) fn prepare_owner_saved_session_restore(
         config.execution_account_id = Some(account_id.clone());
         config.execution_account_switch_reason = Some(*reason);
         if is_pm && session.exact_resume_session_id().is_some() {
-            config
-                .args
-                .retain(|arg| arg != crate::pm_registry::PM_BOOTSTRAP_PROMPT);
+            let prompt = crate::pm_registry::pm_bootstrap_prompt(&config.agent_id);
+            config.remove_initial_prompt(prompt);
         }
     } else if restore.origin == gwt_agent::SessionLaunchOrigin::UserRestart {
         config.launch_route = gwt_agent::LaunchRoute::Manual;
@@ -1058,6 +1108,10 @@ pub fn install_agent_launch(
         .env
         .get(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV)
         .cloned();
+    let agent_port = process_launch
+        .env
+        .get(gwt_agent::GWT_HOOK_FORWARD_URL_ENV)
+        .and_then(|url| crate::seat_host::url_port(url));
     let member_reservation = process_launch.env.get("GWT_AGENT_RESERVATION_ID").cloned();
     let readiness_nonce = process_launch
         .env
@@ -1292,6 +1346,14 @@ pub fn install_agent_launch(
         remove_env: process_launch.remove_env,
         cwd: process_launch.cwd,
     };
+    let spawn_config = gwt_terminal::pty::PtySpawn {
+        config: spawn_config,
+        seat_host: crate::seat_host::launch_for_agent(
+            &session_id,
+            gwt_core::paths::project_scope_hash(&input.project_root).as_str(),
+            agent_port,
+        ),
+    };
     let incarnation = input.incarnation;
     let monitor_admission = pm_root.is_none()
         && input
@@ -1520,6 +1582,14 @@ pub fn install_agent_launch(
                 number,
                 &input.issue_link_cache_dir,
             ),
+            // An automatic restore drops the Issue because nothing proves its
+            // authority, not because the branch stopped belonging to it. The PM
+            // must keep no past branch link (pm-agent AC-6890-1).
+            None if input.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore
+                && !crate::pm_registry::is_canonical_pm_worktree(&worktree_path) =>
+            {
+                Ok(())
+            }
             None => clear_issue_branch_link_with_cache_dir(
                 &worktree_path,
                 &active.branch_name,
@@ -4963,6 +5033,7 @@ mod delivery_ack_tests {
             launch_session_strategy: gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
             created_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             requeue_reason: None,
+            bundle: Vec::new(),
         };
         let prefs = gwt::IssueMonitorPrefs {
             pending_launch_deliveries: vec![pending],

@@ -172,16 +172,6 @@ pub(crate) fn execution_environments_view(
             .collect(),
     };
     ExecutionEnvironmentsView {
-        model_choices: ["claude", "codex"]
-            .into_iter()
-            .filter(|tool| store.environments.iter().any(|env| env.via_tool == *tool))
-            .map(|tool| {
-                (
-                    tool.to_owned(),
-                    gwt::launch_wizard::model_choices_for_tool(tool),
-                )
-            })
-            .collect(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
@@ -458,8 +448,7 @@ impl AppRuntime {
     /// is safe on the GUI event loop (Issue #7869 AC-1).
     fn known_project_roots(&self) -> Vec<(PathBuf, String)> {
         let mut seen = std::collections::BTreeSet::new();
-        self.tabs
-            .iter()
+        self.listed_tabs()
             .map(|tab| (tab.project_root.clone(), tab.title.clone()))
             .chain(
                 self.recent_projects
@@ -505,7 +494,10 @@ impl AppRuntime {
                     &|account| {
                         let signed_in = sign_ins[account.id.as_str()].is_some();
                         match gwt_agent::resolve_agent_id(&account.tool)? {
-                            gwt_agent::AgentId::Antigravity => None,
+                            gwt_agent::AgentId::Antigravity
+                            | gwt_agent::AgentId::MuseCode
+                            | gwt_agent::AgentId::QwenCode
+                            | gwt_agent::AgentId::ZCode => None,
                             _ => Some(signed_in),
                         }
                     },
@@ -845,6 +837,7 @@ impl AppRuntime {
             FrontendEvent::DeletePoolAccount { account_id } => {
                 return match self.delete_pool_account(&account_id) {
                     Ok(()) => {
+                        self.schedule_sign_in_removal();
                         let mut events = self.resume_after_account_deletion(&account_id);
                         events.extend(self.refresh_execution_environments(client_id, context));
                         events
@@ -1001,15 +994,27 @@ impl AppRuntime {
         {
             return Err("This account changed. Reload and try again.".into());
         }
+        let command = account_homes::login_command(account).map_err(|error| error.to_string())?;
+        self.open_login_terminal(client_id, id, &account.id, command)
+    }
+
+    /// Run a sign-in command in a terminal of `client_id`. It belongs to that
+    /// client alone and leaves no transcript.
+    fn open_login_terminal(
+        &mut self,
+        client_id: &str,
+        id: &str,
+        account_id: &str,
+        command: account_homes::AccountLogin,
+    ) -> Result<BackendEvent, String> {
         if self
             .pool_account_logins
             .values()
             .filter_map(|login| login.active.as_ref())
-            .any(|login| login.account_id == account.id)
+            .any(|login| login.account_id == account_id)
         {
             return Err("This account already has an open sign-in terminal.".into());
         }
-        let command = account_homes::login_command(account).map_err(|error| error.to_string())?;
         let pty = Arc::new(
             PtyHandle::spawn(SpawnConfig {
                 command: command.program,
@@ -1039,7 +1044,7 @@ impl AppRuntime {
             .get_mut(client_id)
             .ok_or("The sign-in request was closed.")?
             .active = Some(ActivePoolAccountLogin {
-            account_id: account.id.clone(),
+            account_id: account_id.to_owned(),
             pty,
             input,
         });
@@ -1076,8 +1081,35 @@ impl AppRuntime {
         }
         Ok(BackendEvent::PoolAccountLoginStarted {
             login_id: id.into(),
-            account_id: account.id.clone(),
+            account_id: account_id.to_owned(),
         })
+    }
+
+    /// Open the GitHub sign-in in the same kind of terminal as an account's.
+    /// A sign-in the person leaves half way changes nothing on this machine:
+    /// `gh` stores the new token only at its end.
+    pub(super) fn start_github_sign_in_events(
+        &mut self,
+        client_id: &str,
+        add_permission: bool,
+    ) -> Vec<OutboundEvent> {
+        self.close_pool_account_login(client_id);
+        let login_id = uuid::Uuid::new_v4().to_string();
+        self.pool_account_logins.insert(
+            client_id.to_owned(),
+            PoolAccountLoginTerminal {
+                id: login_id.clone(),
+                active: None,
+            },
+        );
+        let command = gwt::setup_checks::github_login(add_permission);
+        let event = self
+            .open_login_terminal(client_id, &login_id, "github", command)
+            .unwrap_or_else(|message| {
+                self.close_pool_account_login(client_id);
+                BackendEvent::FirstRunSetupError { message }
+            });
+        vec![OutboundEvent::reply(client_id, event)]
     }
 
     pub(crate) fn close_pool_account_login(&mut self, client_id: &str) {
@@ -1124,6 +1156,12 @@ impl AppRuntime {
                 return Err(refusal.into());
             }
             let before = store.clone();
+            // The sign-in goes once no process uses it any more. The request
+            // has no effect while the account is still registered, so a
+            // failure below leaves nothing half done.
+            if let Some(account) = store.account(account_id) {
+                account_homes::request_sign_in_removal(account)?;
+            }
             let deleted = store.delete_account(account_id);
             for (root, list) in lists_without_environments(&before, &projects, &deleted) {
                 self.save_project_execution_environments(&root, list)
@@ -1135,6 +1173,18 @@ impl AppRuntime {
         })
         .map(|_| ())
         .map_err(|error| error.to_string())
+    }
+
+    /// Remove the sign-ins of deleted accounts that no session uses any more.
+    pub(super) fn schedule_sign_in_removal(&self) {
+        let sessions_dir = self.sessions_dir.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            if let Err(error) = account_homes::remove_requested_sign_ins(&sessions_dir) {
+                tracing::warn!(%error, "Deleted accounts' sign-ins could not be removed");
+            }
+        }) {
+            tracing::warn!(%error, "Removing deleted accounts' sign-ins could not be scheduled");
+        }
     }
 
     fn set_project_execution_environments(
@@ -1241,6 +1291,36 @@ mod tests {
     }
 
     #[test]
+    fn deleting_an_account_removes_its_sign_in_and_keeps_its_conversations() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (_, account) = environments::mutate(|store| {
+            store.register_account("codex");
+            store.add_pool_account("claude")
+        })
+        .unwrap();
+        let home = PathBuf::from(account.credential_home.unwrap());
+        let credentials = home.join(".credentials.json");
+        std::fs::write(&credentials, "{}").unwrap();
+        let conversation = home.join("projects/one.jsonl");
+        std::fs::write(&conversation, "{}").unwrap();
+
+        let mut runtime = super::super::tests::sample_runtime(temp.path(), Vec::new(), None);
+        let (spawner, tasks) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        runtime.handle_frontend_event(
+            "client".into(),
+            FrontendEvent::DeletePoolAccount {
+                account_id: account.id,
+            },
+        );
+        super::super::tests::drain_queued_blocking_tasks(&tasks);
+
+        assert!(!credentials.exists());
+        assert!(conversation.exists());
+    }
+
+    #[test]
     fn deleting_the_last_pool_account_lists_affected_sessions_and_agents() {
         let mut store = store();
         store
@@ -1310,23 +1390,6 @@ mod tests {
             },
             &|account| (account.tool != "grok").then_some(account.tool == "claude"),
         )
-    }
-
-    #[test]
-    fn runtime_model_choices_follow_the_launch_catalog_per_tool() {
-        let choices = view(&[], None).model_choices;
-        assert_eq!(
-            choices["claude"]
-                .iter()
-                .map(|row| row.value.as_str())
-                .collect::<Vec<_>>(),
-            ["", "opus", "fable", "sonnet", "haiku"]
-        );
-        assert_eq!(
-            choices["codex"],
-            gwt::launch_wizard::model_choices_for_tool("codex")
-        );
-        assert!(!choices.contains_key("hermes"));
     }
 
     // Issue #7841 AC-1: each account says whether it is signed in, and says

@@ -2,7 +2,7 @@
 id: heavy-verification-serialization
 title: 重量級検証の直列化 — ホスト単位 verification lease と push 移譲による偽 FAIL・ポーリング浪費の根絶
 area: core
-version: 4
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -62,8 +62,8 @@ supersedes_issues:
 
 - US-1（重量級検証の排他取得）: エージェントが重量級検証を開始しようとすると、ホスト単位の lease を取得する。他が保持していれば待機列に入り、取得できるまで開始しない
 - US-2（完了シグナルの一意化）: lease の解放は明示的な解放操作のみで起き、PID の消滅や pane の見た目では起きない
-- US-3（違反の検出と可視化）: lease を持たずに重量級コマンドを起動した場合、検出して当該 agent と PM に通知する
-- US-4（PM 主導の順序制御）: PM は待機列の順序を明示的に並べ替えられる
+- US-3（違反の検出と可視化。廃止済み：2026-09-12 の PM 裁定で範囲の外）: lease を持たずに重量級コマンドを起動した場合、検出して当該 agent と PM に通知する
+- US-4（PM 主導の順序制御。廃止済み：2026-09-12 の PM 裁定で範囲の外）: PM は待機列の順序を明示的に並べ替えられる
 
 具体的な受け入れシナリオは受け入れ基準 AC-001〜AC-009 のとおり。なお 2026-09-12 PM 裁定により、排他の実効範囲は canonical verification の実行時間に限定される（FR-C1〜FR-C5）。
 
@@ -72,10 +72,10 @@ supersedes_issues:
 ### 基底（2026-08-14）
 
 - **FR-001**（原典 FR-1）: ホスト単位（プロジェクト単位ではない）の verification lease を提供する。共有資源は CPU であり、リポジトリ境界では守れない
-- **FR-002**（原典 FR-2）: lease は TTL を持ち、保持者は延長できる。既定 TTL は 45 分（PM 運用実績値）
+- **FR-002**（原典 FR-2）: lease は TTL を持ち、保持者は延長できる。既定 TTL は 45 分（PM 運用実績値）（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。手で枠を取って延長する形と TTL は使わない。削除せず明記して残す）
 - **FR-002b**（原典 FR-2b）: lease は既存 `IndexCoordinator` の heavy lease を基盤とし、lock order（target job → heavy）を崩さない
 - **FR-003**（原典 FR-3）: 解放時、待機列の先頭に push 通知を送る。待機 agent は heavy runner を監視しない
-- **FR-004**（原典 FR-4）: 重量級コマンドの検出は既知パターン（`cargo test --all-features` / `cargo llvm-cov` / headed Playwright / `verify.run`）で行う
+- **FR-004**（原典 FR-4）: 重量級コマンドの検出は既知パターン（`cargo test --all-features` / `cargo llvm-cov` / headed Playwright / `verify.run`）で行う（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。重量級コマンドの検出と違反の知らせは範囲の外とした。削除せず明記して残す）
 - **FR-005**（原典 FR-5）: lease の取得・解放・失効・違反はイベントとして記録し、`verify.run` の record に lease ID を紐付ける
 - **FR-006**（原典 FR-6）: 外部要因（PM の kill、ハーネス再起動）で中断された検証記録は「無効」として区別でき、FAIL として集計されない
 - **FR-007**（原典 FR-7）: pre-push hook など gwt 自身が起動する重量級検証も lease 対象に含める（PM の違反実例より）
@@ -126,7 +126,7 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 - **FR-022**（Issue #4823、転記時に付番）: 本節は FR-4196 の all-features 分類と matrix 単位取得、deferred 記録なしの記述に優先する
 - **FR-4496-1**（Issue #4496）: 待機診断と verify.lease.status は、既存 host-wide verification coordinator の現状態を CPU 計測後にも再確認する。計測した lease と現 holder が一致する場合だけ activity を付け、解放・交代時の古い CPU/停止診断を表示しない。現行の共通 store、kernel lock と pool/FIFO 契約は維持する
 - **FR-7360-1**（Issue #7360）: 入場待ちが期限に達して復元処理に移った試行を `verify.status` で確認すると、既存の `running` と理由で期限後の処理を判別できる。復元完了後は既存の `deferred` 応答に遷移する。入場予算、artifact lock、FIFO 予約、キャンセルと再開通知の契約を維持する
-- **FR-8687-1**（Issue #8687）: pre-push hook の markdownlint は git 追跡下の Markdown だけを対象にし、追跡外のディレクトリ（`target/`・`node_modules/` など）と symlink の先を走査しない
+- **FR-8687-1**（Issue #8687）: pre-push hook は、追跡外のディレクトリ（`target/`・`node_modules/` など）と symlink の先を走査しない。Markdown の書式は検査しない（pr-ci-throughput FR-027）
 - **FR-8687-2**（Issue #8687）: checkout の `target/` 配下に隔離 HOME を作るテスト fixture は、終了時に共有 runtime（`.gwt/runtime`）への symlink だけを取り除く。リンク先の runtime と、証跡として残す HOME は変更しない
 - **FR-8687-3**（Issue #8687）: checkout の中に junction / symlink を作る追跡下の PowerShell 検証スクリプトは、最上位の `try` の中で作り、最後の `finally` で共通 helper によりリンクだけを取り除く。GUI の停止に失敗した場合も取り除く
 
@@ -135,19 +135,19 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 - **AC-001**（原典 US-1）: lease 保持者が 1 つの状態で 2 番目の agent が取得を試みると、待機列に入り `granted=false` と現保持者・推定待ち時間が返る
 - **AC-002**（原典 US-1）: 保持者が解放した瞬間に、待機列の先頭が push 通知で起こされる（ポーリング不要）
 - **AC-003**（原典 US-2）: 保持者プロセスが終了した場合、カーネルロックの解放に伴って lease も自動解放される（既存 T-IDX-383 の保証を維持する）
-- **AC-004**（原典 US-2）: TTL 満了時は自動失効し、失効理由がイベントに記録される
+- **AC-004**（原典 US-2）: TTL 満了時は自動失効し、失効理由がイベントに記録される（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。枠の時間の上限（TTL）は使わず、実行の終わりとカーネルロックの解放で枠が空く（FR-C1・FR-C4）。削除せず明記して残す）
 - **AC-005**（原典 US-2）: 外部要因で中断された検証は、lease を保持し続けることではなく記録を `void` として区別することで守られる（FR-006）
-- **AC-006**（原典 US-3）: lease 無しで `cargo llvm-cov` / `cargo test --all-features` / headed E2E が起動された場合、違反イベントが記録され保持者へ通知される
-- **AC-007**（原典 US-3）: 違反時の挙動は「警告のみ」「起動をブロック」を設定で選べる
-- **AC-008**（原典 US-4）: PM が順序を指定すると、以後の付与はその順序に従う
+- **AC-006**（原典 US-3）: lease 無しで `cargo llvm-cov` / `cargo test --all-features` / headed E2E が起動された場合、違反イベントが記録され保持者へ通知される（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。違反の検出、知らせ、起動のブロックは範囲の外とした。削除せず明記して残す）
+- **AC-007**（原典 US-3）: 違反時の挙動は「警告のみ」「起動をブロック」を設定で選べる（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。違反の検出、知らせ、起動のブロックは範囲の外とした。削除せず明記して残す）
+- **AC-008**（原典 US-4）: PM が順序を指定すると、以後の付与はその順序に従う（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。PM による待ち行列の並べ替えは範囲の外とした（対象外の節の「PM queue 上書き」）。削除せず明記して残す）
 - **AC-009**（原典 US-4）: 現保持者の強制解放は、理由の記録を伴う場合のみ可能
 - **AC-010**（原典 AC-1）: 2 つの worktree が同時に lease 取得を要求したとき、必ず一方だけが `granted=true` を受け取り、他方は待機列の位置と現保持者を受け取る
 - **AC-011**（原典 AC-2）: 保持者が解放した瞬間に、待機列の先頭へ push 通知が届く（待機側が `ps` / `sleep` ループを回さずに再開できる）
-- **AC-012**（原典 AC-3）: 保持者プロセスが外部シグナルで終了しても、明示解放が無い限り lease は TTL まで保持者のものであり続ける
-- **AC-013**（原典 AC-4）: TTL 満了で自動失効し、失効イベントに理由が記録される
-- **AC-014**（原典 AC-5）: lease 無しで `cargo test --all-features` / `cargo llvm-cov` / headed E2E / `verify.run` が起動された場合、違反イベントが記録され保持者と PM に通知される
-- **AC-015**（原典 AC-6）: 違反時の挙動を「警告のみ」「起動をブロック」から設定で選択できる
-- **AC-016**（原典 AC-7）: PM が待機列の順序を明示指定でき、以後の付与がその順序に従う
+- **AC-012**（原典 AC-3）: 保持者プロセスが外部シグナルで終了しても、明示解放が無い限り lease は TTL まで保持者のものであり続ける（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。枠の時間の上限（TTL）は使わず、実行の終わりとカーネルロックの解放で枠が空く（FR-C1・FR-C4）。削除せず明記して残す）
+- **AC-013**（原典 AC-4）: TTL 満了で自動失効し、失効イベントに理由が記録される（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。枠の時間の上限（TTL）は使わず、実行の終わりとカーネルロックの解放で枠が空く（FR-C1・FR-C4）。削除せず明記して残す）
+- **AC-014**（原典 AC-5）: lease 無しで `cargo test --all-features` / `cargo llvm-cov` / headed E2E / `verify.run` が起動された場合、違反イベントが記録され保持者と PM に通知される（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。違反の検出、知らせ、起動のブロックは範囲の外とした。削除せず明記して残す）
+- **AC-015**（原典 AC-6）: 違反時の挙動を「警告のみ」「起動をブロック」から設定で選択できる（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。違反の検出、知らせ、起動のブロックは範囲の外とした。削除せず明記して残す）
+- **AC-016**（原典 AC-7）: PM が待機列の順序を明示指定でき、以後の付与がその順序に従う（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。PM による待ち行列の並べ替えは範囲の外とした（対象外の節の「PM queue 上書き」）。削除せず明記して残す）
 - **AC-017**（原典 AC-8）: 外部要因で中断された検証記録が、FAIL ではなく「無効（void）」として区別できる
 - **AC-018**（原典 AC-9）: pre-push hook 経由で起動される重量級検証も lease の対象に含まれる
 - **AC-019**（原典 AC-4169-1）: 予約中の先頭を後続・新規 claimant が追い越さず、予約解消後は後続が進む
@@ -181,7 +181,7 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 - **AC-047**（原典 #7360 受け入れ）: Issue #7360 に記録する。CLI 回帰テストでは別の試行が枠を保持した状態で復元を止め、復元中の表示と復元後の `deferred` を同じ試行で確認する
 - **AC-048**（原典 #4496 成功基準）: Issue #4496 の focused Rust 回帰、pre-pr verify.run、必須 CI が成功し origin/develop に着地する
 - **AC-049**（原典 #4496 ユーザーシナリオ）: 待機中の holder が診断用 CPU 計測中に終了・lease 解放した場合、agent は古い holder の TTL や CPU 統計を信じて待ち続けない
-- **AC-050**（Issue #8687 AC-1・AC-3）: `scripts/verify-husky-hooks.sh` が実際の pre-push を一時リポジトリで動かし、`target/` 内の共有 runtime への symlink や追跡外の Markdown があっても、markdownlint へ渡るのが追跡下のファイルだけであることを確認する
+- **AC-050**（Issue #8687 AC-1・AC-3）: `scripts/verify-husky-hooks.sh` が、pre-push に Markdown の書式の検査が無いことを確認する
 - **AC-051**（Issue #8687 AC-2）: fixture の終了処理の後、`.gwt/runtime` の symlink は残らず、リンク先の内容は変わらない。検査自身が作った実ディレクトリは削除しない
 - **AC-052**（Issue #8687 AC-2）: `scripts/shared-runtime-link.test.mjs` は、追跡下の `*.ps1` に取り除かれないリンクが 1 つでもあると失敗する。checkout の外と確認できない場所のリンクも失敗として扱う。Windows CI では実際の junction を使い、リンクだけが消えてリンク先が残ることを確認する
 
@@ -218,3 +218,5 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 - 2026-12-08: 原典（Issue #3576 のコメント 5936497486）と箇条単位で照合（#8149）。文が落ちていた機能要件 4 件（FR-011・FR-017・FR-020・FR-021）を原典の全文へ差し替え（FR-017／FR-020／FR-021 は要約形の和訳から原典の英文へ戻した）、転記されていなかった 3 件（FR-022＝#4823 節の優先関係、AC-048＝#4496 成功基準、AC-049＝#4496 ユーザーシナリオ）を原文で追加した。対象外に落ちていた項目（2026-09-12 PM 裁定の 2 文、#4789 の範囲境界）を追記した（version 2, revision 1）
 - 2026-12-22: Issue #8687 の FR-8687-1・FR-8687-2 と AC-050・AC-051 を追加（version 3, revision 1）
 - 2026-12-22: Issue #8687 の FR-8687-3 と AC-052 を追加（version 4, revision 1）
+- 2026-12-24: 書式の検査をやめる決定（pr-ci-throughput FR-027、Issue #5170）に合わせ、FR-8687-1 と AC-050 を改めた（version 5, revision 1）
+- 2026-12-25: 2026-09-12 の PM 裁定（FR-C1〜FR-C5）で使わなくなった、枠の時間の延長、違反の検出と知らせ、PM による並べ替えの行（US-3・US-4、FR-002・FR-004、AC-004・AC-006〜AC-008・AC-012〜AC-016）に「廃止済み」と明記した。文面は変えていない（version 6, revision 1、#8149）

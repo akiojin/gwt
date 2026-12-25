@@ -116,11 +116,14 @@ fn release_pr_freezes_the_pushed_develop_version() {
     let snapshot = workflow
         .split("- name: Freeze release snapshot")
         .nth(1)
-        .expect("freeze a versioned release head after pushing the develop bump");
+        .expect("freeze a versioned release head together with the develop bump");
     assert!(
-        workflow.find("git push origin develop").unwrap()
-            < workflow.find("- name: Freeze release snapshot").unwrap()
+        snapshot.contains("git push --atomic ")
+            && snapshot.contains("HEAD:refs/heads/develop \"HEAD:refs/heads/${RELEASE_BRANCH}\""),
+        "the bump and its snapshot land in one push, or a failure between them \
+         leaves a version that no re-run can release"
     );
+    assert!(!workflow.contains("git push origin develop"));
     assert!(snapshot.contains("RELEASE_BRANCH=\"release/${TAG_NAME}\""));
     assert!(
         snapshot.contains("--force-with-lease=\"refs/heads/${RELEASE_BRANCH}:\""),
@@ -132,6 +135,22 @@ fn release_pr_freezes_the_pushed_develop_version() {
         .unwrap();
     assert!(pr_step.contains("--head \"$RELEASE_BRANCH\""));
     assert!(!pr_step.contains("--head develop"));
+}
+
+/// Merging the Release PR publishes a formal release, and auto-merge.yml arms
+/// every Ready PR of the owner. The PR opens as a draft and no step marks it
+/// Ready, so the owner's own action is what releases.
+#[test]
+fn release_pull_request_waits_for_the_owner_as_a_draft() {
+    let workflow = prepare_release_workflow();
+    let (_, pr_step) = workflow
+        .split_once("- name: Create or update Release PR")
+        .unwrap();
+    assert!(pr_step.contains("gh pr create --draft --base main"));
+    assert!(!workflow.contains("gh pr ready"));
+    let auto_merge =
+        fs::read_to_string(repo_root().join(".github/workflows/auto-merge.yml")).unwrap();
+    assert!(auto_merge.contains("github.event.pull_request.draft == false &&"));
 }
 
 #[test]
@@ -189,7 +208,7 @@ fn the_release_is_created_only_after_every_build_succeeded() {
         .split("\n  upload-release:\n")
         .nth(1)
         .expect("release.yml must keep the upload-release job");
-    assert!(upload.contains("needs: [create-tag, build-gwt, build-msi, build-dmg]"));
+    assert!(upload.contains("needs: [create-tag, build-gwt, build-msi, build-dmg, "));
     let download = upload
         .find("uses: actions/download-artifact@")
         .expect("upload-release must download every asset first");
@@ -319,7 +338,7 @@ fn prepare_release_promotes_a_published_candidate_that_covers_develop() {
     let push = workflow
         .split("git pull --rebase origin develop")
         .nth(1)
-        .and_then(|rest| rest.split("git push origin develop").next())
+        .and_then(|rest| rest.split("git push --atomic").next())
         .expect("the bump is rebased before it is pushed");
     assert!(
         push.contains("release_candidate.py promotable --version \"$NEW_VERSION\" --ref HEAD~1"),

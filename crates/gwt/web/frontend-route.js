@@ -24,10 +24,34 @@ export function projectUrlPath(projectKey) {
   return `/p/${projectKey}`;
 }
 
+// A link to one piece of work: its window or Session while it runs, else its
+// Issue. The Project page reads these once and takes them off the address.
+export function projectSessionUrlPath(projectKey, { issue = null, window = null, session = null }) {
+  const query = new URLSearchParams();
+  if (issue != null) query.set("issue", String(issue));
+  if (window) query.set("window", window);
+  if (session) query.set("session", session);
+  const search = query.toString();
+  return search ? `${projectUrlPath(projectKey)}?${search}` : projectUrlPath(projectKey);
+}
+
 export const HUB_URL_PATH = "/";
 // Issue #7639: `/` opens on Home; this link opens its Projects view.
 export const HUB_DECISIONS_URL_PATH = "/?view=decisions";
 export const HUB_PROJECTS_URL_PATH = "/?view=projects";
+
+// The screens of a project that a link to its page can open (`?view=`).
+export const PROJECT_SCREENS = Object.freeze(["themes", "issues", "works", "board", "specs", "notifications", "index"]);
+
+// The project last looked at in this browser. It only decides where a
+// project's screen opens from Home, so a browser without storage loses nothing.
+const LAST_PROJECT_KEY = "gwt.lastProject";
+export function readLastProject(view) {
+  try { return view.localStorage.getItem(LAST_PROJECT_KEY) || ""; } catch { return ""; }
+}
+export function keepLastProject(view, projectKey) {
+  try { view.localStorage.setItem(LAST_PROJECT_KEY, projectKey); } catch { /* see readLastProject */ }
+}
 
 // The WebSocket scope is derived from the route, never from page state:
 // a Project tab always reconnects to the same Project.
@@ -66,6 +90,6 @@ export function renderRouteNotFound(doc) {
     pm: () => view.location.assign(HUB_URL_PATH),
     projects: () => view.location.assign(HUB_PROJECTS_URL_PATH),
   } }).mountPage();
-  doc.body.replaceChildren(page.header, main, page.footer);
+  doc.body.replaceChildren(page.header, page.side, main, page.footer, page.tabs);
   return main;
 }

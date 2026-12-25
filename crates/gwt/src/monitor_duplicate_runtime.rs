@@ -7,7 +7,7 @@ use crate::cli::execution_state::{
 };
 use gwt_terminal::PtyHandle;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -915,16 +915,43 @@ fn reconcile_project(
     });
     let inventory = refreshed_inventory.as_ref().unwrap_or(inventory);
     let complete_counts = publish_counts(project_root, entries)?;
+    // The PM asked for these seats next to the running one, so they are not
+    // duplicates. Only the exact bound Session is exempt.
+    let alongside = prefs
+        .launch_reservations
+        .iter()
+        .filter(|reservation| reservation.alongside)
+        .filter_map(|reservation| {
+            Some((reservation.issue_number, reservation.session_id.as_deref()?))
+        })
+        .collect::<BTreeSet<_>>();
     let mut groups = BTreeMap::<u64, Vec<&RegisteredMonitorRuntime>>::new();
+    let mut alongside_live = BTreeSet::<(u64, &str)>::new();
     for entry in entries
         .iter()
         .filter(|entry| !entry.registration.review_dispatch && !entry.handle.tree_exit_confirmed())
     {
+        let seat = (
+            entry.registration.issue_number,
+            entry.registration.session_id.as_str(),
+        );
+        if alongside.contains(&seat) {
+            alongside_live.insert(seat);
+            continue;
+        }
         groups
             .entry(entry.registration.issue_number)
             .or_default()
             .push(entry);
     }
+    // Another host counts its own requested seats, which only the inventory shows here.
+    alongside_live.extend(
+        inventory
+            .sessions
+            .iter()
+            .filter_map(|observed| Some((observed.issue_number?, observed.session_id.as_str())))
+            .filter(|seat| alongside.contains(seat)),
+    );
     for (issue_number, pair) in groups {
         // A review process is an independent dispatch, not a duplicate implementation.
         let mut live_sessions = inventory
@@ -932,6 +959,7 @@ fn reconcile_project(
             .iter()
             .filter(|observed| {
                 observed.issue_number == Some(issue_number)
+                    && !alongside.contains(&(issue_number, observed.session_id.as_str()))
                     && !entries.iter().any(|entry| {
                         entry.registration.review_dispatch
                             && entry.registration.session_id == observed.session_id
@@ -939,10 +967,17 @@ fn reconcile_project(
             })
             .collect::<Vec<_>>();
         let live_implementations = live_sessions.len();
-        if pair.len() < 2
-            && live_implementations < 2
-            && complete_counts.get(&issue_number).copied().unwrap_or(0) < 2
-        {
+        let counted = complete_counts
+            .get(&issue_number)
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(
+                alongside_live
+                    .iter()
+                    .filter(|(number, _)| *number == issue_number)
+                    .count(),
+            );
+        if pair.len() < 2 && live_implementations < 2 && counted < 2 {
             continue;
         }
         let uncertain = inventory.uncertainties.iter().any(|uncertainty| {
@@ -1449,6 +1484,72 @@ mod tests {
         assert!(peer.handle.try_wait().unwrap().is_none());
     }
 
+    /// The PM asked for the second seat, so neither seat is a duplicate, and
+    /// both still take a slot.
+    #[test]
+    fn a_seat_the_pm_asked_for_alongside_is_neither_parked_nor_stopped() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let project = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(project.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let pair =
+            crate::cli::execution_state::seed_monitor_pair_for_test(project.path(), &sessions);
+        let (first, _first_guard) = runtime(project.path(), &sessions, &pair[0], 1);
+        let (requested, _requested_guard) = runtime(project.path(), &sessions, &pair[1], 2);
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
+        crate::save_issue_monitor_prefs(
+            &prefs_path,
+            &crate::IssueMonitorPrefs {
+                launched_issues: vec![crate::issue_monitor::IssueMonitorLaunchedIssue {
+                    issue_number: 4466,
+                    window_id: first.registration.window_id.clone(),
+                }],
+                launch_reservations: vec![crate::issue_monitor::LaunchReservation {
+                    reservation_id: "requested-by-pm".into(),
+                    issue_number: 4466,
+                    agent_member_id: None,
+                    alongside: true,
+                    requested_at: "2026-01-01T00:00:00Z".into(),
+                    claim: None,
+                    session_id: Some(pair[1].id.clone()),
+                    opened_member_id: None,
+                    failure: None,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // The second scan has a handle for the first seat only, as when
+        // another host runs the requested one.
+        for entries in [vec![first.clone(), requested.clone()], vec![first.clone()]] {
+            reconcile_project(project.path(), &sessions, &entries).unwrap();
+            let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+            assert!(prefs
+                .launched_issues
+                .iter()
+                .any(|launched| launched.issue_number == 4466
+                    && launched.window_id == first.registration.window_id));
+            assert_eq!(
+                prefs
+                    .monitor_runtime_counts
+                    .values()
+                    .filter_map(|host| host.counts.get(&4466))
+                    .sum::<usize>(),
+                entries.len(),
+                "a requested seat still occupies its slot"
+            );
+            let monitor =
+                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            assert!(!monitor.agent_status().needs_human.contains(&4466));
+            assert!(first.handle.try_wait().unwrap().is_none());
+            assert!(requested.handle.try_wait().unwrap().is_none());
+        }
+    }
+
     #[test]
     fn issue_5132_unestablished_pair_reason_names_the_sessions_and_the_monitor_binding() {
         let _env = crate::env_test_lock()
@@ -1913,6 +2014,83 @@ mod stop_tests {
                 after["session_row_mismatch"]["working_without_active_row"],
                 serde_json::json!([]),
             );
+        });
+    }
+
+    /// issue-monitor-autonomous-mode FR-091: the Issue leaves its slot, its
+    /// process ends, and the queue goes on with it later.
+    #[test]
+    fn a_launch_stopped_for_memory_returns_to_the_queue() {
+        with_stop_fixture(|fixture| {
+            let StopFixture {
+                project,
+                entry,
+                child_pid,
+                ..
+            } = fixture;
+            let root = project.path().to_path_buf();
+            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let window = "closed-tab::holder";
+            let mut monitor = crate::IssueMonitorState::with_prefs(
+                crate::IssueMonitorConfig::default(),
+                crate::IssueMonitorPrefs {
+                    enabled: true,
+                    launched_issues: vec![crate::issue_monitor::IssueMonitorLaunchedIssue {
+                        issue_number: 4168,
+                        window_id: window.into(),
+                    }],
+                    launch_confirmations: std::collections::BTreeMap::from([(
+                        4168,
+                        crate::issue_monitor::IssueMonitorLaunchConfirmation {
+                            window_id: window.into(),
+                            claim_id: None,
+                            tier: None,
+                            delivery_id: None,
+                            confirmed_at: "2026-12-24T00:00:00Z".into(),
+                        },
+                    )]),
+                    ..Default::default()
+                },
+            );
+            monitor.terminal_queue_push(&[4168], "pm", "2026-12-24T00:00:00Z");
+            crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+
+            let launches =
+                crate::machine_memory_guard::newest_launches(std::slice::from_ref(&root));
+            assert_eq!(launches.len(), 1);
+            let (_, target) = &launches[0];
+            assert!(crate::cli::issue::suspend_launch_for_memory(&root, target).unwrap());
+            assert!(
+                !crate::cli::issue::suspend_launch_for_memory(&root, target).unwrap(),
+                "it no longer runs for the queue"
+            );
+
+            let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+            assert_eq!(prefs.monitor_runtime_stop_requests.len(), 1);
+            let record = &prefs.autonomous_records[0];
+            assert_eq!(record.attempts, 0, "the work did not fail");
+            assert_eq!(
+                record.retry_hold_reason.as_deref(),
+                Some(crate::issue_monitor::MEMORY_SUSPEND_REASON)
+            );
+            let monitor =
+                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            assert!(monitor.running_launches().is_empty());
+            assert_eq!(monitor.local_terminal_queue_numbers(), vec![4168]);
+
+            // The owning host ends exactly the runtime that was captured.
+            assert!(
+                super::stop_requested_runtimes(&root, std::slice::from_ref(entry)).unwrap(),
+                "the host acts on the request"
+            );
+            assert!(entry.handle.try_wait().unwrap().is_some());
+            // test-hygiene: allow-wall-clock-deadline Bound the real OS descendant exit after the host's captured-tree cleanup.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            // test-hygiene: allow-wall-clock-deadline Observe process exit directly; elapsed time only caps a failed fixture.
+            while is_process_alive(*child_pid) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(!is_process_alive(*child_pid));
         });
     }
 

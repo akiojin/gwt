@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
 import { openWorks } from "./_helpers/works-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -33,7 +34,7 @@ test.describe("Agent title role and worktree badges", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, false, false, true);
     await page.goto(appUrl);
-    await page.locator(".app-head [data-destination=agents]").click();
+    await chooseInNavigation(page, "[data-destination=agents]");
     await page.getByRole("button", { name: "Open PM terminal" }).click();
     const pane = page.locator('.workspace-window[data-id="agent-1"]');
     const title = pane.locator(".title-text");
@@ -88,15 +89,15 @@ test.describe("Agent title role and worktree badges", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, true);
     await page.goto(appUrl);
-    await page.locator('.op-rail__surface[data-surface="board"]').click();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
     const board = page.locator(".workspace-window[data-id='board-1']");
     await expect(board).toBeVisible();
     const authored = board.locator("[data-board-entry-id='named-post']");
-    await expect(authored.locator(".board-message-meta")).toContainText("ミオ (Codex)");
-    await expect(board.locator(".board-reply-quote")).toContainText("Reply to ミオ (Codex)");
-    await authored.locator(".board-reply-button").click();
-    await expect(board.locator(".board-reply-banner-text")).toContainText("Replying to ミオ (Codex)");
-    await authored.locator(".board-message-meta").scrollIntoViewIfNeeded();
+    await expect(authored.locator(".board-message-meta").first()).toContainText("ミオ (Codex)");
+    await expect(authored.locator(".board-replies [data-board-entry-id='reply-post']")).toContainText("了解です。");
+    await authored.locator(":scope > .board-message-actions .board-reply-button").click();
+    await expect(authored.getByRole("textbox", { name: "Reply to ミオ (Codex)" })).toBeFocused();
+    await authored.locator(".board-message-meta").first().scrollIntoViewIfNeeded();
     const screenshot = info.outputPath("board-agent-names.png");
     await board.screenshot({ path: screenshot });
     await info.attach("Board agent names", { path: screenshot, contentType: "image/png" });

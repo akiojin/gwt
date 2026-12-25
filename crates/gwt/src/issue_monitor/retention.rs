@@ -27,7 +27,8 @@ impl IssueMonitorEffectPayload {
             | Self::ArmAutoMerge { issue_number, .. }
             | Self::RerunFailedCi { issue_number, .. }
             | Self::DisarmAutoMerge { issue_number, .. }
-            | Self::SettleMergedIssue { issue_number, .. } => *issue_number,
+            | Self::SettleMergedIssue { issue_number, .. }
+            | Self::Unreadable { issue_number, .. } => *issue_number,
         }
     }
 }
@@ -201,7 +202,8 @@ mod tests {
                 closure(2, IssueClosureState::Closed),
                 closure(3, IssueClosureState::Closed),
                 closure(4, IssueClosureState::Reopened),
-            ],
+            ]
+            .into(),
             launched_issues: vec![IssueMonitorLaunchedIssue {
                 issue_number: 2,
                 window_id: "window-2".into(),

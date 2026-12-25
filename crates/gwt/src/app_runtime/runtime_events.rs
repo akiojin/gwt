@@ -1218,7 +1218,12 @@ impl AppRuntime {
         let started = std::time::Instant::now();
         let source_event = runtime_hook_source_event_profile_label(event.source_event.as_deref());
         let mut stages = RuntimeHookStageTimings::default();
+        let turn_ended = event.source_event.as_deref() == Some("Stop");
         let events = self.handle_runtime_hook_event_stages(event, publish_to_daemon, &mut stages);
+        if turn_ended {
+            // A PM that finished may have left something for another one.
+            self.scan_overall_pm();
+        }
         log_runtime_hook_stage_timing(started.elapsed().as_millis() as u64, source_event, &stages);
         events
     }

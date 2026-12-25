@@ -126,6 +126,70 @@ pub struct CommentSnapshot {
     pub id: CommentId,
     pub body: String,
     pub updated_at: UpdatedAt,
+    /// Who wrote the comment and when; absent in caches written before gwt
+    /// kept it.
+    pub origin: Option<CommentOrigin>,
+}
+
+/// The author and creation time GitHub reports for a comment.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CommentOrigin {
+    /// Absent when the account was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_login: Option<String>,
+    pub created_at: String,
+}
+
+impl CommentOrigin {
+    /// Read the origin from a REST or GraphQL comment. `None` when the answer
+    /// carries no creation time.
+    pub fn from_json(comment: &serde_json::Value) -> Option<Self> {
+        let created_at = comment
+            .get("createdAt")
+            .or_else(|| comment.get("created_at"))?
+            .as_str()
+            .filter(|value| !value.is_empty())?;
+        Some(Self {
+            author_login: comment
+                .pointer("/user/login")
+                .and_then(serde_json::Value::as_str)
+                .filter(|login| !login.is_empty())
+                .map(str::to_string)
+                .or_else(|| graphql_author_login(comment)),
+            created_at: created_at.to_string(),
+        })
+    }
+}
+
+/// The `author` of a GraphQL node. GraphQL names a bot without the `[bot]`
+/// suffix REST gives the same account. Author trust compares one spelling, so
+/// this returns the REST one.
+pub(crate) fn graphql_author_login(node: &serde_json::Value) -> Option<String> {
+    let login = node
+        .pointer("/author/login")
+        .and_then(serde_json::Value::as_str)
+        .filter(|login| !login.is_empty())?;
+    let bot = node
+        .pointer("/author/__typename")
+        .and_then(serde_json::Value::as_str)
+        == Some("Bot");
+    Some(if bot && !login.ends_with("[bot]") {
+        format!("{login}[bot]")
+    } else {
+        login.to_string()
+    })
+}
+
+/// Whether the author of a GraphQL node may change what gwt does: a person
+/// who can write to the repository, or an App of this computer's agents
+/// (github-identity-separation FR-021).
+pub(crate) fn graphql_author_is_trusted(node: &serde_json::Value) -> bool {
+    matches!(
+        node.get("authorAssociation")
+            .and_then(serde_json::Value::as_str),
+        Some("OWNER" | "MEMBER" | "COLLABORATOR")
+    ) || graphql_author_login(node)
+        .is_some_and(|login| gwt_core::github_identity::is_own_app(&login))
 }
 
 /// Result of a conditional [`IssueClient::fetch`].
@@ -357,6 +421,38 @@ pub trait IssueClient: Send + Sync {
     fn list_themes(&self) -> Result<ThemeListing, ApiError> {
         Err(ApiError::Unexpected("list themes unsupported".into()))
     }
+
+    /// Read where one Issue sits between a theme and the issues under it.
+    fn fetch_issue_placement(&self, _number: IssueNumber) -> Result<IssuePlacement, ApiError> {
+        Err(ApiError::Unexpected(
+            "read issue placement unsupported".into(),
+        ))
+    }
+
+    /// Put `issue` under `parent` as a sub-issue. An Issue has one parent, so
+    /// moving it from another one needs `replace_parent`. Never automatically
+    /// retried.
+    fn add_sub_issue(
+        &self,
+        _parent: IssueNumber,
+        _issue: IssueNumber,
+        _replace_parent: bool,
+    ) -> Result<(), ApiError> {
+        Err(ApiError::Unexpected("add sub-issue unsupported".into()))
+    }
+
+    /// Take `issue` out from under `parent`. The Issue itself stays as it is.
+    fn remove_sub_issue(&self, _parent: IssueNumber, _issue: IssueNumber) -> Result<(), ApiError> {
+        Err(ApiError::Unexpected("remove sub-issue unsupported".into()))
+    }
+
+    /// The most recently created open Issues, newest first, one page. Comments
+    /// are not read.
+    fn list_recent_open_issues(&self) -> Result<Vec<IssueSnapshot>, ApiError> {
+        Err(ApiError::Unexpected(
+            "list recent issues unsupported".into(),
+        ))
+    }
 }
 
 /// The label of a theme the PM recorded from the conversation (Issue #7644).
@@ -386,6 +482,34 @@ pub struct ThemeSubIssue {
     pub url: String,
     /// Whether the sub-issue lives in the theme's own repository. A sub-issue
     /// of another repository shares no number space with this one.
+    pub in_repository: bool,
+}
+
+/// Where an Issue sits: its parent, and whether it is a theme itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuePlacement {
+    pub number: IssueNumber,
+    pub state: IssueState,
+    /// It carries [`THEME_LABEL`].
+    pub theme_label: bool,
+    pub sub_issues_total: u64,
+    pub parent: Option<IssueParent>,
+}
+
+impl IssuePlacement {
+    /// The same rule as [`IssueClient::list_themes`].
+    pub fn is_theme(&self) -> bool {
+        self.theme_label || self.sub_issues_total > 0
+    }
+}
+
+/// The Issue another one is a sub-issue of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueParent {
+    pub number: IssueNumber,
+    /// `owner/name`.
+    pub repository: String,
+    /// Whether the parent lives in the repository that was asked.
     pub in_repository: bool,
 }
 

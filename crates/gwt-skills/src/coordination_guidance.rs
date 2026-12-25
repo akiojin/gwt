@@ -251,6 +251,26 @@ posting output and every PM-facing surface repeat back to you:
     {"schema_version":1,"operation":"board.post","params":{"kind":"decision","owners":["2338"],"resolves":["<blocked-entry-id>"],"body":"現在の状態: fresh launch を手配したので unblock 済みです。"}}
     JSON
 
+### Questions and disagreements: record how they end
+
+A `question` post stays open until a post closes it. Close it with
+`params.discussion`, naming the evidence, once it is `resolved` between
+you, `escalated` to the decision maker, or `withdrawn`:
+
+    gwtd <<'JSON'
+    {"schema_version":1,"operation":"board.post","params":{"kind":"status","body":"現在の状態: 保存先は1か所と確認しました。","discussion":{"type":"close_question","question_id":"<question-entry-id>","ending":"resolved","evidence":["crates/a.rs:10"]}}}
+    JSON
+
+When two findings cannot both hold, open a disagreement instead of
+repeating yours: `{"type":"open_disagreement","finding_ids":["<id>","<id>"]}`.
+Reply under it. Attach new evidence with
+`{"type":"add_evidence","disagreement_id":"<id>","evidence":["..."]}` and
+settle it with `{"type":"close_disagreement","disagreement_id":"<id>",
+"ending":"corrected","evidence":["..."]}` (`corrected`, `settled`,
+`withdrawn` or `escalated`). After two round trips without new evidence it
+is reported as `stalled`: register a decision instead of arguing on.
+`board.show` with `{"discussion":true,"owner":"2338"}` lists both.
+
 ### Decisions: register them in the gwtd decision queue
 
 When the work needs a decision you cannot make yourself, register it in
@@ -268,18 +288,21 @@ If the topic is already there, wait on it with `decision.attach`
 (`params.id`). Otherwise register it:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
     JSON
 
 `issue`, `kind`, `target`, `question` and `materials` are always required.
 `kind` is `product` or `scope` (these reach the user and also require at
-least two `options` and a `recommendation`) or `technical` or `process`
+least two `options` and a `recommendation`; `option_effects` says in one
+line each what choosing that option changes) or `technical` or `process`
 (the PM closes these). A registration missing a required field is
 refused. Registering the same issue, kind and target again returns the
 existing decision and attaches you to it instead of creating a second
 one. After registering, end the turn and wait: the answer arrives as input
-in this session. `decision.answer`, `decision.merge` and `decision.defer`
-belong to the PM and the user.
+in this session. When what you asked about is gone, the decision is
+withdrawn and you get that and the reason instead; do not wait on.
+`decision.answer`, `decision.merge`, `decision.defer` and
+`decision.withdraw` belong to the PM and the user.
 
 ### Waiting is not a stall: declare it
 
@@ -463,8 +486,11 @@ writing its marker; do not persist placeholders.
 
 Markers are relationship data and do not grant execution or mutation authority.
 Keep the existing PM registration, Issue adoption, readiness, launch, verification
-and merge gates. Recording `Bundle-with:` does not claim that bundle launch,
-claim fan-out or completion fan-out is implemented or enabled.
+and merge gates. When the Primary starts, one agent takes every open Issue its
+`Bundle-with:` names, on the Primary's work branch; those Issues never start by
+themselves while the Primary is open. Queue only the Primary. Completion does
+not fan out: the PM certifies each Issue of the bundle with its own
+`issue.settle`.
 
 ## Git environment
 
@@ -823,6 +849,26 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
     {"schema_version":1,"operation":"board.post","params":{"kind":"decision","owners":["2338"],"resolves":["<blocked-entry-id>"],"body":"現在の状態: fresh launch を手配したので unblock 済みです。"}}
     JSON
 
+### 疑問と食い違い: 終わり方を記録する
+
+`question` の投稿は、閉じる投稿が来るまで未解決のままです。担当どうしで
+解けたら `resolved`、決定者へ上げたら `escalated`、取り下げたら
+`withdrawn` で、根拠を付けて `params.discussion` で閉じます:
+
+    gwtd <<'JSON'
+    {"schema_version":1,"operation":"board.post","params":{"kind":"status","body":"現在の状態: 保存先は1か所と確認しました。","discussion":{"type":"close_question","question_id":"<question-entry-id>","ending":"resolved","evidence":["crates/a.rs:10"]}}}
+    JSON
+
+両立しない所見が 2 つあるときは、自分の所見を繰り返さずに食い違いを開きます:
+`{"type":"open_disagreement","finding_ids":["<id>","<id>"]}`。往復はその
+投稿への返信で行います。新しい根拠は
+`{"type":"add_evidence","disagreement_id":"<id>","evidence":["..."]}` で
+足し、`{"type":"close_disagreement","disagreement_id":"<id>",
+"ending":"corrected","evidence":["..."]}` で閉じます（`corrected` /
+`settled` / `withdrawn` / `escalated`）。新しい根拠の無い往復が 2 回続くと
+`stalled` になるので、議論を続けずに判断キューへ登録します。一覧は
+`board.show` の `{"discussion":true,"owner":"2338"}` で読めます。
+
 ### 判断: gwtd の判断キューへ登録する
 
 自分では決められない判断が必要になったら、判断キューへ登録します。キュー
@@ -839,16 +885,19 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 無ければ登録します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
     JSON
 
 `issue` / `kind` / `target` / `question` / `materials` は常に必須です。
 `kind` は `product` / `scope`（ユーザーへ上がる。`options` 2 件以上と
-`recommendation` も必須）または `technical` / `process`（PM が閉じる）です。
+`recommendation` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
+1 行で書く）または `technical` / `process`（PM が閉じる）です。
 必須項目が欠けた登録は拒否されます。同じ issue・kind・target の再登録は
 新規に作らず、既存の判断を返してそこへぶら下げます。登録後は turn を終えて
-待ちます。回答はこの session への入力として届きます。`decision.answer` /
-`decision.merge` / `decision.defer` は PM とユーザーの操作です。
+待ちます。回答はこの session への入力として届きます。尋ねた前提が消えたときは
+判断が取り下げられ、その旨と理由が届くので、待ち続けません。`decision.answer` /
+`decision.merge` / `decision.defer` / `decision.withdraw` は PM とユーザーの
+操作です。
 
 ### 待機は停滞ではない: 申告する
 
@@ -1194,40 +1243,21 @@ pub(crate) const GUIDANCE: Guidance<'static> = Guidance {
     codex_section: "",
 };
 
-/// Materialize the gwt-coordination SKILL.md under both `.claude/skills/`
-/// and `.codex/skills/` of the target worktree. Convenience wrapper used by
-/// standalone callers and tests; the orchestrator prefers the
-/// target-specific functions so it can honor per-agent target filters.
+/// Materialize the gwt-coordination SKILL.md where `target` looks for skills.
 ///
-/// - Atomic write per file (durable rename, same pattern as
-///   `generate_settings_local`).
-/// - Idempotent: subsequent calls produce byte-identical files.
-/// - User-edited content is overwritten by design — this is a gwt-managed
-///   asset.
+/// Atomic and idempotent. User-edited content is overwritten by design: this
+/// is a gwt-managed asset.
+pub fn generate_coordination_guidance_for(
+    worktree: &Path,
+    target: ManagedAssetTarget,
+) -> io::Result<()> {
+    write_skill_md(&worktree.join(target.skills_root()), target)
+}
+
+/// The Claude Code and Codex copies together, for standalone callers and tests.
 pub fn generate_coordination_guidance(worktree: &Path) -> io::Result<()> {
-    generate_coordination_guidance_for_claude(worktree)?;
-    generate_coordination_guidance_for_codex(worktree)?;
-    Ok(())
-}
-
-/// Materialize the gwt-coordination SKILL.md under `.claude/skills/` only.
-/// Used by the orchestrator when the target set includes `ClaudeCode` but
-/// may exclude `Codex`.
-pub fn generate_coordination_guidance_for_claude(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".claude").join("skills"),
-        ManagedAssetTarget::ClaudeCode,
-    )
-}
-
-/// Materialize the gwt-coordination SKILL.md under `.codex/skills/` only.
-/// Used by the orchestrator when the target set includes `Codex` but may
-/// exclude `ClaudeCode`.
-pub fn generate_coordination_guidance_for_codex(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".codex").join("skills"),
-        ManagedAssetTarget::Codex,
-    )
+    generate_coordination_guidance_for(worktree, ManagedAssetTarget::ClaudeCode)?;
+    generate_coordination_guidance_for(worktree, ManagedAssetTarget::Codex)
 }
 
 /// Path of the generated guidance within a provider's skills root.
@@ -1894,7 +1924,7 @@ mod tests {
     #[test]
     fn generate_for_claude_only_does_not_touch_codex_path() {
         let tmp = TempDir::new().unwrap();
-        generate_coordination_guidance_for_claude(tmp.path()).unwrap();
+        generate_coordination_guidance_for(tmp.path(), ManagedAssetTarget::ClaudeCode).unwrap();
 
         assert!(
             tmp.path()
@@ -1917,7 +1947,7 @@ mod tests {
     #[test]
     fn generate_for_codex_only_does_not_touch_claude_path() {
         let tmp = TempDir::new().unwrap();
-        generate_coordination_guidance_for_codex(tmp.path()).unwrap();
+        generate_coordination_guidance_for(tmp.path(), ManagedAssetTarget::Codex).unwrap();
 
         assert!(
             tmp.path()

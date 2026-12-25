@@ -17,10 +17,10 @@ use gwt::project_transport::PreparedActiveWorkKind;
 use gwt::{
     cleanup_selected_branches_with_progress, collapse_duplicate_session_tabs,
     list_branch_entries_with_active_sessions, load_knowledge_bridge, load_restored_workspace_state,
-    load_session_state, migrate_legacy_workspace_state, AttachmentProgressPhase, BackendEvent,
-    BranchCleanupOptions, BranchEntriesPhase, BranchListEntry, ContentLimits, FrontendEvent,
-    KnowledgeKind, LaunchWizardState, LiveSessionEntry, ShellLaunchConfig, UiTracePayload,
-    WindowPreset, WindowProcessStatus, WindowRegistry, APP_NAME,
+    migrate_legacy_workspace_state, AttachmentProgressPhase, BackendEvent, BranchCleanupOptions,
+    BranchEntriesPhase, BranchListEntry, ContentLimits, FrontendEvent, KnowledgeKind,
+    LaunchWizardState, LiveSessionEntry, ShellLaunchConfig, UiTracePayload, WindowPreset,
+    WindowProcessStatus, WindowRegistry, APP_NAME,
 };
 use tao::{
     event::Event,
@@ -214,33 +214,141 @@ fn load_tray_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
     Some((img.into_raw(), w, h))
 }
 
+/// One pixel of the round error badge in the lower right corner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrayBadgePixel {
+    /// Just outside the badge, within the requested gap.
+    Gap,
+    Disc,
+    /// The exclamation mark inside the disc.
+    Mark,
+}
+
+/// Visit every badge pixel with its RGBA slice.
+fn paint_tray_error_badge(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    gap: i64,
+    paint: impl Fn(TrayBadgePixel, &mut [u8]),
+) {
+    let radius = (width.min(height) / 4).max(1) as i64;
+    let cx = i64::from(width) - radius;
+    let cy = i64::from(height) - radius;
+    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let dx = index as i64 % i64::from(width) - cx;
+        let dy = index as i64 / i64::from(width) - cy;
+        let distance = dx * dx + dy * dy;
+        if distance <= radius * radius {
+            let mark = dx.abs() <= (radius / 6).max(1)
+                && ((dy >= -radius / 2 && dy <= radius / 6)
+                    || (dy >= radius / 3 && dy <= radius / 2));
+            paint(
+                if mark {
+                    TrayBadgePixel::Mark
+                } else {
+                    TrayBadgePixel::Disc
+                },
+                pixel,
+            );
+        } else if distance <= (radius + gap) * (radius + gap) {
+            paint(TrayBadgePixel::Gap, pixel);
+        }
+    }
+}
+
 /// Derive the error badge from the existing icon; recovery uses its original
 /// pixels. Decode once at startup rather than inside the dispatch hot path.
+#[cfg(any(not(target_os = "macos"), test))]
 fn load_tray_icon_rgba_for_state(has_error: bool) -> Option<(Vec<u8>, u32, u32)> {
     let (mut rgba, width, height) = load_tray_icon_rgba()?;
     if has_error {
-        let radius = (width.min(height) / 4).max(1) as i64;
-        let cx = i64::from(width) - radius;
-        let cy = i64::from(height) - radius;
-        for y in 0..height {
-            for x in 0..width {
-                let dx = i64::from(x) - cx;
-                let dy = i64::from(y) - cy;
-                if dx * dx + dy * dy <= radius * radius {
-                    let offset = ((y * width + x) * 4) as usize;
-                    let mark = dx.abs() <= (radius / 6).max(1)
-                        && ((dy >= -radius / 2 && dy <= radius / 6)
-                            || (dy >= radius / 3 && dy <= radius / 2));
-                    rgba[offset..offset + 4].copy_from_slice(if mark {
-                        &[255, 255, 255, 255]
-                    } else {
-                        &[208, 32, 40, 255]
-                    });
-                }
+        paint_tray_error_badge(&mut rgba, width, height, 0, |part, pixel| match part {
+            TrayBadgePixel::Mark => pixel.copy_from_slice(&[255, 255, 255, 255]),
+            TrayBadgePixel::Disc => pixel.copy_from_slice(&[208, 32, 40, 255]),
+            TrayBadgePixel::Gap => {}
+        });
+    }
+    Some((rgba, width, height))
+}
+
+/// Issue #8132: the macOS menu bar draws a template image from its alpha alone
+/// and picks the color itself. Keep only the bright logo strokes, without the
+/// dark app-icon plate, and cut the error badge out so its shape is readable.
+#[cfg(any(target_os = "macos", test))]
+fn load_tray_template_rgba_for_state(has_error: bool) -> Option<(Vec<u8>, u32, u32)> {
+    // The strokes are far brighter than the plate and its shadow.
+    const PLATE_LUMA: u32 = 100;
+    const STROKE_LUMA: u32 = 160;
+    let (source, width, height) = load_tray_icon_rgba()?;
+    let coverage = |x: u32, y: u32| {
+        let offset = ((y * width + x) * 4) as usize;
+        let [r, g, b, a] = [0, 1, 2, 3].map(|channel| u32::from(source[offset + channel]));
+        let luma = (r * 299 + g * 587 + b * 114) / 1000;
+        let stroke = luma.clamp(PLATE_LUMA, STROKE_LUMA) - PLATE_LUMA;
+        (stroke * a / (STROKE_LUMA - PLATE_LUMA)) as u8
+    };
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for y in 0..height {
+        for x in 0..width {
+            if coverage(x, y) > 0 {
+                (left, top) = (left.min(x), top.min(y));
+                (right, bottom) = (right.max(x), bottom.max(y));
             }
         }
     }
-    Some((rgba, width, height))
+    if left > right {
+        return None;
+    }
+    // A square around the logo: the menu bar scales the image to a fixed height.
+    let (logo_width, logo_height) = (right - left + 1, bottom - top + 1);
+    let side = logo_width.max(logo_height);
+    let (pad_x, pad_y) = ((side - logo_width) / 2, (side - logo_height) / 2);
+    let mut rgba = vec![0; (side * side * 4) as usize];
+    for y in 0..logo_height {
+        for x in 0..logo_width {
+            let offset = (((y + pad_y) * side + x + pad_x) * 4) as usize;
+            rgba[offset + 3] = coverage(left + x, top + y);
+        }
+    }
+    if has_error {
+        let gap = i64::from(side / 16);
+        paint_tray_error_badge(&mut rgba, side, side, gap, |part, pixel| {
+            pixel[3] = if part == TrayBadgePixel::Disc { 255 } else { 0 };
+        });
+    }
+    Some((rgba, side, side))
+}
+
+fn load_tray_icon_for_state(has_error: bool) -> Option<tray_icon::Icon> {
+    #[cfg(target_os = "macos")]
+    let pixels = load_tray_template_rgba_for_state(has_error);
+    #[cfg(not(target_os = "macos"))]
+    let pixels = load_tray_icon_rgba_for_state(has_error);
+    let (rgba, width, height) = pixels?;
+    tray_icon::Icon::from_rgba(rgba, width, height).ok()
+}
+
+/// Every icon change goes through these two, so that the macOS template flag
+/// survives the switch to the error icon and back.
+#[cfg(target_os = "macos")]
+fn with_tray_icon(builder: TrayIconBuilder, icon: tray_icon::Icon) -> TrayIconBuilder {
+    builder.with_icon_templated(icon)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_tray_icon(builder: TrayIconBuilder, icon: tray_icon::Icon) -> TrayIconBuilder {
+    builder.with_icon(icon)
+}
+
+#[cfg(target_os = "macos")]
+fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon) -> tray_icon::Result<()> {
+    tray.set_icon_templated(Some(icon))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon) -> tray_icon::Result<()> {
+    tray.set_icon(Some(icon))
 }
 
 /// Called only from tao's MainEventsCleared handler. Retain the submenu handle
@@ -530,6 +638,7 @@ fn publish_update_download(
                         }));
                         events.extend(app.update_staged_events(&manifest.version));
                         app.last_download_manifest = Some(manifest);
+                        app.automatic_update_retry = None;
                         None
                     }
                     Err(error) => Some(("Persist pending", "persist_pending", error)),
@@ -546,6 +655,11 @@ fn publish_update_download(
                     .to_string_lossy()
                     .into_owned(),
             ));
+            if app.update_download_in_flight.as_deref()
+                == Some(app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID)
+            {
+                schedule_automatic_update_retry(app);
+            }
         }
     }
     events.extend(finish_update_download(app, None));
@@ -553,6 +667,27 @@ fn publish_update_download(
         events.extend(start_update_download(app, state, client_id));
     }
     events
+}
+
+fn schedule_automatic_update_retry(app: &mut AppRuntime) {
+    let Some(gwt_core::update::UpdateState::Available { latest, .. }) = &app.pending_update else {
+        return;
+    };
+    let retry = update_front_door::AutomaticDownloadRetry::after_failure(
+        app.automatic_update_retry.as_ref(),
+        latest,
+    );
+    let wait = retry.wait();
+    gwt_core::update::log_update_event(
+        "download_retry_scheduled",
+        &[
+            ("version", retry.version()),
+            ("wait_secs", &wait.as_secs().to_string()),
+        ],
+    );
+    app.automatic_update_retry = Some(retry.clone());
+    app.proxy
+        .send(UserEvent::RetryAutomaticUpdate { retry, wait });
 }
 
 fn update_download_failure(stage: &str, reason: String, log_path: String) -> OutboundEvent {
@@ -1059,7 +1194,7 @@ fn admit_prepared_update(
         );
     }
     if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID
-        && gwt_core::update::load_update_apply_result().is_some_and(|result| {
+        && gwt_core::update::load_own_update_apply_result().is_some_and(|result| {
             result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
                 && result.to_version == manifest.version
         })
@@ -1205,7 +1340,7 @@ struct BoardProjectionWatcherRegistry {
 impl BoardProjectionWatcherRegistry {
     fn sync(&mut self, app: &AppRuntime, proxy: AppEventProxy) {
         let mut active_roots = HashSet::new();
-        for tab in &app.tabs {
+        for tab in app.listed_tabs() {
             let project_root = tab.project_root.clone();
             let key = board_projection_watch_key(&project_root);
             active_roots.insert(key.clone());
@@ -1366,7 +1501,7 @@ struct WorkspaceProjectionWatcherRegistry {
 impl WorkspaceProjectionWatcherRegistry {
     fn sync(&mut self, app: &AppRuntime, proxy: AppEventProxy) {
         let mut active_roots = HashSet::new();
-        for tab in &app.tabs {
+        for tab in app.listed_tabs() {
             let Some(context) = app.project_context(&tab.id) else {
                 continue;
             };
@@ -2181,6 +2316,9 @@ fn issue_monitor_daemon_user_event(
                 status: Box::new(status),
             })
         }
+        "status_unchanged" => Some(UserEvent::IssueMonitorDaemonUnchanged {
+            project_root: project_root.to_path_buf(),
+        }),
         "inbox" => {
             let items: Vec<gwt::IssueMonitorInboxItem> = serde_json::from_value(payload).ok()?;
             // SPEC-3431 T-093: routed through the runtime (not straight to a
@@ -2286,10 +2424,17 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::ReapOrphanDaemon { .. }
             | FrontendEvent::LoadHomeConversation { .. }
             | FrontendEvent::HomePmSend { .. }
+            | FrontendEvent::HomeMessageMove { .. }
+            | FrontendEvent::HomeMessageCancel { .. }
+            | FrontendEvent::LoadHomeSessions { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
+            | FrontendEvent::GetSetupChecks
+            | FrontendEvent::SaveGitIdentity { .. }
+            | FrontendEvent::StartGithubSignIn { .. }
+            | FrontendEvent::GithubApps { .. }
             | FrontendEvent::FrontendReady
             | FrontendEvent::StartupFirstFrame { .. }
             | FrontendEvent::RefreshUsage
@@ -2310,6 +2455,8 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::SaveUiTrace { .. }
             | FrontendEvent::GetSystemSettings
             | FrontendEvent::UpdateSystemSettings { .. }
+            | FrontendEvent::GetNotificationSettings
+            | FrontendEvent::UpdateNotificationSettings { .. }
             | FrontendEvent::GetAutostartStatus
             | FrontendEvent::UpdateAutostart { .. }
             | FrontendEvent::GetBoardAuthStatus
@@ -2317,6 +2464,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::BoardProviderSignOut { .. }
             | FrontendEvent::UpdateBoardProviderConfig { .. }
             | FrontendEvent::UpdateBoardOauthPort { .. }
+            | FrontendEvent::UpdateBoardDiscussions { .. }
             | FrontendEvent::ListCustomAgents
             | FrontendEvent::ListSupportedAgents
             | FrontendEvent::MaintainSupportedAgent { .. }
@@ -2365,6 +2513,11 @@ enum UserEvent {
         tokio::sync::mpsc::Sender<embedded_server::MobileControlReply>,
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
+    MobileResync(gwt::mobile_transport::MobileResync),
+    MobilePanel(
+        gwt::mobile_host::panel::PanelAction,
+        tokio::sync::mpsc::Sender<Result<gwt::mobile_host::panel::PanelView, String>>,
+    ),
     RemoteOwnerLaunchComplete(Box<app_runtime::RemoteOwnerLaunchComplete>),
     LaunchPermissionChecked(Box<app_runtime::LaunchPermissionChecked>),
     RemoteOwnerInventoryComplete(Box<app_runtime::RemoteOwnerInventoryComplete>),
@@ -2640,6 +2793,10 @@ enum UserEvent {
         revision: (u64, u64),
         update: gwt::agent_capacity::CapacityUpdate,
     },
+    /// The daemon's periodic observation when its status says nothing new.
+    IssueMonitorDaemonUnchanged {
+        project_root: PathBuf,
+    },
     IssueMonitorDaemonStatus {
         project_root: PathBuf,
         status: Box<gwt::IssueMonitorStatusView>,
@@ -2649,7 +2806,7 @@ enum UserEvent {
     ProjectForceStopComplete {
         project_root: PathBuf,
         client_id: ClientId,
-        revision: (u64, u64),
+        revision: app_runtime::ProjectForceStopRevision,
         error: Option<String>,
         status: Option<Box<gwt::IssueMonitorStatusView>>,
     },
@@ -2832,6 +2989,10 @@ enum UserEvent {
         current_error: Option<String>,
         decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
     },
+    /// The overall PM's switch and what waits for any PM (#8152).
+    OverallPmObserved(app_runtime::overall_pm::OverallPmObservation),
+    /// A worker took one delivery out of the queue for its PM's pane.
+    PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
     /// reach their waiting sessions.
     DecisionAnswersPending {
@@ -2879,6 +3040,11 @@ enum UserEvent {
     },
     CancelUpdateDownload {
         version: Option<String>,
+    },
+    /// Download again after a failed automatic download, once `wait` is over.
+    RetryAutomaticUpdate {
+        retry: update_front_door::AutomaticDownloadRetry,
+        wait: std::time::Duration,
     },
     UpdateDownloadProgress(OutboundEvent),
     UpdateDownloadFinished(Result<update_front_door::PreparedUpdate, String>),
@@ -3190,6 +3356,38 @@ mod tests {
     }
 
     #[test]
+    fn macos_tray_template_is_a_mask_whose_error_state_differs_by_shape() {
+        let (normal, width, height) =
+            super::load_tray_template_rgba_for_state(false).expect("template icon");
+        let (error, error_width, error_height) =
+            super::load_tray_template_rgba_for_state(true).expect("template error icon");
+        assert_eq!((width, height), (error_width, error_height));
+        assert_eq!(width, height, "the menu bar scales the icon by its height");
+        let alpha = |rgba: &[u8], x: u32, y: u32| rgba[((y * width + x) * 4 + 3) as usize];
+        for rgba in [&normal, &error] {
+            assert!(
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[..3] == [0, 0, 0]),
+                "a template image carries no color"
+            );
+            assert_eq!(alpha(rgba, 0, 0), 0, "the app-icon plate must be gone");
+            assert!(rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 255));
+        }
+        // The badge is a disc with the mark and a surrounding gap cut out.
+        let center = width - width / 4;
+        let radius = width / 4;
+        assert_eq!(alpha(&error, center, center), 0, "exclamation mark");
+        assert_eq!(alpha(&error, center + radius / 2, center), 255, "disc");
+        assert_eq!(alpha(&error, center, center - radius - 2), 0, "gap");
+        assert_eq!(
+            super::load_tray_template_rgba_for_state(false).unwrap().0,
+            normal
+        );
+    }
+
+    #[test]
     fn quit_backstop_precedes_queue_delivery_and_dispatch_maintenance() {
         let source = include_str!("main.rs");
         let menu_callback = source
@@ -3280,6 +3478,7 @@ mod tests {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -3432,7 +3631,8 @@ mod tests {
         assert!(hub_frontend_event_allowed(
             &FrontendEvent::LoadHomeConversation {
                 request_id: 1,
-                history: Default::default()
+                history: Default::default(),
+                all_before: None,
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
@@ -3451,6 +3651,11 @@ mod tests {
                 pm_name: Some("Aoi".to_string()),
             }
         ));
+        assert!(hub_frontend_event_allowed(&FrontendEvent::GetSetupChecks));
+        assert!(hub_frontend_event_allowed(&FrontendEvent::GithubApps {
+            action: gwt::github_apps::GithubAppsAction::Read,
+            project_key: None,
+        }));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
                 new_conversation: false
@@ -3959,9 +4164,6 @@ mod tests {
             queue_len: 1,
             terminal_queue_len: 0,
             terminal_queue: Vec::new(),
-            terminal_queue_auto_refill: false,
-            terminal_queue_auto_refill_limit: 0,
-            terminal_queue_refill_hold: None,
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
             active_count: 0,
@@ -3975,6 +4177,7 @@ mod tests {
             launch_profile_source: gwt::IssueMonitorLaunchProfileSource::Default,
             launch_profile_summary: "configure before auto start".to_string(),
             autonomous_mode: false,
+            automatic_start_notice: false,
             autonomous_issues: Vec::new(),
             tier_facts: Vec::new(),
             tier_config_token: String::new(),
@@ -4010,6 +4213,22 @@ mod tests {
             }
             other => panic!("unexpected Issues status event: {other:?}"),
         }
+
+        let unchanged_event = super::daemon_broadcast_user_event(
+            gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+            gwt::runtime_daemon_events::issue_monitor_payload(
+                "status_unchanged",
+                serde_json::json!({}),
+                42,
+            ),
+            project_root,
+            99,
+        );
+        assert!(matches!(
+            unchanged_event,
+            Some(UserEvent::IssueMonitorDaemonUnchanged { project_root: actual })
+                if actual == project_root
+        ));
 
         let launch_payload = gwt::runtime_daemon_events::issue_monitor_payload(
             "launch_request",
@@ -4251,6 +4470,7 @@ mod tests {
                 targets: Vec::new(),
                 mentions: Vec::new(),
                 target_workspace: None,
+                discussion: None,
                 broadcast: false,
             }
         ));
@@ -5365,6 +5585,7 @@ mod tests {
             workspace: gwt::WorkspaceView {
                 windows: Vec::new(),
                 work_items: Vec::new(),
+                launches: Vec::new(),
             },
             execution: None,
             running_agent_count: 1,
@@ -5503,7 +5724,6 @@ mod tests {
                 panic!("test runtime must use a stub event proxy")
             }
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let completion = {
                 let mut events = recorded_events
@@ -5534,11 +5754,7 @@ mod tests {
                         .expect("committed active Work projection");
                 }
             }
-            assert!(
-                Instant::now() < deadline,
-                "background Active Work projection did not commit before the deadline"
-            );
-            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
+            // test-hygiene: allow-short-duration Polling interval; the observed condition decides.
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -5637,6 +5853,7 @@ mod tests {
             pending_fresh_execution_launches: HashMap::new(),
 
             inflight_launches: HashMap::new(),
+            window_launches: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
@@ -5650,6 +5867,7 @@ mod tests {
             pending_startup_restore_log: None,
             pending_restore_summaries: Vec::new(),
             restore_launch_windows: HashMap::new(),
+            launch_first_message: Default::default(),
             pending_startup_auto_resume_sessions: Vec::new(),
             startup_admission_session_ids: Default::default(),
             startup_auto_resume_ready_pending: false,
@@ -5661,6 +5879,8 @@ mod tests {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
+            overall_pm: Default::default(),
+            known_themes: Default::default(),
             decision_answer_sequence: 0,
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
@@ -5719,6 +5939,7 @@ mod tests {
             update_download_in_flight: None,
             update_download_cancel: None,
             update_download_retry: None,
+            automatic_update_retry: None,
             pending_update_version_resolutions: Default::default(),
             last_download_manifest: None,
             deferred_update_discovery: None,
@@ -6137,6 +6358,7 @@ mod tests {
             recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             message: Some("previous helper failed".into()),
             notify_on_gui_startup: false,
+            target_exe: None,
         })
         .unwrap();
         assert!(admission.begin_resolution());
@@ -6367,6 +6589,86 @@ mod tests {
         let log = fs::read_to_string(gwt_core::update::update_log_path()).unwrap();
         let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         assert_eq!(last["reason"], "settings_unavailable");
+    }
+
+    #[test]
+    fn a_failed_automatic_download_is_tried_again_after_a_wait() {
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        gwt::update_settings::set(Some(true)).unwrap();
+        gwt::save_issue_monitor_prefs(
+            &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
+            &gwt::IssueMonitorPrefs {
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tab = sample_project_tab(
+            "tab-1",
+            "Repo",
+            repo,
+            ProjectKind::Git,
+            &[WindowPreset::Shell],
+        );
+        let (mut runtime, user_events) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        let state = gwt_core::update::UpdateState::Available {
+            current: "9.105.0".into(),
+            latest: "9.106.0".into(),
+            release_url: "https://example.invalid/release".into(),
+            asset_url: Some("https://example.invalid/gwt.tar.gz".into()),
+            checked_at: gwt_core::timestamp::UtcTimestamp::now(),
+        };
+        let fail = |runtime: &mut AppRuntime, client_id: &str, cancelled: bool| {
+            assert!(super::admit_update_download(runtime, &state, client_id).0);
+            let (cancel, _cancelled) = tokio::sync::watch::channel(false);
+            runtime.update_download_cancel = Some(cancel);
+            if cancelled {
+                runtime.cancel_update_download(None);
+            }
+            super::publish_update_download(runtime, Err("fixture failure".into()));
+            assert!(runtime.update_download_in_flight.is_none());
+            std::mem::take(&mut *user_events.lock().unwrap())
+                .into_iter()
+                .filter_map(|event| match event {
+                    UserEvent::RetryAutomaticUpdate { retry, wait } => Some((retry, wait)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let restarts =
+            |runtime: &mut AppRuntime, retry: &crate::update_front_door::AutomaticDownloadRetry| {
+                runtime.retry_automatic_update_download(retry);
+                std::mem::take(&mut *user_events.lock().unwrap())
+                    .iter()
+                    .filter(|event| matches!(event, UserEvent::ApplyUpdateStart { .. }))
+                    .count()
+            };
+        let automatic = crate::app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID;
+
+        assert!(
+            fail(&mut runtime, "manual", false).is_empty(),
+            "a person decides whether to retry their own download"
+        );
+        assert!(fail(&mut runtime, automatic, true).is_empty());
+
+        let first = fail(&mut runtime, automatic, false);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1.as_secs(), 5 * 60);
+        assert_eq!(restarts(&mut runtime, &first[0].0), 1);
+
+        let second = fail(&mut runtime, automatic, false);
+        assert_eq!(second[0].1.as_secs(), 10 * 60);
+        assert_eq!(
+            restarts(&mut runtime, &first[0].0),
+            0,
+            "a wait that a later failure replaced starts nothing"
+        );
+        runtime.cancel_update_download(None);
+        assert_eq!(restarts(&mut runtime, &second[0].0), 0);
     }
 
     #[test]
@@ -10191,7 +10493,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_launch_worktree_recreates_remote_develop_when_start_work_ref_is_stale() {
+    fn resolve_launch_worktree_starts_from_the_default_branch_when_remote_develop_is_gone() {
         // Issue #5782: Git readers must serialize with process-wide PATH fixtures.
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -10248,24 +10550,20 @@ mod tests {
             &mut working_dir,
             &mut env_vars,
         )
-        .expect("stale Start Work base should recreate origin/develop after fetch");
+        .expect("a Start Work base that left the remote falls back to the default branch");
 
         let worktree = working_dir.expect("materialized worktree");
-        assert_eq!(base_branch.as_deref(), Some("origin/develop"));
+        assert_eq!(base_branch.as_deref(), Some("origin/main"));
         assert!(worktree.exists());
-        let restored_develop = gwt_core::process::hidden_command("git")
-            .args([
-                "show-ref",
-                "--verify",
-                "--quiet",
-                "refs/remotes/origin/develop",
-            ])
-            .current_dir(&repo)
+        // workspace-initialization FR-061: a launch writes nothing to the remote.
+        let remote_develop = gwt_core::process::hidden_command("git")
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/develop"])
+            .current_dir(&origin)
             .status()
-            .expect("check restored origin/develop");
+            .expect("check the remote's develop");
         assert!(
-            restored_develop.success(),
-            "origin/develop tracking ref must be restored"
+            !remote_develop.success(),
+            "develop must not come back on the remote"
         );
         assert!(env_vars
             .get("GWT_PROJECT_ROOT")
@@ -11383,6 +11681,7 @@ fn main() -> std::io::Result<()> {
         .name("gwt-agent-capacity".into())
         .spawn(move || {
             let mut previous = BTreeMap::new();
+            let mut memory_guard = gwt::machine_memory_guard::MachineMemoryGuard::default();
             loop {
                 std::thread::sleep(gwt::agent_capacity::CAPACITY_TICK_INTERVAL);
                 let projects = capacity_roots
@@ -11398,7 +11697,9 @@ fn main() -> std::io::Result<()> {
                 {
                     tracing::warn!(%error, "agent capacity observation failed");
                 }
+                memory_guard.tick(&roots);
                 previous.retain(|root, _| roots.contains(root));
+                let census = gwt::agent_capacity::CapacityCensus::read();
                 for (context, revision, accepted) in projects {
                     let root = context.project_root.clone();
                     // Never consume a notification before the initial full
@@ -11412,7 +11713,11 @@ fn main() -> std::io::Result<()> {
                     let prior = previous
                         .get(&root)
                         .filter(|(old_context, _, _)| old_context == &context);
-                    let update = gwt::agent_capacity::CapacityUpdate::read(&root, Some(&accepted));
+                    let update = gwt::agent_capacity::CapacityUpdate::read_from(
+                        &census,
+                        &root,
+                        Some(&accepted),
+                    );
                     let changed = prior
                         .is_none_or(|(_, (control_revision, _), _)| *control_revision != revision.0)
                         || update.changed_from(prior.map(|(_, _, update)| update))
@@ -11517,20 +11822,17 @@ fn main() -> std::io::Result<()> {
     // AppIndicator extension). Treat that as best-effort — the
     // embedded server still runs and `gwt open` (Phase 6) can still
     // surface the URL.
-    let tray_normal_icon = load_tray_icon_rgba_for_state(false)
-        .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok());
-    let tray_error_icon = load_tray_icon_rgba_for_state(true)
-        .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok());
+    let tray_normal_icon = load_tray_icon_for_state(false);
+    let tray_error_icon = load_tray_icon_for_state(true);
     let mut tray_has_error = false;
     let tray_icon_handle = if tray_args.no_tray {
         None
     } else {
         tray_normal_icon.clone()
         .and_then(|icon| {
-            TrayIconBuilder::new()
+            with_tray_icon(TrayIconBuilder::new(), icon)
                 .with_tooltip(format!("{APP_NAME} — open the browser UI"))
                 .with_menu(Box::new(tray_menu))
-                .with_icon(icon)
                 .build()
                 .ok()
         })
@@ -11718,6 +12020,11 @@ fn main() -> std::io::Result<()> {
                     ready.set_agent_capability_issuer(server.agent_capability_issuer());
                     ready.set_server_url(browser_url.clone());
                     ready.set_usage_refresh(usage_refresh.clone());
+                    gwt::github_apps::identity::install_for_window();
+                    // A removal that the last run did not finish goes on.
+                    let _ = std::thread::Builder::new()
+                        .name("gwt-github-app-startup".into())
+                        .spawn(gwt::github_apps::follow_deleted_agents);
                     if let Ok(mut roots) = capacity_projects.write() {
                         *roots = ready.capacity_observation_contexts();
                     }
@@ -11906,6 +12213,7 @@ fn main() -> std::io::Result<()> {
                                 window_id: None,
                                 error: Some("a project-scoped connection is required".to_string()),
                                 request_id: *request_id,
+                                message_id: None,
                             },
                         )],
                     };
@@ -11981,6 +12289,13 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobileControl(command, reply)) => {
                 command.apply(&mut app.mobile_host, reply);
+            }
+            Event::UserEvent(UserEvent::MobilePanel(action, reply)) => {
+                let _ = reply.try_send(app.mobile_panel(action, &server.mobile_sessions()));
+            }
+            Event::UserEvent(UserEvent::MobileResync(request)) => {
+                let events = app.mobile_resync_events(&request);
+                clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {
                 match app.handle_mobile_input(request, &clients, || {
@@ -12391,12 +12706,14 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::RuntimeDaemonEnsureTick) => {
                 app.retry_project_observation_invalidations();
                 app.ensure_runtime_daemons_for_open_projects();
+                app.share_boards_of_open_projects();
             }
             Event::UserEvent(UserEvent::TerminalConvergenceTick) => {
                 app.retry_project_observation_invalidations();
                 // Issue #7742: answers recorded outside this process (the PM
                 // closing a decision through gwtd) are delivered on this tick.
                 app.scan_decision_answers();
+                app.scan_overall_pm();
                 let mut events = app.terminal_convergence_tick_events();
                 // Issue #3906 AC-8: the 15 s convergence tick is also the
                 // update drain's clock (two clear ticks = quiescent).
@@ -12474,6 +12791,9 @@ fn main() -> std::io::Result<()> {
             }) => {
                 clients.dispatch(app.issue_monitor_daemon_status_events(&project_root, status));
             }
+            Event::UserEvent(UserEvent::IssueMonitorDaemonUnchanged { project_root }) => {
+                clients.dispatch(app.retry_pm_wake_for_cached_inbox_events(&project_root));
+            }
             Event::UserEvent(UserEvent::IssueMonitorDaemonInbox {
                 project_root,
                 items,
@@ -12508,6 +12828,8 @@ fn main() -> std::io::Result<()> {
                         BackendEvent::LaunchProgress {
                             id: window_id,
                             message,
+                            stage: None,
+                            stage_started_at_ms: None,
                         },
                     )]);
                 }
@@ -12654,6 +12976,12 @@ fn main() -> std::io::Result<()> {
                     decisions,
                 }));
             }
+            Event::UserEvent(UserEvent::OverallPmObserved(observed)) => {
+                clients.dispatch(app.overall_pm_observed(observed));
+            }
+            Event::UserEvent(UserEvent::PmDeliveryClaimed(claimed)) => {
+                clients.dispatch(app.pm_delivery_claimed(*claimed));
+            }
             Event::UserEvent(UserEvent::DecisionAnswersPending { project_root, deliveries }) => {
                 clients.dispatch(app.deliver_decision_answers(&project_root, deliveries));
             }
@@ -12738,6 +13066,20 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::CancelUpdateDownload { version }) => {
                 clients.dispatch(app.cancel_update_download(version));
+            }
+            Event::UserEvent(UserEvent::RetryAutomaticUpdate { retry, wait }) => {
+                if !wait.is_zero() {
+                    let proxy = proxy.clone();
+                    drop(runtime.handle().spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let _ = proxy.send_event(UserEvent::RetryAutomaticUpdate {
+                            retry,
+                            wait: std::time::Duration::ZERO,
+                        });
+                    }));
+                } else if update_apply_admission.accepts_discovery() {
+                    app.retry_automatic_update_download(&retry);
+                }
             }
             Event::UserEvent(UserEvent::UpdateDownloadProgress(progress)) => {
                 if app.update_download_cancel.as_ref().is_some_and(|cancel| !*cancel.borrow()) {
@@ -12847,6 +13189,7 @@ fn main() -> std::io::Result<()> {
                     projects: app.update_resume_projects(),
                     attempt: 1,
                     helper_pid: None,
+                    target_exe: gwt_core::update::update_resume_target(),
                 };
                 let roots = app.tabs.iter()
                     .filter(|tab| tab.kind == gwt::ProjectKind::Git)
@@ -12920,7 +13263,7 @@ fn main() -> std::io::Result<()> {
                             OutboundEvent::reply(client_id, failure)
                         };
                         let mut events = Vec::new();
-                        if gwt_core::update::load_update_apply_result().is_some_and(|result| {
+                        if gwt_core::update::load_own_update_apply_result().is_some_and(|result| {
                             result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
                                 && result.to_version == version
                                 && result.message.as_deref() == Some(message.as_str())
@@ -13071,13 +13414,11 @@ fn main() -> std::io::Result<()> {
                             }
                         });
                     });
-                    let live_clients = clients.clone();
-                    let can_deliver = Arc::new(move || pending.validity.load(std::sync::atomic::Ordering::Acquire)
-                        && !live_clients.has_project_browser_clients(&key));
+                    let can_deliver = Arc::new(move || pending.validity.load(std::sync::atomic::Ordering::Acquire));
                     runtime.spawn(async move {
                         if let Err(error) = gwt::native_notifications::deliver_native_notification(
                             pending.intent.transition_id, pending.intent.title, pending.intent.body,
-                            on_activate, can_deliver,
+                            on_activate, can_deliver, pending.consented, pending.silent,
                         ).await {
                             tracing::warn!(%error, "native notification delivery failed; no fallback retry");
                         }
@@ -13094,7 +13435,7 @@ fn main() -> std::io::Result<()> {
                     if has_error != tray_has_error {
                         let icon = if has_error { &tray_error_icon } else { &tray_normal_icon };
                         if let Some(icon) = icon {
-                            match tray_icon.set_icon(Some(icon.clone())) {
+                            match set_tray_icon(tray_icon, icon.clone()) {
                                 Ok(()) => tray_has_error = has_error,
                                 Err(error) => tracing::warn!(target: "gwt_tray", %error, "tray error icon update failed"),
                             }

@@ -14,6 +14,13 @@
 //! New types should pick the prefix matching their layer instead of mixing
 //! the two.
 
+mod discussion;
+pub use discussion::{
+    BoardDisagreement, BoardDiscussionAct, BoardDiscussionStore, BoardQuestion, Closing,
+    DisagreementEnding, QuestionEnding, DISCUSSION_INDEX_FILE_NAME, DISCUSSION_STORE_VERSION,
+    STALLED_ROUND_TRIPS,
+};
+
 use std::{
     collections::{HashMap, HashSet},
     fs::{File, OpenOptions},
@@ -493,6 +500,9 @@ pub struct BoardEntry {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub audience: Vec<String>,
+    /// What this post does to its Issue's open questions and disagreements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion: Option<BoardDiscussionAct>,
     /// Server-rendered, sanitized HTML of `body` (Markdown), populated only at
     /// the protocol-emit boundary for the web UI (SPEC-2963). Never persisted:
     /// `skip_deserializing` keeps it `None` on load and it is omitted when
@@ -637,6 +647,7 @@ impl BoardEntry {
             target_owners: Vec::new(),
             mentions: Vec::new(),
             audience: Vec::new(),
+            discussion: None,
             body_html: None,
         }
     }
@@ -678,6 +689,9 @@ pub fn board_entry_payload_digest(entry: &BoardEntry) -> Result<String> {
         target_owners: &'a [String],
         mentions: &'a [BoardMention],
         audience: Vec<String>,
+        // Keep existing v1 digests unchanged for posts without an act.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        discussion: &'a Option<BoardDiscussionAct>,
     }
 
     let origin_recovery_id = entry
@@ -707,6 +721,7 @@ pub fn board_entry_payload_digest(entry: &BoardEntry) -> Result<String> {
         target_owners: &entry.target_owners,
         mentions: &entry.mentions,
         audience: normalize_board_audience(entry.audience.clone()),
+        discussion: &entry.discussion,
     };
     let canonical_bytes = serde_json::to_vec(&payload).map_err(json_error)?;
     Ok(format!(
@@ -777,13 +792,15 @@ impl BoardOrigin {
 }
 
 /// Validation failure raised by [`BoardEntryDraft::finalize`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BoardEntryDraftError {
     /// The post body is empty after trimming. The message is user-visible in
     /// both surfaces (GUI BoardError reply / CLI stderr), so it keeps the
     /// wording the GUI shipped before SPEC-3046.
     #[error("Board entry body is required")]
     EmptyBody,
+    #[error("{0}")]
+    InvalidDiscussion(String),
 }
 
 /// SPEC-3046: single domain-side constructor for Board posts. Both posting
@@ -808,6 +825,8 @@ pub struct BoardEntryDraft {
     pub target_owners: Vec<String>,
     pub mentions: Vec<BoardMention>,
     pub audience: Vec<String>,
+    /// Act on the Issue's discussion. A question opens one by itself.
+    pub discussion: Option<BoardDiscussionAct>,
     pub origin: BoardOrigin,
 }
 
@@ -832,6 +851,7 @@ impl BoardEntryDraft {
             target_owners: Vec::new(),
             mentions: Vec::new(),
             audience: Vec::new(),
+            discussion: None,
             origin: BoardOrigin::default(),
         }
     }
@@ -869,6 +889,14 @@ impl BoardEntryDraft {
         entry.target_owners = sanitize_board_terms(&self.target_owners);
         entry.mentions = normalize_board_mentions(&self.mentions);
         entry.audience = normalize_board_audience(self.audience);
+        entry.discussion = match self.discussion {
+            Some(act) => Some(
+                act.normalized()
+                    .map_err(BoardEntryDraftError::InvalidDiscussion)?,
+            ),
+            None if entry.kind == BoardEntryKind::Question => Some(BoardDiscussionAct::AskQuestion),
+            None => None,
+        };
         entry.origin_branch = blank_to_none(&self.origin.branch);
         entry.origin_session_id = blank_to_none(&self.origin.session_id);
         entry.origin_agent_id = blank_to_none(&self.origin.agent_id);
@@ -1406,6 +1434,10 @@ pub fn coordination_board_projection_path(worktree_root: &Path) -> PathBuf {
     coordination_dir(worktree_root).join(BOARD_PROJECTION_FILE_NAME)
 }
 
+pub fn coordination_discussion_index_path(worktree_root: &Path) -> PathBuf {
+    coordination_dir(worktree_root).join(DISCUSSION_INDEX_FILE_NAME)
+}
+
 pub fn coordination_escalations_path(worktree_root: &Path) -> PathBuf {
     coordination_dir(worktree_root).join(ESCALATIONS_FILE_NAME)
 }
@@ -1832,6 +1864,7 @@ fn same_board_payload(left: &BoardEntry, right: &BoardEntry) -> bool {
         target_owners,
         mentions,
         audience,
+        discussion,
     } = left;
 
     author_kind == &right.author_kind
@@ -1854,6 +1887,7 @@ fn same_board_payload(left: &BoardEntry, right: &BoardEntry) -> bool {
         && target_owners == &right.target_owners
         && mentions == &right.mentions
         && audience == &right.audience
+        && discussion == &right.discussion
 }
 
 pub fn append_event(
@@ -1932,6 +1966,106 @@ fn update_escalation_store_after_commit(worktree_root: &Path, event: &Coordinati
     }
 }
 
+/// Same contract as [`update_escalation_store_after_commit`].
+fn update_discussion_store_after_commit(worktree_root: &Path, event: &CoordinationEvent) {
+    let CoordinationEvent::MessageAppended { entry } = event;
+    if !BoardDiscussionStore::concerns(entry) {
+        return;
+    }
+    let path = coordination_discussion_index_path(worktree_root);
+    let update = || -> Result<()> {
+        let mut store = match read_discussion_store(&path) {
+            Some(store) => store,
+            // Nothing took part yet: no act was ever posted here, so an
+            // ordinary reply does not need the history folded.
+            None if entry.discussion.is_none() => return Ok(()),
+            None => rebuild_discussion_store(worktree_root)?,
+        };
+        let applied = store.apply_entry(entry);
+        let pruned = store.prune_closed_before(resolved_escalation_cutoff());
+        if applied || pruned || !path.exists() {
+            write_atomic_json(&path, &store)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = update() {
+        tracing::warn!(
+            entry_id = %entry.id,
+            %error,
+            "board entry committed but the discussion index could not be updated"
+        );
+    }
+}
+
+fn read_discussion_store(path: &Path) -> Option<BoardDiscussionStore> {
+    let raw = std::fs::read(path).ok()?;
+    serde_json::from_slice::<BoardDiscussionStore>(&raw)
+        .ok()
+        .filter(|store| store.version == DISCUSSION_STORE_VERSION)
+}
+
+fn rebuild_discussion_store(worktree_root: &Path) -> Result<BoardDiscussionStore> {
+    let mut entries = load_board_entries_from_segments_root(&coordination_dir(worktree_root))?;
+    entries.sort_by_key(|entry| entry.created_at);
+    let mut store = BoardDiscussionStore::from_entries(&entries);
+    store.prune_closed_before(resolved_escalation_cutoff());
+    Ok(store)
+}
+
+/// Open and recently closed questions and disagreements of this repository.
+/// A lost or unknown index is rebuilt from the event log.
+pub fn load_discussion_store(worktree_root: &Path) -> Result<BoardDiscussionStore> {
+    let path = coordination_discussion_index_path(worktree_root);
+    if let Some(store) = read_discussion_store(&path) {
+        return Ok(store);
+    }
+    with_coordination_lock(worktree_root, "board.discussion.repair", || {
+        ensure_repo_local_files_for_exact(worktree_root)?;
+        let store = rebuild_discussion_store(worktree_root)?;
+        write_atomic_json(&path, &store)?;
+        Ok(store)
+    })
+}
+
+/// Append posts that arrived from another machine, skipping identities this
+/// Board already holds. The history is scanned once for the whole batch, so
+/// callers pass only posts they have not recorded yet. Returns the appended ids.
+///
+/// Unlike [`post_entry_exact`] a known identity is never compared: the shared
+/// copy of a local post carries privacy masks and is expected to differ.
+pub fn import_remote_entries(
+    worktree_root: &Path,
+    entries: Vec<BoardEntry>,
+) -> Result<Vec<String>> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    with_coordination_lock(worktree_root, "board.append.remote", || {
+        ensure_repo_local_files(worktree_root)?;
+        let mut known: HashSet<String> =
+            load_board_entries_from_segments_root(&coordination_dir(worktree_root))?
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect();
+        let mut appended = Vec::new();
+        for mut entry in entries {
+            if !known.insert(entry.id.clone()) {
+                continue;
+            }
+            entry.normalize_audience();
+            entry.normalize_recovery_origin();
+            entry.body_html = None;
+            let id = entry.id.clone();
+            append_event_locked_outcome(
+                worktree_root,
+                &CoordinationEvent::MessageAppended { entry },
+            )?;
+            appended.push(id);
+        }
+        Ok(appended)
+    })
+}
+
 fn append_event_locked_outcome(
     worktree_root: &Path,
     event: &CoordinationEvent,
@@ -1958,6 +2092,7 @@ fn append_event_after_legacy_import_locked_outcome(
         EventAppendOutcome::ManifestUpdated(manifest) => manifest,
         EventAppendOutcome::CommittedWithoutManifest { error } => {
             update_escalation_store_after_commit(worktree_root, event);
+            update_discussion_store_after_commit(worktree_root, event);
             return Ok(BoardPostOutcome::CommittedWithoutSnapshot {
                 entry_id,
                 refresh_error: error,
@@ -1965,6 +2100,7 @@ fn append_event_after_legacy_import_locked_outcome(
         }
     };
     update_escalation_store_after_commit(worktree_root, event);
+    update_discussion_store_after_commit(worktree_root, event);
 
     let refresh_result = (|| -> Result<CoordinationSnapshot> {
         let mut projection: BoardProjection =
@@ -2724,6 +2860,7 @@ fn append_event_to_segments_root_outcome(
 ) -> Result<EventAppendOutcome> {
     ensure_segment_storage(coordination_root)?;
     let segments_dir = coordination_events_segments_dir_from_root(coordination_root);
+    repair_unfinished_event(&segments_dir)?;
     let mut manifest = load_event_manifest_from_dir(coordination_root)?;
     let event_bytes = serialized_event_line(event)?;
 
@@ -2784,6 +2921,51 @@ fn append_event_to_segments_root_outcome(
             ),
         },
     })
+}
+
+/// Finish the last segment before the next event is appended behind it. A
+/// writer that stopped midway (power loss, full disk) leaves a last line
+/// without its newline. A whole event gets the newline. A cut one was never
+/// reported as posted, so it is dropped; behind another event it would make
+/// the whole Board unreadable.
+fn repair_unfinished_event(segments_dir: &Path) -> Result<()> {
+    let Some(path) = std::fs::read_dir(segments_dir)?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|value| value == "jsonl"))
+        .max()
+    else {
+        return Ok(());
+    };
+    let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
+    let length = file.metadata()?.len();
+    if length == 0 {
+        return Ok(());
+    }
+    let mut last = [0];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    if last[0] == b'\n' {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&path)?;
+    let start = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
+    if serde_json::from_slice::<CoordinationEvent>(&bytes[start..]).is_ok() {
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(b"\n")?;
+    } else {
+        tracing::warn!(
+            path = %path.display(),
+            dropped_bytes = bytes.len() - start,
+            "dropped a Board event whose write never finished"
+        );
+        file.set_len(start as u64)?;
+    }
+    file.sync_all()?;
+    Ok(())
 }
 
 fn serialized_event_line(event: &CoordinationEvent) -> Result<Vec<u8>> {
@@ -3370,6 +3552,14 @@ fn load_events_from_path(path: &Path) -> Result<Vec<CoordinationEvent>> {
             break;
         }
         crate::operation_deadline::ensure_remaining("Board event decode")?;
+        // An unfinished last line is a write in progress or one that never
+        // completed. It is no event yet, and must not hide the ones before it.
+        if line.last() != Some(&b'\n')
+            && serde_json::from_slice::<CoordinationEvent>(&line).is_err()
+        {
+            tracing::warn!(path = %path.display(), "skipped an unfinished Board event");
+            break;
+        }
         let line = std::str::from_utf8(&line).map_err(|error| {
             GwtError::Other(format!(
                 "invalid UTF-8 in Board event log {}: {error}",
@@ -4616,6 +4806,77 @@ mod tests {
     use super::*;
     use crate::paths::gwt_project_dir_for_repo_path;
     use crate::test_support::ScopedGwtHome;
+
+    #[test]
+    fn discussion_index_survives_loss_and_the_hot_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let draft = |kind, act| {
+            let mut draft = BoardEntryDraft::new(AuthorKind::Agent, "a", kind, "body");
+            draft.related_owners = vec!["8151".into()];
+            draft.discussion = act;
+            draft.finalize().unwrap()
+        };
+        let ask = draft(BoardEntryKind::Question, None);
+        assert_eq!(ask.discussion, Some(BoardDiscussionAct::AskQuestion));
+        post_entry(dir.path(), ask.clone()).unwrap();
+        let open = load_discussion_store(dir.path()).unwrap();
+        assert_eq!(open.open_questions().count(), 1);
+
+        std::fs::remove_file(coordination_discussion_index_path(dir.path())).unwrap();
+        assert_eq!(load_discussion_store(dir.path()).unwrap(), open);
+
+        std::fs::write(coordination_discussion_index_path(dir.path()), "broken").unwrap();
+        post_entry(
+            dir.path(),
+            draft(
+                BoardEntryKind::Status,
+                Some(BoardDiscussionAct::CloseQuestion {
+                    question_id: ask.id.clone(),
+                    ending: QuestionEnding::Withdrawn,
+                    evidence: vec![],
+                }),
+            ),
+        )
+        .unwrap();
+        let store = load_discussion_store(dir.path()).unwrap();
+        assert!(store.question(&ask.id).unwrap().closing.is_some());
+    }
+
+    #[test]
+    fn remote_import_appends_each_unknown_identity_once_and_keeps_the_local_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |body: &str| {
+            BoardEntry::new(
+                AuthorKind::Agent,
+                "a",
+                BoardEntryKind::Decision,
+                body,
+                None,
+                None,
+                vec![],
+                vec![],
+            )
+        };
+        let own = entry("local text");
+        post_entry(dir.path(), own.clone()).unwrap();
+        let mut masked = own.clone();
+        masked.body = "[REDACTED]".into();
+        let remote = entry("from elsewhere");
+        let batch = vec![masked, remote.clone(), remote.clone()];
+        assert_eq!(
+            import_remote_entries(dir.path(), batch.clone()).unwrap(),
+            [remote.id.as_str()]
+        );
+        assert!(import_remote_entries(dir.path(), batch).unwrap().is_empty());
+        let bodies: Vec<_> = load_snapshot(dir.path())
+            .unwrap()
+            .board
+            .entries
+            .into_iter()
+            .map(|entry| entry.body)
+            .collect();
+        assert_eq!(bodies, ["local text", "from elsewhere"]);
+    }
 
     #[test]
     fn discussion_sync_kind_allowlist_is_fixed() {
@@ -6638,6 +6899,68 @@ mod tests {
             manifest.segments
         );
         assert_eq!(manifest.total_entries(), 3);
+    }
+
+    #[test]
+    fn an_unfinished_event_neither_hides_nor_blocks_the_board() {
+        let event = |id: &str| {
+            let mut entry = BoardEntry::new(
+                AuthorKind::Agent,
+                "Codex",
+                BoardEntryKind::Status,
+                format!("本文 {id}"),
+                None,
+                None,
+                vec![],
+                vec![],
+            );
+            entry.id = id.into();
+            CoordinationEvent::MessageAppended { entry }
+        };
+        let whole = serialized_event_line(&event("cut")).unwrap();
+        // Cut inside the JSON, inside a UTF-8 character, and at the newline.
+        let inside_character = whole.iter().position(|byte| *byte == 0xe6).unwrap() + 1;
+        for (cut, survives) in [
+            (20, false),
+            (inside_character, false),
+            (whole.len() - 1, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            ensure_repo_local_files(dir.path()).unwrap();
+            append_event(dir.path(), &event("before")).unwrap();
+            let root = coordination_dir(dir.path());
+            let manifest = load_event_manifest(dir.path()).unwrap();
+            let active =
+                coordination_events_segments_dir_from_root(&root).join(manifest.active_segment);
+            OpenOptions::new()
+                .append(true)
+                .open(&active)
+                .unwrap()
+                .write_all(&whole[..cut])
+                .unwrap();
+            let ids = || {
+                load_board_entries_from_segments_root(&root)
+                    .unwrap()
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let mut expected = std::collections::BTreeSet::from(["before".to_string()]);
+            if survives {
+                expected.insert("cut".into());
+            }
+            assert_eq!(ids(), expected, "cut at {cut}");
+
+            append_event(dir.path(), &event("after")).unwrap();
+            expected.insert("after".into());
+            assert_eq!(ids(), expected, "cut at {cut}");
+            let events = std::fs::read(&active).unwrap();
+            assert_eq!(events.last(), Some(&b'\n'));
+            assert_eq!(
+                events.iter().filter(|byte| **byte == b'\n').count(),
+                expected.len()
+            );
+        }
     }
 
     #[test]

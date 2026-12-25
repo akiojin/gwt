@@ -56,6 +56,8 @@ mod managed_assets_test;
 mod migration_e2e_test;
 #[path = "../migration_single_branch_test.rs"]
 mod migration_single_branch_test;
+#[path = "../mobile_link_test.rs"]
+mod mobile_link_test;
 #[path = "../perf_regression_test.rs"]
 mod perf_regression_test;
 #[path = "../pm_planning_state_test.rs"]
@@ -70,10 +72,14 @@ mod project_runtime_ownership_test;
 mod pty_start_gate_console_test;
 #[path = "../release_notes_protocol_test.rs"]
 mod release_notes_protocol_test;
+#[path = "../seat_host_test.rs"]
+mod seat_host_test;
 #[path = "../start_work_test.rs"]
 mod start_work_test;
 #[path = "../startup_failure_observability.rs"]
 mod startup_failure_observability;
+#[path = "../terminal_gwtd_test.rs"]
+mod terminal_gwtd_test;
 #[path = "../window_controls_protocol_test.rs"]
 mod window_controls_protocol_test;
 #[path = "../windows_agent_launch_smoke_contract.rs"]

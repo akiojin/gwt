@@ -65,17 +65,23 @@ const levelModelsText = (level, choices) => {
   });
   return `Model for ${traitLabel("proficiency", level)}. ${parts.join(". ")}. Other tools use the model set in the tool. A higher level uses up the plan's limits faster; choose a lower level for this agent to save them.`;
 };
-const date = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().replace("T", " ").slice(0, 16) : "—";
+// Times read by the reader's own clock.
+function date(value) {
+  const time = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return "—";
+  const at = new Date(time), pad = part => String(part).padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
 
 export function createAgentsSurface({ document, mountToolNavigation, storage, executionEnvironmentsModel, rosterModel, activityModel, windowCatalogModel,
   tuningController, pmSettingsPanel, scheduleModel, switchModel, onSwitch = () => {}, onOpenSavedWork = () => {}, onContinueSavedWork = () => {}, isContinuePending = () => false, onReassign = () => {}, onRefreshSchedule = () => {},
-  onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {} }) {
+  onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {}, onOpenIssue }) {
   const element = document.createElement("section"); element.className = "agents-surface";
   element.innerHTML = `<header class="roster-heading"><h2></h2><div class="roster-tabs" role="tablist" aria-label="Agent history views" data-project-only><button type="button" id="roster-tab-team" data-tab="team" role="tab" aria-controls="roster-team" aria-selected="true">Team</button><button type="button" id="roster-tab-past" data-tab="past" role="tab" aria-controls="roster-past" aria-selected="false" tabindex="-1">Past</button></div></header>
     <div class="roster-pm-identity" role="group" aria-label="Project Manager" hidden></div>
     <p class="roster-error" role="status" hidden></p><section class="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team"><section data-role="pm-project-operations" data-ledger-only aria-label="Project Manager operations"></section><div class="roster-capacity" data-ledger-only><div class="roster-capacity-summary"></div><div class="roster-capacity-scale"></div><label class="settings-field">Name for new member<input class="settings-input" type="text" aria-label="Name for new member" aria-describedby="roster-registration-error" autocomplete="off" required></label><button type="button" data-action="add">Register</button><p id="roster-registration-error" class="roster-error" role="status" hidden></p></div>
     <p class="roster-description" data-project-only>To register or edit members, open Agent roster in the header.</p>
-    <p class="roster-description" data-ledger-only>Named members are reused across issues. Sessions use the project's available execution environments in the agent's order, when set. Current work and terminals are in Works.</p><div class="roster-split"><div><div class="roster-list roster-fixed-pm" role="list" aria-label="Project Manager" hidden></div><div class="roster-list roster-workers" role="list" aria-label="Team members"></div><div class="roster-list roster-reviews" role="list" aria-label="Review windows" hidden></div><button type="button" class="roster-add" data-ledger-only data-action="add"><span aria-hidden="true">＋</span> Register a member · Choose a name above</button></div><aside class="roster-detail" aria-label="Selected member"></aside></div><div class="react-island agent-history-plans-host" data-project-only></div></section>
+    <p class="roster-description" data-ledger-only>Named members are reused across issues. Sessions use the project's available execution environments in the agent's order, when set. Current work and terminals are in Monitor.</p><div class="roster-split"><div><div class="roster-list roster-fixed-pm" role="list" aria-label="Project Manager" hidden></div><div class="roster-list roster-workers" role="list" aria-label="Team members"></div><div class="roster-list roster-reviews" role="list" aria-label="Review windows" hidden></div><button type="button" class="roster-add" data-ledger-only data-action="add"><span aria-hidden="true">＋</span> Register a member · Choose a name above</button></div><aside class="roster-detail" aria-label="Selected member"></aside></div><div class="react-island agent-history-plans-host" data-project-only></div></section>
     <section class="roster-past" id="roster-past" role="tabpanel" aria-labelledby="roster-tab-past" data-project-only hidden></section>`;
   const nameInput = element.querySelector('[aria-label="Name for new member"]');
   let nameTouched = false, registeredDraft = null;
@@ -125,7 +131,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   const toolNavigation = mountToolNavigation?.(element);
   let view = "project";
   const historyPlansStore = createUiStateStore({ members: [], pmMemberIds: [], rosterRevision: null, schedule: {} });
-  const historyPlans = mountIsland("agent-history-plans", element.querySelector(".agent-history-plans-host"), { store: historyPlansStore });
+  const historyPlans = mountIsland("agent-history-plans", element.querySelector(".agent-history-plans-host"), { store: historyPlansStore, onOpenIssue });
   const memberRows = new Map();
   const nameFields = new Map();
   const memberPriority = memberId => executionEnvironmentsModel?.read().view?.agent_priorities?.[memberId];
@@ -281,11 +287,14 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     };
   }
   // Issue #8526: decide who takes a queued issue that nobody was assigned.
-  function onAssign(issueNumber, memberId) {
+  function onAssign(issueNumber, memberId, displayed) {
     const { snapshot, pending, error } = scheduleState(), roster = rosterModel.read();
     if (pending || submittedSnapshot || error || !snapshot || roster.revision !== snapshot.roster_revision) return;
     const target = roster.members.find(member => member.member_id === memberId && !holdsPmRole(member));
-    if (!target || !snapshot.unassigned?.some(wait => wait.issue_number === issueNumber)) return;
+    // The choice was made on the plans the person saw, not on newer ones.
+    if (displayed !== snapshot || !target || !snapshot.unassigned?.some(wait => wait.issue_number === issueNumber)) {
+      scheduleNotice = "Plans changed. Refresh plans before reassigning."; sync(); return;
+    }
     submittedSnapshot = snapshot;
     onReassign({ kind: "assign", issue_number: issueNumber, member_id: target.member_id,
       expected_roster_revision: snapshot.roster_revision, expected_queue_revision: snapshot.queue_revision, expected_schedule_revision: snapshot.schedule_revision });
@@ -594,7 +603,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       host: row, memberId: member.member_id, name: member.name, avatar: agentAvatar(member),
       purpose, traits: traitsSummary(member), ledger: view === "ledger",
       priorityNotice: view === "ledger" && memberPriority(member.member_id)?.reverted_to_project ? ENVIRONMENT_ORDER_RESTORED : "",
-      state: current ? `In Works${current.issue_number ? ` #${current.issue_number}` : ""}`
+      state: current ? `Working${current.issue_number ? ` on #${current.issue_number}` : ""}`
         : holdsPmRole(member) ? "" : unavailable ? "Activity unavailable" : "Waiting",
       onWork: current ? () => openCurrent(member.member_id, target) : null,
       index, count, fixed: configuredPm(member), removalReason: removalBlocker(member),
@@ -611,7 +620,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         const roster = rosterModel.read();
         const latest = roster.members.find(item => item.member_id === member.member_id);
         if (!latest?.active_assignments?.some(item => item.project_key === summary.project_key && item.session_id === summary.session_id)) return;
-        if (summary.project_key !== roster.project_key) { onNavigateProject(summary.project_key); return; }
+        if (summary.project_key !== roster.project_key) { onNavigateProject(summary.project_key, { issue: summary.issue_number, session: summary.session_id }); return; }
         if (liveWork(latest)?.session_id === summary.session_id) openCurrent(member.member_id, target);
         else selectMember(member.member_id);
       },
@@ -664,7 +673,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     // Commit before selectReview looks up the button and syncPreview clones it.
     const field = selected && memberNameField(selected);
     historyPlans.update({
-      store: historyPlansStore, onAssign, rowContents, reviewHost, onOpenReview: openReview,
+      store: historyPlansStore, onAssign, onOpenIssue, rowContents, reviewHost, onOpenReview: openReview,
       pmIdentity: pm && {
         host: identity, name: pm.agent_name || "Project Manager", reason: catalog.waitingDetails?.[pm.id],
         onOpenWork: pmTarget && (() => {

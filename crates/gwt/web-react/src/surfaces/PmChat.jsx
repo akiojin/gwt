@@ -27,7 +27,7 @@ export function PmChat({ store, home, decide, progress, actions, host }) {
         <button key={key} type="button" aria-pressed={key === view} onClick={() => showView(key)}>{label}</button>)}
     </div>
     <p className="pm-chat__notice pm-chat__terminal-status" role="status" hidden={!model.terminalUnavailable}>
-      {model.terminalUnavailable && "Terminal unavailable in Works. Wait for the current PM session to connect."}
+      {model.terminalUnavailable && "Terminal unavailable in Monitor. Wait for the current PM session to connect."}
     </p>
     <div className="react-island" hidden={view !== "home"}>
       <TaskHome store={home} onCreateTask={createTask} onReviewDecisions={review} onViewProgress={() => showView("progress")} />
@@ -110,7 +110,7 @@ function Conversation({ model, actions, host }) {
   const error = reply && decisionSendError?.id === reply.id ? decisionSendError.message
     : chatSend?.status === "failed" ? chatSend.error : null;
   return <section className="pm-chat__chat" aria-label="PM conversation" hidden={model.activeView !== "chat"}>
-    <div className="pm-chat__toolbar"><button type="button" onClick={actions.openTerminal}>Open terminal in Works</button></div>
+    <div className="pm-chat__toolbar"><button type="button" onClick={actions.openTerminal}>Open terminal in Monitor</button></div>
     <p className="pm-chat__notice" role="status" hidden={!notice}>{notice}</p>
     <p className="pm-chat__notice" role="status" data-pm-message-target-notice="" hidden={!missingMessage}>
       {missingMessage && "The message this theme came from is no longer in the conversation shown here. The theme's GitHub Issue keeps what was recorded."}

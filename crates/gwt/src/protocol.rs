@@ -180,6 +180,14 @@ pub enum IndexSearchTarget {
     Spec {
         spec_id: u64,
     },
+    /// A specification kept as a file of the repository.
+    SpecFile {
+        id: String,
+        path: String,
+        /// SPEC Issues it was written from; empty when it never had one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        issue_numbers: Vec<u64>,
+    },
     Memory {
         heading: String,
         date: String,
@@ -195,9 +203,15 @@ pub enum IndexSearchTarget {
     },
     Work {
         work_id: String,
+        /// The Issue this work belongs to: a work opens as its Issue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue_number: Option<u64>,
     },
     Report {
         report_id: String,
+        /// Board post that records this report; user instructions have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board_entry_id: Option<String>,
         created_at: String,
         report_type: String,
         source_kind: String,
@@ -224,6 +238,10 @@ pub struct IndexSearchResult {
     pub matched_terms: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_terms: Vec<String>,
+    /// Text around the match, for the search window only: the command line
+    /// output drops it so an agent's search does not grow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
     pub target: IndexSearchTarget,
 }
 
@@ -495,6 +513,17 @@ pub enum FrontendEvent {
         focused: bool,
         notification_permission: crate::project_notifications::NotificationPermission,
     },
+    /// project-per-browser-tab FR-039: this computer's own notification
+    /// permission. `ask` is set only by the user's press.
+    NativeNotificationPermission {
+        ask: bool,
+    },
+    /// notification-toast-center FR-031: replies with
+    /// [`BackendEvent::NotificationSettings`].
+    GetNotificationSettings,
+    UpdateNotificationSettings {
+        settings: gwt_config::NotificationsConfig,
+    },
     RetryWorkspaceStateLoad,
     ProjectAggregateAck {
         revision: u64,
@@ -740,6 +769,24 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(default)]
         history: std::collections::BTreeMap<String, String>,
+        /// The page of the overall PM's chat before this message (#8152).
+        #[serde(default)]
+        all_before: Option<String>,
+    },
+    /// The owner sends a message of the overall PM's chat to other projects.
+    HomeMessageMove {
+        message_id: String,
+        project_keys: Vec<String>,
+        request_id: u64,
+    },
+    /// The owner takes back a message of the overall PM's chat.
+    HomeMessageCancel {
+        message_id: String,
+        request_id: u64,
+    },
+    /// The Issue sessions of every open project, for Home.
+    LoadHomeSessions {
+        request_id: u64,
     },
     /// Issue #7654: read how many decisions every open project's queue has
     /// waiting, so a project page counts what Home shows without a PM window.
@@ -748,8 +795,9 @@ pub enum FrontendEvent {
     },
     /// Issue #7639: send one message from Home to the PM of an open project.
     /// The host resolves the PM pane from the project; the client never names
-    /// a session or a window.
+    /// a session or a window. Without a project it is for the overall PM.
     HomePmSend {
+        #[serde(default)]
         project_key: String,
         text: String,
         request_id: u64,
@@ -774,6 +822,13 @@ pub enum FrontendEvent {
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
         request_id: u64,
+    },
+    /// SPEC specs-screen: read this project's spec files, or one of them in
+    /// full when `spec` names it.
+    LoadSpecs {
+        request_id: u64,
+        #[serde(default)]
+        spec: Option<String>,
     },
     /// Read the current project's bounded landed-PR observation.
     LoadLandedMetric {
@@ -994,6 +1049,14 @@ pub enum FrontendEvent {
         number: u64,
         change: crate::knowledge_bridge::IssueSubtaskChange,
     },
+    /// Issue #7007: change the title of an Issue, comment on it or close it.
+    /// Answered with the detail read back, or a knowledge error.
+    EditIssue {
+        id: String,
+        request_id: u64,
+        number: u64,
+        change: crate::issue_edit::IssueEdit,
+    },
     RunBranchCleanup {
         id: String,
         branches: Vec<String>,
@@ -1067,6 +1130,14 @@ pub enum FrontendEvent {
         /// regardless of `target_workspace` or the active workspace.
         #[serde(default)]
         broadcast: bool,
+        /// Closes a question, or opens, feeds or settles a disagreement.
+        #[serde(default)]
+        discussion: Option<gwt_core::coordination::BoardDiscussionAct>,
+    },
+    /// Try GitHub again right away, after the user fixed what stopped the
+    /// Board. The result arrives as [`BackendEvent::BoardDiscussionState`].
+    RetryBoardSharing {
+        id: String,
     },
     OpenBoardOriginAgent {
         id: String,
@@ -1141,6 +1212,24 @@ pub enum FrontendEvent {
         #[serde(default)]
         agent_session_id: Option<String>,
     },
+    /// Read a saved Session of this project: its record, one page of its
+    /// conversation, and on request the last output of its terminal.
+    LoadSessionHistory {
+        request_id: u64,
+        session_id: String,
+        /// Oldest message already shown; the page before it is added.
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        include_output: bool,
+    },
+    /// Resume a saved Session with `text` as the first thing its agent reads.
+    ContinueSession {
+        /// Retry correlation only; this value grants no authority.
+        operation_id: String,
+        session_id: String,
+        text: String,
+    },
     /// Start or recover the producing Execution for one opaque Work identity.
     ///
     /// Caller-controlled Session/conversation/generation/binding identifiers
@@ -1176,6 +1265,10 @@ pub enum FrontendEvent {
         #[serde(default)]
         project_key: Option<String>,
         running: bool,
+        /// With `running`: the user was told that this Start also turns
+        /// automatic work on, and went on (`ProjectAutonomyView::start_notice`).
+        #[serde(default)]
+        automatic: bool,
         #[serde(default)]
         force_stop: Option<crate::issue_monitor::ProjectForceStop>,
     },
@@ -1196,6 +1289,12 @@ pub enum FrontendEvent {
     UpdateUserHooks {
         request_id: u64,
         change: crate::user_hooks::UserHookChange,
+    },
+    /// SPEC bug-report-sheet: write, review and follow up one's own report.
+    BugReport {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::cli::user_report::BugReportRequest,
     },
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
@@ -1218,6 +1317,31 @@ pub enum FrontendEvent {
         pm_member_id: Option<String>,
         #[serde(default)]
         pm_name: Option<String>,
+    },
+    /// Check the agent tools, GitHub and Git on this machine
+    /// (first-run-setup FR-015). Response is [`BackendEvent::SetupChecks`].
+    /// Hub connections only, as are the two requests after it.
+    GetSetupChecks,
+    /// Save the name and email address Git records changes with, then check
+    /// again.
+    SaveGitIdentity {
+        name: String,
+        email: String,
+    },
+    /// Open the terminal that signs `gh` in to GitHub, or that adds the
+    /// permissions a sign-in lacks. It is driven and closed like an account's
+    /// sign-in terminal, under the account id `github`.
+    StartGithubSignIn {
+        #[serde(default)]
+        add_permission: bool,
+    },
+    /// The agents' own GitHub Apps (github-identity-separation FR-032).
+    /// Response is [`BackendEvent::GithubApps`]. A Hub connection names an
+    /// open project; a project's connection uses its own.
+    GithubApps {
+        action: crate::github_apps::GithubAppsAction,
+        #[serde(default)]
+        project_key: Option<String>,
     },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is
@@ -1339,7 +1463,7 @@ pub enum FrontendEvent {
         issue_numbers: Vec<u64>,
     },
     /// SPEC #3165 TQ-9: put Issues into this terminal's explicit queue. This is
-    /// the user's own act — the Monitor's auto-refill is a separate path — so
+    /// the user's own act, so
     /// the entries are attributed to the operator.
     IssueMonitorQueuePush {
         issue_numbers: Vec<u64>,
@@ -1352,10 +1476,6 @@ pub enum FrontendEvent {
     IssueMonitorQueueMove {
         issue_number: u64,
         position: usize,
-    },
-    SetIssueMonitorAutoRefill {
-        enabled: bool,
-        limit: usize,
     },
     SetIssueMonitorTier {
         issue_number: u64,
@@ -1580,6 +1700,15 @@ pub enum FrontendEvent {
     UpdateBoardOauthPort {
         port: u16,
     },
+    /// Turn the canonical Board on GitHub Discussions on or off, or change its
+    /// category. `None` leaves a field unchanged. Replies like
+    /// [`Self::UpdateBoardOauthPort`] and takes effect with the next post.
+    UpdateBoardDiscussions {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        category: Option<String>,
+    },
     /// SPEC-2963 FR-030: read the per-project Board config + resolved routing for
     /// `project_root` (the Settings Board tab's per-project section). Backend
     /// replies with [`BackendEvent::ProjectBoardConfig`].
@@ -1735,6 +1864,9 @@ pub struct WorkspaceView {
     // the owner for work item / history payloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_items: Vec<WorkspaceHistoryView>,
+    /// Windows whose agent is still being started, or never started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launches: Vec<crate::launch_stage::WindowLaunchView>,
 }
 
 /// Select the owning project's log or process-wide diagnostics.
@@ -1896,6 +2028,9 @@ pub struct ProjectAutonomyView {
     pub pm_paused: bool,
     /// Agents Issues launched that are still finishing their work.
     pub active_agents: u32,
+    /// The next Start also turns automatic work on; tell the user first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub start_notice: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drain: Option<crate::issue_monitor::ProjectDrain>,
 }
@@ -1927,12 +2062,24 @@ pub struct HomeProjectConversationView {
     pub title: String,
     /// Whether a PM session is registered for this project and can be sent to.
     pub pm_available: bool,
+    /// The window with this PM's terminal, while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_window_id: Option<String>,
     /// The registered PM session stopped or was interrupted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pm_interrupted: bool,
+    /// The PM waits for its provider's quota. Messages are kept until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_limit: Option<crate::pm_limit::PmLimit>,
+    /// What was said to this PM meanwhile, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<crate::overall_pm::delivery::Held>,
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
+    /// Cards the PM took back, with when and why. Not waiting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1945,6 +2092,37 @@ pub struct HomePmView {
     pub name: String,
     #[serde(skip_serializing_if = "crate::agent_names::AgentAvatar::is_unset")]
     pub avatar: crate::agent_names::AgentAvatar,
+}
+
+/// One Issue session on Home, whichever project it belongs to (#8152).
+#[derive(Debug, Clone, Serialize)]
+pub struct HomeSessionView {
+    pub project_key: String,
+    pub project_name: String,
+    pub issue_number: Option<u64>,
+    pub title: String,
+    pub theme: Option<String>,
+    pub agent: HomePmView,
+    pub state: crate::WindowProcessStatus,
+    pub window_id: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+/// An Issue without a session on Home's work list: what starts next, or what
+/// stopped and waits for the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HomeIssueView {
+    pub project_key: String,
+    pub project_name: String,
+    pub issue_number: u64,
+    pub title: String,
+    pub theme: Option<String>,
+    /// Its place in this project's queue, counted from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<usize>,
+    /// Why it stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl HomeProjectConversationView {
@@ -1962,9 +2140,13 @@ impl HomeProjectConversationView {
             project_key,
             title,
             pm_available,
+            pm_window_id: None,
             pm_interrupted: false,
+            pm_limit: None,
+            held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
+            withdrawn: queue.withdrawn,
             conversation: None,
             error,
         }
@@ -1997,6 +2179,9 @@ pub struct OrphanDaemonView {
 pub struct HubStateView {
     pub orphan_daemons: Vec<OrphanDaemonView>,
     pub app_version: String,
+    /// The machine this gwt runs on, so pages of several machines open in one
+    /// browser can be told apart.
+    pub device_name: String,
     pub projects: Vec<HubProjectView>,
     pub recent_projects: Vec<RecentProjectView>,
 }
@@ -2541,6 +2726,9 @@ pub enum UpdateAutoApplyPhase {
 pub struct ProjectAgentAggregate {
     pub running_count: usize,
     pub block_count: usize,
+    /// The part of `block_count` that waits for the operator's input.
+    #[serde(default)]
+    pub waiting_count: usize,
     #[serde(default)]
     pub idle_count: usize,
     pub error_count: usize,
@@ -2673,9 +2861,6 @@ pub struct AgentAssignmentHistoryView {
     /// no registered environment stays unknown.
     #[serde(default)]
     pub environment: Option<String>,
-    /// That environment's own model, shown when the Session recorded none.
-    #[serde(default)]
-    pub environment_model: Option<String>,
     pub issue_number: Option<u64>,
     pub title: Option<String>,
     pub result: Option<String>,
@@ -2856,8 +3041,6 @@ pub struct PmExecutionEnvironmentsView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionEnvironmentsView {
-    pub model_choices:
-        std::collections::BTreeMap<String, Vec<crate::launch_wizard::LaunchWizardOptionView>>,
     pub accounts: Vec<ExecutionAccountView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
@@ -2917,6 +3100,16 @@ pub enum BackendEvent {
     },
     ProjectNotification {
         notification: crate::project_notifications::NotificationIntent,
+        /// Show it without a sound (notification-toast-center FR-031).
+        silent: bool,
+    },
+    NativeNotificationPermission {
+        state: crate::native_notification_permission::NativePermissionState,
+    },
+    /// The saved settings, with the reason when an update was not saved.
+    NotificationSettings {
+        settings: gwt_config::NotificationsConfig,
+        error: Option<String>,
     },
     OrphanDaemonResult {
         message: String,
@@ -3028,6 +3221,27 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         pm: Option<Option<HomePmView>>,
         projects: Vec<HomeProjectConversationView>,
+        /// The chat with the overall PM. Omitted while it is off (#8152).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        all: Option<Box<crate::overall_pm::home::HomeOverallView>>,
+    },
+    /// What became of [`FrontendEvent::HomeMessageMove`] or
+    /// [`FrontendEvent::HomeMessageCancel`].
+    HomeMessageResult {
+        request_id: u64,
+        message_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    /// Reply to [`FrontendEvent::LoadHomeSessions`].
+    HomeSessions {
+        request_id: u64,
+        sessions: Vec<HomeSessionView>,
+        /// Issues whose work stopped without a session to open.
+        stopped: Vec<HomeIssueView>,
+        /// The first Issues in line, across the open projects.
+        next: Vec<HomeIssueView>,
+        unreadable: Vec<crate::overall_pm::home::Unreadable>,
     },
     /// Issue #7654: client-scoped reply to [`FrontendEvent::LoadDecisionCounts`].
     DecisionCounts {
@@ -3104,6 +3318,9 @@ pub enum BackendEvent {
         error: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u64>,
+        /// The recorded message, when it went to the overall PM.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
     },
     /// A refused window operation carries no child/PTY lifecycle evidence.
     WindowCommandError {
@@ -3263,9 +3480,43 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
+    /// The list, one spec in full, or why it could not be read.
+    Specs {
+        request_id: u64,
+        view: Box<crate::project_specs::SpecsView>,
+    },
+    SpecDetail {
+        request_id: u64,
+        view: Box<crate::project_specs::SpecDetailView>,
+    },
+    SpecsError {
+        request_id: u64,
+        message: String,
+        /// The spec that was asked for is not in the commit that was read.
+        missing: bool,
+    },
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
+    },
+    /// What the first setup found on this machine. `can_continue` is whether
+    /// GitHub, Git and at least one agent tool are ready.
+    SetupChecks {
+        checks: Vec<crate::setup_checks::SetupCheck>,
+        can_continue: bool,
+    },
+    /// The agents' GitHub Apps after a request. `open` is the page the browser
+    /// opens next: a path of gwt itself or a GitHub address.
+    GithubApps {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<Box<crate::github_apps::GithubAppsView>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        open: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// A first-run setup request was refused. `message` says why and what to
     /// do instead.
@@ -3378,6 +3629,13 @@ pub enum BackendEvent {
         #[serde(default)]
         has_more_before: bool,
     },
+    /// Follows [`Self::BoardEntries`] when the Board has open questions or
+    /// disagreements, or is shared on GitHub Discussions.
+    BoardDiscussionState {
+        id: String,
+        #[serde(flatten)]
+        state: crate::board_discussion_view::BoardDiscussionState,
+    },
     BoardHistoryPage {
         id: String,
         #[serde(serialize_with = "serialize_board_entries")]
@@ -3441,12 +3699,18 @@ pub enum BackendEvent {
         results: Vec<IndexSearchResult>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         suggestions: Vec<IndexSearchResult>,
+        /// Requested scopes this search could not read, so an empty result is
+        /// told apart from a missing index (search-window FR-007).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unavailable_scopes: Vec<String>,
     },
     ProjectIndexSearchError {
         id: String,
         query: String,
         request_id: u64,
         message: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unavailable_scopes: Vec<String>,
     },
     /// SPEC-2359 US-80: result of a Start Work duplicate-work advisory query.
     /// An empty `results` vector means "no strong match" — the advisory panel
@@ -3600,6 +3864,27 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadSessionHistory`].
+    SessionHistory {
+        request_id: u64,
+        session_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        history: Option<Box<crate::session_history::SessionHistoryView>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
+    /// taken unless the outcome is `refused`.
+    SessionContinueResult {
+        operation_id: String,
+        session_id: String,
+        outcome: crate::session_history::SessionContinueOutcome,
+        /// The window the agent comes back in, when it is already known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        window_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// Strong, exactly-correlated result for [`FrontendEvent::ContinueWork`].
     /// Success variants are emitted only after their required Host/ledger/Work
     /// readback; scheduling or PTY allocation is never success.
@@ -3616,6 +3901,12 @@ pub enum BackendEvent {
     LaunchProgress {
         id: String,
         message: String,
+        /// Absent for a note that belongs to no stage. The workspace state
+        /// carries the same launch for a screen that opens later.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage: Option<crate::launch_stage::LaunchStage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage_started_at_ms: Option<u64>,
     },
     ProjectIndexStatus {
         project_root: String,
@@ -3796,6 +4087,9 @@ pub enum BackendEvent {
         request_id: String,
         blocking: Vec<crate::update_drain::UpdateBlocker>,
         issue_numbers: Vec<u64>,
+        /// How many of the running agents have a seat host, and so go on
+        /// while gwt restarts (SPEC core/seat-host FR-024).
+        continuing_agents: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -3805,6 +4099,12 @@ pub enum BackendEvent {
         request_id: u64,
         report: Option<serde_json::Value>,
         error: Option<String>,
+    },
+    /// The one answer to a [`FrontendEvent::BugReport`].
+    BugReport {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: crate::cli::user_report::BugReportReply,
     },
     /// SPEC-1933 US-4: response to [`FrontendEvent::GetSystemSettings`].
     /// Carries the raw global `[ai].language` value from `~/.gwt/config.toml`
@@ -3850,6 +4150,8 @@ pub enum BackendEvent {
         /// redirect URL `http://127.0.0.1:<port>/oauth/callback` to register.
         #[serde(default)]
         oauth_redirect_port: u16,
+        /// Canonical Board on GitHub Discussions, for every project.
+        discussions: gwt_config::BoardDiscussionsConfig,
     },
     /// SPEC-2963 FR-030: a repo's per-project Board config (the raw
     /// `board.toml` override) plus its resolved effective routing, for the
@@ -3874,6 +4176,9 @@ pub enum BackendEvent {
         signed_in: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// The GitHub Discussions this local Board is copied to, when it is.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        discussion: Option<BoardDiscussionView>,
     },
     /// SPEC-1933 US-4: confirmation that
     /// [`FrontendEvent::UpdateSystemSettings`] persisted successfully.
@@ -4071,9 +4376,34 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
+        "specs",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "spec_detail",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "specs_error",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "first_run_setup",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "setup_checks",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "github_apps",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
     ),
     BackendEventPolicy::new(
         "first_run_setup_error",
@@ -4126,6 +4456,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         "project_agent_aggregate",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
+        "native_notification_permission",
+        BackendEventDeliveryClass::EphemeralStatus,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
+        "notification_settings",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "project_notification",
@@ -4527,6 +4867,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    BackendEventPolicy::new(
+        "session_history",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "session_continue_result",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
     // SPEC-2359 W-17 (FR-398): Resume started ack — one-shot, client-scoped,
     // always-deliver (same transport guarantee as errors).
     BackendEventPolicy::new(
@@ -4688,6 +5038,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
+        "bug_report",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "system_settings",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4756,6 +5111,8 @@ impl BackendEvent {
             BackendEvent::ProjectOwnerHealth { .. } => "project_owner_health",
             BackendEvent::ProjectAgentAggregate { .. } => "project_agent_aggregate",
             BackendEvent::ProjectNotification { .. } => "project_notification",
+            BackendEvent::NativeNotificationPermission { .. } => "native_notification_permission",
+            BackendEvent::NotificationSettings { .. } => "notification_settings",
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
@@ -4780,6 +5137,8 @@ impl BackendEvent {
             BackendEvent::PmConversation { .. } => "pm_conversation",
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",
+            BackendEvent::HomeMessageResult { .. } => "home_message_result",
+            BackendEvent::HomeSessions { .. } => "home_sessions",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",
@@ -4805,7 +5164,12 @@ impl BackendEvent {
             BackendEvent::IssueMonitorProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
+            BackendEvent::Specs { .. } => "specs",
+            BackendEvent::SpecDetail { .. } => "spec_detail",
+            BackendEvent::SpecsError { .. } => "specs_error",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
+            BackendEvent::SetupChecks { .. } => "setup_checks",
+            BackendEvent::GithubApps { .. } => "github_apps",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",
             BackendEvent::PoolAccountLoginStarted { .. } => "pool_account_login_started",
@@ -4828,6 +5192,7 @@ impl BackendEvent {
             BackendEvent::BranchEntries { .. } => "branch_entries",
             BackendEvent::RemoteStartWorkBranches { .. } => "remote_start_work_branches",
             BackendEvent::BoardEntries { .. } => "board_entries",
+            BackendEvent::BoardDiscussionState { .. } => "board_discussion_state",
             BackendEvent::BoardHistoryPage { .. } => "board_history_page",
             BackendEvent::ProfileSnapshot { .. } => "profile_snapshot",
             BackendEvent::ProjectEnvironmentSet { .. } => "project_environment_set",
@@ -4867,6 +5232,8 @@ impl BackendEvent {
             BackendEvent::LaunchWizardState { .. } => "launch_wizard_state",
             BackendEvent::WorkspaceResumableAgents { .. } => "workspace_resumable_agents",
             BackendEvent::WorkspaceResumeAgentError { .. } => "workspace_resume_agent_error",
+            BackendEvent::SessionHistory { .. } => "session_history",
+            BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
             BackendEvent::ContinueWorkOutcome { .. } => "continue_work_outcome",
             BackendEvent::LaunchProgress { .. } => "launch_progress",
@@ -4898,6 +5265,7 @@ impl BackendEvent {
             BackendEvent::MigrationError { .. } => "migration_error",
             BackendEvent::UpdateSettings { .. } => "update_settings",
             BackendEvent::HookDoctor { .. } => "hook_doctor",
+            BackendEvent::BugReport { .. } => "bug_report",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
@@ -4917,6 +5285,18 @@ impl BackendEvent {
         backend_event_policy(self.event_kind())
             .expect("BackendEvent variant must be present in BACKEND_EVENT_POLICIES")
     }
+}
+
+/// Where shareable Board posts are copied, and why the last copy did not reach
+/// GitHub (board-window FR-047). Read from the saved copy state only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BoardDiscussionView {
+    pub repository: String,
+    /// `signed_out` / `permission` / `disabled` / `rate_limit` / `network` / `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Stable machine-readable error code on [`BackendEvent::CustomAgentError`].
@@ -5605,6 +5985,7 @@ mod tests {
             window_id: None,
             error: Some("no pane bound to session session-1".to_string()),
             request_id: None,
+            message_id: None,
         };
 
         let value = serde_json::to_value(&event).expect("serialize pane_send_result");
@@ -6223,6 +6604,52 @@ mod tests {
 
     /// Issue #7731: the first-run setup's requests and its reply on the wire.
     #[test]
+    fn setup_check_requests_and_reply_keep_their_wire_shape() {
+        use crate::setup_checks::{CheckReason, CheckState, SetupCheck};
+        let parse = |value| serde_json::from_value::<FrontendEvent>(value).unwrap();
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "get_setup_checks" })),
+            FrontendEvent::GetSetupChecks
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "save_git_identity", "name": "Me", "email": "me@example.com" })),
+            FrontendEvent::SaveGitIdentity { name, email } if name == "Me" && email == "me@example.com"
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({ "kind": "start_github_sign_in" })),
+            FrontendEvent::StartGithubSignIn {
+                add_permission: false
+            }
+        ));
+        let reply = BackendEvent::SetupChecks {
+            checks: vec![SetupCheck {
+                id: "github".into(),
+                state: CheckState::Missing,
+                reason: Some(CheckReason::PermissionNeeded),
+                account: Some("octo".into()),
+                email: None,
+                missing: vec!["workflow".into()],
+            }],
+            can_continue: false,
+        };
+        assert_eq!(reply.delivery_policy().kind, "setup_checks");
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({
+                "kind": "setup_checks",
+                "can_continue": false,
+                "checks": [{
+                    "id": "github",
+                    "state": "missing",
+                    "reason": "permission_needed",
+                    "account": "octo",
+                    "missing": ["workflow"],
+                }],
+            })
+        );
+    }
+
+    #[test]
     fn first_run_setup_requests_and_reply_keep_their_wire_shape() {
         let read: FrontendEvent =
             serde_json::from_value(serde_json::json!({ "kind": "get_first_run_setup" })).unwrap();
@@ -6280,7 +6707,8 @@ mod tests {
         .expect("Home reads every open project's decisions with one request");
         assert!(matches!(
             load,
-            FrontendEvent::LoadHomeConversation { request_id: 3, history } if history.is_empty()
+            FrontendEvent::LoadHomeConversation { request_id: 3, history, all_before: None }
+                if history.is_empty()
         ));
         let send: FrontendEvent = serde_json::from_value(serde_json::json!({
             "kind": "home_pm_send",
@@ -6314,6 +6742,7 @@ mod tests {
             Ok(gwt_core::decision_queue::QueueSnapshot {
                 waiting_count: 1,
                 items: vec![item],
+                withdrawn: Vec::new(),
             }),
         );
         let event = BackendEvent::HomeConversation {
@@ -6335,6 +6764,7 @@ mod tests {
                     Err("The decision queue is unreadable.".to_string()),
                 ),
             ],
+            all: None,
         };
         assert_eq!(event.delivery_policy().kind, "home_conversation");
         let value = serde_json::to_value(event).expect("serialize");
@@ -6382,6 +6812,7 @@ mod tests {
                     text: "# not a heading <b>raw</b>".to_owned(),
                     timestamp: None,
                     source_key: Some("b".repeat(64)),
+                    author: None,
                 },
                 PmConversationMessage {
                     id: "a1".to_owned(),
@@ -6389,6 +6820,7 @@ mod tests {
                     text: "# Plan\n\n- **one** `code`\n\n1. ordered\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\ncargo test\n```\n\n<script>alert(1)</script>".to_owned(),
                     timestamp: None,
                     source_key: None,
+                    author: None,
                 },
             ],
             detail: None,
@@ -6985,10 +7417,12 @@ mod tests {
         // SPEC-2359 US-80: advisory results locate a prior Work by work_id.
         let target = IndexSearchTarget::Work {
             work_id: "work-feature-auth-abc123".to_string(),
+            issue_number: Some(2359),
         };
         let value = serde_json::to_value(&target).unwrap();
         assert_eq!(value["kind"], "work");
         assert_eq!(value["work_id"], "work-feature-auth-abc123");
+        assert_eq!(value["issue_number"], 2359);
         let parsed: IndexSearchTarget = serde_json::from_value(value).unwrap();
         assert_eq!(parsed, target);
     }
@@ -7008,6 +7442,7 @@ mod tests {
                 match_mode: Some(IndexSearchMatchMode::AllTerms),
                 matched_terms: vec!["Board".to_string(), "search".to_string()],
                 missing_terms: Vec::new(),
+                excerpt: None,
                 target: IndexSearchTarget::Board {
                     entry_id: "board-1".to_string(),
                 },
@@ -7021,14 +7456,17 @@ mod tests {
                 match_mode: Some(IndexSearchMatchMode::AllTerms),
                 matched_terms: vec!["Board".to_string()],
                 missing_terms: vec!["search".to_string()],
+                excerpt: None,
                 target: IndexSearchTarget::Board {
                     entry_id: "board-2".to_string(),
                 },
             }],
+            unavailable_scopes: vec!["files".to_string()],
         };
 
         let value = serde_json::to_value(&event).expect("serialize event");
         assert_eq!(value["kind"], "project_index_search_results");
+        assert_eq!(value["unavailable_scopes"][0], "files");
         assert_eq!(value["results"][0]["scope"], "board");
         assert_eq!(value["results"][0]["match_mode"], "all_terms");
         assert_eq!(value["results"][0]["matched_terms"][0], "Board");
@@ -8112,6 +8550,7 @@ mod tests {
             resolved_channel: Some("C-A".to_string()),
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
+            discussion: None,
         };
         let value = serde_json::to_value(&event).expect("serialize");
         assert_eq!(value["kind"], "project_board_config");
@@ -8147,6 +8586,7 @@ mod tests {
             teams_tenant_id: None,
             teams_default_channel: None,
             oauth_redirect_port: 8765,
+            discussions: Default::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");
         assert_eq!(value["kind"], "board_auth_status");
@@ -8154,6 +8594,7 @@ mod tests {
         assert_eq!(value["slack_client_id"], "C-id");
         assert_eq!(value["slack_has_secret"], true);
         assert_eq!(value["oauth_redirect_port"], 8765);
+        assert_eq!(value["discussions"]["enabled"], false);
         // The secret value itself is never part of the wire payload.
         assert!(value.get("slack_client_secret").is_none());
         assert!(value.get("client_secret").is_none());

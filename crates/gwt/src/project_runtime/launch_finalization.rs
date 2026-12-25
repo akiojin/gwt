@@ -1376,14 +1376,21 @@ impl FinalizedAgentCapabilityLaunch<'_> {
             None,
             None,
         )?;
-        crate::cli::execution_state::materialize_at_launch_with_permission_decision(
+        let bundle = crate::issue_monitor::issue_monitor_pending_launch_bundle(
+            &crate::issue_monitor_prefs_path_for_repo_path(project_root),
+            owner.number,
+        );
+        crate::cli::execution_state::materialize_at_launch_with_facts(
             worktree,
             owner.kind,
             owner.number,
             &session.id,
             execution_entrypoint,
             false,
-            permission_decision,
+            crate::cli::execution_state::LaunchRecordFacts {
+                permission_decision,
+                bundle: &bundle,
+            },
         )
         .map_err(|error| error.to_string())?;
         crate::cli::execution_state::ensure_generation_ledger(

@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 use time::Duration;
 
 use crate::pr_status::{
-    run_cached_list_command_with_observed_at, run_gh_command, GhCliOutput, MergedPrDeliveries,
-    MergedPrDelivery, MergedPrRow,
+    run_cached_list_command_with_observed_at, GhCliOutput, MergedPrDeliveries, MergedPrDelivery,
+    MergedPrRow,
 };
 
 /// Rows per REST page (GitHub's maximum).
@@ -199,7 +199,8 @@ pub fn read_merged_pr_observation(repo_path: &Path) -> Option<MergedPrObservatio
 /// merged".
 pub fn sync_merged_pr_deliveries(repo_path: &Path) -> Result<MergedPrDeliveries> {
     let store_path = store_path_for_repo_path(repo_path);
-    sync_with(&store_path, repo_path, run_gh_command).map(|outcome| outcome.deliveries)
+    sync_with(&store_path, repo_path, crate::pr_status::run_list_command)
+        .map(|outcome| outcome.deliveries)
 }
 
 /// Short-lived inventory cache for non-destructive Monitor reconciliation.
@@ -314,7 +315,7 @@ where
     // means the next sync re-reads the same pages.
     let _ = save_store(store_path, &store);
     Ok(MergedPrSyncOutcome {
-        deliveries: deliveries_from_store(&store),
+        deliveries: deliveries_from_store(&store, &crate::integration_base_branch(repo_path)),
         requests,
         complete,
     })
@@ -326,8 +327,8 @@ fn closed_pulls_endpoint(page: usize) -> String {
     )
 }
 
-fn deliveries_from_store(store: &MergedPrStore) -> MergedPrDeliveries {
-    MergedPrDeliveries::from_rows(store.merged.values().map(|record| MergedPrRow {
+fn deliveries_from_store(store: &MergedPrStore, integration_base: &str) -> MergedPrDeliveries {
+    let rows = store.merged.values().map(|record| MergedPrRow {
         head_ref: record.head_ref.clone(),
         delivery: Some(MergedPrDelivery {
             number: record.number,
@@ -335,7 +336,8 @@ fn deliveries_from_store(store: &MergedPrStore) -> MergedPrDeliveries {
             base_ref: record.base_ref.clone(),
             merged_at: record.merged_at.clone(),
         }),
-    }))
+    });
+    MergedPrDeliveries::from_rows(rows, integration_base)
 }
 
 fn load_store(path: &Path) -> MergedPrStore {
@@ -685,6 +687,60 @@ mod tests {
     }
 
     #[test]
+    fn default_branch_merge_is_the_delivery_without_develop() {
+        // workspace-initialization FR-060 (AC-045).
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let git = |args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        std::fs::create_dir(&repo).unwrap();
+        git(&["init", "-q", "-b", "trunk"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "seed",
+        ]);
+        git(&["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ]);
+        let store = store_in(&temp);
+        let sync = || {
+            let mut github =
+                FakeGitHub::with_rows(vec![merged_row(2, "trunk"), merged_row(1, "develop")]);
+            sync_with(&store, &repo, |_, args| github.serve(args))
+                .unwrap()
+                .deliveries
+                .deliveries
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sync(), ["work/issue-2"]);
+
+        git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        assert_eq!(
+            sync(),
+            ["work/issue-1"],
+            "develop stays the only delivery base"
+        );
+    }
+
+    #[test]
     fn successful_sync_freezes_only_the_first_raw_page() {
         let temp = tempfile::tempdir().unwrap();
         let store = store_in(&temp);
@@ -880,7 +936,7 @@ mod tests {
             .expect("a corrupt optional observation must preserve accumulated deliveries");
         assert!(recovered.observation.is_none());
         assert_eq!(recovered.merged.len(), 1);
-        assert!(deliveries_from_store(&recovered)
+        assert!(deliveries_from_store(&recovered, "develop")
             .deliveries
             .contains_key("work/shared"));
     }

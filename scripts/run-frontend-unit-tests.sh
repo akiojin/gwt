@@ -3,15 +3,21 @@ set -euo pipefail
 
 bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/close-project.test.mjs \
+  crates/gwt/web/__tests__/attachment-upload.test.mjs \
   crates/gwt/web/__tests__/project-execution-policy-model.test.mjs \
   crates/gwt/web/__tests__/time-format.test.mjs \
   crates/gwt/web/__tests__/socket-project-scope.test.mjs \
   crates/gwt/web/__tests__/frontend-route.test.mjs \
   crates/gwt/web/__tests__/hub-app.test.mjs \
   crates/gwt/web/__tests__/home-conversation.test.mjs \
+  crates/gwt/web/__tests__/issues-list.test.mjs \
+  crates/gwt/web/__tests__/home-places.test.mjs \
   crates/gwt/web/__tests__/home-tasks-model.test.mjs \
   crates/gwt/web/__tests__/first-run-setup.test.mjs \
   crates/gwt/web/__tests__/project-themes.test.mjs \
+  crates/gwt/web/__tests__/project-specs.test.mjs \
+  crates/gwt/web/__tests__/phone-connection.test.mjs \
+  crates/gwt/web-mobile/__tests__/link.test.mjs \
   crates/gwt/web/__tests__/app-chrome.test.mjs \
   crates/gwt/web/__tests__/contrast.test.mjs \
   crates/gwt/web/__tests__/theme-manager.test.mjs \
@@ -102,6 +108,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/toast-host.test.mjs \
   crates/gwt/web/__tests__/notification-center.test.mjs \
   crates/gwt/web/__tests__/notification-fanout.test.mjs \
+  crates/gwt/web/__tests__/notification-settings.test.mjs \
   crates/gwt/web/__tests__/playwright-cleanup.test.mjs \
   crates/gwt/web/__tests__/playwright-embedded-routes.test.mjs \
   crates/gwt/web/__tests__/system-settings-interaction-guard-wiring.test.mjs \
@@ -109,6 +116,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/clone-modal-focus-guard-wiring.test.mjs \
   crates/gwt/web/__tests__/recent-row-style.test.mjs \
   crates/gwt/web/__tests__/release-notes-window.test.mjs \
+  crates/gwt/web/__tests__/bug-report.test.mjs \
   crates/gwt/web/__tests__/surface-window-reopen.test.mjs \
   crates/gwt/web/__tests__/logs-process-facet.test.mjs \
   crates/gwt/web/__tests__/logs-scope-facet.test.mjs \

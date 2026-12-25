@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::OpenOptions,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -344,11 +344,30 @@ impl AgentMemberAssignment {
             })
     }
 
+    /// Whether this machine made the reservation. macOS renames a machine whose
+    /// name is taken on the network, so another name alone does not make it
+    /// another machine: the runtime record that the same process left here, with
+    /// its pid and start time, shows it is this one.
+    fn is_from_this_machine(&self, sessions_dir: &Path) -> bool {
+        self.host_id.is_empty()
+            || self.host_id == crate::process::current_hostname()
+            || self
+                .seat_session()
+                .filter(|id| gwt_agent::validate_session_id_path_component(id).is_ok())
+                .zip(self.host_started_at.filter(|started| *started > 0))
+                .is_some_and(|(id, started)| {
+                    let path =
+                        gwt_agent::runtime_state_path_for_pid(sessions_dir, self.host_pid, id);
+                    gwt_agent::SessionRuntimeState::load(&path)
+                        .is_ok_and(|runtime| runtime.host_started_at == Some(started))
+                })
+    }
+
     /// Whether the end of its Session left this seat to be restored: the host
     /// that ran it is gone, or an earlier step already noted the wait.
     fn is_left_for_restore(&self) -> bool {
         self.role == AgentAssignmentRole::Implementation
-            && (self.host_id.is_empty() || self.host_id == crate::process::current_hostname())
+            && self.is_from_this_machine(&gwt_core::paths::gwt_sessions_dir())
             && (self.is_waiting_seat() || !self.reserving_host_is_alive())
     }
 
@@ -818,7 +837,7 @@ pub fn validate_registered_profiles(
         };
         if registered_tool != tool {
             return Err(RegisteredProfileError(format!(
-                "Agent {name} has a fixed tool. In Settings → Issues → Candidates, select “Use registered profiles” to apply {name} ({registered_tool})."
+                "Agent {name} uses {registered_tool}, but this project's saved launch settings start it with {tool}. Ask the Project Manager to save the launch settings for {name} with {registered_tool}."
             )));
         }
     }
@@ -1180,6 +1199,10 @@ pub fn mutate_project_roster_snapshot(
                         state: SeatRestoreState::Waiting,
                     });
                     assignment.session_id = assignment.seat_session().map(str::to_string);
+                    // The wait outlasts the runtime record that showed whose it is.
+                    if !assignment.host_id.is_empty() {
+                        assignment.host_id = crate::process::current_hostname();
+                    }
                 }
             }
             apply_roster_action(
@@ -1335,7 +1358,7 @@ fn assignment_busy_probe(
     if !assignment_belongs_to(root, assignment) {
         return Decided(true);
     }
-    if !assignment.host_id.is_empty() && assignment.host_id != crate::process::current_hostname() {
+    if !assignment.is_from_this_machine(sessions_dir) {
         return Decided(true);
     }
     let Some(session_id) = &assignment.session_id else {
@@ -1578,10 +1601,7 @@ fn dead_project_assignments(
         .collect();
     // Missing recovery is deferred inside an existing Session operation;
     // Session leases always precede the prefs writer lock.
-    let host = crate::process::current_hostname();
-    let local = |assignment: &AgentMemberAssignment| {
-        assignment.host_id.is_empty() || assignment.host_id == host
-    };
+    let local = |assignment: &AgentMemberAssignment| assignment.is_from_this_machine(sessions_dir);
     let recover_missing = !gwt_agent::current_thread_holds_session_lease();
     let ids: std::collections::BTreeSet<_> = assignments
         .iter()
@@ -2623,6 +2643,29 @@ pub(crate) fn keep_seat_for_restore(
     )
 }
 
+/// This process now runs the agent of `session_id`, whose former host is gone
+/// (Issue #9051). The member keeps its assignment as if nothing happened, also
+/// when a reader already noted a wait for its restore.
+#[cfg(unix)]
+pub(crate) fn take_over_seat(root: &Path, session_id: &str) -> Result<bool, String> {
+    let started = crate::process::host_process_start_time(std::process::id());
+    let host = crate::process::current_hostname();
+    update_seats(
+        root,
+        |assignment| {
+            assignment.seat_session() == Some(session_id) && assignment.is_left_for_restore()
+        },
+        |mut assignment| {
+            assignment.session_id = Some(session_id.to_string());
+            assignment.restore = None;
+            assignment.host_id.clone_from(&host);
+            assignment.host_pid = std::process::id();
+            assignment.host_started_at = started;
+            Some(assignment)
+        },
+    )
+}
+
 /// Return the seat of a restore that ended before its window was installed.
 pub(crate) fn return_unopened_seat(root: &Path, reservation_id: &str) -> Result<bool, String> {
     update_seats(
@@ -3503,16 +3546,38 @@ fn locked_history(path: &Path) -> Result<(HistoryLock, HashSet<String>), String>
         .map_err(|error| error.to_string())?;
     file.try_lock_exclusive()
         .map_err(|error| format!("Agent name history is busy: {error}; retry assignment"))?;
-    let file = HistoryLock(file);
+    let mut file = HistoryLock(file);
+    let mut content = Vec::new();
+    file.0
+        .read_to_end(&mut content)
+        .map_err(|error| error.to_string())?;
     let mut used = HashSet::new();
-    for line in BufReader::new(&file.0).lines() {
-        let line = line.map_err(|error| error.to_string())?;
-        let name: String = serde_json::from_str(&line)
-            .map_err(|error| format!("Agent name history is corrupt: {error}"))?;
-        if name.trim().is_empty() {
-            return Err("Agent name history contains an empty identity".into());
+    let mut unreadable = 0;
+    // The file is append-only, so a line that cannot be read never becomes
+    // readable again. Its name is lost either way; refusing the whole history
+    // for it would leave the project without any new name for good.
+    for line in content
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        match serde_json::from_slice::<String>(line) {
+            Ok(name) if !name.trim().is_empty() => {
+                used.insert(name.to_lowercase());
+            }
+            _ => unreadable += 1,
         }
-        used.insert(name.to_lowercase());
+    }
+    if unreadable > 0 {
+        tracing::warn!(
+            path = %path.display(),
+            unreadable,
+            "agent name history has unreadable lines; the other names are kept"
+        );
+    }
+    // A write that was cut short leaves no line end. The next name must not
+    // become part of that line.
+    if content.last().is_some_and(|byte| *byte != b'\n') {
+        file.0.write_all(b"\n").map_err(|error| error.to_string())?;
     }
     Ok((file, used))
 }
@@ -3546,8 +3611,8 @@ pub fn remember(history_path: &Path, names: &HashSet<String>) -> Result<(), Stri
     Ok(())
 }
 
-/// Reserve the name durably before publishing it. Busy/corrupt history fails
-/// closed; callers may retry without inventing or reusing a visible identity.
+/// Reserve the name durably before publishing it. Busy history fails closed;
+/// callers may retry without inventing or reusing a visible identity.
 pub fn allocate(
     history_path: &Path,
     language: &str,
@@ -3567,6 +3632,22 @@ pub fn allocate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One line cut short must not leave the project without names for good.
+    #[test]
+    fn an_unreadable_history_line_costs_only_its_own_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent-names.jsonl");
+        let mut content = b"\"Maple\"\n\xff\xfe\n\"  \"\n\"Oak\"\n\"Ced".to_vec();
+        std::fs::write(&path, &content).unwrap();
+
+        remember(&path, &HashSet::from(["Birch".to_string()])).unwrap();
+
+        content.extend_from_slice(b"\n\"Birch\"\n");
+        assert_eq!(std::fs::read(&path).unwrap(), content);
+        let (_lock, used) = locked_history(&path).unwrap();
+        assert_eq!(used, ["maple", "oak", "birch"].map(str::to_string).into());
+    }
 
     #[test]
     fn rename_preserves_member_and_session_facts_and_rejects_invalid_or_stale_drafts() {
@@ -3878,6 +3959,82 @@ mod tests {
         let dead = dead_project_assignments(&root, &path, &sessions).unwrap();
         assert!(dead.assignments.is_empty(), "both Sessions are live");
         assert_eq!(snapshots() - before, 1);
+    }
+
+    #[test]
+    fn a_renamed_machine_still_frees_the_members_its_ended_sessions_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Resize { size: 2 },
+            None,
+        )
+        .unwrap();
+        // Both were reserved by a gwt process that is gone, under another
+        // machine name. Only the first left its runtime record here.
+        let (gone_pid, gone_since) = (4_000_000_000, 1);
+        let mut members = Vec::new();
+        let mut ended = Vec::new();
+        for token in ["ours", "elsewhere"] {
+            let member =
+                reserve_project_member(&root, &sessions, token, None, None, None, None).unwrap();
+            let session = gwt_agent::Session::new(&root, "main", gwt_agent::AgentId::Codex);
+            session.save(&sessions).unwrap();
+            bind_project_member_session(&root, &member.agent_member_id, token, &session.id)
+                .unwrap();
+            members.push(member.agent_member_id);
+            ended.push(session);
+        }
+        assert_ne!(members[0], members[1]);
+        for session in &mut ended {
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.save(&sessions).unwrap();
+        }
+        let mut runtime = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Stopped);
+        runtime.host_started_at = Some(gone_since);
+        runtime.child_pid = Some(gone_pid + 1);
+        runtime.child_started_at = Some(gone_since);
+        runtime
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions,
+                gone_pid,
+                &ended[0].id,
+            ))
+            .unwrap();
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            for member in &mut prefs.agent_roster.as_mut().unwrap().members {
+                let Some(assignment) = member.assignment.as_mut() else {
+                    continue;
+                };
+                assignment.host_id = "old-name".into();
+                assignment.host_pid = gone_pid;
+                assignment.host_started_at = Some(gone_since);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let roster = read_project_roster(&root, &sessions).unwrap();
+        let held = |id: &String| {
+            roster
+                .members
+                .iter()
+                .find(|member| &member.agent_member_id == id)
+                .unwrap()
+                .assignment
+                .is_some()
+        };
+        assert!(!held(&members[0]), "its Session ended on this machine");
+        assert!(
+            held(&members[1]),
+            "nothing here shows that the other machine's Session ended"
+        );
     }
 
     #[test]
@@ -5960,12 +6117,10 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_busy_history_refuses_without_reusing_an_identity() {
+    fn busy_history_refuses_without_reusing_an_identity() {
         use fs2::FileExt;
         let temp = tempfile::tempdir().unwrap();
         let history = temp.path().join("names.jsonl");
-        std::fs::write(&history, "broken record\n").unwrap();
-        assert!(allocate(&history, "en", &HashSet::new(), &HashSet::new()).is_err());
         std::fs::write(&history, "").unwrap();
         let lock = std::fs::File::open(&history).unwrap();
         lock.lock_exclusive().unwrap();

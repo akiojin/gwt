@@ -278,7 +278,8 @@ run("macos install scripts install and remove both public command shims", () => 
   assert.match(install, /gwt-macos-\$\{ARCH\}\.tar\.gz/);
   assert.match(install, /for BIN in gwt gwtd/);
   assert.match(install, /chmod \+x "\$INSTALL_DIR\/\$BIN"/);
-  assert.match(uninstall, /for BIN in gwt gwtd/);
+  assert.match(install, /chmod \+x "\$INSTALL_DIR\/gwtctl"/);
+  assert.match(uninstall, /for BIN in gwt gwtd gwtctl/);
   assert.match(uninstall, /rm -f "\$INSTALL_DIR\/\$BIN"/);
 });
 
@@ -404,11 +405,10 @@ run("Nightly CI proves the Rust suites with default parallelism three times", ()
       defaultParallelJob.indexOf("1..3 | ForEach-Object"),
     "the --no-run build must precede the timed three-run loop"
   );
-  // `-p gwt-core` is excluded: it fails Windows default parallelism on its
-  // own defects, and including it would fail every PR. `--bin gwt` is back
-  // since #4014 fixed the close-finalizer deadlock that stalled it. Assert
-  // the loop's cargo invocations positively — matching comment prose
-  // negatively would pass or fail on how the exclusions happen to be worded.
+  // `--bin gwt` is back since #4014 fixed the close-finalizer deadlock that
+  // stalled it. `-p gwt-core` runs in a loop of its own
+  // (process-env-thread-local-seam FR-008), so neither result hides the other.
+  // Assert the loops' cargo invocations positively.
   const loopBody = defaultParallelJob.slice(
     defaultParallelJob.indexOf("1..3 | ForEach-Object")
   );
@@ -418,8 +418,11 @@ run("Nightly CI proves the Rust suites with default parallelism three times", ()
     .filter((line) => line.startsWith("cargo "));
   assert.deepStrictEqual(
     loopCommands,
-    ["cargo test -p gwt --lib --bin gwt --all-features"],
-    "the timed loop must run exactly the targets proven green under Windows default parallelism"
+    [
+      "cargo test -p gwt --lib --bin gwt --all-features",
+      "cargo test -p gwt-core --lib --all-features",
+    ],
+    "the timed loops must run exactly these targets under Windows default parallelism"
   );
   // The `--bin gwt` tests must be compiled outside the timed loop as well
   // (#4014), or its first iteration pays for that build.
@@ -428,12 +431,20 @@ run("Nightly CI proves the Rust suites with default parallelism three times", ()
     /cargo test -p gwt --lib --bin gwt --all-features --no-run/,
     "the --no-run build must cover the --bin gwt target the loop runs"
   );
-  // Keep each exclusion tied to its reason so it cannot quietly become
-  // permanent once the underlying defect is fixed.
+  assert.equal(
+    (loopBody.match(/1\.\.3 \| ForEach-Object/g) || []).length,
+    2,
+    "each suite must be proven three times"
+  );
   assert.match(
     defaultParallelJob,
-    /`-p gwt-core` is absent[\s\S]*?await their own owner/,
-    "the gwt-core exclusion must carry its reason and its follow-up"
+    /cargo test -p gwt-core --lib --all-features --no-run/,
+    "the --no-run build must cover the gwt-core target as well"
+  );
+  assert.match(
+    defaultParallelJob,
+    /name: Prove the default-parallel gwt-core suite is stable\r?\n +if: \$\{\{ !cancelled\(\)/,
+    "a red gwt loop must not skip the gwt-core loop"
   );
   for (const command of [
     "cargo test -p gwt-agent --lib real_bun_global_placeholder_fixture",

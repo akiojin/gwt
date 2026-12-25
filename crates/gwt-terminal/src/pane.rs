@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     pty::{
-        CursorPositionReport, GrokPromptReadiness, PendingPty, PtyHandle, SpawnConfig,
+        CursorPositionReport, GrokPromptReadiness, PendingPty, PtyHandle, PtySpawn, SpawnConfig,
         TerminalReply,
     },
     TerminalError,
@@ -359,27 +359,8 @@ impl PendingPane {
     }
 
     pub fn release(self) -> Result<Pane, TerminalError> {
-        let pty = Arc::new(self.pty.release()?);
-        let child_pid = pty.process_id();
-        Ok(Pane {
-            id: self.id,
-            pty,
-            parser: vt100::Parser::new_with_callbacks(
-                self.rows,
-                self.cols,
-                SNAPSHOT_SCROLLBACK_REPLAY_LIMIT,
-                TerminalCallbacks::default(),
-            ),
-            status: PaneStatus::Running,
-            child_pid,
-            last_exit: None,
-            output_seq: 0,
-            incomplete_output_tail: Vec::new(),
-            choice_open: false,
-            query_prefix: Vec::new(),
-            snapshot_cache: OnceLock::new(),
-            has_completed_resize: false,
-        })
+        let pty = self.pty.release()?;
+        Ok(Pane::over_pty(self.id, pty, self.rows, self.cols))
     }
 
     pub fn abort(self) -> Result<(), TerminalError> {
@@ -459,19 +440,38 @@ impl Pane {
     }
 
     /// Create a new pane from a fully resolved PTY spawn configuration.
-    pub fn new_with_spawn_config(id: String, config: SpawnConfig) -> Result<Self, TerminalError> {
+    pub fn new_with_spawn_config(
+        id: String,
+        config: impl Into<PtySpawn>,
+    ) -> Result<Self, TerminalError> {
         Self::new_with_spawn_config_and_attempt_observer(id, config, || {})
     }
 
     /// Observe the OS child-spawn attempt while constructing this pane.
     pub fn new_with_spawn_config_and_attempt_observer(
         id: String,
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         on_attempt: impl FnOnce(),
     ) -> Result<Self, TerminalError> {
-        let rows = config.rows;
-        let cols = config.cols;
-        let pty = Arc::new(PtyHandle::spawn_with_attempt_observer(config, on_attempt)?);
+        let spawn = spawn.into();
+        let (rows, cols) = (spawn.config.rows, spawn.config.cols);
+        let pty = PtyHandle::spawn_with_attempt_observer(spawn, on_attempt)?;
+        Ok(Self::over_pty(id, pty, rows, cols))
+    }
+
+    /// Show a seat that a seat host kept running. Its reader starts with the
+    /// current screen, so the pane needs no history of its own.
+    #[cfg(unix)]
+    pub fn over_seat_host(
+        id: String,
+        connection: crate::seat_host::SeatHostConnection,
+    ) -> Result<Self, TerminalError> {
+        let size = connection.size();
+        let pty = PtyHandle::adopt_seat(connection)?;
+        Ok(Self::over_pty(id, pty, size.rows, size.cols))
+    }
+
+    fn over_pty(id: String, pty: PtyHandle, rows: u16, cols: u16) -> Self {
         let child_pid = pty.process_id();
         let parser = vt100::Parser::new_with_callbacks(
             rows,
@@ -480,9 +480,9 @@ impl Pane {
             TerminalCallbacks::default(),
         );
 
-        Ok(Self {
+        Self {
             id,
-            pty,
+            pty: Arc::new(pty),
             parser,
             status: PaneStatus::Running,
             child_pid,
@@ -493,21 +493,21 @@ impl Pane {
             query_prefix: Vec::new(),
             snapshot_cache: OnceLock::new(),
             has_completed_resize: false,
-        })
+        }
     }
 
     /// Create a pane whose target remains blocked behind a one-shot gate until
     /// [`PendingPane::release`] succeeds.
     pub fn new_pending_with_spawn_config(
         id: String,
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
     ) -> Result<PendingPane, TerminalError> {
         Self::new_pending_with_spawn_config_and_attempt_observer(
             id,
-            config,
+            spawn,
             gate_program,
             gate_args_prefix,
             nonce,
@@ -518,16 +518,16 @@ impl Pane {
     /// Observe the pending gate's actual OS child-spawn attempt.
     pub fn new_pending_with_spawn_config_and_attempt_observer(
         id: String,
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
         on_attempt: impl FnOnce(),
     ) -> Result<PendingPane, TerminalError> {
-        let rows = config.rows;
-        let cols = config.cols;
+        let spawn = spawn.into();
+        let (rows, cols) = (spawn.config.rows, spawn.config.cols);
         let pty = PtyHandle::spawn_pending_with_attempt_observer(
-            config,
+            spawn,
             gate_program,
             gate_args_prefix,
             nonce,

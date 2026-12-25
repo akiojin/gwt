@@ -104,9 +104,18 @@ fn run_with(ops: &mut impl UpdateCliOps, cmd: UpdateRunMode) -> RunOutcome {
             let _ = ops.flush_stdout();
 
             let mut line = String::new();
-            if ops.read_line(&mut line).is_err() {
-                ops.write_stderr("Failed to read input.\n");
-                return RunOutcome::Code(1);
+            match ops.read_line(&mut line) {
+                Err(_) => {
+                    ops.write_stderr("Failed to read input.\n");
+                    return RunOutcome::Code(1);
+                }
+                // The input ended before an answer. Only an entered empty line
+                // takes the default.
+                Ok(0) => {
+                    ops.write_stderr("No answer was given. Update cancelled.\n");
+                    return RunOutcome::Code(1);
+                }
+                Ok(_) => {}
             }
             let answer = line.trim().to_ascii_lowercase();
             if !answer.is_empty() && answer != "y" {
@@ -164,7 +173,7 @@ fn run_with(ops: &mut impl UpdateCliOps, cmd: UpdateRunMode) -> RunOutcome {
                         return RunOutcome::Code(1);
                     }
                 };
-            if update::load_update_resume_marker().is_some() {
+            if update::update_awaits_restart(UtcTimestamp::now()) {
                 ops.write_stderr(UPDATE_AWAITING_RESTART);
                 return RunOutcome::Code(1);
             }
@@ -196,6 +205,7 @@ fn run_with(ops: &mut impl UpdateCliOps, cmd: UpdateRunMode) -> RunOutcome {
                 projects: Vec::new(),
                 attempt: 1,
                 helper_pid: Some(old_pid),
+                target_exe: update::update_resume_target(),
             };
             if let Err(error) = update::persist_update_resume_marker(&marker) {
                 ops.write_stderr(&format!("Failed to apply update: {error}\n"));
@@ -265,7 +275,7 @@ pub fn run(cmd: UpdateRunMode) -> i32 {
                 }
             };
         }
-        if update::load_update_resume_marker().is_some() {
+        if update::update_awaits_restart(UtcTimestamp::now()) {
             ops.write_stderr(UPDATE_AWAITING_RESTART);
             return 1;
         }

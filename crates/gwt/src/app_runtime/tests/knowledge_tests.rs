@@ -149,7 +149,7 @@ fn app_runtime_knowledge_search_transient_failure_stays_silent_with_retry_direct
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    write_fake_project_index_runtime_with_missing_issues_scope(temp.path());
+    write_fake_project_index_runtime_with_missing_issues_scope();
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -1690,9 +1690,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
                 done.send(()).expect("worker completed");
             });
         }
-        finished
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("worker log received");
+        finished.recv().expect("worker log received");
     }
 
     let error_tab = sample_project_tab_with_window_at(

@@ -251,6 +251,15 @@ fn prepare_project_open(
 ) -> Result<ProjectNavigationPayload, String> {
     let target = resolve_project_target(&path)?;
     let project_key = gwt_core::paths::resolve_project_scope(&target.project_root).hash;
+    if !gwt::overall_pm::is_home(&target.project_root) {
+        // Before anything is saved for it: only a project gwt has no record of
+        // waits for its first order.
+        let known = gwt::workspace_state_path(&target.project_root).exists()
+            || gwt::issue_monitor_prefs_path_for_repo_path(&target.project_root).exists();
+        if let Err(error) = gwt::hold_until_first_order(&target.project_root, known) {
+            tracing::warn!(%error, "the project's first order could not be recorded");
+        }
+    }
     let workspace =
         load_restored_workspace_state(&target.project_root).map_err(|error| error.to_string())?;
     let window_restores = prepare_open_project_window_restores(
@@ -623,6 +632,11 @@ impl AppRuntime {
         request
     }
 
+    /// Create the overall PM's place when it is not there yet, and open it.
+    pub(super) fn request_overall_pm_home(&mut self) -> Vec<OutboundEvent> {
+        self.request_project_open(PathBuf::new(), ProjectNavigationSource::OverallPm)
+    }
+
     fn request_project_open(
         &mut self,
         path: PathBuf,
@@ -636,11 +650,18 @@ impl AppRuntime {
         let request_for_worker = request.clone();
         let proxy = self.proxy.clone();
         let sessions_dir = self.sessions_dir.clone();
+        let prepares_overall_pm = request.source == ProjectNavigationSource::OverallPm;
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             proxy.send(UserEvent::ProjectNavigationPrepared(Box::new(
                 ProjectNavigationPrepared {
                     request: request_for_worker,
-                    result: prepare_project_open(path, sessions_dir),
+                    result: if prepares_overall_pm {
+                        gwt::overall_pm::prepare_home()
+                            .map_err(|error| error.to_string())
+                            .and_then(|home| prepare_project_open(home, sessions_dir))
+                    } else {
+                        prepare_project_open(path, sessions_dir)
+                    },
                 },
             )));
         }) {
@@ -663,6 +684,11 @@ impl AppRuntime {
         message: String,
     ) -> Vec<OutboundEvent> {
         let event = match source {
+            // Nobody asked for it, and the next look tries again.
+            ProjectNavigationSource::OverallPm => {
+                tracing::warn!(%message, "the overall PM's place could not be opened");
+                return Vec::new();
+            }
             ProjectNavigationSource::Clone { .. } => BackendEvent::CloneProjectError {
                 message,
                 existing_project_key: None,
@@ -804,7 +830,10 @@ impl AppRuntime {
         ) {
             return self.project_open_error_events(&source, error.to_string());
         }
-        self.remember_prepared_recent_project(&prepared);
+        let overall_pm = source == ProjectNavigationSource::OverallPm;
+        if !overall_pm {
+            self.remember_prepared_recent_project(&prepared);
+        }
         let existing_tab_id =
             self.project_tab_incarnations
                 .iter()
@@ -891,8 +920,10 @@ impl AppRuntime {
         let mut events = vec![
             self.hub_state_broadcast(),
             self.workspace_state_broadcast(&context),
-            opened,
         ];
+        if !overall_pm {
+            events.push(opened);
+        }
         if new_tab {
             if self.project_execution_admission(&context, &[]).is_ok() {
                 events.extend(
@@ -1405,5 +1436,50 @@ impl AppRuntime {
             ),
             self.hub_state_broadcast(),
         ]
+    }
+}
+
+#[cfg(test)]
+mod first_order_tests {
+    use super::*;
+
+    /// first-run-setup FR-026: only a project gwt has no record of waits, and
+    /// opening it again never raises the wait anew.
+    #[test]
+    fn only_a_project_opened_for_the_first_time_waits_for_its_first_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        gwt::overall_pm::set_enabled(true).unwrap();
+        let open = |name: &str| {
+            let root = temp.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            assert!(gwt_core::process::hidden_command("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success());
+            let target = resolve_project_target(&root).unwrap().project_root;
+            (root, target)
+        };
+        let waits = |target: &Path| {
+            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(target))
+                .unwrap()
+                .start_gate
+                .waits_for_first_order()
+        };
+        let prepare = |root: &Path| {
+            assert!(prepare_project_open(root.to_path_buf(), temp.path().join("sessions")).is_ok());
+        };
+
+        let (root, target) = open("new");
+        prepare(&root);
+        assert!(waits(&target));
+
+        let (root, target) = open("known");
+        let path = gwt::issue_monitor_prefs_path_for_repo_path(&target);
+        gwt::save_issue_monitor_prefs(&path, &gwt::IssueMonitorPrefs::default()).unwrap();
+        prepare(&root);
+        assert!(!waits(&target));
     }
 }

@@ -125,7 +125,7 @@ async function prepareProject(page: Page, directory: string, label: string, memb
   await mkdir(prefs, { recursive: true });
   seedFixturePm(prefs);
   await writeFile(join(prefs, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false,
-    terminal_queue_auto_refill: false, max_active_agents: 1, priority_order: [],
+    max_active_agents: 1, priority_order: [],
     // Stable fixture members still pass through the real owner's reservation.
     // Random catalog initials make independent fixture projects collide.
     agent_roster: { schema_version: 1, revision: 1, members: [{

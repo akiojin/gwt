@@ -2,6 +2,7 @@
 
 pub mod asset_io;
 pub mod assets;
+mod codex_config_edit;
 pub mod codex_home;
 pub mod codex_hook_trust;
 pub mod codex_managed_config;
@@ -22,6 +23,7 @@ pub fn observe_hook_operation(_kind: &'static str, _path: &std::path::Path) {
 mod guidance;
 pub mod hooks;
 pub mod inspection_guidance;
+pub mod overall_pm_guidance;
 pub mod pm_guidance;
 pub mod provider_hooks;
 pub mod registry;
@@ -50,8 +52,7 @@ pub use codex_managed_config::{
     CODEX_CONTEXT_MANAGEMENT_EXPERIMENTAL_MODE_KEY, CODEX_FEATURE_TABLE_MIN_VERSION,
 };
 pub use coordination_guidance::{
-    generate_coordination_guidance, generate_coordination_guidance_for_claude,
-    generate_coordination_guidance_for_codex,
+    generate_coordination_guidance, generate_coordination_guidance_for,
 };
 pub use distribute::{
     distribute_to_worktree, distribute_to_worktree_for_targets,

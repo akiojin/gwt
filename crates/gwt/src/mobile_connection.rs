@@ -195,6 +195,9 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
+    pub(crate) fn public_key(&self) -> &[u8] {
+        &self.public_key
+    }
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -411,6 +414,81 @@ impl MobileConnection {
             order_failed: AtomicBool::new(false),
             native_revocation,
         }
+    }
+
+    /// Whether half of the session's life is over, so that the phone should
+    /// prove its key again to keep the connection.
+    pub(crate) fn renewal_due(&self, now: u64) -> bool {
+        self.session.lock().is_ok_and(|session| {
+            now >= session.issued_at + (session.expires_at - session.issued_at) / 2
+        })
+    }
+
+    /// A fresh challenge for the same device on the same verified peer.
+    pub(crate) fn challenge_renewal(
+        &self,
+        peer: &PeerBinding,
+        now: u64,
+    ) -> Result<AuthenticationChallenge, AuthorizationError> {
+        let (session, mut authority) = self.lock_for_renewal(peer)?;
+        let claimed = authority.reconnects.contains_key(&peer.connection_id);
+        if !claimed {
+            authority.claim_reconnect(&session.device_id, peer.connection_id, now)?;
+        }
+        let challenge =
+            authority.challenge_peer_bound(&session.device_id, &session.project, peer, now);
+        if !claimed {
+            authority.reconnects.remove(&peer.connection_id);
+        }
+        challenge
+    }
+
+    /// Extend the session by one more proof of the device key. Its device,
+    /// Project, peer and input sequence stay; a revoked or expired device, or
+    /// a session that already ended, cannot be renewed.
+    pub(crate) fn renew(
+        &self,
+        challenge_id: &str,
+        peer: &PeerBinding,
+        signature: &[u8],
+        now: u64,
+    ) -> Result<(), AuthorizationError> {
+        let (mut session, mut authority) = self.lock_for_renewal(peer)?;
+        drop(authority.check_session(&session, &session.project, || now)?);
+        let renewed = authority.authenticate_peer_bound(challenge_id, peer, signature, now)?;
+        if renewed.device_id != session.device_id || renewed.project != session.project {
+            return Err(AuthorizationError::WrongPeer);
+        }
+        session.issued_at = renewed.issued_at;
+        session.expires_at = renewed.expires_at;
+        Ok(())
+    }
+
+    fn lock_for_renewal(
+        &self,
+        peer: &PeerBinding,
+    ) -> Result<
+        (
+            std::sync::MutexGuard<'_, AuthenticatedSession>,
+            std::sync::RwLockWriteGuard<'_, MobileAuthorization>,
+        ),
+        AuthorizationError,
+    > {
+        let session = self
+            .session
+            .lock()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        let authority = self
+            .authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        if self.native_revocation.revoked.load(Ordering::Acquire) {
+            return Err(AuthorizationError::Revoked);
+        }
+        if session.peer_binding.as_ref() != Some(peer) {
+            return Err(AuthorizationError::WrongPeer);
+        }
+        Ok((session, authority))
     }
 
     /// Authorize a peer-bound read without consuming an input sequence.
@@ -1292,6 +1370,25 @@ impl MobileAuthorization {
         now: u64,
     ) -> Result<DeviceRecord, AuthorizationError> {
         self.approve_pairing(request_id, Some(peer), now)
+    }
+
+    /// Approve a proven peer-bound request on its still open connection, for
+    /// the PC control plane, which holds no peer: a closed connection already
+    /// withdrew its request ([`Self::close_pairing_connection`]).
+    pub(crate) fn approve_proven(
+        &mut self,
+        request_id: &str,
+        now: u64,
+    ) -> Result<DeviceRecord, AuthorizationError> {
+        let peer = self
+            .pending
+            .get(request_id)
+            .ok_or(AuthorizationError::UnknownRequest)?
+            .peer
+            .as_ref()
+            .map(|proof| proof.binding.clone())
+            .ok_or(AuthorizationError::WrongPeer)?;
+        self.approve_peer_bound(request_id, &peer, now)
     }
 
     fn approve_pairing(

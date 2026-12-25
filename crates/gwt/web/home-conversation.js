@@ -3,8 +3,9 @@ import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
-import { HUB_DECISIONS_URL_PATH } from "./frontend-route.js";
+import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
+import { takeHomeQuote } from "./home-quote.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). Rendered by the React surface `HomeConversation`
@@ -20,6 +21,12 @@ import { agentAvatar } from "./agent-avatar.js";
 // wait for it, so no PM has to be running. A new message goes to the PM of
 // the chosen project (`sendToPm`). The waiting count is the sum of the
 // queues' own counts, the same number the header and the Decide screen show.
+//
+// With the overall PM on, the reply also carries `all` and Home has three
+// places (SPEC pm-conversation-home FR-023): All is one chat with the overall
+// PM, Channels lists the projects and opens the chat with a project's PM, and
+// Sessions lists the work of every project. A place narrows this same state;
+// without `all`, Home stays the one conversation described above.
 //
 // A topic is settled here once the queue confirmed its answer. Nothing about
 // a settled topic is stored: after a reload the queue is the only source.
@@ -53,6 +60,31 @@ const COPY = {
   loadFailed: project => `Decisions for ${project} could not be read. This list may be incomplete. Open the project to check for waiting decisions.`,
 };
 
+const PLACES_COPY = {
+  allRole: "Overall Project Manager",
+  channelRole: "Project Manager",
+  channelPm: project => `${project} PM`,
+  greeting: {
+    waiting: count => `${count === 1 ? "One decision is" : `${count} decisions are`} waiting for you in this chat. `
+      + "Answer with the buttons, or send me instructions for any project.",
+    clear: "Send me instructions for any project from the box below. I pass them on and report the results here.",
+  },
+  recorded: "Received. The overall Project Manager reads it next.",
+  cancelled: "Cancelled. It was not passed on.",
+  answered: answer => `Answered: ${answer}`,
+  closed: "This decision is no longer open.",
+  states: {
+    starting: "The overall Project Manager is starting. Messages wait until it is ready.",
+    stopped: "The overall Project Manager is not running. Messages wait until it starts.",
+  },
+  delivery: { queued: "Waiting", delivered: "Passed on", unavailable: "Not available" },
+  unreadable: "The conversation with the overall Project Manager could not be read. It may be incomplete. Reload Home to try again.",
+  notMoved: "The change was not made. Check the message, then try again.",
+};
+const HOME_PLACES = Object.freeze(["all", "channels", "sessions"]);
+// The composer target of the overall PM; a project key is always 16 hex digits.
+const OVERALL_PM = "all";
+
 const SEND_TIMEOUT_MS = 15_000;
 // A provider can fail without leaving a native message or a session status.
 const REPLY_WAIT_MS = 120_000;
@@ -64,13 +96,16 @@ const isoTime = ms => new Date(ms).toISOString();
 const EMPTY_STATE = Object.freeze({
   pm: null,
   catalogLoaded: false, hasProjects: false, loaded: false, appliedRequest: 0, projects: [],
-  settled: [], hidden: [], sent: [], sentCount: 0,
+  settled: [], hidden: [], sent: [], sentCount: 0, sentBy: {},
   pending: null, failure: null, replyTo: null,
+  // The three places, once the overall PM answers.
+  all: null, place: "all", channel: null, jump: null,
+  sessions: { loaded: false, appliedRequest: 0, items: [], unreadable: [] },
 });
 
 // What a decisions snapshot changes. It keeps each queue as delivered; the
 // view below reads them.
-function withDecisions(state, event) {
+function withDecisions(state, event, olderPage = false) {
   if (!Number.isSafeInteger(event.request_id) || event.request_id <= state.appliedRequest) return state;
   const priorProjects = new Map(state.projects.map(project => [project.key, project]));
   const projects = (event.projects || []).map((project, index) => {
@@ -85,10 +120,29 @@ function withDecisions(state, event) {
   });
   // A rejected worker reply has queues with errors but no fresh PM view.
   const pm = event.pm === undefined ? state.pm : event.pm;
+  // The same rejected reply says nothing about the overall PM either.
+  const all = event.all === undefined && event.pm === undefined ? state.all : withOverallMessages(state.all, event.all, olderPage);
   return withProjects({
-    ...state, pm, loaded: true, appliedRequest: event.request_id,
+    ...state, pm, all, loaded: true, appliedRequest: event.request_id,
     sent: reconcileSent(state.sent, projects),
   }, projects);
+}
+
+// The overall PM's chat keeps the pages the user loaded in front of the latest
+// one. A chat that only grew is cut back to the latest page at the limit.
+function withOverallMessages(previous, all, olderPage) {
+  if (!all) return null;
+  const messages = all.messages || [];
+  if (!previous) return { ...all, messages, paged: false };
+  if (olderPage) {
+    const known = new Set(previous.messages.map(message => message.id));
+    return { ...previous, before: all.before ?? null, paged: true,
+      messages: [...messages.filter(message => !known.has(message.id)), ...previous.messages] };
+  }
+  const latest = new Set(messages.map(message => message.id));
+  const kept = previous.messages.slice(0, Math.max(0, previous.messages.findIndex(message => latest.has(message.id))));
+  if (!kept.length || (!previous.paged && kept.length + messages.length > HOME_HISTORY_LIMIT)) return { ...all, messages, paged: false };
+  return { ...all, messages: [...kept, ...messages], before: previous.before, paged: previous.paged };
 }
 
 // Issue #5016 AC-15: the most PM messages Home keeps per project as the live
@@ -124,9 +178,25 @@ export function conversationHistory(previous, conversation) {
   };
 }
 
+// One line per project for the project list: who waits, and what was said last.
+function projectNotes(projects) {
+  return projects.map(project => ({
+    key: project.key,
+    waiting: project.error ? null : project.waitingCount ?? null,
+    said: String((project.history || []).at(-1)?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 200),
+    at: (project.history || []).at(-1)?.at ?? null,
+  }));
+}
+
 function withProjects(state, projects) {
   const live = new Set(projects.flatMap(project => project.decisions.map(item => topicId(project.key, item.id))));
   return { ...state, projects, replyTo: live.has(state.replyTo) ? state.replyTo : null };
+}
+
+// Confirmed composer sends per place, so a place clears only its own draft.
+function countSent(state, pending) {
+  if (!pending.fromComposer) return state.sentBy;
+  return { ...state.sentBy, [pending.scope]: (state.sentBy[pending.scope] || 0) + 1 };
 }
 
 // What the queue's reply to an answer or a deferral changes. The reply
@@ -145,6 +215,7 @@ function withDecisionResult(state, event) {
   return {
     ...next, pending: null, failure: null,
     sentCount: state.sentCount + (pending.fromComposer ? 1 : 0),
+    sentBy: countSent(state, pending),
     replyTo: next.replyTo === pending.topicId ? null : next.replyTo,
     settled: [...state.settled, {
       id: pending.topicId, project: pending.project, subject: pending.subject,
@@ -183,7 +254,7 @@ function matchesSentText(nativeText, text, attachments) {
 }
 
 // What the outcome of the message to a PM changes: a refusal says why.
-function withSendResult(state, requestId, ok, error) {
+function withSendResult(state, requestId, ok, error, messageId) {
   const pending = state.pending;
   if (!pending || pending.decisionId || pending.requestId !== requestId) return state;
   if (!ok) {
@@ -191,13 +262,28 @@ function withSendResult(state, requestId, ok, error) {
     return { ...state, pending: null, failure: { topicId: null, message } };
   }
   const receipt = {
-    id: `sent-${requestId}`, projectKey: pending.projectKey, project: pending.project,
+    id: `sent-${requestId}`, messageId: messageId ?? null, projectKey: pending.projectKey, project: pending.project,
     text: pending.answer, attachments: pending.attachments, at: Date.now(), previousIds: pending.previousIds, waitingForReply: true,
   };
   return {
-    ...state, pending: null, failure: null, sentCount: state.sentCount + 1,
+    ...state, pending: null, failure: null, sentCount: state.sentCount + 1, sentBy: countSent(state, pending),
     sent: reconcileSent([...state.sent, receipt], state.projects),
   };
+}
+
+// What moving or cancelling a message to the overall PM changes. The next read
+// brings the stored result; this shows it without waiting for that read.
+function withMessageResult(state, event) {
+  const pending = state.pending;
+  if (!pending?.messageAction || pending.requestId !== event.request_id) return state;
+  if (!event.ok) return { ...state, pending: null, failure: { topicId: pending.topicId, message: PLACES_COPY.notMoved } };
+  const change = pending.messageAction === "cancel" ? { cancelled: true } : {
+    candidates: [],
+    sent_to: pending.projectKeys.map(key => ({ project_key: key, theme: null, state: "queued",
+      name: state.projects.find(project => project.key === key)?.title ?? "" })),
+  };
+  return { ...state, pending: null, failure: null, all: state.all && { ...state.all,
+    messages: state.all.messages.map(message => message.id === pending.messageId ? { ...message, ...change } : message) } };
 }
 
 // A request in flight that was never confirmed, whichever kind it is.
@@ -240,7 +326,7 @@ function homeConversationView(state, route) {
   }));
   const replyWaiting = [
     ...state.sent.filter(message => message.waitingForReply).map(message => `reply-${message.id}`),
-    ...(pending && !pending.decisionId ? [`reply-sent-${pending.requestId}`] : []),
+    ...(pending?.fromComposer && !pending.decisionId ? [`reply-sent-${pending.requestId}`] : []),
   ].map(id => ({ id, kind: "reply-waiting" }));
   // Oldest at the top, newest at the bottom (design item 230).
   const sentByNativeId = new Map(state.sent.filter(message => message.nativeId)
@@ -275,6 +361,9 @@ function homeConversationView(state, route) {
   if (state.failure?.topicId && !topics.some(topic => topic.id === state.failure.topicId)) {
     notices.push(state.failure.message);
   }
+  // The readable part of an incomplete count, shown as a minimum.
+  const atLeast = state.projects.reduce((sum, project) => sum
+    + (!project.error && Number.isSafeInteger(project.waitingCount) && project.waitingCount > 0 ? project.waitingCount : 0), 0);
   const greeting = !state.catalogLoaded || !state.loaded ? COPY.loading
     : !state.hasProjects ? COPY.greeting.noProjects
       : !projects.length ? COPY.greeting.noneOpen
@@ -288,6 +377,7 @@ function homeConversationView(state, route) {
     guide: state.catalogLoaded && !state.hasProjects,
     noneOpen: state.catalogLoaded && state.loaded && state.hasProjects && !projects.length,
     waiting: count,
+    waitingAtLeast: atLeast,
     waitingLabel: !state.loaded ? "Loading decisions…" : count == null ? "Decision count unavailable"
       : count ? COPY.waiting(count) : COPY.noneWaiting,
     // The first decision down the timeline that has not been put off.
@@ -315,30 +405,182 @@ function homeConversationView(state, route) {
   };
 }
 
+const overallTopicId = id => `${OVERALL_PM}:${id}`;
+const byTime = (a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0);
+
+// All: one chat with the overall PM. The decisions keep the topics of the
+// project conversation, so answering here and in a channel is one path.
+function overallView(state) {
+  const base = homeConversationView(state, { decisions: false });
+  const open = new Map(base.topics.filter(topic => topic.kind === "decision").map(topic => [topic.id, topic]));
+  const answers = new Map(state.settled.map(entry => [entry.id, entry.answer]));
+  const title = key => state.projects.find(project => project.key === key)?.title;
+  const targets = list => (list || []).map(item => ({ projectKey: item.project_key, project: title(item.project_key) ?? item.name,
+    theme: item.theme || "", state: item.state, status: PLACES_COPY.delivery[item.state] ?? "" }));
+  const shown = new Set(), entries = [];
+  for (const message of state.all.messages) {
+    const id = overallTopicId(message.id);
+    if (message.decision) {
+      const { project_key: key, name, decision } = message.decision;
+      const decisionId = topicId(key, decision.id);
+      if (shown.has(decisionId)) continue;
+      shown.add(decisionId);
+      const item = decisionItemFromQueue(decision);
+      const answer = answers.get(decisionId) ?? decision.answer?.text;
+      entries.push({ at: message.at, topic: open.get(decisionId) ?? {
+        id: decisionId, kind: "pm-message", project: title(key) ?? name, projectKey: key, createdAt: message.at,
+        lines: decisionMessageLines(item), status: answer ? PLACES_COPY.answered(answer) : PLACES_COPY.closed,
+      } });
+    } else if (message.author === "owner") {
+      const sentTo = targets(message.sent_to);
+      entries.push({ at: message.at, topic: {
+        id, kind: "message", createdAt: message.at, lines: [message.text],
+        attachments: state.sent.find(sent => sent.messageId === message.id)?.attachments,
+        route: { messageId: message.id, sentTo, candidates: message.cancelled ? [] : targets(message.candidates),
+          movable: !message.cancelled, cancellable: !message.cancelled && sentTo.every(target => target.state === "queued") },
+        status: message.cancelled ? PLACES_COPY.cancelled : "",
+        error: state.failure?.topicId === id ? state.failure.message : "",
+      } });
+    } else {
+      const source = message.source;
+      entries.push({ at: message.at, topic: {
+        id, kind: "pm-message", createdAt: message.at, lines: [message.text], textTree: message.text_tree,
+        project: source ? title(source.project_key) ?? "" : "", projectKey: source?.project_key,
+        source: source ? { projectKey: source.project_key, messageId: source.message_id } : null,
+      } });
+    }
+  }
+  // A decision waits in this chat even before its message is on a loaded page.
+  for (const [id, topic] of open) if (!shown.has(id)) entries.push({ at: topic.createdAt, topic });
+  const stored = new Set(state.all.messages.map(message => message.id));
+  for (const sent of state.sent) {
+    if (sent.projectKey !== OVERALL_PM || stored.has(sent.messageId)) continue;
+    entries.push({ at: isoTime(sent.at), topic: { id: sent.id, kind: "message", createdAt: isoTime(sent.at),
+      lines: [sent.text], attachments: sent.attachments, status: PLACES_COPY.recorded } });
+  }
+  const topics = entries.sort(byTime).map(entry => entry.topic);
+  const newest = topics.findLast(topic => topic.route?.sentTo.length || topic.route?.candidates.length);
+  const replying = state.all.replying || (state.pending?.fromComposer && !state.pending.decisionId);
+  const failed = [...new Set([...state.all.unreadable || [], ...state.projects.filter(project => project.error)
+    .map(project => ({ project_key: project.key, name: project.title }))].map(item => title(item.project_key) ?? item.name))];
+  return {
+    ...base,
+    pm: { ...base.pm, role: PLACES_COPY.allRole },
+    greeting: base.guide || base.noneOpen || base.waiting == null ? base.greeting
+      : base.waiting ? PLACES_COPY.greeting.waiting(base.waiting) : PLACES_COPY.greeting.clear,
+    notices: [...failed.map(COPY.loadFailed), ...(state.all.error ? [PLACES_COPY.unreadable] : [])],
+    pmNote: PLACES_COPY.states[state.all.pm_state] ?? "",
+    resolved: [],
+    topics: replying ? [...topics, { id: "reply-overall", kind: "reply-waiting" }] : topics,
+    latestRoute: newest?.id ?? null,
+    routes: state.projects.map(project => ({ key: project.key, title: project.title })),
+    firstWaitingId: (topics.find(topic => topic.kind === "decision" && !topic.deferred)
+      ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
+    hasOlder: state.all.before != null,
+    initialMessage: null,
+    composer: { ...base.composer, projects: [{ key: OVERALL_PM, title: base.pm.name, mentionable: false, pmAvailable: true }] },
+  };
+}
+
+// One channel: the conversation of today, narrowed to one project.
+function channelView(state) {
+  const key = state.channel;
+  const project = state.projects.find(candidate => candidate.key === key);
+  if (!project) return null;
+  const view = homeConversationView({
+    ...state, projects: [project], sent: state.sent.filter(sent => sent.projectKey === key),
+    settled: state.settled.filter(entry => entry.id.startsWith(`${key}:`)),
+  }, { decisions: false, project: key, message: state.jump });
+  const name = PLACES_COPY.channelPm(project.title);
+  return { ...view, decisionsUrl: null,
+    pm: { name, role: PLACES_COPY.channelRole, avatar: agentAvatar({ name: project.title }) },
+    channel: { key, title: project.title, url: projectUrlPath(key) } };
+}
+
+const stateLabel = state => {
+  const text = String(state || "unknown").replaceAll("_", " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
+const sessionWaits = state => /^(waiting|needs_input|needs_human)$/.test(state);
+
+function placesView(state) {
+  const last = project => project.history.at(-1);
+  return {
+    place: state.place,
+    channels: state.projects.map(project => ({
+      key: project.key, title: project.title, waiting: project.waitingCount || 0,
+      avatar: agentAvatar({ name: project.title }),
+      preview: project.error ? "Decisions could not be read." : last(project)?.text ?? "No messages yet.",
+      note: project.pmAvailable ? "" : "Project Manager not running",
+    })),
+    sessions: {
+      loaded: state.sessions.loaded,
+      unreadable: state.sessions.unreadable.map(item => projectDisplayName({ project_key: item.project_key, title: item.name })),
+      items: state.sessions.items.map(session => ({
+        id: topicId(session.project_key, session.issue_number), url: projectSessionUrlPath(session.project_key, { issue: session.issue_number, window: session.window_id }),
+        number: session.issue_number, title: session.title, theme: session.theme || "",
+        project: projectDisplayName({ project_key: session.project_key, title: session.project_name }),
+        agent: session.agent?.name || "", avatar: agentAvatar(session.agent || { name: "Agent" }),
+        state: session.state, stateLabel: stateLabel(session.state), waiting: sessionWaits(session.state), updatedAt: session.updated_at,
+      })),
+    },
+  };
+}
+
+// What Home shows: the one conversation, or the place the user is in.
+function homeView(state, route) {
+  const base = { ...homeConversationView(state, route), quote: route.quote };
+  if (!state.all || route.decisions) return base;
+  const places = placesView(state);
+  const current = (state.place === "channels" && state.channel ? channelView(state) : null) ?? overallView(state);
+  const scope = current.channel?.key ?? OVERALL_PM;
+  return { ...current, quote: route.quote?.project === scope ? route.quote : null, places, scope, waiting: current.waiting, total: { waiting: base.waiting, atLeast: base.waitingAtLeast },
+    composer: { ...current.composer, sentCount: state.sentBy[scope] || 0 } };
+}
+
 export function createHomeConversation({
-  document, window: win, send, onPmChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
+  document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
   onOpenProjects = () => {}, onOpenTasks = () => {}, scheduleFrame,
 }) {
-  const state = createUiStateStore(EMPTY_STATE);
   const query = new URL(win.location.href).searchParams;
-  const route = { decisions: query.get("view") === "decisions", project: query.get("project"), message: query.get("message") };
-  const model = createUiStateStore(homeConversationView(EMPTY_STATE, route), { scheduleFrame });
+  const route = { decisions: query.get("view") === "decisions", project: query.get("project"), message: query.get("message"),
+    quote: takeHomeQuote(win) };
+  // A link to a project's message opens that project's channel.
+  const state = createUiStateStore(route.project ? { ...EMPTY_STATE, place: "channels", channel: route.project, jump: route.message } : EMPTY_STATE);
+  const model = createUiStateStore(homeView(EMPTY_STATE, route), { scheduleFrame });
   let requestSequence = 0;
   let sendTimer = null;
   let refreshTimer = null;
   let lastPm = null;
+  let lastTotal = { waiting: model.read().waiting, atLeast: model.read().waitingAtLeast };
   let historyRequest = null;
+  let olderPageRequest = null;
+  let sessionsTurn = false;
 
   // The one read of the decisions Home shows.
   function requestDecisions() {
     if (!historyRequest) send({ kind: "load_home_conversation", request_id: ++requestSequence });
   }
 
+  function requestSessions() {
+    send({ kind: "load_home_sessions", request_id: ++requestSequence });
+  }
+
+  // One read per interval. While Sessions is open the two reads take turns, so
+  // showing it adds no request.
+  function refresh() {
+    const { all, place } = state.read();
+    sessionsTurn = Boolean(all) && place === "sessions" && !sessionsTurn;
+    if (sessionsTurn) requestSessions();
+    else requestDecisions();
+  }
+
   // The one send of a message to the PM of a project. The pane input path
   // pastes the body and submits it on its own carriage return.
   function sendToPm(pending) {
-    return issue(pending, requestId => ({ kind: "home_pm_send", project_key: pending.projectKey,
-      text: `${pending.answer}\r`, request_id: requestId,
+    const overall = pending.projectKey === OVERALL_PM;
+    return issue(pending, requestId => ({ kind: "home_pm_send", ...(overall ? {} : { project_key: pending.projectKey }),
+      text: overall ? pending.answer : `${pending.answer}\r`, request_id: requestId,
       ...(pending.uploads?.length ? { attachments: pending.uploads } : {}) }));
   }
 
@@ -354,12 +596,14 @@ export function createHomeConversation({
   function issue(pending, message) {
     if (state.read().pending) return false;
     const requestId = ++requestSequence;
+    const { all, place, channel } = state.read();
+    const scope = all && place === "channels" && channel ? channel : OVERALL_PM;
     const delivery = send(message(requestId));
     if (delivery !== "sent") {
       state.update(current => ({ ...current, failure: { topicId: pending.topicId, message: COPY.disconnected } }));
       return false;
     }
-    state.update(current => ({ ...current, pending: { ...pending, requestId }, failure: null }));
+    state.update(current => ({ ...current, pending: { ...pending, requestId, scope }, failure: null }));
     return true;
   }
 
@@ -380,15 +624,37 @@ export function createHomeConversation({
   const actions = {
     loadOlder() {
       if (historyRequest) return false;
-      const history = Object.fromEntries(state.read().projects
-        .filter(project => project.hasOlder && project.history.length)
+      const { all, channel, place, projects } = state.read();
+      const overall = all && !(place === "channels" && channel);
+      const history = Object.fromEntries(overall ? [] : projects
+        .filter(project => project.hasOlder && project.history.length && (!all || project.key === channel))
         .map(project => [project.key, project.history[0].id]));
-      if (!Object.keys(history).length) return false;
+      const older = overall ? all.before != null && { all_before: all.before } : Object.keys(history).length && { history };
+      if (!older) return false;
       const requestId = ++requestSequence;
-      if (send({ kind: "load_home_conversation", request_id: requestId, history }) !== "sent") return false;
+      if (send({ kind: "load_home_conversation", request_id: requestId, ...older }) !== "sent") return false;
       historyRequest = requestId;
+      olderPageRequest = overall ? requestId : null;
       win.setTimeout(() => { if (historyRequest === requestId) historyRequest = null; }, SEND_TIMEOUT_MS);
       return true;
+    },
+
+    openPlace(place) {
+      if (!HOME_PLACES.includes(place)) return;
+      state.update(current => ({ ...current, place, channel: null, jump: null, replyTo: null }));
+      if (place === "sessions") requestSessions();
+    },
+    openChannel(key, messageId = null) {
+      state.update(current => ({ ...current, place: "channels", channel: key, jump: messageId, replyTo: null }));
+    },
+    // Put a message right: the projects it should have gone to, or none.
+    moveMessage(messageId, projectKeys) {
+      return issue({ topicId: overallTopicId(messageId), messageAction: "move", messageId, projectKeys },
+        requestId => ({ kind: "home_message_move", request_id: requestId, message_id: messageId, project_keys: projectKeys }));
+    },
+    cancelMessage(messageId) {
+      return issue({ topicId: overallTopicId(messageId), messageAction: "cancel", messageId },
+        requestId => ({ kind: "home_message_cancel", request_id: requestId, message_id: messageId }));
     },
 
     answer(id, optionIndex) {
@@ -418,7 +684,8 @@ export function createHomeConversation({
         if (attachments.length) return false;
         return answer(current.replyTo, body, null, true);
       }
-      const project = current.projects.find(candidate => candidate.key === projectKey);
+      const project = projectKey === OVERALL_PM && current.all ? { key: OVERALL_PM, title: current.pm?.name || COPY.pmName }
+        : current.projects.find(candidate => candidate.key === projectKey);
       if (!project) return false;
       const sentAttachments = attachments.map(({ file, id, preview }, index) => ({
         name: file.name, id, preview,
@@ -444,12 +711,23 @@ export function createHomeConversation({
   // A receive only commits state; everything that follows from it is below.
   function receive(event) {
     if (event?.kind === "home_conversation") {
+      const olderPage = event.request_id === olderPageRequest;
+      if (olderPage) olderPageRequest = null;
       if (event.request_id === historyRequest) historyRequest = null;
-      state.update(current => withDecisions(current, event));
+      state.update(current => withDecisions(current, event, olderPage));
+      return true;
+    }
+    if (event?.kind === "home_sessions") {
+      state.update(current => event.request_id <= current.sessions.appliedRequest ? current : { ...current, sessions: {
+        loaded: true, appliedRequest: event.request_id, items: event.sessions || [], unreadable: event.unreadable || [] } });
+      return true;
+    }
+    if (event?.kind === "home_message_result") {
+      state.update(current => withMessageResult(current, event));
       return true;
     }
     if (event?.kind === "pane_send_result") {
-      state.update(current => withSendResult(current, event.request_id, Boolean(event.ok), event.error));
+      state.update(current => withSendResult(current, event.request_id, Boolean(event.ok), event.error, event.message_id));
       return true;
     }
     if (event?.kind === "decision_result") {
@@ -460,14 +738,19 @@ export function createHomeConversation({
   }
 
   state.subscribe(current => current, current => {
-    const view = homeConversationView(current, route);
-    const waitingChanged = view.waiting !== model.read().waiting;
+    const view = homeView(current, route);
+    const total = view.total ?? { waiting: view.waiting, atLeast: view.waitingAtLeast };
+    const waitingChanged = total.waiting !== lastTotal.waiting || total.atLeast !== lastTotal.atLeast;
     model.update(() => view);
     if (waitingChanged || current.pm !== lastPm) {
       lastPm = current.pm;
-      onPmChange({ name: current.pm?.name, avatar: current.pm?.avatar, decisions: view.waiting });
+      lastTotal = total;
+      onPmChange({ name: current.pm?.name, avatar: current.pm?.avatar,
+        decisions: total.waiting, decisionsAtLeast: total.atLeast });
     }
   });
+  // The project list shows what this read already carries, and only when it changed.
+  state.subscribe(current => JSON.stringify(current.loaded ? projectNotes(current.projects) : []), notes => onProjectsChange(JSON.parse(notes)));
   // A message in flight is given a bounded time to be confirmed; once it is
   // settled either way, the decisions are read again.
   state.subscribe(current => current.pending?.requestId ?? null, requestId => {
@@ -499,7 +782,7 @@ export function createHomeConversation({
         return { ...current, sent: current.sent.map(receipt => now - receipt.at >= REPLY_WAIT_MS
           ? { ...receipt, waitingForReply: false } : receipt) };
       });
-      requestDecisions();
+      refresh();
     }, REFRESH_MS);
   }
 

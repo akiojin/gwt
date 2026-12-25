@@ -2338,7 +2338,7 @@ fn measure_conflicts(repo_path: &Path, items: &mut [PrInventoryItem]) {
         #[cfg(test)]
         tests::observe_conflict_measurement();
         let base = if item.base_ref_name.is_empty() {
-            SETTLEMENT_BASE_BRANCH.to_string()
+            DEFAULT_PR_BASE_BRANCH.to_string()
         } else {
             item.base_ref_name.clone()
         };
@@ -2633,11 +2633,16 @@ fn hydration_needed(
     let checks = wanted.checks
         && match &previous.status_check_rollup {
             None => true,
-            Some(rollup) => {
-                ci_status_from_rollup(Some(rollup)) == "PENDING"
-                    && now.whole_seconds_since(previous.hydrated_at).max(0) as u64
+            Some(rollup) => match ci_status_from_rollup(Some(rollup)).as_str() {
+                "PENDING" => {
+                    now.whole_seconds_since(previous.hydrated_at).max(0) as u64
                         >= options.checks_refresh_secs
-            }
+                }
+                // Re-running a failed job moves neither `updatedAt` nor HEAD,
+                // so a caller who asks for a refresh gets the answer re-read.
+                "FAILURE" => options.refresh,
+                _ => false,
+            },
         };
     let body = wanted.body && previous.body.is_none();
     let needed = PrInventoryInclude { checks, body };
@@ -3113,9 +3118,12 @@ impl PrCheckCounts {
 }
 
 /// Count the individual states of a `statusCheckRollup` array. `None` when the
-/// rollup is absent or empty: unknown is not the same as all green.
+/// rollup is absent or empty: unknown is not the same as all green. A cancelled
+/// run that a newer run of the same check replaced is not counted.
 pub fn check_counts_from_rollup(rollup: Option<&serde_json::Value>) -> Option<PrCheckCounts> {
-    let checks = rollup?.as_array()?;
+    let mut rollup = rollup?.clone();
+    remove_superseded_cancellations(&mut rollup);
+    let checks = rollup.as_array()?;
     if checks.is_empty() {
         return None;
     }
@@ -3262,9 +3270,8 @@ pub fn parse_pr_titles_by_branch(json: &str) -> Result<std::collections::HashMap
         .collect())
 }
 
-/// The base branch whose merges deliver a work branch (Issue #3917). `main`
-/// merges are release integration, not delivery, so they never settle an Issue.
-pub const SETTLEMENT_BASE_BRANCH: &str = "develop";
+/// The base assumed for a PR row that does not name one.
+const DEFAULT_PR_BASE_BRANCH: &str = "develop";
 
 /// One merged pull request for a head branch (Issue #3917). The merge SHA
 /// and base branch are optional because `gh` may omit them for old or
@@ -3308,10 +3315,16 @@ pub(crate) struct MergedPrRow {
 }
 
 impl MergedPrDeliveries {
-    /// Fold merged rows into branches plus the latest `develop` delivery per
-    /// branch. Rows without a PR number still count as merged branches but
+    /// Fold merged rows into branches plus the latest delivery per branch into
+    /// `integration_base` (Issue #3917): `develop`, whose later merges into
+    /// `main` are release integration and deliver nothing, or the default
+    /// branch of a repository without `develop` (workspace-initialization
+    /// FR-060). Rows without a PR number still count as merged branches but
     /// cannot be settled.
-    pub(crate) fn from_rows(rows: impl IntoIterator<Item = MergedPrRow>) -> Self {
+    pub(crate) fn from_rows(
+        rows: impl IntoIterator<Item = MergedPrRow>,
+        integration_base: &str,
+    ) -> Self {
         let mut merged = Self::default();
         for row in rows {
             merged.branches.insert(row.head_ref.clone());
@@ -3321,7 +3334,7 @@ impl MergedPrDeliveries {
             // Issue #3917: only a merge into the integration branch delivers the
             // work. A later merge of the same head branch into `main` (release) or
             // any other base must not become the branch's settlement delivery.
-            if delivery.base_ref.as_deref() != Some(SETTLEMENT_BASE_BRANCH) {
+            if delivery.base_ref.as_deref() != Some(integration_base) {
                 continue;
             }
             let newer = match merged.deliveries.get(&row.head_ref) {
@@ -3377,7 +3390,7 @@ pub fn parse_merged_pr_deliveries(json: &str) -> Result<MergedPrDeliveries> {
             });
         Some(MergedPrRow { head_ref, delivery })
     });
-    Ok(MergedPrDeliveries::from_rows(rows))
+    Ok(MergedPrDeliveries::from_rows(rows, DEFAULT_PR_BASE_BRANCH))
 }
 
 /// Read one PR body for delegation evidence (Issue #3917 AC-2).
@@ -3541,7 +3554,7 @@ pub(crate) fn run_cached_list_command_with_observed_at(
         UtcTimestamp::now(),
         crate::gh_rest::monitor_list_cache_ttl_secs(),
         || {
-            let output = run_gh_command(repo_path, args).map_err(|error| error.to_string())?;
+            let output = run_list_command(repo_path, args).map_err(|error| error.to_string())?;
             if output.success {
                 Ok(output.stdout)
             } else {
@@ -3560,6 +3573,31 @@ pub(crate) fn run_cached_list_command_with_observed_at(
     ))
 }
 
+/// Read one list. A REST page that did not change since the last read is
+/// answered without a charge (SPEC #4093 FR-003).
+pub(crate) fn run_list_command(repo_path: &Path, args: &[&str]) -> Result<GhCliOutput> {
+    let ["api", path] = args else {
+        return run_gh_command(repo_path, args);
+    };
+    let reply = gwt_core::github_conditional::read_if_changed(
+        &gwt_core::github_conditional::store_dir(),
+        &repo_path.to_string_lossy(),
+        path,
+        |args| {
+            run_gh_command(repo_path, args).map(|output| gwt_core::github_conditional::GhReply {
+                success: output.success,
+                stdout: output.stdout,
+                stderr: output.stderr,
+            })
+        },
+    )?;
+    Ok(GhCliOutput {
+        success: reply.success,
+        stdout: gwt_core::github_conditional::response_body(&reply.stdout).to_string(),
+        stderr: reply.stderr,
+    })
+}
+
 fn run_gh_command_with<F>(repo_path: &Path, args: &[&str], mut spawn_gh: F) -> Result<GhCliOutput>
 where
     F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
@@ -3569,11 +3607,35 @@ where
     spawn_gh(&command_root, args)
 }
 
+/// `owner/repo` of the project's own `origin` on github.com.
+fn origin_github_repository(repo_path: &Path) -> Option<String> {
+    let url = gwt_core::repo_hash::configured_origin_url(repo_path)?;
+    let normalized = gwt_core::repo_hash::normalize_origin_url(&url);
+    let slug = normalized.strip_prefix("github.com/")?;
+    let (owner, repo) = slug.split_once('/')?;
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/')).then(|| slug.to_string())
+}
+
+/// Options for a `gh` call about the project at `repo_path`.
+///
+/// Left to itself `gh` picks a repository from the remotes and prefers one
+/// named `upstream`, so in a fork a PR number would address the parent
+/// project's PR. The project is its `origin`: say so on every call.
+fn project_gh_options(
+    label: impl Into<String>,
+    repo_path: &Path,
+) -> gwt_core::process_console::SpawnOptions {
+    let options = gwt_core::process_console::SpawnOptions::new(label).current_dir(repo_path);
+    match origin_github_repository(repo_path) {
+        Some(repository) => options.env("GH_REPO", repository),
+        None => options,
+    }
+}
+
 fn spawn_gh_command(repo_path: &Path, args: &[&str]) -> Result<GhCliOutput> {
     let hub = gwt_core::process_console::global();
     let label = format!("gh {}", args.join(" "));
-    let mut options =
-        gwt_core::process_console::SpawnOptions::new(label.clone()).current_dir(repo_path);
+    let mut options = project_gh_options(label.clone(), repo_path);
     if let ["api", path, ..] = args {
         if path.contains("/pulls?") {
             options = options.github_caller(if path.contains("state=closed") {
@@ -3707,7 +3769,7 @@ pub fn pr_check_report(repo_path: &Path) -> Result<PrCheckReport> {
             "--json",
             "statusCheckRollup,mergeable,mergeStateStatus,reviewDecision,state,title",
         ],
-        gwt_core::process_console::SpawnOptions::new("gh pr view --json").current_dir(repo_path),
+        project_gh_options("gh pr view --json", repo_path),
     )
     .map_err(|e| GwtError::Git(format!("gh pr view: {e}")))?;
 
@@ -3801,14 +3863,18 @@ pub fn parse_pr_head_sha(json: &str) -> Option<String> {
 /// Extract the `statusCheckRollup` array (as a JSON string) from a
 /// `gh pr view <n> --json statusCheckRollup` body, ready to hand to
 /// `classify_ci_rollup`. A missing/null rollup becomes `"[]"` (which the
-/// classifier treats as no checks → vacuous → fail-closed).
+/// classifier treats as no checks → vacuous → fail-closed). Superseded
+/// cancelled runs are left out, as in [`check_counts_from_rollup`].
 pub fn extract_status_check_rollup(json: &str) -> String {
-    let parsed: Option<serde_json::Value> = serde_json::from_str(json).ok();
+    let mut parsed: Option<serde_json::Value> = serde_json::from_str(json).ok();
     match parsed
-        .as_ref()
-        .and_then(|value| value.get("statusCheckRollup"))
+        .as_mut()
+        .and_then(|value| value.get_mut("statusCheckRollup"))
     {
-        Some(rollup) if rollup.is_array() => rollup.to_string(),
+        Some(rollup) if rollup.is_array() => {
+            remove_superseded_cancellations(rollup);
+            rollup.to_string()
+        }
         _ => "[]".to_string(),
     }
 }
@@ -4922,8 +4988,7 @@ fn spawn_auto_merge_command(
 ) -> std::result::Result<GhCliOutput, AutoMergeCommandError> {
     let hub = gwt_core::process_console::global();
     let label = format!("gh {}", args.join(" "));
-    let options =
-        gwt_core::process_console::SpawnOptions::new(label.clone()).current_dir(repo_path);
+    let options = project_gh_options(label.clone(), repo_path);
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
@@ -5490,6 +5555,43 @@ mod tests {
         assert_eq!(branches.len(), 2, "empty head refs are skipped");
     }
 
+    /// `gh` prefers a remote named `upstream`; the project is its `origin`.
+    #[test]
+    fn a_fork_addresses_its_own_repository_not_the_upstream() {
+        let git = |cwd: &std::path::Path, args: &[&str]| {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .expect("git")
+                .success());
+        };
+        for bare in [false, true] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let repo = tmp.path().join("repo.git");
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, if bare { &["init", "--bare"] } else { &["init"] });
+            let remote = |name: &str, url: &str| git(&repo, &["remote", "add", name, url]);
+            remote("upstream", "https://github.com/parent/project.git");
+            assert_eq!(origin_github_repository(&repo), None);
+            remote("origin", "git@github.com:someone/project.git");
+            assert_eq!(
+                origin_github_repository(&repo).as_deref(),
+                Some("someone/project"),
+                "bare: {bare}"
+            );
+            git(
+                &repo,
+                &["remote", "set-url", "origin", "https://example.com/a/b.git"],
+            );
+            assert_eq!(
+                origin_github_repository(&repo),
+                None,
+                "another host is not addressed as github.com"
+            );
+        }
+    }
+
     #[test]
     fn run_gh_command_uses_child_bare_repo_cwd_for_workspace_home() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -5586,6 +5688,47 @@ mod tests {
             .push(serde_json::json!({"state":"FAILURE"}));
         assert_ci(&checks, "FAILURE", CiStatus::Failing);
         assert_ci(&serde_json::json!([]), "UNKNOWN", CiStatus::Unknown);
+    }
+
+    /// The list, the detail view and the merge gate must agree with the
+    /// completion check about a cancelled run that a newer run replaced.
+    #[test]
+    fn a_superseded_cancelled_check_does_not_make_ci_red() {
+        let check = |workflow, started_at, conclusion| {
+            serde_json::json!({
+                "__typename": "CheckRun", "name": "verify", "workflowName": workflow,
+                "startedAt": started_at, "status": "COMPLETED", "conclusion": conclusion
+            })
+        };
+        let old = check("CI", "2026-10-09T00:01:00Z", "CANCELLED");
+        let new = check("CI", "2026-10-09T00:02:00Z", "SUCCESS");
+        let read = |checks: Vec<serde_json::Value>| {
+            let json = serde_json::json!({"statusCheckRollup": checks}).to_string();
+            let gate: Vec<serde_json::Value> =
+                serde_json::from_str(&extract_status_check_rollup(&json)).unwrap();
+            (parse_pr_status_json(&json).unwrap().ci_status, gate.len())
+        };
+        assert_eq!(
+            read(vec![old.clone(), new.clone()]),
+            ("SUCCESS".to_string(), 1)
+        );
+        assert_eq!(
+            read(vec![new.clone(), old.clone()]),
+            ("SUCCESS".to_string(), 1)
+        );
+        // The newest run, or a run of another workflow, still counts.
+        let failure = "FAILURE".to_string();
+        assert_eq!(
+            read(vec![new, check("CI", "2026-10-09T00:03:00Z", "CANCELLED")]),
+            (failure.clone(), 2)
+        );
+        assert_eq!(
+            read(vec![
+                old,
+                check("Other CI", "2026-10-09T00:02:00Z", "SUCCESS")
+            ]),
+            (failure, 2)
+        );
     }
 
     #[test]
@@ -9551,6 +9694,53 @@ mod tests {
             gh.calls
         );
         assert_eq!(third.items[0].lifecycle, "MERGE-CANDIDATE");
+    }
+
+    /// Re-running a failed job changes nothing the cheap list shows, so an
+    /// explicit refresh reads the failed checks again, and only those.
+    #[test]
+    fn an_explicit_refresh_reads_failed_checks_again() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ledger = BudgetLedger::at(&tmp.path().join("budget"));
+        let mut gh = FakeGh::new(vec![
+            light_row(3, "2026-09-01T00:00:00Z", "CLEAN"),
+            light_row(4, "2026-09-01T00:00:00Z", "BLOCKED"),
+        ]);
+        let checks = |conclusion: &str| {
+            format!(
+                r#"{{"statusCheckRollup":[{{"conclusion":"{conclusion}","status":"COMPLETED"}}]}}"#
+            )
+        };
+        gh.views.insert(3, checks("SUCCESS"));
+        gh.views.insert(4, checks("FAILURE"));
+        let options = PrInventoryOptions::default();
+        cached_read(tmp.path(), &ledger, &mut gh, now_3891(), &options).expect("first");
+        gh.views.insert(4, checks("SUCCESS"));
+        gh.calls.clear();
+
+        let expired_at = shift_test_timestamp(
+            now_3891(),
+            Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+        );
+        cached_read(tmp.path(), &ledger, &mut gh, expired_at, &options).expect("ordinary read");
+        assert_eq!(gh.calls, vec![light_list_call()], "nothing changed");
+        gh.calls.clear();
+
+        let refresh = PrInventoryOptions {
+            refresh: true,
+            ..options
+        };
+        let read =
+            cached_read(tmp.path(), &ledger, &mut gh, expired_at, &refresh).expect("refresh");
+        assert_eq!(
+            gh.calls,
+            vec![
+                light_list_call(),
+                "pr view 4 --json statusCheckRollup".to_string()
+            ]
+        );
+        let row = read.items.iter().find(|item| item.number == 4).unwrap();
+        assert_eq!(row.ci_status, "SUCCESS");
     }
 
     #[test]

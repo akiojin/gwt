@@ -255,9 +255,8 @@ pub(super) fn run<E: CliEnv>(
             include_unmerged,
             include_protected_workspaces,
         } => {
-            let base =
-                base.unwrap_or_else(|| gwt_git::pr_status::SETTLEMENT_BASE_BRANCH.to_string());
             let repo_path = env.repo_path().to_path_buf();
+            let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
             let report = run_gc(
                 &repo_path,
                 &base,
@@ -278,9 +277,8 @@ pub(super) fn run<E: CliEnv>(
             base,
             branches,
         } => {
-            let base =
-                base.unwrap_or_else(|| gwt_git::pr_status::SETTLEMENT_BASE_BRANCH.to_string());
             let repo_path = env.repo_path().to_path_buf();
+            let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
             let report = run_remove_merged(&repo_path, &base, &branches, dry_run)?;
             out.push_str(
                 &serde_json::to_string_pretty(&report).map_err(super::serde_as_api_error)?,
@@ -386,6 +384,7 @@ pub(crate) fn run_remove_merged(
                 .map_or(probe.root.as_path(), PathBuf::as_path),
             branch: probe.branch.as_deref().expect("work/ branch checked"),
             base,
+            force_filesystem_delete: false,
         };
         match removal::judge_content(&target) {
             Ok(records) => entry.local_records = records.into_iter().collect(),
@@ -468,7 +467,9 @@ fn survey_worktrees(repo_path: &Path, base: &str) -> Result<WorktreeSurvey, Spec
         .enumerate()
         .map(|(index, (root, branch))| WorktreeProbe {
             root: root.clone(),
-            is_base_branch_workspace: branch.as_deref().is_some_and(gwt_git::is_protected_branch),
+            is_base_branch_workspace: branch
+                .as_deref()
+                .is_some_and(|branch| branch == base || gwt_git::is_protected_branch(branch)),
             branch: branch.clone(),
             is_main: index == 0,
             has_build_artifacts: root.join(BUILD_ARTIFACT_DIR).is_dir(),
@@ -875,13 +876,23 @@ pub(crate) fn head_is_merged_into(
     base: &str,
 ) -> Result<bool, String> {
     let head = git_stdout(worktree, &["rev-parse", "--verify", "HEAD"])?;
+    commit_is_merged_into(repo_path, head.trim(), base)
+}
+
+/// Whether `commit` is an ancestor of `origin/<base>`.
+pub(crate) fn commit_is_merged_into(
+    repo_path: &Path,
+    commit: &str,
+    base: &str,
+) -> Result<bool, String> {
     let mut command = gwt_core::process::hidden_command("git");
     command
         .args([
             "merge-base",
             "--is-ancestor",
-            head.trim(),
-            &format!("origin/{base}"),
+            commit,
+            // In full: a local branch or a tag may be named `origin/<base>`.
+            &format!("refs/remotes/origin/{base}"),
         ])
         .current_dir(repo_path);
     gwt_core::process::scrub_git_env(&mut command);

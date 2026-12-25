@@ -90,7 +90,27 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "agent.backend.delete",
+        aliases: &[],
+    },
+    Operation {
+        name: "agent.backend.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "agent.custom.delete",
+        aliases: &[],
+    },
+    Operation {
+        name: "agent.custom.list",
+        aliases: &[],
+    },
+    Operation {
         name: "agent.registry.reconcile",
+        aliases: &[],
+    },
+    Operation {
+        name: "agent.registry.restore_closed_history",
         aliases: &[],
     },
     Operation {
@@ -107,6 +127,18 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "agent.registry.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "agent.tool.auto_update.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "agent.tool.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "agent.tool.maintain",
         aliases: &[],
     },
     Operation {
@@ -178,6 +210,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "daemon.stop_seats",
+        aliases: &[],
+    },
+    Operation {
         name: "daemon.subscribe",
         aliases: &[],
     },
@@ -203,6 +239,10 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "decision.register",
+        aliases: &[],
+    },
+    Operation {
+        name: "decision.withdraw",
         aliases: &[],
     },
     Operation {
@@ -423,8 +463,16 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "issue.monitor.first_order.propose",
+        aliases: &[],
+    },
+    Operation {
         name: "issue.monitor.launch_now",
         aliases: &["issue.monitor.launch-now"],
+    },
+    Operation {
+        name: "issue.monitor.outside_issue.ask",
+        aliases: &[],
     },
     Operation {
         name: "issue.monitor.priority.move",
@@ -469,10 +517,6 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
-        name: "issue.monitor.queue.auto_refill",
-        aliases: &[],
-    },
-    Operation {
         name: "issue.monitor.queue.demote",
         aliases: &[],
     },
@@ -490,10 +534,6 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "issue.monitor.queue.remove",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.queue.urgent_limit",
         aliases: &[],
     },
     Operation {
@@ -557,6 +597,10 @@ pub const OPERATIONS: &[Operation] = &[
     // The registered PM requests a checkpointed switch to the next planned Issue.
     Operation {
         name: "issue.monitor.switch.request",
+        aliases: &[],
+    },
+    Operation {
+        name: "issue.monitor.start_gate.read",
         aliases: &[],
     },
     Operation {
@@ -637,6 +681,10 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "memory.add",
+        aliases: &[],
+    },
+    Operation {
+        name: "metrics.landed",
         aliases: &[],
     },
     Operation {
@@ -736,7 +784,43 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.conversation.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.forward",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.forward.offer",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.outcome.report",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.overall.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.overall.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.projects",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.summary.set",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.capabilities",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.loop_interval.set",
         aliases: &[],
     },
     Operation {
@@ -772,6 +856,14 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.request_tasks.sync",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.request_tasks.request_change",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.status",
         aliases: &[],
     },
@@ -792,11 +884,23 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.theme.delete",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.theme.record",
         aliases: &[],
     },
     Operation {
         name: "pm.theme.list",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.link",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.theme.unlink",
         aliases: &[],
     },
     Operation {
@@ -884,6 +988,18 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "project.clone",
+        aliases: &[],
+    },
+    Operation {
+        name: "project.environment_set.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "project.environment_set.set",
+        aliases: &[],
+    },
+    Operation {
         name: "project.execution.choose",
         aliases: &[],
     },
@@ -936,7 +1052,15 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "repository.labels",
+        aliases: &[],
+    },
+    Operation {
         name: "repository.required_checks.update",
+        aliases: &[],
+    },
+    Operation {
+        name: "repository.search",
         aliases: &[],
     },
     Operation {
@@ -948,11 +1072,75 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "settings.agent_resource.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.autostart.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.autostart.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.board_auth.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.board_provider.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.notifications.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.notifications.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.system.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.system.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "update.apply_when_idle",
+        aliases: &[],
+    },
+    Operation {
+        name: "update.auto_apply.cancel",
+        aliases: &[],
+    },
+    Operation {
+        name: "update.download",
+        aliases: &[],
+    },
+    Operation {
+        name: "update.download.cancel",
+        aliases: &[],
+    },
+    Operation {
+        name: "update.restart_impact",
+        aliases: &[],
+    },
+    Operation {
         name: "update.settings.set",
         aliases: &[],
     },
     Operation {
         name: "update.settings.status",
+        aliases: &[],
+    },
+    Operation {
+        name: "usage.claude_account.set",
+        aliases: &[],
+    },
+    Operation {
+        name: "usage.refresh",
         aliases: &[],
     },
     Operation {
@@ -1339,8 +1527,41 @@ mod tests {
             "FrontendEvent declaration no longer matches the scan"
         );
 
+        /// State changes only the screen can make, waiting for the screen or
+        /// the runtime that replaces them. This list only shrinks: give a new
+        /// screen action an operation in `host_operations::TABLE`, or an
+        /// owner step in `OWNER_ONLY` when the PM must not have it.
+        const NO_OPERATION_YET: &[&str] = &[
+            "AddExecutionEnvironment",
+            "CreateProfile",
+            "DeleteExecutionEnvironment",
+            "DeleteProfile",
+            "HomePmSend",
+            "MovePoolAccount",
+            "OpenPmAgent",
+            "RestartPmAgent",
+            "RestartWedgedOwner",
+            "RestartWindow",
+            "ResumeNextPoolAccount",
+            "RunWorkspaceCleanup",
+            "SaveProfile",
+            "SetActiveProfile",
+            "SetAgentExecutionEnvironments",
+            "SetPmExecutionEnvironments",
+            "SetPmLaunchProfile",
+            "SetProjectEnvironmentDocker",
+            "SetProjectExecutionEnvironments",
+            "StopWindow",
+            "UpdateExecutionEnvironment",
+            "UsePoolAccount",
+        ];
+        use crate::host_operations::{OWNER_ONLY, TABLE};
+
         let ledger = include_str!("../../../../docs/gui-envelope-parity.md");
         let mut recorded = BTreeSet::new();
+        let mut owner_only = BTreeSet::new();
+        let mut without_operation = BTreeSet::new();
+        let mut served = BTreeSet::new();
         for row in ledger.lines().filter(|line| line.starts_with("| `")) {
             let columns: Vec<_> = row.trim_matches('|').split('|').map(str::trim).collect();
             let [event, classification, operations, reason] = columns.as_slice() else {
@@ -1357,10 +1578,16 @@ mod tests {
                             canonical_names().any(|name| name == operation),
                             "{event} references a noncanonical or missing operation: {operation}"
                         );
+                        served.insert((event, operation));
                     }
                 }
-                "GUI 内部" | "対象外" | "読み取り" => {
+                "GUI 内部" | "読み取り" | "人だけ" | "後回し" => {
                     assert_eq!(*operations, "—", "unexpected operation for {event}");
+                    match *classification {
+                        "人だけ" => owner_only.insert(event),
+                        "後回し" => without_operation.insert(event),
+                        _ => false,
+                    };
                 }
                 _ => panic!("unknown classification for {event}: {classification}"),
             }
@@ -1371,6 +1598,24 @@ mod tests {
             missing.is_empty() && stale.is_empty(),
             "FrontendEvent parity ledger drift: missing {missing:?}, stale {stale:?}"
         );
+        assert_eq!(
+            without_operation,
+            NO_OPERATION_YET.iter().copied().collect(),
+            "a state change only the screen can make was added or resolved without its operation"
+        );
+        assert_eq!(
+            owner_only,
+            OWNER_ONLY.iter().map(|(event, _)| *event).collect(),
+            "the ledger and pm.capabilities disagree on what stays with the user"
+        );
+        for operation in TABLE {
+            assert!(
+                served.contains(&(operation.event, operation.name)),
+                "{} serves {} but the ledger does not say so",
+                operation.name,
+                operation.event
+            );
+        }
     }
 
     /// Issue #7522: the generated section is the whole family, canonical

@@ -2575,6 +2575,15 @@ class _FileIndexSourceSnapshotChanged(RuntimeError):
     """A filesystem source disappeared or was renamed during fixed capture."""
 
 
+def _is_usable_file_index_v2_name(rel_path: str) -> bool:
+    try:
+        # A name that is not UTF-8 on disk arrives with lone surrogates.
+        rel_path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return _is_safe_file_index_v2_logical_path(rel_path)
+
+
 def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, Path]]:
     """Collect v2 sources without turning I/O failures into deletions."""
     policy = load_index_path_policy()
@@ -2598,6 +2607,7 @@ def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, P
         ) from error
 
     result: List[tuple[str, Path]] = []
+    unusable: List[str] = []
     for current_root, directories, files in os.walk(
         project_root, onerror=fail_walk
     ):
@@ -2634,6 +2644,10 @@ def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, P
             path = root_path / filename
             if is_binary_file(path):
                 continue
+            normalized_path = f"{normalized_root}/{filename}" if normalized_root else filename
+            if not _is_usable_file_index_v2_name(normalized_path):
+                unusable.append(normalized_path)
+                continue
             try:
                 size = path.stat().st_size
             except FileNotFoundError as error:
@@ -2645,8 +2659,8 @@ def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, P
                     f"file-index-v2 source stat failed: {relative_path}: {error}"
                 ) from error
             if size <= MAX_FILE_SIZE:
-                normalized_path = f"{normalized_root}/{filename}" if normalized_root else filename
                 result.append((normalized_path, path))
+    _warn_unusable_paths("visible", unusable)
     return result
 
 
@@ -2884,25 +2898,28 @@ def _canonical_git_tree(root: Path) -> Optional[Dict[str, Optional[str]]]:
     return {"reference": None, "root_tree_oid": None, "tree_prefix": tree_prefix}
 
 
-def _canonical_git_rel_path(raw_path: bytes, tree_prefix: str) -> str:
+def _canonical_git_rel_path(raw_path: bytes, tree_prefix: str) -> Optional[str]:
+    """Return the project-relative path, or None for a name the index cannot hold.
+
+    One such file must not stop the index of every other file.
+    """
+    prefix = tree_prefix.encode("utf-8")
+    if not raw_path.startswith(prefix):
+        raise RuntimeError("git tree path escaped the project prefix")
     try:
-        repo_rel_path = raw_path.decode("utf-8", errors="strict")
-    except UnicodeDecodeError as error:
-        raise RuntimeError("git tree path is not valid UTF-8") from error
-    if tree_prefix:
-        if not repo_rel_path.startswith(tree_prefix):
-            raise RuntimeError("git tree path escaped the project prefix")
-        repo_rel_path = repo_rel_path[len(tree_prefix) :]
-    parts = repo_rel_path.split("/")
-    if (
-        not repo_rel_path
-        or repo_rel_path.startswith("/")
-        or "\\" in repo_rel_path
-        or any(part in {"", ".", ".."} for part in parts)
-        or any(ord(char) < 32 or ord(char) == 127 for char in repo_rel_path)
-    ):
-        raise RuntimeError("git tree path is unsafe for file-index-v2")
-    return repo_rel_path
+        rel_path = raw_path[len(prefix) :].decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return None
+    return rel_path if _is_safe_file_index_v2_logical_path(rel_path) else None
+
+
+def _warn_unusable_paths(source: str, names: Sequence[Any]) -> None:
+    if names:
+        print(
+            f"Warning: {len(names)} {source} file(s) are not indexed because their "
+            f"names are not usable, e.g. {ascii(names[0])}",
+            file=sys.stderr,
+        )
 
 
 def _git_worktree_dirty_paths(root: Path) -> set[str]:
@@ -2913,8 +2930,9 @@ def _git_worktree_dirty_paths(root: Path) -> set[str]:
         raise RuntimeError("git diff-files failed during source capture")
     dirty = set()
     for raw_path in completed.stdout.split(b"\0"):
-        if raw_path:
-            dirty.add(_canonical_git_rel_path(raw_path, ""))
+        rel_path = _canonical_git_rel_path(raw_path, "") if raw_path else None
+        if rel_path is not None:
+            dirty.add(rel_path)
     return dirty
 
 
@@ -2945,6 +2963,8 @@ def _git_index_blob_entries(root: Path) -> List[tuple[str, str, int]]:
         ):
             raise RuntimeError("git index returned an invalid blob OID")
         rel_path = _canonical_git_rel_path(raw_path, "")
+        if rel_path is None:
+            continue
         if rel_path in normalized_paths:
             raise RuntimeError("git index contains duplicate normalized paths")
         normalized_paths.add(rel_path)
@@ -2997,6 +3017,7 @@ def _git_tree_blob_entries(
         raise RuntimeError("git ls-tree failed for the pinned canonical tree")
     entries: List[tuple[str, str, int]] = []
     normalized_paths = set()
+    unusable: List[bytes] = []
     for raw_entry in completed.stdout.split(b"\0"):
         if not raw_entry:
             continue
@@ -3009,6 +3030,9 @@ def _git_tree_blob_entries(
         if header_parts[1] != b"blob" or header_parts[0] not in {b"100644", b"100755"}:
             continue
         rel_path = _canonical_git_rel_path(raw_path, tree_prefix)
+        if rel_path is None:
+            unusable.append(raw_path)
+            continue
         try:
             oid = header_parts[2].decode("ascii", errors="strict").lower()
             size = int(header_parts[3])
@@ -3031,6 +3055,7 @@ def _git_tree_blob_entries(
         ):
             continue
         entries.append((rel_path, oid, size))
+    _warn_unusable_paths("canonical", unusable)
     entries.sort(key=lambda item: item[0])
     return entries
 
@@ -6203,6 +6228,7 @@ def _index_files_full_with_staging(
             "ok": True,
             "scope": scope,
             "yielded": True,
+            "budget_exhausted": _refresh_budget_exhausted(),
             "resumable": True,
             "indexed": staged_count,
             "total": total,
@@ -6664,6 +6690,174 @@ def _read_cached_spec_documents(
     return specs, manifest_entries
 
 
+# ---------------------------------------------------------------------
+# SPEC files: `specs/**/*.md` is the canonical text of a specification. The
+# SPEC Issue it was written from keeps the older text, and only that text has
+# vectors. A search shows the file in place of its Issue and reads the files
+# themselves for exact words, so nothing is embedded again.
+# ---------------------------------------------------------------------
+
+_SPEC_FILE_CACHE: Dict[str, tuple] = {}
+
+
+def _parse_spec_front_matter(content: str) -> Optional[tuple[Dict[str, Any], str]]:
+    """The scalar and list fields of a spec's front matter, and its body."""
+    if not content.startswith("---\n"):
+        return None
+    head, separator, body = content[4:].partition("\n---")
+    if not separator:
+        return None
+    fields: Dict[str, Any] = {}
+    name = ""
+    for line in head.split("\n"):
+        item = re.match(r"\s*-\s+(.+?)\s*$", line)
+        if item and isinstance(fields.get(name), list):
+            fields[name].append(item.group(1).strip("\"'"))
+            continue
+        field = re.match(r"([A-Za-z_]+):\s*(.*?)\s*$", line)
+        if field:
+            name, value = field.groups()
+            if value.startswith("[") and value.endswith("]"):
+                fields[name] = [part.strip().strip("\"'") for part in value[1:-1].split(",") if part.strip()]
+            else:
+                fields[name] = value.strip("\"'") if value else []
+    return fields, body.lstrip("-").lstrip("\n")
+
+
+def _spec_file_chunks(body: str, limit: int = 1800) -> List[Dict[str, str]]:
+    """Section chunks; a list without blank lines is split between its lines."""
+    chunks: List[Dict[str, str]] = []
+    for chunk in _chunk_spec_content(body, limit):
+        if len(chunk["body"]) <= limit:
+            chunks.append(chunk)
+            continue
+        current = ""
+        for line in chunk["body"].split("\n"):
+            if current and len(current) + len(line) + 1 > limit:
+                chunks.append({"heading": chunk["heading"], "body": current})
+                current = line
+            else:
+                current = f"{current}\n{line}" if current else line
+        if current.strip():
+            chunks.append({"heading": chunk["heading"], "body": current})
+    return chunks
+
+
+def _load_spec_files(project_root: Optional[str]) -> List[Dict[str, Any]]:
+    """Every specification of the working tree, re-read only when it changed."""
+    root = Path(project_root) / "specs" if project_root else None
+    if root is None or not root.is_dir():
+        return []
+    paths, signature = [], []
+    for path in sorted(root.rglob("*.md")):
+        try:
+            stat = path.lstat()
+        except OSError:
+            continue
+        if not path.is_symlink() and path.is_file() and stat.st_size <= MAX_FILE_SIZE:
+            paths.append(path)
+            signature.append((str(path), stat.st_mtime_ns, stat.st_size))
+    cached = _SPEC_FILE_CACHE.get(str(root))
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    specs: List[Dict[str, Any]] = []
+    for path in paths:
+        try:
+            parsed = _parse_spec_front_matter(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        # READMEs and migration tables live beside the specs without an id.
+        if parsed is None or not isinstance(parsed[0].get("id"), str):
+            continue
+        fields, body = parsed
+
+        def numbers(name: str) -> List[int]:
+            values = fields.get(name)
+            return [int(value) for value in values if str(value).isdigit()] if isinstance(values, list) else []
+
+        rel_path = path.relative_to(root.parent).as_posix()
+        title = str(fields.get("title") or fields["id"])
+        records = []
+        for idx, chunk in enumerate(_spec_file_chunks(body)):
+            heading = re.sub(r"\s+\[\d+\]$", "", chunk["heading"])
+            document = f"{title}\n{heading}\n{chunk['body']}"
+            records.append({
+                "id": f"{rel_path}:chunk-{idx}",
+                "document": document,
+                "metadata": {
+                    "record_kind": "spec", "spec_id": fields["id"], "title": title,
+                    "status": str(fields.get("status") or ""), "dir_name": rel_path,
+                    "chunk_heading": heading,
+                },
+                "text": f"{rel_path}\n{document}".casefold(),
+            })
+        specs.append({
+            "path": rel_path, "records": records,
+            "issues": numbers("issues"), "supersedes": numbers("supersedes_issues"),
+        })
+    if len(_SPEC_FILE_CACHE) >= 4:
+        _SPEC_FILE_CACHE.pop(next(iter(_SPEC_FILE_CACHE)))
+    _SPEC_FILE_CACHE[str(root)] = (signature, specs)
+    return specs
+
+
+def _spec_file_items(
+    project_root: Optional[str],
+    items: List[Dict[str, Any]],
+    query: str,
+    match_mode: str,
+) -> List[Dict[str, Any]]:
+    """Put the SPEC files in place of the SPEC Issues they were written from.
+
+    An Issue's vector still says how near its specification is, so the file
+    takes over the distance. With `all_terms`, every section that holds all
+    the words is added from the files themselves; it has no distance.
+    """
+    specs = _load_spec_files(project_root)
+    if not specs:
+        return items
+    terms = list(dict.fromkeys(term.casefold() for term in _parse_required_terms(query)))
+
+    def hits(record: Dict[str, Any]) -> int:
+        return sum(term in record["text"] for term in terms)
+
+    def item(spec: Dict[str, Any], record: Dict[str, Any], issues: List[int], distance: Optional[float]):
+        return {"id": record["id"], "document": record["document"], "distance": distance,
+                "metadata": {**record["metadata"], "issue_numbers": issues}}
+
+    owners: Dict[int, Dict[str, Any]] = {}
+    for field in ("supersedes", "issues"):
+        for spec in specs:
+            for number in spec[field]:
+                owners.setdefault(number, spec)
+    best: Dict[str, Dict[str, Any]] = {}
+    out: List[Dict[str, Any]] = []
+    for found in items:
+        spec_id = str((found.get("metadata") or {}).get("spec_id", ""))
+        spec = owners.get(int(spec_id)) if spec_id.isdigit() else None
+        if spec is None or not spec["records"]:
+            out.append(found)
+            continue
+        # `max` keeps the first section, the purpose, when no word decides.
+        record = best.setdefault(spec["path"], max(spec["records"], key=hits))
+        out.append(item(spec, record, [int(spec_id)], found.get("distance")))
+    if match_mode == "all_terms" and terms:
+        near = {found["metadata"].get("dir_name") for found in out if found.get("distance") is not None}
+        exact = []
+        for spec in specs:
+            full = [record for record in spec["records"] if hits(record) == len(terms)]
+            if not full:
+                continue
+            title = spec["records"][0]["metadata"]["title"].casefold()
+            named = sum(term in title for term in terms)
+            # `best` already shows a section with every word for these.
+            if spec["path"] in near and hits(best.get(spec["path"], full[0])) == len(terms):
+                continue
+            exact.append((-named, -len(full), spec["path"], item(spec, full[0], spec["supersedes"], None)))
+        out += [entry[-1] for entry in sorted(exact, key=lambda entry: entry[:-1])]
+    return out
+
+
 _MEMORY_DATE_HEADING_RE = re.compile(
     r"^##\s+(?P<date>\d{4}-\d{2}-\d{2})\s+(?:—|--|-)\s+(?P<title>.+?)\s*$"
 )
@@ -6716,20 +6910,19 @@ def _load_memory_documents(
     contains at most one entry describing the source file's mtime/size.
     Missing file → both empty. Empty file → empty memory but a manifest
     entry so that the runner can still detect future content additions.
+    A file that cannot be read raises ``ValueError``.
     """
     source_path = _work_notes_source_path(project_root, repo_hash, "memory.md")
     if not source_path.is_file():
         return [], []
 
+    # An unreadable log is not an empty one: returning no records would delete
+    # every indexed entry.
     try:
         content = source_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return [], []
-
-    try:
         stat = source_path.stat()
-    except OSError:
-        return [], []
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(f"invalid memory corpus: {source_path}: {error}") from error
     manifest_entries = [
         {
             # The manifest key switches to the absolute home path after the
@@ -7280,20 +7473,19 @@ def _load_discussion_documents(
 
     The source is the machine-local home work-notes file when present,
     otherwise the legacy repo-local ``.gwt/work/discussions.md`` (SPEC-3214).
+    A file that cannot be read raises ``ValueError``.
     """
     source_path = _work_notes_source_path(project_root, repo_hash, "discussions.md")
     if not source_path.is_file():
         return [], []
 
+    # An unreadable log is not an empty one: returning no records would delete
+    # every indexed entry.
     try:
         content = source_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return [], []
-
-    try:
         stat = source_path.stat()
-    except OSError:
-        return [], []
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError(f"invalid discussion corpus: {source_path}: {error}") from error
     manifest_entries = [
         {
             # The manifest key switches to the absolute home path after the
@@ -7466,6 +7658,7 @@ def _index_repo_records_v2(
                     emit_progress({"phase": "yielded", "scope": scope,
                                    "staged": done, "total": expected_count})
                     return {"ok": True, "scope": scope, "yielded": True,
+                            "budget_exhausted": _refresh_budget_exhausted(),
                             "resumable": staging is None,
                             "indexed": embedded, "total": expected_count}
             actual_count = int(collection.count())
@@ -7777,8 +7970,11 @@ def _validate_work_event_schema(event: Any, source: Path) -> bool:
     return event["kind"] in _KNOWN_WORK_EVENT_KINDS
 
 
-def _is_work_event_writer_temp_residue(path: Path) -> bool:
-    if re.fullmatch(r"\.[0-9a-f]{64}\.jsonl\.create-.+", path.name) is None:
+def _is_ignorable_work_event_store_entry(path: Path) -> bool:
+    """A writer's own temporary file or a file manager's marker."""
+    if path.name not in (".DS_Store", "Thumbs.db") and re.fullmatch(
+        r"\.[0-9a-f]{64}\.jsonl\.create-.+", path.name
+    ) is None:
         return False
     try:
         return stat.S_ISREG(path.lstat().st_mode)
@@ -7869,7 +8065,7 @@ def _enumerate_work_event_shards(shard_dir: Path) -> List[Path]:
 
     shards: List[Path] = []
     for entry in entries:
-        if _is_work_event_writer_temp_residue(entry):
+        if _is_ignorable_work_event_store_entry(entry):
             continue
         try:
             mode = entry.lstat().st_mode
@@ -7896,7 +8092,7 @@ def _enumerate_work_event_shards(shard_dir: Path) -> List[Path]:
                 f"failed to enumerate Work event shard bucket: {entry}"
             ) from error
         for shard in bucket_entries:
-            if _is_work_event_writer_temp_residue(shard):
+            if _is_ignorable_work_event_store_entry(shard):
                 continue
             try:
                 shard_mode = shard.lstat().st_mode
@@ -8304,6 +8500,7 @@ def _format_memory_results(
                     "heading": meta.get("heading", ""),
                     "chunk_idx": int(meta.get("chunk_idx", 0)),
                     "distance": _wire_distance(it.get("distance")),
+                    "excerpt": _match_excerpt(it, FULL_NOTE_LIMIT),
                 },
                 it,
             )
@@ -8350,6 +8547,7 @@ def _format_discussion_results(
                     "heading": meta.get("heading", ""),
                     "chunk_idx": int(meta.get("chunk_idx", 0)),
                     "distance": _wire_distance(it.get("distance")),
+                    "excerpt": _match_excerpt(it, FULL_NOTE_LIMIT),
                 },
                 it,
             )
@@ -8594,13 +8792,13 @@ def _layered_document_count(
     return total
 
 
-def _search_complete_issue_members(
+def _search_complete_records(
     collection,
     records: Dict[str, Dict[str, Any]],
     query: str,
     query_embedding: Optional[List[float]],
 ) -> List[Dict[str, Any]]:
-    """Return every eligible member without relying on ANN graph recall."""
+    """Return every given record without relying on ANN graph recall."""
     if not records:
         return []
     query_vector = E5EmbeddingFunction._native_finite_query_vectors([
@@ -8609,21 +8807,21 @@ def _search_complete_issue_members(
     ])[0]
     query_norm = math.hypot(*query_vector)
     if not query_norm or not math.isfinite(query_norm):
-        raise ValueError("Issue query vector has invalid norm")
+        raise ValueError("query vector has invalid norm")
     items: List[Dict[str, Any]] = []
     ids = list(records)
     for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
         batch = ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
         stored = collection.get(ids=batch, include=["embeddings"])
         if set(stored["ids"]) != set(batch) or stored.get("embeddings") is None:
-            raise ValueError("missing Issue member vector")
+            raise ValueError("missing record vector")
         vectors = E5EmbeddingFunction._native_finite_query_vectors(stored["embeddings"])
         if len(vectors) != len(batch):
-            raise ValueError("missing Issue member vector")
+            raise ValueError("missing record vector")
         for record_id, vector in zip(stored["ids"], vectors):
             norm = math.hypot(*vector)
             if len(vector) != len(query_vector) or not norm or not math.isfinite(norm):
-                raise ValueError("Issue member vector has invalid dimension or norm")
+                raise ValueError("record vector has invalid dimension or norm")
             distance = 1.0 - math.fsum(
                 (left / query_norm) * (right / norm)
                 for left, right in zip(query_vector, vector)
@@ -8638,13 +8836,18 @@ def _query_active_layers(
     query: str,
     fetch_n: int,
     query_embedding: Optional[List[float]] = None,
+    strict_n: int = 0,
 ) -> tuple[List[Dict[str, Any]], int]:
     """Query every active layer and merge by distance. Caller holds a lock.
+
+    With `strict_n`, records that hold every query term are added even when
+    they lie beyond the nearest `fetch_n`, until that many can be shown.
 
     Base records shadowed by the Issue delta are over-fetched and dropped so
     a changed or deleted Issue never surfaces with its stale base vector.
     """
     items: List[Dict[str, Any]] = []
+    extra: List[Dict[str, Any]] = []
     count = 0
     members = _active_issue_members(db_path) if scope in ("issues", "specs") else None
     if members is not None:
@@ -8657,7 +8860,7 @@ def _query_active_layers(
             eligible = {record_id: record for record_id, record in verified.items()
                         if record["metadata"].get("record_kind") == kind}
             if len(eligible) <= fetch_n:
-                items = _search_complete_issue_members(collection, eligible, query, query_embedding)
+                items = _search_complete_records(collection, eligible, query, query_embedding)
             else:
                 # Issue #8112: the verified metadata already selected the
                 # kind. Chroma answers `ids` alone in milliseconds; adding
@@ -8666,6 +8869,11 @@ def _query_active_layers(
                     collection, query, fetch_n, query_embedding=query_embedding,
                     ids=list(eligible),
                 )
+                if strict_n:
+                    missed = _missed_strict_ids(scope, query, items, strict_n, lambda: (
+                        dict(record, id=record_id) for record_id, record in eligible.items()))
+                    items += _search_collection_v2(
+                        collection, query, fetch_n, query_embedding=query_embedding, ids=missed)
             logical_ids = {value: key for key, value in members.items()}
             for item in items:
                 item["id"] = logical_ids[item["id"]]
@@ -8681,12 +8889,23 @@ def _query_active_layers(
                 collection, query, fetch_n + len(hidden),
                 query_embedding=query_embedding, **_scope_record_filter(scope),
             )
+            if strict_n:
+                missed = _missed_strict_ids(
+                    scope, query, [item for item in found if item["id"] not in hidden], strict_n,
+                    lambda: _read_collection_records(collection, **_scope_record_filter(scope)))
+                extra += _search_collection_v2(
+                    collection, query, fetch_n, query_embedding=query_embedding,
+                    ids=[record_id for record_id in missed if record_id not in hidden])
         finally:
             _close_chroma_client(client)
         items.extend(item for item in found if item["id"] not in hidden)
     if len(layers) > 1:
         items.sort(key=lambda item: float("inf") if item.get("distance") is None else item["distance"])
         items = items[:fetch_n]
+    if extra:
+        known = {item["id"] for item in items}
+        items += [item for item in extra if item["id"] not in known]
+        items.sort(key=lambda item: float("inf") if item.get("distance") is None else item["distance"])
     return items, max(count, 0)
 
 
@@ -8722,8 +8941,8 @@ def _scope_status_v2(
         if source_entries:
             source_document_count = len({record["id"] for record in _build_spec_records(documents)})
     elif scope == "memory":
-        documents, source_entries = _load_memory_documents(source_root or "", repo_hash)
         try:
+            documents, source_entries = _load_memory_documents(source_root or "", repo_hash)
             instructions, instruction_entries = _load_user_instruction_records(repo_hash)
         except ValueError:
             # A corrupt source must not invalidate the last verified store.
@@ -8737,8 +8956,13 @@ def _scope_status_v2(
         documents, _ = _load_board_documents(repo_hash, source_root)
         source_document_count = len({record["id"] for record in _build_board_records(documents)})
     elif scope == "discussions":
-        documents, _ = _load_discussion_documents(source_root or "", repo_hash)
-        source_document_count = len({record["id"] for record in _build_discussion_records(documents)})
+        try:
+            documents, _ = _load_discussion_documents(source_root or "", repo_hash)
+        except ValueError:
+            # As for memory: keep the last verified count.
+            pass
+        else:
+            source_document_count = len({record["id"] for record in _build_discussion_records(documents)})
     elif scope == "works":
         documents, _ = _load_work_documents(repo_hash, source_root)
         source_document_count = len({record["id"] for record in _build_work_records(documents)})
@@ -9386,6 +9610,33 @@ def _attach_match_fields(result: Dict[str, Any], item: Dict[str, Any]) -> Dict[s
     return result
 
 
+# Text the search window shows around a match. Memory and discussion notes have
+# no screen of their own, so a whole note (chunks are capped at 1,800) is sent.
+EXCERPT_LIMIT = 900
+FULL_NOTE_LIMIT = 4_000
+
+
+def _match_excerpt(item: Dict[str, Any], limit: int) -> str:
+    """The part of a record's text that holds its first matched term.
+
+    A record repeats its title or heading before the body; those lines are
+    already in the result, so the excerpt starts after them.
+    """
+    meta = item.get("metadata") or {}
+    shown = {str(meta.get(field) or "").lstrip("# ").strip() for field in ("title", "heading", "chunk_heading")}
+    lines = str(item.get("document") or "").strip().split("\n")
+    while lines and lines[0].lstrip("# ").strip() in shown | {""}:
+        lines.pop(0)
+    text = "\n".join(lines).strip()
+    if len(text) <= limit:
+        return text
+    lowered = text.lower()
+    found = [at for at in (lowered.find(term.lower()) for term in item.get("matched_terms") or []) if at >= 0]
+    start = min(max(0, min(found, default=0) - limit // 4), len(text) - limit)
+    end = start + limit
+    return f"{'…' if start else ''}{text[start:end].strip()}{'…' if end < len(text) else ''}"
+
+
 def _search_fetch_count(scope: str, n_results: int, match_mode: str) -> int:
     base = n_results * 5 if scope in ("specs", "memory", "discussions") else n_results
     if match_mode == "all_terms":
@@ -9442,7 +9693,70 @@ def _search_collection_v2(
                     "distance": float(distance) if distance is not None else None,
                 }
             )
+    if where is None and ids is None and len(items) < actual_n == count:
+        # Every record was asked for, so a missing one is not a worse match:
+        # the approximate graph lost its way to it, which an update of a small
+        # collection can do. Rank the few records exactly instead.
+        stored = collection.get(include=["metadatas", "documents"])
+        records = {
+            record_id: {"metadata": metadata or {}, "document": document or ""}
+            for record_id, metadata, document in zip(
+                stored["ids"], stored["metadatas"], stored["documents"])
+        }
+        return _search_complete_records(collection, records, query, query_embedding)
     return items
+
+
+def _read_collection_records(
+    collection,
+    ids: Optional[Sequence[str]] = None,
+    where: Optional[Dict[str, Any]] = None,
+) -> Iterator[Dict[str, Any]]:
+    """Every stored record, or those of `ids`, read in bounded batches."""
+    start = 0
+    while True:
+        page = (
+            {"ids": list(ids[start:start + INDEX_RECORD_READ_BATCH])} if ids is not None
+            else {"limit": INDEX_RECORD_READ_BATCH, "offset": start, **({"where": where} if where else {})}
+        )
+        if page.get("ids") == []:
+            return
+        got = collection.get(include=["documents", "metadatas"], **page)
+        for record_id, document, metadata in zip(got["ids"], got["documents"], got["metadatas"]):
+            yield {"id": record_id, "document": document, "metadata": metadata}
+        start += INDEX_RECORD_READ_BATCH
+        if ids is None and len(got["ids"]) < INDEX_RECORD_READ_BATCH:
+            return
+
+
+def _missed_strict_ids(
+    scope: str,
+    query: str,
+    nearest: Sequence[Dict[str, Any]],
+    n_results: int,
+    records: Callable[[], Iterable[Dict[str, Any]]],
+) -> List[str]:
+    """Records that hold every term but lie beyond the nearest candidates.
+
+    Strict results are ordered by distance, so once the nearest candidates
+    fill the page nothing farther can enter it and `records` is not read.
+    """
+    terms = [term.casefold() for term in _parse_required_terms(query)]
+    if not terms:
+        return []
+    strict, _ = _apply_match_mode(list(nearest), query, "all_terms")
+    if len(_format_scope_results(scope, strict, n_results)) >= n_results:
+        return []
+    known = {item["id"] for item in nearest}
+    missed = []
+    for record in records():
+        if record["id"] in known:
+            continue
+        # A storage address is not text that someone can search for.
+        haystack = _item_match_text({**record, "id": ""})
+        if all(term in haystack for term in terms):
+            missed.append(record["id"])
+    return missed
 
 
 def _scope_record_filter(scope: str) -> Dict[str, Any]:
@@ -9479,13 +9793,16 @@ def _format_spec_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     occurrence of each spec_id is the best-scoring chunk for that SPEC.
     """
     formatted: List[Dict[str, Any]] = []
-    seen_spec_ids: set = set()
+    seen_spec_ids: Dict[str, Dict[str, Any]] = {}
     for it in items:
         meta = it["metadata"] or {}
         spec_id = meta.get("spec_id", it["id"])
         if spec_id in seen_spec_ids:
+            # One file can stand for several SPEC Issues: name each of them.
+            known = seen_spec_ids[spec_id].get("issue_numbers", [])
+            known += [number for number in meta.get("issue_numbers", []) if number not in known]
             continue
-        seen_spec_ids.add(spec_id)
+        source = {"issue_numbers": list(meta["issue_numbers"])} if "issue_numbers" in meta else {}
         formatted.append(
             _attach_match_fields(
                 {
@@ -9495,10 +9812,13 @@ def _format_spec_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "dir_name": meta.get("dir_name", ""),
                     "distance": _wire_distance(it.get("distance")),
                     "matched_section": meta.get("chunk_heading", ""),
+                    "excerpt": _match_excerpt(it, EXCERPT_LIMIT),
+                    **source,
                 },
                 it,
             )
         )
+        seen_spec_ids[spec_id] = formatted[-1]
     return formatted
 
 
@@ -9517,6 +9837,7 @@ def _format_issue_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "state": meta.get("state", ""),
                     "labels": labels,
                     "distance": _wire_distance(it.get("distance")),
+                    "excerpt": _match_excerpt(it, EXCERPT_LIMIT),
                 },
                 it,
             )
@@ -9830,7 +10151,12 @@ def action_search_v2(
 
     with acquire_lock(db_path, exclusive=False):
         fetch_n = _search_fetch_count(scope, n_results, match_mode)
-        items, collection_count = _query_active_layers(db_path, scope, query, fetch_n)
+        items, collection_count = _query_active_layers(
+            db_path, scope, query, fetch_n,
+            strict_n=n_results if match_mode == "all_terms" else 0,
+        )
+    if scope == "specs":
+        items = _spec_file_items(project_root, items, query, match_mode)
 
     # Issue #2979: an issues/specs search whose corpus is empty *because the
     # source issue cache was never populated for this repo-hash* must not
@@ -9846,6 +10172,7 @@ def action_search_v2(
         scope in ("issues", "specs")
         and not no_auto_build
         and collection_count == 0
+        and not items
         and not _issue_cache_is_populated(repo_hash)
     ):
         return _empty_corpus_diagnostic(scope, repo_hash)
@@ -10516,6 +10843,18 @@ def _search_file_index_v2_scope(
             if next_fetch <= base_fetch:
                 break
             base_fetch = next_fetch
+        if match_mode == "all_terms":
+            def missed(collection, members):
+                found = _missed_strict_ids(scope, query, ranked, n_results,
+                                           lambda: _read_collection_records(collection, members))
+                return _search_collection_v2(
+                    collection, query, target + len(shadowed_paths),
+                    query_embedding=query_embedding, ids=found)
+
+            missed_base = [item for item in missed(base_collection, base_members)
+                           if _file_index_v2_item_path(item) not in shadowed_paths]
+            missed_overlay = missed(overlay_collection, overlay_members)
+            ranked = _rank_file_index_v2_candidates(missed_base + ranked, missed_overlay)
     finally:
         if base_client is not None:
             _close_chroma_client(base_client)
@@ -10547,14 +10886,18 @@ def _search_scope_collection(
     match_mode: str,
     db_root: Optional[Path],
     query_embedding: Optional[List[float]],
+    project_root: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Query one verified scope store (no health gating, no auto-build)."""
     db_path = resolve_db_path(repo_hash, worktree_hash, scope, db_root=db_root)
     with acquire_lock(db_path, exclusive=False):
         fetch_n = _search_fetch_count(scope, n_results, match_mode)
         items, _ = _query_active_layers(
-            db_path, scope, query, fetch_n, query_embedding=query_embedding
+            db_path, scope, query, fetch_n, query_embedding=query_embedding,
+            strict_n=n_results if match_mode == "all_terms" else 0,
         )
+    if scope == "specs":
+        items = _spec_file_items(project_root, items, query, match_mode)
     strict_items, suggestion_items = _apply_match_mode(items, query, match_mode)
     payload = {
         _scope_result_key(scope): _format_scope_results(scope, strict_items, n_results),
@@ -10800,6 +11143,7 @@ def _action_search_multi_v2_pinned(
                         match_mode,
                         db_root,
                         query_embedding,
+                        **({"project_root": project_root} if scope == "specs" else {}),
                     ),
                 )
         except Exception as error:

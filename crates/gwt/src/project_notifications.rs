@@ -94,8 +94,16 @@ fn serialize_project_key<S: Serializer>(
 
 #[derive(Debug, Clone)]
 pub enum NotificationDelivery {
-    Browser { client_id: String },
-    Native { validity: Arc<AtomicBool> },
+    Browser {
+        client_id: String,
+    },
+    /// The gwt application's own notification. `consented` says that a client
+    /// of this project reported a browser grant in this process; a platform
+    /// whose setting is on by default needs it (project-per-browser-tab FR-041).
+    Native {
+        validity: Arc<AtomicBool>,
+        consented: bool,
+    },
     Suppressed,
 }
 
@@ -329,9 +337,15 @@ impl NotificationCoordinator {
         else {
             return;
         };
-        project.invalidate_native_authorizations();
+        let granted = permission == NotificationPermission::Granted;
+        // Pages also report when they lose focus, which changes nothing for a
+        // notification on its way. Only a user who now looks at the project,
+        // or a withdrawn grant, stops it.
+        if (visible && focused) || (project.last_known_granted && !granted) {
+            project.invalidate_native_authorizations();
+        }
         self.attention_sequence = self.attention_sequence.saturating_add(1);
-        project.last_known_granted = permission == NotificationPermission::Granted;
+        project.last_known_granted = granted;
         project.clients.insert(
             client_id.to_owned(),
             ClientAttention {
@@ -379,7 +393,11 @@ impl NotificationCoordinator {
                 client_id: client_id.clone(),
             };
         }
-        if !live_client_ids.is_empty() || !project.last_known_granted {
+        // A page that has not reported yet may be the one in use.
+        if live_client_ids
+            .iter()
+            .any(|id| !project.clients.contains_key(id))
+        {
             return NotificationDelivery::Suppressed;
         }
         let validity = Arc::new(AtomicBool::new(true));
@@ -389,7 +407,10 @@ impl NotificationCoordinator {
         project
             .native_authorizations
             .push(Arc::downgrade(&validity));
-        NotificationDelivery::Native { validity }
+        NotificationDelivery::Native {
+            validity,
+            consented: project.last_known_granted,
+        }
     }
 }
 
@@ -417,7 +438,7 @@ mod tests {
 
     fn native_validity(delivery: NotificationDelivery) -> Arc<AtomicBool> {
         match delivery {
-            NotificationDelivery::Native { validity } => validity,
+            NotificationDelivery::Native { validity, .. } => validity,
             other => panic!("expected native delivery, got {other:?}"),
         }
     }
@@ -725,6 +746,41 @@ mod tests {
         assert!(native_validity(coordinator.route(&intent, &[])).load(Ordering::Acquire));
     }
 
+    /// Issue #3287: an open tab that is not in use and may not notify must not
+    /// swallow the notification.
+    #[test]
+    fn open_tabs_without_a_grant_hand_over_to_the_native_channel_once() {
+        for permission in [
+            NotificationPermission::Default,
+            NotificationPermission::Denied,
+            NotificationPermission::Unsupported,
+        ] {
+            let (mut coordinator, key, _) = setup();
+            coordinator.report_attention(&key, 1, "away", true, false, permission);
+            let intent = needs_human(&mut coordinator, &key, "source");
+            let live = ["away".to_owned()];
+            let NotificationDelivery::Native {
+                validity,
+                consented,
+            } = coordinator.route(&intent, &live)
+            else {
+                panic!("{permission:?} must reach the native channel");
+            };
+            assert!(!consented);
+            assert!(matches!(
+                coordinator.route(&intent, &live),
+                NotificationDelivery::Suppressed
+            ));
+            coordinator.report_attention(&key, 1, "away", false, false, permission);
+            assert!(validity.load(Ordering::Acquire), "blur keeps the delivery");
+            coordinator.report_attention(&key, 1, "away", true, true, permission);
+            assert!(
+                !validity.load(Ordering::Acquire),
+                "a look at the page stops it"
+            );
+        }
+    }
+
     #[test]
     fn connected_unreported_clients_prevent_native_and_latest_permission_revokes_grant() {
         let (mut coordinator, key, _) = setup();
@@ -758,7 +814,10 @@ mod tests {
             let intent = needs_human(&mut coordinator, &key, &format!("{permission:?}"));
             assert!(matches!(
                 coordinator.route(&intent, &[]),
-                NotificationDelivery::Suppressed
+                NotificationDelivery::Native {
+                    consented: false,
+                    ..
+                }
             ));
         }
     }
@@ -775,15 +834,14 @@ mod tests {
             NotificationPermission::Granted,
         );
         let intent = needs_human(&mut coordinator, &key, "source");
-        let validity = native_validity(coordinator.route(&intent, &[]));
-        coordinator.report_attention(
-            &key,
-            1,
-            "new",
-            false,
-            false,
-            NotificationPermission::Granted,
-        );
+        let NotificationDelivery::Native {
+            validity,
+            consented: true,
+        } = coordinator.route(&intent, &[])
+        else {
+            panic!("a grant of this process is consent");
+        };
+        coordinator.report_attention(&key, 1, "new", true, true, NotificationPermission::Granted);
         assert!(!validity.load(Ordering::Acquire));
         assert!(matches!(
             coordinator.route(&intent, &["new".into()]),
@@ -832,9 +890,13 @@ mod tests {
         assert!(coordinator.drain_intents().is_empty());
         coordinator.observe_needs_human(&key, 2, "source");
         let fresh = coordinator.drain_intents().pop().unwrap();
+        // The new generation carries no grant over from the closed one.
         assert!(matches!(
             coordinator.route(&fresh, &[]),
-            NotificationDelivery::Suppressed
+            NotificationDelivery::Native {
+                consented: false,
+                ..
+            }
         ));
         coordinator.report_attention(
             &key,

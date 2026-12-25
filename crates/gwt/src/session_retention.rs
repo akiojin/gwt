@@ -13,7 +13,10 @@ use gwt_agent::{AgentStatus, Session, SessionExecutionIdentity};
 use gwt_core::timestamp::UtcTimestamp;
 use time::Duration;
 
-const RETENTION_DAYS: i64 = 30;
+/// Settled Session records and their last output (project-data-directory FR-021).
+const SESSION_RETENTION_DAYS: i64 = 90;
+/// Files left behind by an interrupted write. They carry no history.
+const TEMPORARY_FILE_RETENTION_DAYS: i64 = 30;
 
 #[derive(Debug, Default)]
 pub(crate) struct RetentionStats {
@@ -108,10 +111,41 @@ pub(crate) fn prune_session_ledger(
             Err(_) => continue,
         };
         if matches!(result, Ok(true)) {
+            if let Err(error) = gwt::session_output::forget(sessions_dir, &session.id) {
+                tracing::warn!(%error, "the pruned Session's last output was kept");
+            }
             stats.sessions_pruned += 1;
         }
     }
+    prune_orphan_outputs(sessions_dir, now, |id| sessions.contains_key(id))?;
     Ok(stats)
+}
+
+/// Another path may remove a Session record. Its output then has no reader.
+fn prune_orphan_outputs(
+    sessions_dir: &Path,
+    now: UtcTimestamp,
+    recorded: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    let entries = match fs::read_dir(sessions_dir.join("output")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".ansi")) else {
+            continue;
+        };
+        if recorded(id) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let modified = UtcTimestamp::from(entry.metadata()?.modified()?);
+        if modified < now - Duration::days(SESSION_RETENTION_DAYS) {
+            gwt::session_output::forget(sessions_dir, id)?;
+        }
+    }
+    Ok(())
 }
 
 fn expired_stopped_session(session: &Session, now: UtcTimestamp) -> bool {
@@ -129,7 +163,7 @@ fn expired_stopped_session(session: &Session, now: UtcTimestamp) -> bool {
     .unwrap_or(now);
     session.status == AgentStatus::Stopped
         && !session.restore_window_on_startup
-        && latest < now - Duration::days(RETENTION_DAYS)
+        && latest < now - Duration::days(SESSION_RETENTION_DAYS)
 }
 
 fn safe_to_prune(
@@ -289,7 +323,8 @@ fn prune_temporary_file(path: &Path, now: UtcTimestamp) -> io::Result<bool> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
-        || UtcTimestamp::from(metadata.modified()?) >= now - Duration::days(RETENTION_DAYS)
+        || UtcTimestamp::from(metadata.modified()?)
+            >= now - Duration::days(TEMPORARY_FILE_RETENTION_DAYS)
     {
         return Ok(false);
     }
@@ -325,15 +360,49 @@ mod tests {
     use super::prune_session_ledger;
 
     fn old_session(sessions: &Path, worktree: &Path, id: &str, now: UtcTimestamp) -> Session {
+        stopped_session(sessions, worktree, id, now, 91)
+    }
+
+    fn stopped_session(
+        sessions: &Path,
+        worktree: &Path,
+        id: &str,
+        now: UtcTimestamp,
+        age_days: i64,
+    ) -> Session {
         let mut session = Session::new(worktree, "develop", AgentId::Codex);
         session.id = id.to_string();
         session.status = AgentStatus::Stopped;
         session.restore_window_on_startup = false;
-        session.created_at = now - Duration::days(31);
+        session.created_at = now - Duration::days(age_days);
         session.updated_at = session.created_at;
         session.last_activity_at = session.created_at;
         session.save(sessions).unwrap();
         session
+    }
+
+    // project-data-directory AC-011
+    #[test]
+    fn keeps_stopped_history_for_ninety_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(dir.path().join("home"));
+        let sessions = dir.path().join("sessions");
+        let worktree = dir.path().join("worktree");
+        fs::create_dir_all(&worktree).unwrap();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        fs::create_dir_all(sessions.join("output")).unwrap();
+        let output = |id: &str| sessions.join("output").join(format!("{id}.ansi"));
+        for (id, age_days) in [("day-89", 89), ("day-91", 91)] {
+            stopped_session(&sessions, &worktree, id, now, age_days);
+            fs::write(output(id), "last screen").unwrap();
+        }
+
+        prune_session_ledger(&sessions, now).unwrap();
+
+        assert!(sessions.join("day-89.toml").exists());
+        assert!(output("day-89").exists());
+        assert!(!sessions.join("day-91.toml").exists());
+        assert!(!output("day-91").exists());
     }
 
     #[test]
@@ -377,10 +446,18 @@ mod tests {
             fs::write(path, "unreadable evidence must be retained").unwrap();
         }
         fs::write(sessions.join("broken.toml"), "broken = [").unwrap();
+        let output = |id: &str| sessions.join("output").join(format!("{id}.ansi"));
+        fs::create_dir_all(sessions.join("output")).unwrap();
+        for id in ["expired", "recent", "unrecorded"] {
+            fs::write(output(id), "last screen").unwrap();
+        }
 
         prune_session_ledger(&sessions, now).unwrap();
 
         assert!(!sessions.join("expired.toml").exists());
+        assert!(!output("expired").exists(), "output leaves with its record");
+        assert!(output("recent").exists());
+        assert!(output("unrecorded").exists(), "a record may still be saved");
         for id in [
             "running",
             "interrupted",
@@ -395,6 +472,13 @@ mod tests {
         }
         assert!(sessions.join(".expired.lock").exists());
         assert!(gwt_agent::runtime_state_path_for_pid(&sessions, 12345, "runtime").exists());
+
+        prune_session_ledger(
+            &sessions,
+            now + Duration::days(super::SESSION_RETENTION_DAYS + 1),
+        )
+        .unwrap();
+        assert!(!output("unrecorded").exists());
     }
 
     #[test]
@@ -545,9 +629,9 @@ mod tests {
                 status,
                 blocked_reason: None,
                 missing_verification: None,
-                launched_at: now - Duration::days(32),
+                launched_at: now - Duration::days(92),
                 settled_at: (status != ExecutionControlStatus::Active)
-                    .then_some(now - Duration::days(31)),
+                    .then_some(now - Duration::days(91)),
                 completion_evidence: None,
                 transfers: Vec::new(),
                 recoveries: Vec::new(),

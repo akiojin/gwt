@@ -1,5 +1,5 @@
 /**
- * SPEC #2780 — Release Notes window live E2E.
+ * SPEC #2780 — "gwt updates" screen live E2E.
  *
  * Unlike the other release-notes related tests (the gwt-core parser unit
  * tests and the linkedom DOM tests in `crates/gwt/web/__tests__/`), this
@@ -31,7 +31,7 @@ const errorsByPage = new WeakMap<Page, string[]>();
 // each other for the modal-backdrop state and the WebSocket session, which
 // flaps the click interception logic. Sequential execution keeps the spec
 // stable while leaving the rest of `pnpm test:visual` parallel.
-test.describe.serial("Release Notes window (live backend)", () => {
+test.describe.serial("gwt updates screen (live backend)", () => {
   test.skip(!BASE, "GWT_PLAYWRIGHT_BASE_URL is not set; live E2E skipped");
 
   test.beforeEach(async ({ page }, info) => {
@@ -53,7 +53,7 @@ test.describe.serial("Release Notes window (live backend)", () => {
     expect(errorsByPage.get(page)).toEqual([]);
   });
 
-  test("clicking #app-version opens the Release Notes window with the label target focused", async ({
+  test("clicking #app-version opens the gwt updates screen with the label target open", async ({
     page,
   }, info) => {
     const reads: Array<{ id: string; focus_version: string }> = [];
@@ -99,7 +99,8 @@ test.describe.serial("Release Notes window (live backend)", () => {
     await label.click();
     await expect.poll(() => droppedReplyId).not.toBeNull();
     expect(reads).toHaveLength(1);
-    await expect(page.locator("#release-notes-window")).toHaveCount(0);
+    await expect(page.locator("#release-notes-window")).toBeVisible();
+    await expect(page.locator(".gwt-updates__changes")).toContainText("Loading release notes…");
     await closeProjectSocket();
     await expect.poll(() => reads.length, { timeout: 20_000 }).toBe(2);
     expect(reads[1].id).not.toBe(reads[0].id);
@@ -109,22 +110,11 @@ test.describe.serial("Release Notes window (live backend)", () => {
     await expect(window).toBeVisible({
       timeout: RELEASE_NOTES_VISIBLE_TIMEOUT_MS,
     });
-    await expect(window).toHaveAttribute("role", "dialog");
+    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "updates");
 
-    const selected = window.locator(".release-notes-sidebar-item.is-selected");
-    await expect(selected).toHaveAttribute("data-version", expectedVersion);
-    const currentRow = window.locator(
-      `.release-notes-sidebar-item[data-version="${currentVersion}"]`,
-    );
-    await expect(currentRow).toHaveClass(/is-current-version/);
-    await expect(currentRow.locator(".release-notes-sidebar-current")).toHaveText(
-      "Current",
-    );
-
-    // Right pane should render the corresponding entry's H2 (`v<version>`).
-    await expect(
-      window.locator(".release-notes-content h2"),
-    ).toHaveText(`v${expectedVersion}`);
+    await expect(releaseHead(page, expectedVersion)).toHaveAttribute("aria-expanded", "true");
+    await expect(releaseHead(page, currentVersion)).toContainText("In use");
+    await expect(window.locator("[data-updates-version]")).toHaveText(currentVersion);
     expect(reads).toHaveLength(2);
     await info.attach("Release Notes lost-reply recovery", {
       body: JSON.stringify({ reads, droppedReplyId, connections }), contentType: "application/json",
@@ -132,35 +122,29 @@ test.describe.serial("Release Notes window (live backend)", () => {
     await page.screenshot({ path: info.outputPath("release-notes.png") });
   });
 
-  test("selecting a different version in the sidebar updates the content pane", async ({
-    page,
-  }) => {
+  test("opening another version keeps the first one open", async ({ page }) => {
     await page.locator("#app-version").click();
     const window = page.locator("#release-notes-window");
-    await expect(window).toBeVisible({
-      timeout: RELEASE_NOTES_VISIBLE_TIMEOUT_MS,
-    });
+    await expect(window).toBeVisible({ timeout: RELEASE_NOTES_VISIBLE_TIMEOUT_MS });
+    await expect(releaseHead(page, CURRENT_VERSION)).toHaveAttribute("aria-expanded", "true");
 
-    const items = window.locator(".release-notes-sidebar-item");
-    // Pick the second entry so we differ from the default selection.
-    await items.nth(1).click();
-
-    const target = await items.nth(1).getAttribute("data-version");
-    expect(target).toBeTruthy();
-    await expect(
-      window.locator(".release-notes-sidebar-item.is-selected"),
-    ).toHaveAttribute("data-version", target as string);
-    await expect(
-      window.locator(".release-notes-content h2"),
-    ).toHaveText(`v${target}`);
-    await expect(items.nth(1)).toBeFocused();
+    const row = window.locator(".gwt-updates__release").nth(1);
+    const head = row.locator(".gwt-updates__release-head");
+    await head.click();
+    await expect(head).toHaveAttribute("aria-expanded", "true");
+    await expect(row.locator(".gwt-updates__detail")).toBeVisible();
+    await expect(head).toBeFocused();
+    await expect(releaseHead(page, CURRENT_VERSION)).toHaveAttribute("aria-expanded", "true");
+    await head.click();
+    await expect(row.locator(".gwt-updates__detail")).toHaveCount(0);
   });
 
-  test("rendered notes recover from an error without merge or develop-sync noise", async ({ page }) => {
+  test("rendered notes survive an error without merge or develop-sync noise", async ({ page }) => {
     await page.locator("#app-version").click();
     const window = page.locator("#release-notes-window");
-    await expect(window).toBeVisible();
-    await expect(window.locator(".release-notes-content")).not.toContainText(
+    await expect(releaseHead(page, CURRENT_VERSION)).toBeVisible();
+    const changes = window.locator(".gwt-updates__changes");
+    await expect(changes).not.toContainText(
       /Merge .*develop|develop sync|sync develop|develop.*(sync|同期)|Developを同期/i,
     );
     await page.evaluate(() => {
@@ -168,62 +152,44 @@ test.describe.serial("Release Notes window (live backend)", () => {
         detail: { kind: "release_notes_error", message: "Release notes fixture unavailable" },
       }));
     });
-    await expect(window.locator(".release-notes-empty")).toContainText("Release notes fixture unavailable");
-    await expect(window.locator(".release-notes-sidebar-item")).toHaveCount(0);
+    await expect(changes.getByRole("alert")).toContainText("Release notes fixture unavailable");
+    await expect(changes.getByRole("link", { name: "Open the full changelog" })).toBeVisible();
+    await expect(releaseHead(page, CURRENT_VERSION)).toBeVisible();
     await page.locator("#app-version").click();
-    await expect(window.locator(".release-notes-empty")).toHaveCount(0);
-    await expect(window.locator(".release-notes-sidebar-item.is-selected")).toHaveCount(1);
-    await expect(window.locator(".release-notes-content h2")).toHaveText(`v${CURRENT_VERSION}`);
+    await expect(changes.getByRole("alert")).toHaveCount(0);
+    await expect(releaseHead(page, CURRENT_VERSION)).toHaveAttribute("aria-expanded", "true");
   });
 
-  test("close and Escape release the window and allow the same controller to reopen", async ({
-    page,
-  }) => {
-    await page.locator("#app-version").click();
+  test("the screen is left through the rail and opens again from the keyboard", async ({ page }) => {
     const window = page.locator("#release-notes-window");
-    await expect(window).toBeVisible({
-      timeout: RELEASE_NOTES_VISIBLE_TIMEOUT_MS,
-    });
-    await window.locator(".release-notes-close").click();
-    await expect(window).toHaveCount(0);
     await page.locator("#app-version").click();
-    await expect(window).toBeVisible();
-    await window.press("Escape");
-    await expect(window).toHaveCount(0);
-    await expect(page.locator("#app-version")).toBeFocused();
-    await page.locator("#app-version").press("Enter");
-    await expect(window).toHaveCount(1);
-    await expect(window.locator(".release-notes-content h2")).toHaveText(`v${CURRENT_VERSION}`);
-  });
-
-  test("keyboard activation (Enter on #app-version) opens the window", async ({
-    page,
-  }) => {
-    const label = page.locator("#app-version");
-    await expect(label).toBeVisible();
+    await expect(window).toBeVisible({ timeout: RELEASE_NOTES_VISIBLE_TIMEOUT_MS });
+    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await expect(window).toBeHidden();
     // Use locator.press so Playwright handles focus + key dispatch atomically;
     // separate focus()+keyboard.press() races against any element that competes
     // for focus during workspace boot.
-    await label.press("Enter");
-    await expect(page.locator("#release-notes-window")).toBeVisible({
-      timeout: RELEASE_NOTES_VISIBLE_TIMEOUT_MS,
-    });
+    await page.locator("#app-version").press("Enter");
+    await expect(window).toBeVisible();
+    await expect(releaseHead(page, CURRENT_VERSION)).toHaveAttribute("aria-expanded", "true");
   });
 
-  test("payload bursts share one render and closed windows stay closed with pending frames", async ({ page }, info) => {
+  test("payload bursts share one render and a hidden screen is not redrawn", async ({ page }, info) => {
     await page.locator("#app-version").click();
     const notes = page.locator("#release-notes-window");
-    await expect(notes.locator(".release-notes-content h2")).toBeVisible();
+    await expect(releaseHead(page, CURRENT_VERSION)).toBeVisible();
     const burst = await page.evaluate(async () => {
-      const content = document.querySelector(".release-notes-content")!;
-      const previous = content.firstChild;
+      const changes = document.querySelector(".gwt-updates__changes")!;
+      const list = changes.querySelector(".gwt-updates__releases");
+      const previous = list!.firstChild;
       const focused = document.activeElement;
       let renders = 0;
       const observer = new MutationObserver(records => {
         renders += records.flatMap(record => [...record.addedNodes])
-          .filter(node => node instanceof Element && node.matches(".release-notes-version-header")).length;
+          .filter(node => node instanceof Element && node.matches(".gwt-updates__release")).length;
       });
-      observer.observe(content, { childList: true });
+      observer.observe(changes, { childList: true, subtree: true });
+      const versions = () => [...document.querySelectorAll(".gwt-updates__release")].map(node => node.getAttribute("data-version"));
       try {
         for (let index = 1; index <= 50; index++) {
           window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
@@ -231,33 +197,32 @@ test.describe.serial("Release Notes window (live backend)", () => {
             entries: [{ version: `9.0.${index}`, sections: [] }],
           } }));
         }
-        const deferred = content.firstChild === previous;
+        const deferred = document.querySelector(".gwt-updates__releases")?.firstChild === previous;
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-        const header = content.firstChild;
+        const row = document.querySelector(".gwt-updates__release");
         window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
           kind: "runtime_health", snapshot: {},
         } }));
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-        return { deferred, renders, heading: content.querySelector("h2")?.textContent,
-          selected: document.querySelector(".release-notes-sidebar-item.is-selected")?.getAttribute("data-version"),
-          unrelatedPreserved: content.firstChild === header,
+        return { deferred, renders, versions: versions(),
+          unrelatedPreserved: document.querySelector(".gwt-updates__release") === row,
           focusPreserved: document.activeElement === focused };
       } finally { observer.disconnect(); }
     });
-    expect(burst).toEqual({ deferred: true, renders: 1, heading: "v9.0.50",
-      selected: "9.0.50", unrelatedPreserved: true, focusPreserved: true });
+    expect(burst).toEqual({ deferred: true, renders: 1, versions: ["9.0.50"], unrelatedPreserved: true, focusPreserved: true });
     await info.attach("release-notes-frame-burst", { body: JSON.stringify(burst), contentType: "application/json" });
+    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await expect(notes).toBeHidden();
     await page.evaluate(async () => {
       window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
         kind: "release_notes_error", message: "Pending error",
       } }));
-      (document.querySelector(".release-notes-close") as HTMLButtonElement).click();
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     });
-    await expect(notes).toHaveCount(0);
-    await expect(page.locator("#app-version")).toBeFocused();
+    await expect(notes).toBeHidden();
+    await expect(notes).not.toContainText("Pending error");
     await page.locator("#app-version").click();
-    await expect(notes.locator(".release-notes-content h2")).toHaveText(`v${CURRENT_VERSION}`);
+    await expect(releaseHead(page, CURRENT_VERSION)).toHaveAttribute("aria-expanded", "true");
     await page.evaluate(() => {
       (window as any).__releaseNotesRaf = window.requestAnimationFrame;
       window.requestAnimationFrame = () => 0;
@@ -267,7 +232,7 @@ test.describe.serial("Release Notes window (live backend)", () => {
       } }));
     });
     try {
-      await expect(notes.locator(".release-notes-empty")).toContainText("Fallback release notes error", { timeout: 1000 });
+      await expect(notes.locator(".gwt-updates__error")).toContainText("Fallback release notes error", { timeout: 1000 });
       const elapsed = await page.evaluate(() => performance.now() - (window as any).__releaseNotesFallbackStart);
       expect(elapsed).toBeLessThan(1000);
       await info.attach("release-notes-frame-fallback", { body: JSON.stringify({ elapsed }), contentType: "application/json" });
@@ -277,6 +242,10 @@ test.describe.serial("Release Notes window (live backend)", () => {
     }
   });
 });
+
+function releaseHead(page: Page, version: string) {
+  return page.locator(`.gwt-updates__release[data-version="${version}"] .gwt-updates__release-head`);
+}
 
 function currentGwtVersion(): string {
   const cargoToml = readFileSync(join(PROJECT_ROOT, "Cargo.toml"), "utf8");

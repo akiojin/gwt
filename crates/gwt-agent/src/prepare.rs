@@ -28,7 +28,6 @@ const DOCKER_GWT_OVERRIDE_HEADER: &str =
     "# Auto-generated docker-compose override for gwt bundle mounting";
 const DOCKER_GWT_OVERRIDE_FILE_NAME: &str = "docker-compose.gwt.override.yml";
 const DOCKER_USER_OVERRIDE_FILE_NAME: &str = "docker-compose.override.yml";
-const START_WORK_BASE_BRANCH_CANDIDATES: [&str; 1] = ["origin/develop"];
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PreparedProcessLaunch {
@@ -725,10 +724,9 @@ pub fn resolve_launch_worktree_request(
     let remote_branch_ref = origin_remote_ref(&branch_name);
 
     if is_start_work_branch_name(&branch_name) {
-        manager
-            .prepare_start_work_remote_develop()
-            .map_err(|err| format!("failed to prepare origin/develop for Start Work: {err}"))?;
-        base_branch = "origin/develop".to_string();
+        base_branch = manager
+            .prepare_start_work_base()
+            .map_err(|err| format!("failed to prepare the base branch for Start Work: {err}"))?;
         remote_base_ref = origin_remote_ref(&base_branch);
     } else {
         manager
@@ -740,21 +738,9 @@ pub fn resolve_launch_worktree_request(
         .remote_branch_exists(&remote_base_ref)
         .map_err(|err| format!("failed to verify remote base branch {remote_base_ref}: {err}"))?
     {
-        if let Some(fallback_base_branch) =
-            refallback_start_work_base_branch(&branch_name, &base_branch, |candidate| {
-                let candidate_ref = origin_remote_ref(candidate);
-                manager.remote_branch_exists(&candidate_ref).map_err(|err| {
-                    format!("failed to verify remote base branch {candidate_ref}: {err}")
-                })
-            })?
-        {
-            base_branch = fallback_base_branch;
-            remote_base_ref = origin_remote_ref(&base_branch);
-        } else {
-            return Err(format!(
-                "remote base branch does not exist: {remote_base_ref}"
-            ));
-        }
+        return Err(format!(
+            "remote base branch does not exist: {remote_base_ref}"
+        ));
     }
 
     if !manager
@@ -2943,7 +2929,7 @@ fn resolve_docker_launch_plan(
         compose_files: docker_launch_compose_files(worktree, &compose_file),
         service: service.name.clone(),
         container_cwd,
-        target_arch: docker_bundle_target_arch(service)?,
+        target_arch: docker_bundle_target_arch(&service.name, service.platform.as_deref())?,
     })
 }
 
@@ -2951,12 +2937,12 @@ fn docker_binary_for_launch() -> String {
     gwt_core::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
 }
 
-fn docker_bundle_target_arch(service: &gwt_docker::ComposeService) -> Result<String, String> {
-    if let Some(platform) = service.platform.as_deref() {
+/// Architecture of the Linux bundle a Compose service needs.
+pub fn docker_bundle_target_arch(service: &str, platform: Option<&str>) -> Result<String, String> {
+    if let Some(platform) = platform {
         return docker_platform_target_arch(platform).ok_or_else(|| {
             format!(
-                "Docker service {} specifies unsupported platform {}; expected x86_64/amd64 or aarch64/arm64",
-                service.name, platform
+                "Docker service {service} specifies unsupported platform {platform}; expected x86_64/amd64 or aarch64/arm64"
             )
         });
     }
@@ -3033,7 +3019,11 @@ fn docker_devcontainer_defaults(
         return None;
     }
 
-    let config = gwt_docker::DevContainerConfig::load(&path).ok()?;
+    let config = gwt_docker::DevContainerConfig::load(&path)
+        .inspect_err(|error| {
+            tracing::warn!(path = %path.display(), %error, "devcontainer.json is ignored");
+        })
+        .ok()?;
     let compose_file = config
         .docker_compose_file
         .as_ref()
@@ -3146,30 +3136,6 @@ fn origin_remote_ref(branch_name: &str) -> String {
     } else {
         format!("origin/{branch_name}")
     }
-}
-
-fn refallback_start_work_base_branch<E>(
-    branch_name: &str,
-    selected_base_branch: &str,
-    mut remote_branch_exists: impl FnMut(&str) -> Result<bool, E>,
-) -> Result<Option<String>, E> {
-    if !is_start_work_branch_name(branch_name)
-        || !START_WORK_BASE_BRANCH_CANDIDATES.contains(&selected_base_branch)
-    {
-        return Ok(None);
-    }
-    if remote_branch_exists(selected_base_branch)? {
-        return Ok(Some(selected_base_branch.to_string()));
-    }
-    for candidate in START_WORK_BASE_BRANCH_CANDIDATES {
-        if candidate == selected_base_branch {
-            continue;
-        }
-        if remote_branch_exists(candidate)? {
-            return Ok(Some(candidate.to_string()));
-        }
-    }
-    Ok(None)
 }
 
 fn is_start_work_branch_name(branch_name: &str) -> bool {

@@ -1247,7 +1247,7 @@ fn prepare_issue_monitor_launch(
         &base_branch,
         &session.wizard.branch_name,
     );
-    let requeue_reason = gwt::issue_monitor_launch_delivery_requeue_reason(
+    let notes = gwt::issue_monitor_launch_delivery_notes(
         &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
         request.issue_number,
         request.delivery_id.as_deref(),
@@ -1256,14 +1256,15 @@ fn prepare_issue_monitor_launch(
         .wizard
         .apply(gwt::LaunchWizardAction::SetInitialPrompt {
             value: append_issue_monitor_completed_slice_handoff(
-                gwt::append_issue_monitor_requeue_reason(
+                gwt::append_issue_monitor_delivery_notes(
                     gwt::issue_monitor_launch_prompt_for_base(
                         request.linked_issue_kind,
                         request.issue_number,
                         &base_branch,
                         delivery,
                     ),
-                    requeue_reason.as_deref(),
+                    request.issue_number,
+                    &notes,
                 ),
                 project_root,
                 &session.wizard.branch_name,
@@ -2086,7 +2087,7 @@ impl AppRuntime {
             return launch_agent_open_error(
                 client_id,
                 format!(
-                    "{} is not a Work surface. Open Works to use this action.",
+                    "{} is not a Work surface. Open Monitor to use this action.",
                     window.preset.title()
                 ),
             );
@@ -2840,6 +2841,14 @@ impl AppRuntime {
             return reply_error(
                 "The requested Session id is not resumable; use the Work Resume picker or start a new Work.".to_string(),
             );
+        } else if self.launch_first_message.borrow().is_some() {
+            // A picker or the latest conversation would hand the text to a
+            // conversation nobody chose.
+            return reply_error(
+                gwt::session_history::SessionContinuationRefusal::NoConversation
+                    .message()
+                    .to_string(),
+            );
         } else if session.agent_id.supports_resume_picker() {
             builder = builder.session_mode(gwt_agent::SessionMode::Resume);
         } else if session.agent_id.supports_continue_latest() {
@@ -2854,6 +2863,9 @@ impl AppRuntime {
         // Preserve the display name when resuming.
         if !session.display_name.is_empty() {
             config.display_name = session.display_name.clone();
+        }
+        if let Some(text) = self.launch_first_message.borrow_mut().take() {
+            gwt::project_runtime::launch::append_first_message(&mut config, text, false);
         }
 
         // Build a Workspace Resume context so the spawned window's title
@@ -2936,7 +2948,7 @@ impl AppRuntime {
                 "resume_branch_latest_agent rejected: wrong preset"
             );
             return branch_error(format!(
-                "{} is not a Work surface. Open Works to use this action.",
+                "{} is not a Work surface. Open Monitor to use this action.",
                 window.preset.title()
             ));
         }
@@ -3227,7 +3239,7 @@ impl AppRuntime {
         let context = self
             .project_context(tab_id)
             .ok_or_else(|| "Project tab not found".to_string())?;
-        let base_branch = gwt::start_work::START_WORK_BASE_BRANCH_CANDIDATES[0].to_string();
+        let base_branch = gwt_git::integration_base_ref(project_root);
         let work_branch = gwt::start_work::reserve_start_work_branch_name_for_project(
             project_root,
             gwt_core::timestamp::UtcTimestamp::now(),
@@ -3601,20 +3613,21 @@ impl AppRuntime {
         else {
             return Vec::new();
         };
+        let previous = self
+            .launch_wizard_for(&context)
+            .map(|session| session.wizard_id.clone());
         let events = self.open_issue_monitor_launch_wizard_events_for_project(
             client_id,
             project_root,
             issue_number,
             linked_issue_kind,
         );
-        if !matches!(
-            self.launch_wizard_for_mut(&context),
-            Some(LaunchWizardSession {
-                wizard: _,
-                issue_monitor_profile_save: None,
-                ..
-            })
-        ) {
+        // When the settings wizard could not be opened, another wizard may
+        // still be there. It belongs to the person and must stay what it is.
+        if !self.launch_wizard_for(&context).is_some_and(|session| {
+            Some(&session.wizard_id) != previous.as_ref()
+                && session.issue_monitor_profile_save.is_none()
+        }) {
             return events;
         }
         let roster = match self.initialize_issue_monitor_settings_roster(project_root) {
@@ -3919,7 +3932,7 @@ impl AppRuntime {
         previous_profiles: gwt::LaunchWizardPreviousProfiles,
     ) -> LaunchWizardState {
         let saved_agent_id = previous_profiles.preferred_agent_id().map(str::to_string);
-        let base_branch_name = gwt::start_work::START_WORK_BASE_BRANCH_CANDIDATES[0].to_string();
+        let base_branch_name = gwt::start_work::DEFAULT_START_WORK_BASE_BRANCH.to_string();
         let mut wizard = LaunchWizardState::open_start_work_with_previous_profiles(
             LaunchWizardContext {
                 selected_branch: synthetic_branch_entry(&base_branch_name),
@@ -6340,7 +6353,7 @@ impl AppRuntime {
                 let initial_prompt = review_prompt.clone().unwrap_or_else(|| {
                     // Issue #4630: a launch that consumed an operator requeue carries
                     // the operator's reason, read from the exact durable delivery.
-                    let requeue_reason = gwt::issue_monitor_launch_delivery_requeue_reason(
+                    let notes = gwt::issue_monitor_launch_delivery_notes(
                         &gwt::issue_monitor_prefs_path_for_repo_path(&project_root),
                         issue_number,
                         delivery_id.as_deref(),
@@ -6353,14 +6366,15 @@ impl AppRuntime {
                         &target_branch,
                     );
                     append_issue_monitor_completed_slice_handoff(
-                        gwt::append_issue_monitor_requeue_reason(
+                        gwt::append_issue_monitor_delivery_notes(
                             gwt::issue_monitor_launch_prompt_for_base(
                                 linked_issue_kind,
                                 issue_number,
                                 &base_branch_name,
                                 delivery,
                             ),
-                            requeue_reason.as_deref(),
+                            issue_number,
+                            &notes,
                         ),
                         &project_root,
                         &target_branch,
@@ -8166,6 +8180,7 @@ impl AppRuntime {
             config.as_mut(),
             false,
         )
+        .map(drop)
     }
 
     pub(super) fn save_issue_monitor_profile_from_launch_request(
@@ -8414,7 +8429,7 @@ fn issue_plan_assignee_candidates(
             } else {
                 match profile.as_ref() {
                     None => Some(
-                        "Not one of this project's launch candidates. Add it under Configure Issues."
+                        "This project has no available execution environment for this agent. Add one in Settings → Issues."
                             .to_string(),
                     ),
                     Some(profile) if !is_installed(&profile.agent_id) => Some(format!(
@@ -9190,7 +9205,7 @@ mod codex_config_candidate_tests {
     }
 
     fn select(pool: &[gwt::IssueMonitorLaunchProfile]) -> gwt::LaunchProfileSelection {
-        gwt::select_launch_profile(pool, &Default::default(), &[], None, "2026-10-23T00:00:00Z")
+        gwt::select_launch_profile(pool, &Default::default(), None, "2026-10-23T00:00:00Z")
     }
 
     #[test]
@@ -9241,7 +9256,7 @@ mod codex_config_candidate_tests {
 #[cfg(test)]
 mod execution_environment_choice_tests {
     use super::*;
-    use gwt::execution_environments::{self as environments, RuntimeOptions};
+    use gwt::execution_environments as environments;
     use gwt::issue_monitor::ProviderAuthState;
 
     struct Project {
@@ -9569,11 +9584,8 @@ mod execution_environment_choice_tests {
         assert!(!first.fast_mode);
 
         environments::mutate(|store| {
-            let runtime = RuntimeOptions {
-                model: Some("sonnet".into()),
-                ..RuntimeOptions::default()
-            };
-            store.update_environment("claude", None, Some(runtime))?;
+            let claude = store.environments.iter_mut().find(|e| e.id == "claude");
+            claude.unwrap().runtime.model = Some("sonnet".into());
             Ok(())
         })
         .unwrap();
@@ -9710,7 +9722,6 @@ fn issue_monitor_owner_launch_profile_choice(
                 gwt::select_launch_profile(
                     pool,
                     &prefs.launch_admission_provider_quota_holds(),
-                    &[],
                     None,
                     &now,
                 )
@@ -9852,11 +9863,6 @@ fn select_issue_monitor_automatic_profile_excluding(
     now: &str,
 ) -> Option<gwt::issue_monitor::IssueMonitorTierSelection> {
     let holds = prefs.launch_admission_provider_quota_holds();
-    let work_tags = vec![if is_spec {
-        "kind:spec".to_string()
-    } else {
-        "kind:issue".to_string()
-    }];
     prefs.select_auto_launch_profile_with_tool_filter(
         issue_number,
         is_spec,
@@ -9864,7 +9870,7 @@ fn select_issue_monitor_automatic_profile_excluding(
         usable,
         |pool| {
             select_issue_monitor_profiles_excluding(pool, &exclusion, |pool| {
-                gwt::select_launch_profile(pool, &holds, &work_tags, None, now)
+                gwt::select_launch_profile(pool, &holds, None, now)
             })
         },
     )
@@ -9884,7 +9890,6 @@ fn issue_monitor_launch_profile_choice(
             let selection = gwt::select_launch_profile(
                 &pool,
                 &prefs.launch_admission_provider_quota_holds(),
-                &[],
                 avoid_provider,
                 &now,
             );
@@ -10095,18 +10100,15 @@ fn prepare_issue_monitor_resume(
             &base_branch,
             delivery,
         );
-        let requeue_reason = saved_switch
-            .then(|| {
-                gwt::issue_monitor_launch_delivery_requeue_reason(
-                    &prefs_path,
-                    issue_number,
-                    delivery_id,
-                )
-            })
-            .flatten();
-        config.args.push(gwt::append_issue_monitor_requeue_reason(
+        let mut notes =
+            gwt::issue_monitor_launch_delivery_notes(&prefs_path, issue_number, delivery_id);
+        if !saved_switch {
+            notes.requeue_reason = None;
+        }
+        config.args.push(gwt::append_issue_monitor_delivery_notes(
             prompt,
-            requeue_reason.as_deref(),
+            issue_number,
+            &notes,
         ));
     }
     let workspace_resume_context = workspace_resume_context_for_work_item(

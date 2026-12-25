@@ -1515,6 +1515,14 @@ impl LaunchWizardState {
             if self.effective_agent_id() == "claude" || self.current_agent_supports_freetext_model()
             {
                 self.model.clear();
+            } else if self.effective_agent_id() == "codex" {
+                // Codex keeps names outside its catalog, so the model of the
+                // previously selected agent would otherwise pass as a saved one.
+                self.model = current_model_options("codex")
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                self.model_fallback_notice = None;
             }
             return;
         };
@@ -1616,7 +1624,7 @@ impl LaunchWizardState {
     pub(super) fn reasoning_level_for_launch(&self) -> Option<&str> {
         match self.effective_agent_id() {
             "codex" | "agy" if !self.reasoning.is_empty() => Some(self.reasoning.as_str()),
-            "grok"
+            "grok" | "muse"
                 if !self.reasoning.trim().is_empty()
                     && !self.reasoning.trim().eq_ignore_ascii_case("auto") =>
             {
@@ -1987,7 +1995,7 @@ impl LaunchWizardState {
         if self.agent_is_codex() {
             return true;
         }
-        self.effective_agent_id() == "grok"
+        matches!(self.effective_agent_id(), "grok" | "muse")
             || (self.effective_agent_id() == "claude"
                 && is_claude_effort_capable_model(self.model.as_str()))
             || (self.effective_agent_id() == "agy" && !self.current_reasoning_options().is_empty())
@@ -2726,6 +2734,51 @@ mod tests {
         );
         state.set_model("gpt-6.1-sol");
         assert!(state.view().model_fallback_notice.is_none());
+    }
+
+    // A saved Codex profile without a model must not launch Codex with the
+    // model name of the agent that was selected before it.
+    #[test]
+    fn codex_profile_without_model_does_not_inherit_the_previous_agents_model() {
+        let profile = |agent_id: &str, model: Option<&str>| LaunchWizardPreviousProfile {
+            agent_id: agent_id.to_string(),
+            model: model.map(str::to_string),
+            reasoning: None,
+            session_mode: gwt_agent::SessionMode::Normal,
+            skip_permissions: false,
+            fast_mode: false,
+            codex_speed: Default::default(),
+            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+            docker_service: None,
+            docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
+            windows_shell: None,
+            hermes: Default::default(),
+        };
+        let mut state = LaunchWizardState::open_with_previous_profiles(
+            context(branch("feature/gui"), "feature/gui"),
+            sample_agent_options(),
+            Vec::new(),
+            LaunchWizardPreviousProfiles {
+                default_agent_id: Some("claude".to_string()),
+                by_agent: HashMap::from([
+                    ("claude".to_string(), profile("claude", Some("opus"))),
+                    ("codex".to_string(), profile("codex", None)),
+                ]),
+                repo_local: None,
+            },
+        );
+        assert_eq!(state.view().selected_model, "opus");
+
+        state.apply(LaunchWizardAction::SetAgent {
+            agent_id: "codex".to_string(),
+        });
+
+        let view = state.view();
+        assert_eq!(
+            Some(&view.selected_model),
+            current_model_options("codex").first()
+        );
+        assert_eq!(view.model_fallback_notice, None);
     }
 
     // SPEC-1921 US-20 / FR-123: an explicit choice survives model changes when

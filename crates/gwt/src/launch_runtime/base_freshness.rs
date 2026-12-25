@@ -14,7 +14,8 @@ pub(super) fn refresh_and_record(repo: &Path, branch: &str, worktree: &Path) {
         Ok(body) => (body, worktree),
         Err(error) => (
             format!(
-                "起動時の base 確認: branch={branch} base=origin/develop\n確認失敗: {error}\n鮮度は保証できません。担当が確認してください。"
+                "起動時の base 確認: branch={branch} base={}\n確認失敗: {error}\n鮮度は保証できません。担当が確認してください。",
+                gwt_git::integration_base_ref(repo)
             ),
             repo,
         ),
@@ -83,7 +84,25 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
     }
     let manager = gwt_git::WorktreeManager::new(repo);
     manager.fetch_origin().map_err(|error| error.to_string())?;
-    let refs = git_text(worktree, &["rev-parse", "HEAD", "origin/develop^{commit}"])?;
+    // One read settles it where `develop` exists; only a repository without it
+    // needs a look at its default branch.
+    let read = |base_ref: &str| {
+        git_text(
+            worktree,
+            &["rev-parse", "HEAD", &format!("{base_ref}^{{commit}}")],
+        )
+    };
+    let mut base_ref = "origin/develop".to_string();
+    let refs = match read(&base_ref) {
+        Ok(refs) => refs,
+        Err(error) => {
+            base_ref = gwt_git::integration_base_ref(repo);
+            if base_ref == "origin/develop" {
+                return Err(error);
+            }
+            read(&base_ref)?
+        }
+    };
     let (before, base) = refs
         .split_once('\n')
         .ok_or("git did not return both launch refs")?;
@@ -131,9 +150,39 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
         decision
     };
     Ok(format!(
-        "起動時の base 確認: branch={branch} base=origin/develop ahead={} behind={}\nhead_before={before}\nhead_after={after}\nbase_sha={base}\n判断: {decision}",
+        "起動時の base 確認: branch={branch} base={base_ref} ahead={} behind={}\nhead_before={before}\nhead_after={after}\nbase_sha={base}\n判断: {decision}",
         divergence.ahead, divergence.behind,
     ))
+}
+
+/// Bring a checkout nobody has changes in up to `target`, when that is a
+/// fast-forward. Anything else keeps it as it is; the launch goes on either way.
+pub(super) fn fast_forward_clean_checkout(worktree: &Path, target: &str) {
+    let result = has_agent_changes(worktree).and_then(|changed| {
+        if changed {
+            return Err("it has uncommitted changes".to_string());
+        }
+        git_output(
+            worktree,
+            &[
+                "-c",
+                // The launch must not wait for the repository's own hooks.
+                "core.hooksPath=/dev/null",
+                "merge",
+                "--ff-only",
+                // `branch.<name>.mergeOptions` may ask for a squash, which
+                // would stage the pushed work and leave the branch behind.
+                "--no-squash",
+                "--no-overwrite-ignore",
+                "--quiet",
+                target,
+            ],
+        )
+        .map(drop)
+    });
+    if let Err(error) = result {
+        tracing::info!(worktree = %worktree.display(), target, %error, "launch did not bring the checkout up to date");
+    }
 }
 
 fn has_agent_changes(worktree: &Path) -> Result<bool, String> {
@@ -279,6 +328,34 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_without_develop_is_compared_with_its_default_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, worktree) = stale_worktree(temp.path());
+        run_git(&repo, &["push", "origin", "develop:trunk"]);
+        let origin = String::from_utf8(
+            gwt_core::process::hidden_command("git")
+                .args(["remote", "get-url", "origin"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let origin = Path::new(origin.trim());
+        run_git(origin, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+        run_git(origin, &["branch", "-D", "develop"]);
+        run_git(&repo, &["fetch", "--prune", "origin"]);
+        run_git(&repo, &["remote", "set-head", "origin", "-a"]);
+
+        refresh_and_record(&repo, BRANCH, &worktree);
+
+        let evidence = report(&worktree);
+        assert!(evidence.contains("base=origin/trunk"), "{evidence}");
+        assert_eq!(head(&worktree), head(&repo));
+    }
+
+    #[test]
     fn clean_ancestor_refreshes_head_index_and_files_and_records_zero_lag_on_next_launch() {
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
@@ -356,6 +433,26 @@ mod tests {
         launch(&repo, Some(worktree.clone()));
         assert_eq!(head(&worktree), head(&repo));
         assert_eq!(fs::read_to_string(shard).unwrap(), "{}\n");
+        assert!(report(&worktree).contains("fast-forward"));
+    }
+
+    #[test]
+    fn generated_docker_override_does_not_prevent_refresh() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, worktree) = stale_worktree(temp.path());
+        gwt_skills::update_git_exclude_for_targets(
+            &worktree,
+            &[gwt_skills::ManagedAssetTarget::Codex],
+        )
+        .unwrap();
+        fs::write(
+            worktree.join("docker-compose.gwt.override.yml"),
+            "services: {}\n",
+        )
+        .unwrap();
+        launch(&repo, None);
+        assert_eq!(head(&worktree), head(&repo));
         assert!(report(&worktree).contains("fast-forward"));
     }
 

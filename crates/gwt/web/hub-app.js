@@ -1,4 +1,5 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
+import { CONNECTION_OVERLAY_GRACE_MS } from "./connection-overlay.js";
 import { createProjectAutonomyControl } from "./project-autonomy.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
@@ -12,10 +13,13 @@ import { createProjectAutonomyControl } from "./project-autonomy.js";
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController, createOpenProjectPathForm } from "./project-clone-modal.js";
-import { HUB_URL_PATH, projectUrlPath, routeWebSocketUrl } from "./frontend-route.js";
+import { HUB_DECISIONS_URL_PATH, HUB_URL_PATH, PROJECT_SCREENS, projectUrlPath, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
+import { formatClockTime } from "./time-format.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
+import { createBrowserEnv, createThemeManager } from "./theme-manager.js";
+import { createThemeToggleModel } from "./theme-toggle.js";
 import { createHomeConversation } from "./home-conversation.js";
 import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
@@ -88,7 +92,7 @@ function initialCloneState() {
   };
 }
 
-function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setDevice = () => {} }) {
   const node = (tag, className, text) => {
     const element = doc.createElement(tag);
     if (className) element.className = className;
@@ -97,6 +101,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   };
 
   let releaseRowControls = [];
+  let projectNotes = new Map();
   let catalog = { app_version: "", projects: [], recent_projects: [] };
   let cloneState = initialCloneState();
   let socket = null;
@@ -148,6 +153,25 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const notice = node("p", "gwt-hub__notice");
   notice.setAttribute("role", "status");
   notice.hidden = true;
+  // While the connection is down this page can still be read, so it says
+  // what does not work instead of covering it. A quick reconnect shows nothing.
+  const offline = node("div", "gwt-hub__offline");
+  offline.setAttribute("role", "status");
+  offline.hidden = true;
+  const reconnect = node("button", "text-button", "Reconnect now");
+  reconnect.type = "button";
+  reconnect.addEventListener("click", () => connect());
+  offline.append(node("span", "", "Connection to gwt was lost. Reconnecting automatically. What you send or press now does not reach gwt."), reconnect);
+  let offlineTimer = null;
+  function setOffline(lost) {
+    if (!lost) {
+      if (offlineTimer) win.clearTimeout(offlineTimer);
+      offlineTimer = null;
+      offline.hidden = true;
+    } else if (offline.hidden && !offlineTimer) {
+      offlineTimer = win.setTimeout(() => { offlineTimer = null; offline.hidden = false; }, CONNECTION_OVERLAY_GRACE_MS);
+    }
+  }
   const error = node("p", "gwt-hub__error");
   error.setAttribute("role", "alert");
   error.hidden = true;
@@ -208,6 +232,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const home = createHomeConversation({
     document: doc, window: win, send,
     onPmChange: setPm,
+    onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); drawProjectFacts(); },
     onOpenFolder: () => openFolderDialog(),
     onClone: mode => openCloneDialog(mode),
     onOpenProjects: () => showView("projects"),
@@ -218,6 +243,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const tasksView = tasks.element;
   tasksView.hidden = true;
   let view = "home";
+  // `/?view=decisions` is Home narrowed to what waits for the user.
+  const decisionsRoute = new URL(win.location.href).searchParams.get("view") === "decisions";
   const tasksRefresh = createUiStateStore(null);
   let lastTasksHomeRequest = 0;
   tasksRefresh.subscribe(value => value, requestId => {
@@ -286,8 +313,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         return false;
     }
   }
-  projectsView.append(header, search, openSection.element, recentSection.element, orphanSection.element, addSection);
-  root.append(notice, error, homeView, tasksView, projectsView, setupView, environmentsView);
+  projectsView.append(header, search, orphanSection.element, openSection.element, recentSection.element, addSection);
+  root.append(offline, notice, error, homeView, tasksView, projectsView, setupView, environmentsView);
 
   function showView(next) {
     view = HUB_VIEWS.includes(next) ? next : "home";
@@ -311,7 +338,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     }
     // Home fills the screen and scrolls its own timeline.
     doc.body.classList.toggle("route-body--chat", view === "home");
-    setActiveSurface(view);
+    setActiveSurface(view === "home" && decisionsRoute ? "decisions" : view);
   }
 
   function projectLink(project, className = "gwt-hub__project") {
@@ -326,8 +353,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function renderList(list, all, emptyText, renderEntry) {
     list.replaceChildren();
     const needle = search.hidden ? "" : search.value.trim().toLowerCase();
+    // A closed project is found by its path too, which the page never shows.
     const entries = needle
-      ? all.filter(entry => projectDisplayName(entry).toLowerCase().includes(needle))
+      ? all.filter(entry => [projectDisplayName(entry), entry.path || ""].some(text => text.toLowerCase().includes(needle)))
       : all;
     if (entries.length === 0) {
       list.append(node("li", "gwt-hub__empty", all.length ? "No project matches." : emptyText));
@@ -351,12 +379,35 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function autonomyControl(project) {
     const control = createProjectAutonomyControl({
       document: doc, projectTitle: projectDisplayName(project), onForceStopResult: showError,
-      send: (running, force_stop) => send({ kind: "set_project_autonomy", project_key: project.project_key, running, ...(force_stop && { force_stop }) }),
+      send: (running, force_stop, automatic) => send({ kind: "set_project_autonomy", project_key: project.project_key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
     });
     control.element.dataset.projectAutonomy = project.project_key;
     control.update(project.autonomy);
     releaseRowControls.push(() => control.unmount());
     return control.element;
+  }
+
+  // What a row says under the name: the last thing said with its PM, who waits
+  // and how much runs. Home's own read brings it, so the list asks for nothing.
+  function drawProjectFacts() {
+    for (const project of catalog.projects) {
+      const facts = openSection.list.querySelector(`[data-project-facts="${project.project_key}"]`);
+      if (!facts) continue;
+      const note = projectNotes.get(project.project_key);
+      const working = project.autonomy?.active_agents;
+      const parts = [
+        note?.said ? ["said", note.said] : null,
+        note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", `Last message ${formatClockTime(note.at).text}`] : null,
+        note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
+          : note.waiting > 0 ? ["waiting", `${note.waiting} waiting for you`] : null : null,
+        Number.isSafeInteger(working) ? ["working", `${working} working`] : null,
+      ].filter(Boolean);
+      facts.replaceChildren(...parts.map(([kind, text]) => {
+        const part = node("span", "gwt-hub__fact", text);
+        part.dataset.fact = kind;
+        return part;
+      }));
+    }
   }
 
   const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
@@ -367,6 +418,16 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     row.dataset.projectRow = project.project_key;
     row.append(projectLink(project), ...trailing);
     return row;
+  }
+
+  // A link to one of the project's screens, beside the name that opens it.
+  function screenLink(project, screen, label) {
+    const link = node("a", "text-button", label);
+    link.href = `${projectUrlPath(project.project_key)}?view=${screen}`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.setAttribute("aria-label", `${label} of ${projectDisplayName(project)}`);
+    return link;
   }
 
   function render() {
@@ -396,8 +457,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       close.type = "button";
       close.dataset.closeProject = project.project_key;
       close.addEventListener("click", () => closeController.request(project.project_key, { projectWide: true }));
-      return projectRow(project, status, close);
+      const facts = node("p", "gwt-hub__facts");
+      facts.dataset.projectFacts = project.project_key;
+      const screens = node("span", "gwt-hub__screens");
+      screens.append(screenLink(project, "issues", "Issues"), screenLink(project, "settings", "Settings"), close);
+      return projectRow(project, status, screens, facts);
     });
+    drawProjectFacts();
     const orphans = catalog.orphan_daemons || [];
     orphanSection.element.hidden = orphans.length === 0;
     renderList(orphanSection.list, orphans, "", (project) => {
@@ -450,7 +516,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   }
 
   catalogResults.subscribe(state => state, hub => {
-    if (hub) receiveCatalog(hub);
+    if (!hub) return;
+    setDevice(hub.device_name);
+    receiveCatalog(hub);
   });
 
   function beginOpenRequest() {
@@ -632,6 +700,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       return "sent";
     }
     if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision",
+      "load_home_sessions", "home_message_move", "home_message_cancel",
       "get_first_run_setup", "save_first_run_setup"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
@@ -646,6 +715,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     connection.addEventListener("open", () => {
       if (socket !== connection) return;
       setConnection("connected");
+      setOffline(false);
       connection.send(JSON.stringify({ kind: "frontend_ready" }));
       closeController.reconnect();
       home.connected();
@@ -676,6 +746,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     connection.addEventListener("close", () => {
       if (socket !== connection) return;
       setConnection("disconnected");
+      setOffline(true);
       closeController.connectionLost();
       home.connectionLost();
       setup.connectionLost();
@@ -686,7 +757,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       }
       picker.connectionLost();
       queued = queued.filter(({ kind }) =>
-        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision"].includes(kind));
+        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "load_home_sessions", "home_message_move", "home_message_cancel"].includes(kind));
       reconnectTimer = win.setTimeout(connect, 1000);
     });
   }
@@ -728,12 +799,23 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // Issue #7646 AC-7: the agent ledger is served by a project page, so the
   // header's Agents opens it on the first open project. With none open, the
   // Projects view is where one is opened; nothing is opened on the user's behalf.
-  function openLedger() {
-    const project = catalog.projects.find(entry => entry?.project_key);
+  // With several open, a project's screen opens on the one last looked at.
+  function openInProject(target) {
+    const open = catalog.projects.filter(entry => entry?.project_key);
+    const last = readLastProject(win);
+    const project = open.find(entry => entry.project_key === last) || open[0];
     if (!project) { showView("projects"); return; }
-    win.location.assign(`${projectUrlPath(project.project_key)}?view=agents`);
+    win.location.assign(`${projectUrlPath(project.project_key)}?view=${target}`);
   }
-  return { root, cloneModal, openLedger, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  function openLedger() { openInProject("agents"); }
+  // Settings are served by a project page too.
+  function openSettings() { openInProject("settings"); }
+  // Home and the decisions list are one screen on two addresses.
+  function openHome(decisions) {
+    if (decisions === decisionsRoute) showView("home");
+    else win.location.assign(decisions ? HUB_DECISIONS_URL_PATH : HUB_URL_PATH);
+  }
+  return { root, cloneModal, openInProject, openLedger, openSettings, openHome, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
@@ -743,16 +825,20 @@ export function mountHubApp({ window: win, document: doc }) {
   // entry is the picker. Issue #7646: its Agents entry is the agent ledger.
   let app = null;
   const chrome = createAppChrome({ document: doc, handlers: {
-    pm: () => app?.showView("home"),
+    decisions: () => app?.openHome(true),
+    pm: () => app?.openHome(false),
     projects: () => app?.showView("projects"),
     agents: () => app?.openLedger(),
     environments: () => app?.showView("environments"),
+    settings: () => app?.openSettings(),
+    ...Object.fromEntries(PROJECT_SCREENS.map(screen => [screen, () => app?.openInProject(screen)])),
   } });
-  const page = chrome.mountPage();
+  // Mock v4: the theme is chosen from the header on every page.
+  const page = chrome.mountPage({ theme: createThemeToggleModel(createThemeManager(createBrowserEnv(doc, win))) });
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
-    setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface });
+    setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setDevice: chrome.setDevice });
   doc.body.className = "route-body";
-  doc.body.replaceChildren(page.header, app.root, app.cloneModal, app.closeModal, page.footer);
+  doc.body.replaceChildren(page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs);
   // Run once after mounting, before connecting: picker requests queue behind
   // frontend_ready, while reconnect only re-establishes the Hub connection.
   app.openInitialAction();

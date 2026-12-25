@@ -88,6 +88,7 @@ pub fn workspace_view_for_tab(tab: &ProjectTabRuntime) -> gwt::WorkspaceView {
             })
             .collect(),
         work_items: Vec::new(),
+        launches: Vec::new(),
     }
 }
 
@@ -633,29 +634,13 @@ fn parse_owner_repo_pair(value: &str) -> Option<(String, String)> {
 }
 
 pub fn parse_github_remote_url(url: &str) -> Option<(String, String)> {
-    if let Some(rest) = url.strip_prefix("git@github.com:") {
-        let trimmed = rest.trim_end_matches(".git");
-        let mut parts = trimmed.splitn(2, '/');
-        let owner = parts.next()?.to_string();
-        let repo = parts.next()?.to_string();
-        return Some((owner, repo));
+    // The shared parser does not know the retired `git://` form.
+    if let Some(path) = url.strip_prefix("git://github.com/") {
+        return gwt::issue_monitor_worker::parse_github_remote_url(&format!(
+            "https://github.com/{path}"
+        ));
     }
-
-    for prefix in [
-        "https://github.com/",
-        "http://github.com/",
-        "git://github.com/",
-    ] {
-        if let Some(rest) = url.strip_prefix(prefix) {
-            let trimmed = rest.trim_end_matches(".git").trim_end_matches('/');
-            let mut parts = trimmed.splitn(2, '/');
-            let owner = parts.next()?.to_string();
-            let repo = parts.next()?.to_string();
-            return Some((owner, repo));
-        }
-    }
-
-    None
+    gwt::issue_monitor_worker::parse_github_remote_url(url)
 }
 
 #[cfg(test)]
@@ -1102,6 +1087,20 @@ mod tests {
             &super::RepoEnvOverrides::default(),
         );
         assert_eq!(coords, Some((s("akiojin"), s("gwt"))));
+    }
+
+    #[test]
+    fn select_repo_coordinates_reads_ssh_and_git_urls() {
+        for url in [
+            "ssh://git@github.com/owner/repo.git",
+            "git://github.com/owner/repo.git",
+        ] {
+            let coords = super::select_repo_coordinates(
+                &remotes(&[("origin", url)]),
+                &super::RepoEnvOverrides::default(),
+            );
+            assert_eq!(coords, Some((s("owner"), s("repo"))), "{url}");
+        }
     }
 
     #[test]

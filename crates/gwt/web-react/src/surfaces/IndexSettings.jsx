@@ -8,17 +8,22 @@ function Card({ kind, label, value, detail }) {
   );
 }
 
-function HealthCell({ scope, hash, view, span, rebuild }) {
+// `work` is the rebuild someone asked for: "running", or "failed" with why.
+function HealthCell({ scope, hash, view, span, rebuild, work, failure }) {
   const state = !view ? "settings-index-cell-empty" : view.healthy ? "ready" : "unhealthy";
+  const label = work === "running" ? "rebuilding" : work === "failed" ? "rebuild failed"
+    : view?.healthy ? "ready" : view?.reason || "unhealthy";
   return (
     <td className={`settings-index-cell ${state}`} data-scope={scope} data-worktree-hash={hash} colSpan={span}>
       {!view ? "—" : <>
-        <div className="settings-index-cell-status">{view.healthy ? "ready" : view.reason || "unhealthy"}</div>
+        <div className="settings-index-cell-status">{label}</div>
+        {work === "failed" && failure && <div className="settings-index-cell-failure" role="alert">{failure}</div>}
         <div className="settings-index-cell-meta">
           <span>{view.document_count ?? 0} docs</span>
-          {view.last_repair_at && <span data-role="last-repair-at">last {view.last_repair_at}</span>}
+          {view.last_repair_at && <span data-role="last-repair-at">last {view.last_repair_at.slice(0, 16).replace("T", " ")}</span>}
         </div>
         <button type="button" className="settings-index-rebuild" data-action="rebuild-cell"
+          disabled={work === "running"}
           data-scope={scope} data-worktree-hash={hash} onClick={() => rebuild(scope, hash)}>Rebuild</button>
       </>}
     </td>
@@ -42,10 +47,14 @@ export function IndexSettings({ projectRoot, status, summary, shared, perWorktre
   }
   const attention = summary.scopeTotal - summary.scopeReadyCount;
   const kind = attention ? "degraded" : "ready";
+  const work = (scope, hash) => {
+    const key = [`${scope}:${hash}`, scope].find(entry => status.rebuilds?.[entry]);
+    return key ? { work: status.rebuilds[key], failure: status.rebuildErrors?.[key] } : {};
+  };
   return (
     <>
       <div className="settings-index-summary" data-role="index-health-summary">
-        <Card label="State" kind={kind} value={summary.state} />
+        <Card label="State" kind={kind} value={summary.state.replaceAll("_", " ")} />
         <Card label="Search scopes" kind="ready" value={`Ready ${summary.scopeReadyCount}/${summary.scopeTotal}`} />
         <Card label="Attention" kind={kind} value={attention ? `${attention} need attention` : "None"}
           detail={summary.attentionScopes.map(item => item.label).join(", ")} />
@@ -69,9 +78,9 @@ export function IndexSettings({ projectRoot, status, summary, shared, perWorktre
                 </th>
                 {repo || !hashes.length
                   ? <HealthCell scope={scope} span={repo ? hashes.length || 1 : undefined}
-                      view={repo ? scopes[scope] : null} rebuild={rebuild} />
+                      view={repo ? scopes[scope] : null} rebuild={rebuild} {...work(scope)} />
                   : hashes.map(hash => <HealthCell key={hash} scope={scope} hash={hash}
-                      view={scopes[scope]?.[hash]} rebuild={rebuild} />)}
+                      view={scopes[scope]?.[hash]} rebuild={rebuild} {...work(scope, hash)} />)}
               </tr>
             );
           })}

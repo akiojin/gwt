@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::asset_io::{ensure_safe_mutation, AssetRoute};
+use crate::codex_config_edit::render_codex_config;
 use crate::settings_local::{
     codex_event_hook_commands, codex_event_hook_commands_with_bin,
     codex_hooks_paths_for_codex_discovery, codex_self_improvement_stop_hook_commands,
@@ -97,6 +98,9 @@ pub struct CodexHookTrustReport {
     /// Diagnostic only: recognized gwt transports that differ from generation,
     /// including exact identities a user has already reviewed in Codex.
     pub modified_gwt_hooks: Vec<String>,
+    /// Diagnostic only: gwt hooks that the user switched off in Codex. They
+    /// stay off and are no fault.
+    pub disabled_gwt_hooks: Vec<String>,
 }
 
 impl CodexHookTrustReport {
@@ -535,9 +539,7 @@ fn register_codex_managed_hook_trust_with_writer(
                 );
             }
 
-            let rendered = toml::to_string_pretty(&root).map_err(|err| {
-                io::Error::other(format!("Codex config TOML serialize failed: {err}"))
-            })?;
+            let rendered = render_codex_config(resolved, &root)?;
             write_config(resolved, &rendered)?;
             wrote_trust_state = true;
             // The shared lock prevents gwt writers from losing each other's rows.
@@ -628,7 +630,7 @@ fn garbage_collect_codex_managed_hook_trust_with_writer(
             expected_gwt_bin,
         )?;
         if removed > 0 {
-            let rendered = toml::to_string_pretty(&root).map_err(io::Error::other)?;
+            let rendered = render_codex_config(resolved, &root)?;
             write_config(resolved, &rendered)?;
         }
         Ok(removed)
@@ -716,8 +718,14 @@ fn hook_trust_report(
         hash_diagnostics: Vec::new(),
         missing_managed_events: scan.missing_managed_events,
         modified_gwt_hooks: Vec::new(),
+        disabled_gwt_hooks: Vec::new(),
     };
     for hook in scan.hooks {
+        if hook_state(root, &hook.entry.key).and_then(|state| state.get("enabled")?.as_bool())
+            == Some(false)
+        {
+            report.disabled_gwt_hooks.push(hook.entry.key.clone());
+        }
         if !hook.generated {
             report.modified_gwt_hooks.push(hook.entry.key.clone());
         }
@@ -746,12 +754,12 @@ fn hook_trust_report(
     report
 }
 
+fn hook_state<'a>(root: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
+    root.get("hooks")?.get("state")?.get(key)
+}
+
 fn stored_hook_hash<'a>(root: &'a toml::Value, key: &str) -> Option<&'a str> {
-    root.get("hooks")?
-        .get("state")?
-        .get(key)?
-        .get("trusted_hash")?
-        .as_str()
+    hook_state(root, key)?.get("trusted_hash")?.as_str()
 }
 
 fn hook_hash_diagnostics(root: &toml::Value, entries: &[CodexHookTrustEntry]) -> Vec<String> {
@@ -880,8 +888,7 @@ fn revoke_codex_managed_project_trust_under_lock(
         return Ok(());
     }
 
-    let rendered = toml::to_string_pretty(&root)
-        .map_err(|err| io::Error::other(format!("Codex config TOML serialize failed: {err}")))?;
+    let rendered = render_codex_config(config_path, &root)?;
     write_config(config_path, &rendered)
 }
 
@@ -1287,9 +1294,7 @@ fn update_codex_config_with_writer<T>(
         })?;
         let result = update(root_table)?;
 
-        let rendered = toml::to_string_pretty(&root).map_err(|err| {
-            io::Error::other(format!("Codex config TOML serialize failed: {err}"))
-        })?;
+        let rendered = render_codex_config(resolved, &root)?;
         write_config(resolved, &rendered)?;
         Ok(result)
     })
@@ -1632,6 +1637,7 @@ fn references_gwt_hook_binary(token: &str) -> bool {
     let token = token.trim_matches(|character| matches!(character, '\'' | '"' | '&'));
     token.ends_with("gwtd")
         || token.ends_with("gwtd.exe")
+        || token.ends_with("gwtctl")
         || token.ends_with("$gwt_bin")
         || token.ends_with("$gwtBin")
 }
@@ -3109,10 +3115,10 @@ mod tests {
 
         let config: toml::Value =
             toml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
-        assert!(!config["projects"]
-            .as_table()
-            .unwrap()
-            .contains_key(project_path.to_string_lossy().as_ref()));
+        assert!(config
+            .get("projects")
+            .and_then(|projects| projects.get(project_path.to_string_lossy().as_ref()))
+            .is_none());
     }
 
     #[test]
@@ -4254,6 +4260,7 @@ enabled = false
         assert_eq!(report.hooks_need_review_reason(), None, "{report:?}");
         assert_eq!(report.trusted_entries.len(), 5);
         assert_eq!(report.modified_gwt_hooks, vec![key.clone()]);
+        assert_eq!(report.disabled_gwt_hooks, vec![key.clone()]);
         assert_eq!(
             report.missing_managed_events,
             vec![format!(
@@ -4744,7 +4751,13 @@ enabled = false
     fn trust_state(config_path: &Path) -> toml::Table {
         let parsed: toml::Value =
             toml::from_str(&fs::read_to_string(config_path).unwrap()).unwrap();
-        parsed["hooks"]["state"].as_table().unwrap().clone()
+        // An emptied table leaves no header behind.
+        parsed
+            .get("hooks")
+            .and_then(|hooks| hooks.get("state"))
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Issue #4071: `$CODEX_HOME/config.toml` is one file shared by every Codex

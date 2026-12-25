@@ -18,6 +18,23 @@ pub struct CriterionJudgment {
     pub id: String,
     pub met: bool,
     pub evidence: String,
+    /// The owner's latest message, word for word, when it approves a criterion
+    /// that only the owner judges.
+    #[serde(default)]
+    pub owner_approval: Option<String>,
+    /// The implementation or measurement Issue that carries this criterion of
+    /// a specification Issue on.
+    #[serde(default)]
+    pub handed_to: Option<u64>,
+}
+
+/// Issue starts that wait for the user (FR-026 and FR-028 of the first-run
+/// setup specification).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartGateAction {
+    Read,
+    ProposeFirstOrder { order: String },
+    AskAboutOutsideIssue { issue_number: u64, summary: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +86,7 @@ pub enum IssueCommand {
         title: String,
         body: String,
         labels: Vec<String>,
+        theme_check: Option<crate::themes::IssueThemeCheck>,
     },
     SpecCreateJson {
         title: String,
@@ -79,6 +97,7 @@ pub enum IssueCommand {
         title: String,
         body: String,
         labels: Vec<String>,
+        theme_check: Option<crate::themes::IssueThemeCheck>,
     },
     SpecCreateHelp,
     SpecPull {
@@ -141,6 +160,7 @@ pub enum IssueCommand {
         body: String,
         labels: Vec<String>,
         owner_check: Option<super::hook::pm_spec_survey::IssueOwnerCheck>,
+        theme_check: Option<crate::themes::IssueThemeCheck>,
     },
     /// Issue #3865: update a plain Issue in place. Every field is optional and
     /// only the supplied ones are sent; `body` is a whole-body replacement and
@@ -230,6 +250,11 @@ pub enum IssueCommand {
         project_root: Option<std::path::PathBuf>,
         action: crate::issue_monitor::AgentScheduleAction,
     },
+    /// What waits for the user's own answer before an Issue may start.
+    MonitorStartGate {
+        project_root: Option<std::path::PathBuf>,
+        action: StartGateAction,
+    },
     /// Issue #8951: areas and shared items of the members in one worktree.
     MonitorAssignment {
         project_root: Option<std::path::PathBuf>,
@@ -265,17 +290,6 @@ pub enum IssueCommand {
         expected_queue_order: Option<Vec<u64>>,
         number: u64,
         position: usize,
-    },
-    MonitorQueueAutoRefill {
-        project_root: Option<std::path::PathBuf>,
-        expected_config_token: Option<String>,
-        enabled: bool,
-        limit: usize,
-    },
-    MonitorQueueUrgentLimit {
-        project_root: Option<std::path::PathBuf>,
-        expected_config_token: Option<String>,
-        limit: usize,
     },
     MonitorQueueDemote {
         project_root: Option<std::path::PathBuf>,

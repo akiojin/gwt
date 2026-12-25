@@ -322,6 +322,7 @@ fn sample_issue_snapshot(
             id: CommentId(number * 10),
             body: format!("Comment for #{number}"),
             updated_at: UpdatedAt::new(updated_at),
+            origin: None,
         }],
     }
 }
@@ -505,13 +506,7 @@ fn write_issue_link_store(repo_path: &Path, branches: HashMap<String, u64>) {
 }
 
 #[cfg(unix)]
-fn write_fake_project_index_runtime(home: &Path) {
-    let legacy_python = home
-        .join(".gwt")
-        .join("runtime")
-        .join("chroma-venv")
-        .join("bin")
-        .join("python3");
+fn write_fake_project_index_runtime() {
     let script = r#"#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "-c" ]; then
@@ -549,16 +544,7 @@ esac
 printf '%s\n' '{"ok":false,"error":"unexpected fake python invocation"}'
 exit 1
 "#;
-    for python in [
-        legacy_python,
-        gwt_core::runtime::project_index_python_path(),
-    ] {
-        fs::create_dir_all(python.parent().expect("fake python parent"))
-            .expect("create fake python dir");
-        fs::write(&python, script).expect("write fake python");
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod fake python");
-    }
+    gwt_core::test_support::write_fake_project_index_python(script);
 }
 
 fn write_fake_gh_issue_list(temp_root: &Path) -> PathBuf {
@@ -1461,7 +1447,6 @@ fn wait_for_active_work_projection(runtime: &mut AppRuntime) -> gwt::ActiveWorkP
             panic!("test runtime must use a stub event proxy")
         }
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let completion = {
             let mut events = recorded_events
@@ -1495,11 +1480,7 @@ fn wait_for_active_work_projection(runtime: &mut AppRuntime) -> gwt::ActiveWorkP
                     .expect("committed active Work projection");
             }
         }
-        assert!(
-            Instant::now() < deadline,
-            "background Active Work projection did not commit before the deadline"
-        );
-        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
+        // test-hygiene: allow-short-duration Polling interval; the observed condition decides.
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -1607,8 +1588,8 @@ fn save_sample_agent_session_toml(runtime: &AppRuntime, worktree: &Path) {
 /// a bounded guarantee instead of dropping the proof.
 ///
 /// Reap through the OS exit notification instead of a polling deadline.
-/// The separate durable-stop polling fixture below retains its own bounds.
-const TEST_PTY_STOP_SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The separate durable-stop polling fixture below waits for the proof itself;
+/// a stop that never settles is ended by the runner's per-test limit.
 // test-hygiene: allow-short-duration Poll an external durable stop proof; assertions inspect identity/status, not ordering inside this interval.
 const TEST_PTY_STOP_SETTLEMENT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -1622,7 +1603,6 @@ fn wait_for_test_pty_stop_settlement(
 ) {
     let session_path = sessions_dir.join(format!("{session_id}.toml"));
     let runtime_path = gwt_agent::runtime_state_path(sessions_dir, session_id);
-    let deadline = Instant::now() + TEST_PTY_STOP_SETTLEMENT_TIMEOUT;
     loop {
         let process_tree_exited =
             !gwt::process::exact_pty_process_tree_is_alive(child_pid, child_started_at);
@@ -1639,10 +1619,6 @@ fn wait_for_test_pty_stop_settlement(
         if process_tree_exited && session_stopped && terminal_proof_persisted {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "test PTY stop did not settle before the deadline: session={session_id}, process_tree_exited={process_tree_exited}, session_stopped={session_stopped}, terminal_proof_persisted={terminal_proof_persisted}",
-        );
         thread::sleep(TEST_PTY_STOP_SETTLEMENT_POLL_INTERVAL);
     }
 }
@@ -2137,6 +2113,7 @@ fn sample_runtime_with_events(
 
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
+        window_launches: HashMap::new(),
         initial_launch_workers: HashMap::new(),
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
@@ -2178,6 +2155,7 @@ fn sample_runtime_with_events(
         pending_startup_restore_log: None,
         pending_restore_summaries: Vec::new(),
         restore_launch_windows: HashMap::new(),
+        launch_first_message: Default::default(),
         pending_startup_auto_resume_sessions: Vec::new(),
         startup_admission_session_ids: Default::default(),
         startup_auto_resume_ready_pending: false,
@@ -2189,6 +2167,8 @@ fn sample_runtime_with_events(
         pool_account_logins: HashMap::new(),
         decision_answers_sent: HashSet::new(),
         decision_answers_in_flight: HashMap::new(),
+        overall_pm: Default::default(),
+        known_themes: Default::default(),
         decision_answer_sequence: 0,
         issue_monitor_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
@@ -2248,6 +2228,7 @@ fn sample_runtime_with_events(
         update_download_in_flight: None,
         update_download_cancel: None,
         update_download_retry: None,
+        automatic_update_retry: None,
         pending_update_version_resolutions: Default::default(),
         last_download_manifest: None,
         deferred_update_discovery: None,
@@ -2877,6 +2858,7 @@ fn issue_monitor_autonomous_record(
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,
+        switch_halt: None,
         cancelled_claim_phase: None,
     }
 }
@@ -6512,6 +6494,7 @@ pub(super) fn queued_agent_completion_fixture(
             remove_env: Vec::new(),
             cwd: Some(temp_root.into()),
             resource_policy: None,
+            worktree_hold: None,
         },
         session.id,
         "feature/test".into(),
@@ -7834,6 +7817,7 @@ fn bound_runtime_launch_completion(
             remove_env: Vec::new(),
             cwd: Some(repo.to_path_buf()),
             resource_policy: None,
+            worktree_hold: None,
         },
         session_id.to_string(),
         "feature/demo".to_string(),
@@ -7854,17 +7838,31 @@ fn bound_runtime_launch_completion(
     )
 }
 
-/// The exact Codex notice observed on 2026-08-16, soft-wrapped as the TUI
-/// prints it.
+/// The Codex notice observed on 2026-08-16, soft-wrapped as the TUI prints it.
+/// Only the year differs: a notice whose reset has passed holds nothing, so
+/// the reset has to stay ahead of the clock the tests run on.
 const CODEX_USAGE_LIMIT_SCREEN: &str = "\
 ■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage
-  to purchase more credits or try again at Aug 22nd, 2026 12:46 PM.";
+  to purchase more credits or try again at Aug 22nd, 2126 12:46 PM.";
 
 /// The exact Claude wording observed on 2026-08-17 (Issue #3616 comment). It
 /// names no provider, so the account can only be attributed from the pane.
 const CLAUDE_USAGE_LIMIT_SCREEN: &str = "\
 You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
 /usage-credits to finish what you're working on.";
+
+/// `Aug 20` in [`CLAUDE_USAGE_LIMIT_SCREEN`] prints no year. A test that reads
+/// the notice on the host's clock needs a reset that is still ahead of it.
+fn upcoming_claude_reset() -> (time::Date, String) {
+    let date = time::OffsetDateTime::now_utc().date() + time::Duration::days(3);
+    let month = date.month().to_string();
+    let printed = format!("{} {}", &month[..3], date.day());
+    (date, printed)
+}
+
+fn current_claude_usage_limit_screen() -> String {
+    CLAUDE_USAGE_LIMIT_SCREEN.replace("Aug 20", &upcoming_claude_reset().1)
+}
 
 /// The screen a Claude pane shows after a provider API error ended its turn:
 /// the error, the CLI's own "done" line, then the prompt it went back to.
@@ -8746,7 +8744,7 @@ fn approval_owner_tick(
 /// as missing, the legacy per-kind semantic actions fail hard, and repair
 /// (`index-*`) succeeds instantly.
 #[cfg(unix)]
-fn write_fake_project_index_runtime_with_missing_issues_scope(home: &Path) {
+fn write_fake_project_index_runtime_with_missing_issues_scope() {
     let script = r#"#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "-c" ]; then
@@ -8776,22 +8774,7 @@ esac
 printf '%s\n' '{"ok":false,"error":"unexpected fake python invocation"}'
 exit 1
 "#;
-    let legacy_python = home
-        .join(".gwt")
-        .join("runtime")
-        .join("chroma-venv")
-        .join("bin")
-        .join("python3");
-    for python in [
-        legacy_python,
-        gwt_core::runtime::project_index_python_path(),
-    ] {
-        fs::create_dir_all(python.parent().expect("fake python parent"))
-            .expect("create fake python dir");
-        fs::write(&python, script).expect("write fake python");
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod fake python");
-    }
+    gwt_core::test_support::write_fake_project_index_python(script);
 }
 
 struct PermissionDeniedCreateIssueClient;
@@ -10650,7 +10633,6 @@ fn wait_for_active_work_prepare_completions(
     events: &Arc<Mutex<Vec<UserEvent>>>,
     expected: usize,
 ) -> usize {
-    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let count = events
             .lock()
@@ -10663,10 +10645,10 @@ fn wait_for_active_work_prepare_completions(
                 )
             })
             .count();
-        if count >= expected || Instant::now() >= deadline {
+        if count >= expected {
             return count;
         }
-        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
+        // test-hygiene: allow-short-duration Polling interval; the observed condition decides.
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -12104,6 +12086,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::IssueMonitorInboxItem {
     gwt::IssueMonitorInboxItem {
+        start_waits: Vec::new(),
         dependency: None,
         issue: gwt::IssueMonitorIssue {
             author_login: None,
@@ -12905,6 +12888,7 @@ fn update_resume_marker_for(
         }],
         attempt: 1,
         helper_pid: None,
+        target_exe: None,
     }
 }
 
@@ -13271,11 +13255,15 @@ mod issue_monitor_settings_tests;
 #[cfg(test)]
 mod knowledge_tests;
 #[cfg(test)]
+mod launch_stage_tests;
+#[cfg(test)]
 mod managed_codex_config_tests;
 #[cfg(test)]
 mod managed_launch_tests;
 #[cfg(test)]
 mod monitor_feedback_tests;
+#[cfg(test)]
+mod overall_pm_tests;
 #[cfg(test)]
 mod pane_control_tests;
 #[cfg(test)]
@@ -13291,11 +13279,15 @@ mod profiling_tests;
 #[cfg(test)]
 mod project_navigation_tests;
 #[cfg(test)]
+mod project_specs_tests;
+#[cfg(test)]
 mod registry_sessions_tests;
 #[cfg(test)]
 mod restore_launch_tests;
 #[cfg(test)]
 mod runtime_contract_tests;
+#[cfg(test)]
+mod session_history_tests;
 #[cfg(test)]
 mod startup_status_tests;
 #[cfg(test)]

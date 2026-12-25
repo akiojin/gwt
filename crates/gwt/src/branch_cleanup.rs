@@ -315,6 +315,7 @@ pub fn cleanup_selected_branches_with_progress(
                 if let Some(worktree_path) = worktree_path.as_deref() {
                     manager.cleanup_branch_at_path_with_force_filesystem_delete(
                         &target_branch,
+                        None,
                         worktree_path,
                         options.force_filesystem_delete,
                     )
@@ -406,7 +407,7 @@ pub fn cleanup_selected_branches_with_progress(
         .collect()
 }
 
-fn emit_result_progress(
+pub(crate) fn emit_result_progress(
     progress: &mut impl FnMut(BranchCleanupProgressEntry),
     result: &BranchCleanupResultEntry,
     index: usize,
@@ -428,7 +429,7 @@ fn emit_result_progress(
     });
 }
 
-fn is_gwt_workspace_branch(branch_name: &str) -> bool {
+pub(crate) fn is_gwt_workspace_branch(branch_name: &str) -> bool {
     branch_name.starts_with("work/")
 }
 

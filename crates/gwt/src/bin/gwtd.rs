@@ -13,6 +13,21 @@ fn forbid_real_gh_in_tests() {
     gwt_core::process_console::forbid_unsandboxed_gh_spawns_for_tests();
 }
 
+#[cfg(unix)]
+fn run_seat_host() -> ExitCode {
+    match gwt_terminal::seat_host::run_from_stdin() {
+        Ok(()) => ExitCode::SUCCESS,
+        // The owner already received the reason.
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(not(unix))]
+fn run_seat_host() -> ExitCode {
+    eprintln!("seat hosts are not supported on this platform yet");
+    ExitCode::FAILURE
+}
+
 fn main() -> ExitCode {
     // Issue #8121: one command reads the Work list several times; decode it once.
     gwt_core::workspace_projection::enable_work_items_shared_reads();
@@ -57,6 +72,21 @@ fn main() -> ExitCode {
         };
         std::process::exit(exit_code.clamp(0, 255));
     }
+    // Issue #9051: this process owns one seat's PTY for the rest of its life.
+    if argv.get(1).map(String::as_str) == Some(gwt::seat_host::SEAT_HOST_ARG) {
+        return run_seat_host();
+    }
+    // Issue #9051: this process serves the whole terminal, not one project.
+    if argv.get(1).map(String::as_str) == Some(gwt::terminal_gwtd::TERMINAL_GWTD_ARG) {
+        return match gwt::terminal_gwtd::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("terminal gwtd failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    gwt::seat_host::follow_moved_runtime_state();
     match argv.get(1).map(String::as_str) {
         Some("-V" | "--version" | "version") => {
             println!("gwtd {}", env!("CARGO_PKG_VERSION"));
@@ -104,6 +134,12 @@ fn main() -> ExitCode {
             eprintln!("cannot resolve PM project directory: {error}");
             return ExitCode::FAILURE;
         }
+    }
+
+    // github-identity-separation FR-010: a project whose agents have their own
+    // GitHub Apps writes with them from here on.
+    if let Ok(root) = std::env::current_dir() {
+        gwt::github_apps::identity::install(root);
     }
 
     let code = match argv.get(1).map(String::as_str) {
@@ -206,12 +242,18 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
     ("fleet", "Inventory agent processes and dispose of orphans"),
     ("github", "Read the GitHub API budget"),
     ("intake", "Record an intake session outcome (SPEC-3248)"),
+    ("metrics", "Read today's landed work from the running gwt"),
     (
         "project",
         "Read or choose the project execution environment",
     ),
     ("release", "Release status, metadata, and update deferral"),
     ("repository", "Repository settings and required checks"),
+    (
+        "settings",
+        "Read and change the running gwt's settings (registered PM)",
+    ),
+    ("usage", "Refresh AI tool usage in the running gwt"),
     ("verify", "Plan and run recorded verification"),
     ("workflow", "Workflow policy bypass mode"),
     ("worktree", "Reclaim worktree build artifacts"),
@@ -347,8 +389,8 @@ fn format_workspace_help() -> String {
         "  agent_session                          Defaults to GWT_SESSION_ID when omitted",
         "  ids                                    Scope work_prune/projection_prune to these ids",
         "  work_id                                Existing Work for work_repair",
-        "  dry_run                                work_prune/work_repair default to dry-run;",
-        "                                         pass false to apply",
+        "  dry_run                                work_prune/projection_prune/work_repair default",
+        "                                         to dry-run; pass false to apply",
         "",
         "Resolving an ambiguous execution container:",
         "  1. workspace.candidates                List the Works on this container",
@@ -397,6 +439,7 @@ fn format_daemon_help() -> String {
         "Operations:",
         "  daemon.start                            Bootstrap and serve the runtime daemon",
         "  daemon.status                           Probe the daemon endpoint",
+        "  daemon.stop_seats                        End every agent that runs in a seat host",
         "  daemon.subscribe                         Subscribe to daemon broadcast channels",
         "",
         "Key params:",
@@ -591,10 +634,15 @@ fn format_board_help() -> String {
         "Operations:",
         "  board.show                              Print the Board snapshot",
         "  board.post                              Append a Board entry",
+        "  board.sync                              Exchange posts with GitHub Discussions now",
         "",
         "Key params:",
         "  kind, body, title, topics, owners, targets, mentions, parent, broadcast",
         "  resolves                                 Blocked entry id(s) this post closes",
+        "  discussion                               How a question or disagreement moves on, e.g.",
+        "    {\"type\":\"close_question\",\"question_id\":\"...\",\"ending\":\"resolved\",\"evidence\":[\"...\"]}",
+        "  discussion:true, owner                   board.show: open questions and disagreements",
+        "  retry:true                               board.sync: also resend posts given up on",
         "  workspace, all, limit                    board.show filters; latest 20 by default",
         "  all:true removes the default cap; explicit limit always wins (0 is empty).",
         "  Provider retention still applies. Unknown board.show params are rejected.",
@@ -945,7 +993,11 @@ fn format_pm_help() -> String {
         "               Required: original (the latest human message), decision create|update|none|declined.",
         "               create: title, summary (new gwt-theme Issue). update: number, note (comment).",
         "               none/declined: reason (nothing is written to GitHub). Settles the turn's theme gate.",
-        "  pm.theme.list Read the project's themes (number, title, summary, url; read-only).",
+        "  pm.theme.list Read the project's themes and the issues under them (read-only).",
+        "  pm.theme.link Put an existing Issue under a theme (registered PM only).",
+        "               Required: theme, issue. from: the theme it moves out of.",
+        "  pm.theme.unlink Take an Issue out from under a theme (registered PM only).",
+        "               Required: theme, issue. The Issue itself stays as it is.",
         "  pm.stop      Clear a PM registration in this repository and mark its",
         "               Session unrestorable. Only a registered PM of the same",
         "               repository may call it; `session_id` defaults to the",
@@ -1243,15 +1295,7 @@ fn load_remote_pairs(repo_path: &std::path::Path) -> Vec<(String, String)> {
 }
 
 fn parse_github_remote_url(url: &str) -> Option<(String, String)> {
-    if let Some(rest) = url.strip_prefix("git@github.com:") {
-        return parse_owner_repo(rest.trim_end_matches(".git"));
-    }
-    for prefix in ["https://github.com/", "http://github.com/"] {
-        if let Some(rest) = url.strip_prefix(prefix) {
-            return parse_owner_repo(rest.trim_end_matches(".git").trim_end_matches('/'));
-        }
-    }
-    None
+    gwt::issue_monitor_worker::parse_github_remote_url(url)
 }
 
 fn parse_owner_repo(value: &str) -> Option<(String, String)> {
@@ -1267,6 +1311,26 @@ fn parse_owner_repo(value: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_remotes_are_read_in_every_https_and_ssh_form() {
+        for url in [
+            "https://github.com/owner/repo.git",
+            "http://github.com/owner/repo/",
+            "git@github.com:owner/repo.git",
+            "ssh://git@github.com/owner/repo.git",
+        ] {
+            assert_eq!(
+                parse_github_remote_url(url),
+                Some(("owner".to_string(), "repo".to_string())),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            parse_github_remote_url("ssh://git@example.com/owner/repo.git"),
+            None
+        );
+    }
 
     #[test]
     fn search_json_uses_local_env_without_eager_repository_cache_resolution() {
@@ -1688,6 +1752,7 @@ mod tests {
         let help = format_board_help();
         for expected in [
             "resolves",
+            "discussion",
             "事象",
             "原因",
             "依頼",

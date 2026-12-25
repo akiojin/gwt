@@ -1,8 +1,8 @@
-// SPEC #3206 v2 — notification center (bell + unread badge + history drawer).
+// SPEC #3206 — notification center (bell + unread badge + history screen).
 //
 // The center is a pure sink: it records every notice it is handed (FR-011),
-// keeps a session-scoped in-memory history (FR-013), and owns nothing about
-// firing / dedup / gating (FR-016).
+// keeps the history of one project (FR-032), and owns nothing about firing /
+// dedup / gating (FR-016).
 // Its history model owns retention and ordering. React renders the shared list.
 
 import assert from "node:assert/strict";
@@ -17,6 +17,7 @@ test.afterEach(() => { globalThis.window = previousWindow; });
 
 import { createNotificationCenter } from "../notification-center.js";
 import * as notificationCenter from "../notification-center.js";
+import { createNotificationStorage } from "../notification-storage.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appCss = readFileSync(resolve(here, "..", "styles", "app.css"), "utf8");
@@ -48,9 +49,21 @@ function setup(opts = {}) {
     "<!doctype html><html><head></head><body></body></html>",
   );
   globalThis.window = document.defaultView;
-  const center = createNotificationCenter({ document, ...opts });
-  center.mount(document.body);
+  const api = createNotificationCenter(opts);
+  api.mount(document.body);
+  // These tests look at the rendered row of what they record.
+  const rowOf = method => notice => api.rowElement(api[method](notice));
+  const center = { ...api, record: rowOf("record"), recordSurfaceNotice: rowOf("recordSurfaceNotice"), recordError: rowOf("recordError") };
   return { document, center };
+}
+
+/** The part of a row that opens what the notice names. */
+function opener(row) {
+  return row.querySelector(".notification-center__open");
+}
+
+function expand(document, row) {
+  click(document, row.querySelector(".notification-center__expand"));
 }
 
 function items(document) {
@@ -63,29 +76,18 @@ function click(document, target) {
 
 // --- T-001: history contract (FR-010 / FR-011 / FR-013, Sc 2, Sc 7) ---
 
-test("requires a document; mount builds the drawer shell and the history log region", () => {
-  assert.throws(() => createNotificationCenter({}), /document/);
-  const { document } = setup();
-  const drawer = document.querySelector(".notification-center-drawer");
-  assert.ok(drawer, "drawer shell is mounted");
-  assert.ok(drawer.classList.contains("op-drawer"), "reuses the shared .op-drawer primitive");
-  assert.equal(drawer.getAttribute("role"), "dialog");
-  assert.equal(drawer.getAttribute("aria-modal"), "true");
-  assert.ok(drawer.getAttribute("aria-labelledby"), "dialog is labelled");
-  assert.equal(drawer.dataset.open, "false");
-  assert.equal(drawer.hidden, true, "closed by default");
-  assert.ok(
-    document.querySelector(".notification-center-backdrop.op-drawer-backdrop"),
-    "shares the .op-drawer-backdrop primitive",
-  );
-  const log = document.querySelector(".notification-center");
-  assert.ok(log, "history region is mounted inside the drawer");
-  assert.ok(drawer.contains(log), "history lives inside the drawer body");
+test("mount builds the screen with its history log region", () => {
+  const { document, center } = setup();
+  const screen = document.getElementById("notification-center");
+  assert.ok(screen, "the screen is mounted");
+  assert.equal(screen.getAttribute("aria-labelledby"), "notification-center-title");
+  assert.equal(center.element().hidden, true, "not shown until the page places it");
+  assert.equal(document.querySelector(".op-drawer, .op-drawer-backdrop, [aria-modal]"), null, "nothing covers the other screens");
+  const log = screen.querySelector(".notification-center__list");
   assert.equal(log.getAttribute("role"), "log");
   assert.equal(log.getAttribute("aria-live"), "polite");
-  assert.ok(document.querySelector(".notification-center__list"));
   assert.ok(document.querySelector(".notification-center__clear"), "clear-all control");
-  assert.ok(document.querySelector(".notification-center__empty"), "empty state");
+  assert.match(document.querySelector(".notification-center__empty").textContent, /No notifications/);
 });
 
 test("record() prepends newest-on-top with level, kind, title, message and issue suffix", () => {
@@ -100,10 +102,10 @@ test("record() prepends newest-on-top with level, kind, title, message and issue
   assert.match(list[0].textContent, /boom/);
   assert.equal(list[1].dataset.level, "info");
   assert.equal(list[1].dataset.kind, "issue-monitor");
-  assert.match(list[1].textContent, /Issues #42/, "issue number suffix is reproduced");
+  assert.equal(list[1].querySelector(".notification-center__source").textContent, "#42", "the issue number stands beside the category");
   assert.match(list[1].textContent, /started/);
   assert.equal(center.count(), 2);
-  assert.equal(document.querySelector(".notification-center__empty").hidden, true, "empty state hides once history exists");
+  assert.equal(document.querySelector(".notification-center__empty"), null, "empty state goes once history exists");
 });
 
 test("maxRetained caps the history from the oldest and keeps the dropped count", () => {
@@ -114,6 +116,7 @@ test("maxRetained caps the history from the oldest and keeps the dropped count",
   assert.equal(center.count(), 3);
   assert.equal(center.droppedCount(), 7, "overflow is counted, never silently lost");
   assert.match(items(document)[0].textContent, /n9/, "newest retained");
+  assert.match(document.querySelector(".notification-center__dropped").textContent, /^7 older notifications are/);
 });
 
 test("unknown level normalizes to info", () => {
@@ -133,7 +136,7 @@ test("per-item × dismisses only that entry; clearAll() empties the history", ()
   assert.match(items(document)[0].textContent, /a/);
   center.clearAll();
   assert.equal(center.count(), 0);
-  assert.equal(document.querySelector(".notification-center__empty").hidden, false, "empty state returns");
+  assert.ok(document.querySelector(".notification-center__empty"), "empty state returns");
 });
 
 test("the clear-all control clears through the same path", () => {
@@ -155,9 +158,9 @@ test("activating a history item runs its jump-to and KEEPS the item (Sc 7)", () 
   let jumps = 0;
   center.record({ kind: "attention", level: "warn", title: "needs input", onActivate: () => (jumps += 1) });
   const item = items(document)[0];
-  assert.equal(item.getAttribute("role"), "button", "jump-to keeps the keyboard-button contract");
-  click(document, item);
-  click(document, item);
+  assert.equal(opener(item).tagName, "BUTTON", "jump-to is a keyboard button");
+  click(document, opener(item));
+  click(document, opener(item));
   assert.equal(jumps, 2, "jump-to is reusable");
   assert.equal(center.count(), 1, "history is not consumed by the jump");
 });
@@ -198,8 +201,9 @@ test("notification history owns immutable aggregation, time and retention withou
   assert.ok(Object.isFrozen(aggregate.rows[0]));
   assert.doesNotThrow(() => JSON.stringify(aggregate), "the history contains data only");
   history.setOpen(true);
+  assert.equal(history.read().unreadCount, 1, "showing the screen reads nothing");
+  history.markRead(first);
   assert.equal(history.read().unreadCount, 0);
-  history.setOpen(false);
   history.recordSurfaceNotice({ key: "capacity", level: "info", title: "Capacity" });
   history.record({ ...notice, issueNumber: 5017 });
   assert.equal(history.read().rows.length, 2);
@@ -213,7 +217,7 @@ test("notification history owns immutable aggregation, time and retention withou
   history.recordSurfaceNotice({ title: "Unkeyed" });
   assert.equal(history.removeNotice(""), false, "an empty key cannot identify an unkeyed row");
   assert.equal(history.resolveError(""), false);
-  history.clearAll();
+  history.clear();
   assert.equal(history.read().rows.length, 0);
   assert.equal(history.read().unreadCount, 0);
   assert.equal(history.read().unreadHasError, false);
@@ -269,19 +273,15 @@ test("a recurrence that brings the first jump-to makes the aggregated row operab
   const { document, center } = setup();
   const jumps = [];
   const row = center.record({ kind: "attention", level: "info", title: "same" });
-  assert.ok(row.getAttribute("role") === null, "a notice without jump-to is not a button");
+  assert.equal(opener(row).tagName, "DIV", "a notice without jump-to is not a button");
   center.record({ kind: "attention", level: "info", title: "same", onActivate: () => jumps.push("latest") });
   assert.ok(row.querySelector(".notification-center__count")?.textContent === "×2");
-  assert.ok(row.getAttribute("role") === "button", "the row becomes keyboard-operable");
-  assert.ok(row.getAttribute("tabindex") === "0");
-  click(document, row);
-  const enter = new document.defaultView.Event("keydown", { bubbles: true, cancelable: true });
-  enter.key = "Enter";
-  row.dispatchEvent(enter);
-  assert.deepEqual(jumps, ["latest", "latest"]);
+  assert.equal(opener(row).tagName, "BUTTON", "the row becomes keyboard-operable");
+  click(document, opener(row));
+  assert.deepEqual(jumps, ["latest"]);
   center.record({ kind: "attention", level: "info", title: "same" });
-  click(document, row);
-  assert.deepEqual(jumps, ["latest", "latest", "latest"], "a later occurrence without jump-to keeps the latest one");
+  click(document, opener(row));
+  assert.deepEqual(jumps, ["latest", "latest"], "a later occurrence without jump-to keeps the latest one");
   assert.ok(center.count() === 1, "activation keeps the history row");
 });
 
@@ -302,10 +302,9 @@ test("an aggregated row activates the latest jump-to; a dismissed row starts ove
   const jumps = [];
   const row = center.record({ kind: "attention", level: "info", title: "a", onActivate: () => jumps.push(1) });
   center.record({ kind: "attention", level: "info", title: "a", onActivate: () => jumps.push(2) });
-  click(document, row);
+  click(document, opener(row));
   assert.deepEqual(jumps, [2]);
-  center.open();
-  center.close();
+  assert.equal(center.unreadCount(), 0);
   center.record({ kind: "attention", level: "info", title: "a" });
   assert.equal(center.unreadCount(), 1, "a recurrence after reading re-flags the row unread");
   click(document, row.querySelector(".notification-center__dismiss"));
@@ -316,40 +315,29 @@ test("an aggregated row activates the latest jump-to; a dismissed row starts ove
 
 // --- T-002: unread semantics (FR-009 / FR-014, Sc 5) ---
 
-test("records while closed count as unread; open() reads them all", () => {
-  const { center } = setup();
+test("AC-030: showing the screen reads nothing; using a row reads that row", () => {
+  const { document, center } = setup();
   const seen = [];
   center.onUnreadChange((count, hasError) => seen.push([count, hasError]));
-  assert.equal(center.unreadCount(), 0);
-  center.record({ kind: "attention", level: "info", title: "a" });
-  center.record({ kind: "attention", level: "warn", title: "b" });
+  const first = center.record({ kind: "attention", level: "info", title: "a", onActivate() {} });
+  const second = center.record({ kind: "attention", level: "error", title: "b" });
   assert.equal(center.unreadCount(), 2);
-  assert.equal(center.unreadHasError(), false);
+  assert.equal(center.unreadHasError(), true, "an unread error is flagged for the bell");
   center.open();
   assert.equal(center.isOpen(), true);
-  assert.equal(center.unreadCount(), 0, "opening the drawer marks everything read");
-  assert.deepEqual(seen.at(-1), [0, false], "subscribers learn about the reset");
-});
-
-test("an unread error is flagged for the bell emphasis", () => {
-  const { center } = setup();
-  center.record({ kind: "attention", level: "error", title: "boom" });
-  assert.equal(center.unreadCount(), 1);
-  assert.equal(center.unreadHasError(), true);
-  center.open();
-  assert.equal(center.unreadHasError(), false);
-});
-
-test("records while open are read immediately but still enter the history (FR-011)", () => {
-  const { center } = setup();
-  center.open();
+  assert.equal(center.unreadCount(), 2);
   center.record({ kind: "board-mention", level: "info", title: "reply" });
-  assert.equal(center.count(), 1, "recorded regardless of drawer state");
-  assert.equal(center.unreadCount(), 0, "not unread when the operator is looking");
-  center.close();
-  center.record({ kind: "board-mention", level: "info", title: "reply 2" });
-  assert.equal(center.count(), 2);
-  assert.equal(center.unreadCount(), 1);
+  assert.equal(center.unreadCount(), 3, "a notice that arrives on the screen is still new");
+  click(document, opener(first));
+  assert.equal(first.dataset.unread, "false");
+  click(document, opener(second));
+  assert.equal(second.dataset.unread, "false", "a row without a target is read by the press alone");
+  assert.deepEqual(seen.at(-1), [1, false]);
+  const all = document.querySelector(".notification-center__mark-read");
+  assert.equal(all.textContent, "Mark 1 as read");
+  click(document, all);
+  assert.equal(center.unreadCount(), 0);
+  assert.equal(document.querySelector(".notification-center__mark-read").disabled, true);
 });
 
 test("dismissing or clearing unread items drops them from the unread count", () => {
@@ -365,34 +353,28 @@ test("dismissing or clearing unread items drops them from the unread count", () 
   assert.equal(center.unreadHasError(), false);
 });
 
-test("toggle() flips the drawer, syncs data-open / hidden and the backdrop", () => {
-  const { document, center } = setup();
-  const drawer = document.querySelector(".notification-center-drawer");
-  const backdrop = document.querySelector(".notification-center-backdrop");
+test("AC-027: the page places the screen, and toggle asks it to show or to go back", () => {
+  const { document } = parseHTML("<!doctype html><html><body><main></main></body></html>");
+  globalThis.window = document.defaultView;
+  const main = document.querySelector("main");
+  const asked = [];
+  const center = createNotificationCenter({
+    show: () => { asked.push("show"); center.setHost(main); },
+    hide: () => { asked.push("hide"); center.setHost(null); },
+  });
+  center.mount(document.body);
   const seen = [];
-  center.onOpenChange((open) => seen.push(open));
+  center.onOpenChange(open => seen.push(open));
   center.toggle();
   assert.equal(center.isOpen(), true);
-  assert.deepEqual(seen, [true], "open-state subscribers (bell aria-expanded) are told");
-  assert.equal(drawer.dataset.open, "true");
-  assert.equal(drawer.hidden, false);
-  assert.equal(backdrop.dataset.open, "true");
+  assert.equal(center.element().hidden, false);
+  assert.ok(main.contains(document.getElementById("notification-center")));
   center.toggle();
   assert.equal(center.isOpen(), false);
-  assert.equal(drawer.dataset.open, "false");
-  assert.equal(drawer.hidden, true);
-  assert.equal(backdrop.dataset.open, "false");
-  assert.deepEqual(seen, [true, false]);
-});
-
-test("the close control and the backdrop both close the drawer", () => {
-  const { document, center } = setup();
-  center.open();
-  click(document, document.querySelector(".notification-center-drawer .op-drawer__close"));
-  assert.equal(center.isOpen(), false);
-  center.open();
-  click(document, document.querySelector(".notification-center-backdrop"));
-  assert.equal(center.isOpen(), false);
+  assert.equal(center.element().hidden, true);
+  assert.equal(main.childNodes.length, 0);
+  assert.deepEqual(asked, ["show", "hide"]);
+  assert.deepEqual(seen, [true, false], "the bell learns about both");
 });
 
 // --- T-006 (model half): bell badge renderer (FR-009) ---
@@ -446,7 +428,7 @@ test("Issue #6729: a grouped diagnostic activates the latest window after retry 
   const row = center.recordSurfaceNotice({ ...notice, onActivate: () => activated.push("old") });
   center.resolveError(notice.key);
   center.recordSurfaceNotice({ ...notice, onActivate: () => activated.push("new") });
-  click(document, row);
+  click(document, opener(row));
   assert.deepEqual(activated, ["new"]);
   assert.equal(center.count(), 1);
 });
@@ -461,7 +443,7 @@ test("Issue #6932: removing resolved Agent attention retires its keyed history r
   assert.equal(row.isConnected, false);
   assert.equal(center.count(), 0);
   assert.equal(center.unreadCount(), 0);
-  assert.equal(document.querySelector(".notification-center__empty").hidden, false);
+  assert.ok(document.querySelector(".notification-center__empty"));
   assert.deepEqual(changes.at(-1), [0, false]);
   assert.equal(center.removeNotice(notice.key), false);
   const fresh = center.recordSurfaceNotice(notice);
@@ -481,22 +463,22 @@ test("a dismissed error row does not resurrect on recurrence", () => {
 });
 
 test("surface status updates reuse one row with the latest severity and closed plain-text details", () => {
-  const { center } = setup();
-  assert.equal(typeof center.recordSurfaceNotice, "function");
+  const { document, center } = setup();
   const row = center.recordSurfaceNotice({
     key: "capacity", title: "Capacity incomplete", level: "warn", message: "Wait for measurement.",
     details: "<img src=x> inventory_complete=false\n/project/target",
   });
-  const details = row.querySelector("details.notification-center__details");
-  assert.ok(details);
-  assert.equal(details.hasAttribute("open"), false, "diagnostics start collapsed");
-  assert.equal(details.querySelector("summary").textContent, "Details");
-  assert.equal(details.querySelector("summary").getAttribute("tabindex"), "0", "details remain keyboard reachable inside the shared focus trap");
-  assert.equal(details.querySelector(".notification-center__details-content").textContent,
+  const more = () => row.querySelector(".notification-center__more");
+  assert.equal(more().hidden, true, "diagnostics start collapsed");
+  assert.equal(row.querySelector(".notification-center__expand").getAttribute("aria-expanded"), "false");
+  expand(document, row);
+  assert.equal(row.querySelector(".notification-center__expand").getAttribute("aria-expanded"), "true");
+  assert.equal(more().hidden, false);
+  assert.equal(center.unreadCount(), 0, "opening the details reads the row");
+  assert.equal(more().querySelector(".notification-center__details-content").textContent,
     "<img src=x> inventory_complete=false\n/project/target");
-  assert.equal(details.querySelector("img"), null, "diagnostics are text, never HTML");
+  assert.equal(more().querySelector("img"), null, "diagnostics are text, never HTML");
   assert.equal(row.dataset.severity, "warning");
-  details.setAttribute("open", "");
 
   assert.equal(center.recordSurfaceNotice({
     key: "capacity", title: "Manual capacity", level: "info", message: "No action needed.", details: "latest diagnostics",
@@ -506,22 +488,20 @@ test("surface status updates reuse one row with the latest severity and closed p
   assert.equal(row.dataset.severity, "neutral");
   const marker = row.querySelector(".notification-center__severity");
   assert.equal(marker.dataset.severity, "neutral");
-  assert.equal(marker.textContent, "·");
-  assert.equal(marker.getAttribute("aria-label"), "Neutral");
+  assert.equal(marker.dataset.icon, "activity");
   assert.equal(row.querySelector(".notification-center__title").textContent, "Manual capacity");
   assert.equal(row.querySelector(".notification-center__message").textContent, "No action needed.");
-  assert.equal(details.querySelector(".notification-center__details-content").textContent, "latest diagnostics");
-  assert.equal(details.hasAttribute("open"), true, "updating retains the operator's expansion");
+  assert.equal(more().querySelector(".notification-center__details-content").textContent, "latest diagnostics",
+    "updating retains the operator's expansion");
   assert.equal(row.querySelector(".notification-center__count"), null, "status snapshots are not occurrences");
   assert.equal(center.unreadCount(), 1);
   assert.equal(center.unreadHasError(), false);
 
-  center.open();
-  center.close();
+  center.markAllRead();
   center.recordSurfaceNotice({
     key: "capacity", title: "Manual capacity", level: "info", message: "No action needed.", details: "new live measurements",
   });
-  assert.equal(details.querySelector(".notification-center__details-content").textContent, "new live measurements");
+  assert.equal(more().querySelector(".notification-center__details-content").textContent, "new live measurements");
   assert.equal(center.unreadCount(), 0, "diagnostic-only updates keep an acknowledged condition read");
   center.recordSurfaceNotice({
     key: "capacity", title: "Manual capacity", level: "info", message: "Use a lower Manual limit.", details: "new live measurements",
@@ -530,9 +510,9 @@ test("surface status updates reuse one row with the latest severity and closed p
 
   assert.equal(center.recordError({ key: "capacity", title: "Measurement failed", message: "Permission denied" }), row);
   assert.equal(row.dataset.severity, "critical");
-  assert.equal(row.querySelector(".notification-center__severity").getAttribute("aria-label"), "Critical");
-  assert.equal(row.querySelector(".notification-center__title").textContent, "Measurement failed×2");
-  assert.equal(row.querySelector("details.notification-center__details"), null, "omitted details remove stale diagnostics");
+  assert.equal(row.querySelector(".notification-center__severity").getAttribute("aria-label"), "Error");
+  assert.equal(row.querySelector(".notification-center__title").textContent, "Measurement failed");
+  assert.equal(row.querySelector(".notification-center__details-content"), null, "omitted details remove stale diagnostics");
   assert.equal(center.unreadHasError(), true);
   center.recordSurfaceNotice({ key: "capacity", title: "Manual capacity", level: "info" });
   assert.equal(row.querySelector(".notification-center__count").textContent, "×2", "a status update keeps the occurrence count");
@@ -542,21 +522,15 @@ test("surface status updates reuse one row with the latest severity and closed p
   assert.equal(row.dataset.resolved, "true");
   assert.equal(center.unreadCount(), 0);
   center.recordSurfaceNotice({ key: "capacity", title: "Manual capacity", level: "info", message: "" });
-  center.open();
-  center.close();
+  center.markAllRead();
   center.recordSurfaceNotice({ key: "capacity", title: "Manual capacity", level: "info" });
   assert.equal(center.unreadCount(), 0, "omitting an already empty message does not change guidance");
   center.recordSurfaceNotice({ key: "capacity", title: "Manual capacity", level: "info", message: "" });
   assert.equal(center.unreadCount(), 0, "an empty message also leaves absent guidance unchanged");
 });
 
-test("open(key) reveals and focuses that row even while open, and close restores the original focus", () => {
+test("open(key) shows, reveals and reads that row, also under another filter", () => {
   const { document, center } = setup();
-  const trigger = document.createElement("button");
-  document.body.appendChild(trigger);
-  Object.defineProperty(document, "activeElement", { configurable: true, value: trigger });
-  let restored = 0;
-  trigger.focus = () => { restored += 1; };
   const row = center.recordError({ key: "capacity", title: "Capacity", message: "incomplete" });
   let focused = 0;
   let scrolled = 0;
@@ -565,25 +539,24 @@ test("open(key) reveals and focuses that row even while open, and close restores
   assert.equal(center.open("capacity"), true);
   assert.equal(center.isOpen(), true);
   assert.equal(row.getAttribute("tabindex"), "-1");
-  assert.equal(focused, 1);
-  assert.equal(scrolled, 1);
+  assert.deepEqual([focused, scrolled], [1, 1]);
   assert.equal(center.unreadCount(), 0);
   assert.equal(center.open("capacity"), true);
-  assert.equal(focused, 2, "an already open drawer still jumps to the requested item");
-  assert.equal(scrolled, 2);
-  assert.equal(center.open("missing"), false);
+  assert.equal(focused, 2, "an open screen still jumps to the requested item");
+  click(document, document.querySelector('.notification-center__category-count[data-category="report"]'));
+  assert.equal(items(document).length, 0);
+  assert.equal(center.open("capacity"), true);
+  assert.equal(items(document).length, 1, "the filter that hid the row is lifted");
   center.close();
-  assert.equal(restored, 1);
   assert.equal(center.open("missing"), false);
   assert.equal(center.isOpen(), true, "a missing key still opens the history");
 });
 
-// --- Issue #3979: triage row layout (user ruling 2026-09-05) ---
+// --- Issue #3979 / FR-025: the row ---
 //
-// The drawer is where unhandled notices get CLEARED, not read, so every row
-// leads with a severity marker and keeps title / time / dismiss on one scan
-// line. Severity is encoded twice — color AND marker shape/glyph — and never
-// through the accent, so it survives color-blind viewing and theme swaps.
+// Every row leads with a mark of its severity and category. It is encoded
+// twice, by color and by shape, and never through the accent, so it survives
+// color-blind viewing and theme swaps.
 
 const SEVERITY_CASES = [
   { level: "error", severity: "critical" },
@@ -611,97 +584,193 @@ test("every row carries a severity derived from its level", () => {
   });
 });
 
-test("the severity marker leads the row with a per-severity glyph and an accessible name", () => {
-  const { document, center } = setup();
-  const glyphs = new Map();
-  for (const { level, severity } of SEVERITY_CASES) {
-    center.record({ kind: "attention", level, title: level, message: "why" });
-    const row = items(document)[0];
-    const marker = row.querySelector(".notification-center__severity");
-    assert.ok(marker, `level ${level} must render a severity marker`);
-    assert.equal(row.firstElementChild, marker, "the marker leads the row (DOM + reading order)");
-    assert.equal(marker.dataset.severity, severity);
-    assert.ok(marker.textContent.trim().length > 0, "the marker carries a glyph, not just a color");
-    assert.equal(marker.getAttribute("role"), "img");
-    assert.ok(marker.getAttribute("aria-label"), "the severity is named for screen readers");
-    glyphs.set(severity, marker.textContent.trim());
-  }
-  assert.equal(
-    new Set(glyphs.values()).size,
-    glyphs.size,
-    "each severity needs its own glyph so color is never the only cue",
-  );
-});
-
-test("the triage row keeps marker, title, dismiss, message and time in one scan structure", () => {
-  const { document, center } = setup();
-  center.record({ kind: "attention", level: "error", title: "Agent error", message: "boom" });
-  const row = items(document)[0];
-  assert.deepEqual(
-    [...row.children].map((child) => child.className),
-    [
-      "notification-center__severity",
-      "notification-center__title",
-      "notification-center__dismiss",
-      "notification-center__category",
-      "notification-center__message",
-      "notification-center__time",
-    ],
-    "triage row children (grid areas place them; DOM order stays reader-friendly)",
-  );
-});
-
-test("the row grid puts severity, title, time and dismiss on the header line", () => {
-  const body = ruleBlock(".notification-center__item");
-  assert.match(body, /display:\s*grid/, "the triage row is a grid, not a stacked card");
-  const areas = body.match(/grid-template-areas:([^;]*);/);
-  assert.ok(areas, "the triage row declares named grid areas");
-  const [headerRow, messageRow] = areas[1].match(/"[^"]*"/g) || [];
-  assert.ok(headerRow && messageRow, "the triage row has a header line and a message line");
-  for (const area of ["severity", "headline", "time", "dismiss"]) {
-    assert.ok(headerRow.includes(area), `${area} belongs on the header scan line`);
-  }
-  assert.ok(messageRow.includes("message"), "the message wraps under the header line");
-  for (const [selector, area] of [
-    [".notification-center__severity", "severity"],
-    [".notification-center__title", "headline"],
-    [".notification-center__time", "time"],
-    [".notification-center__dismiss", "dismiss"],
-    [".notification-center__message", "message"],
-  ]) {
-    assert.match(ruleBlock(selector), new RegExp(`grid-area:\\s*${area}\\s*;`), `${selector} → ${area}`);
-  }
-});
-
-test("severity markers differ in shape, not only in color", () => {
+test("the mark leads the row with a shape of its own for each meaning", () => {
+  const { center } = setup();
   const shapes = new Map();
-  for (const severity of ["critical", "warning", "good", "neutral"]) {
-    const body = ruleBlock(`.notification-center__severity[data-severity="${severity}"]`);
-    const radius = body.match(/border-radius:\s*([^;]+);/);
-    assert.ok(radius, `${severity} marker must declare its own border-radius`);
-    shapes.set(severity, radius[1].trim());
+  for (const [icon, notice] of [
+    ["error", { level: "error", category: "info" }], ["warning", { level: "warn", category: "info" }],
+    ["decision", { level: "warn", category: "decision" }], ["done", { level: "done", category: "report" }],
+    ["activity", { level: "info", category: "info" }],
+  ]) {
+    const mark = center.record({ kind: "attention", title: icon, ...notice }).querySelector(".notification-center__severity");
+    assert.equal(mark.dataset.icon, icon);
+    assert.ok(mark.querySelector("svg"));
+    shapes.set(icon, mark.querySelector("svg").innerHTML);
+    const named = icon === "error" || icon === "warning";
+    assert.equal(mark.getAttribute(named ? "role" : "aria-hidden"), named ? "img" : "true", "the category text already names the others");
   }
-  assert.ok(
-    new Set(shapes.values()).size >= 3,
-    `severity markers must be tellable apart by shape alone, got ${JSON.stringify([...shapes])}`,
-  );
+  assert.equal(new Set(shapes.values()).size, shapes.size, "color is never the only cue");
 });
 
-test("the row stripe is driven by severity, and the retired per-level rims are gone", () => {
-  for (const severity of ["critical", "warning", "good", "neutral"]) {
-    assert.match(
-      ruleBlock(`.notification-center__item[data-severity="${severity}"]`),
-      /border-left-color:\s*var\(--[a-z-]+\)/,
-      `${severity} rows need a token-driven severity stripe`,
-    );
-  }
-  assert.deepEqual(
-    notificationCenterRules()
-      .map((rule) => rule.selector)
-      .filter((selector) => selector.includes("__item[data-level=")),
-    [],
-    "the pre-triage per-level rim rules must not survive alongside the severity stripe",
-  );
+test("AC-031: a row shows its project and issue, and expands only when there is more to read", () => {
+  let clock = new Date(2026, 11, 24, 9, 30);
+  const { document, center } = setup({ now: () => clock, projectName: () => "gwt" });
+  const plain = center.record({ kind: "attention", level: "warn", category: "decision", title: "Waiting", issueNumber: 19 });
+  assert.equal(plain.querySelector(".notification-center__source").textContent, "gwt #19");
+  assert.equal(plain.querySelector(".notification-center__expand"), null);
+  assert.equal(center.record({ kind: "host", title: "Update ready", project: null })
+    .querySelector(".notification-center__source").textContent, "This machine");
+  clock = new Date(2026, 11, 24, 9, 45);
+  const again = center.record({ kind: "attention", level: "warn", category: "decision", title: "Waiting", issueNumber: 19 });
+  assert.ok(again === plain);
+  expand(document, again);
+  assert.equal(again.querySelectorAll(".notification-center__occurrence-list li").length, 2);
+  const generic = center.record({ kind: "issue-monitor", title: "Issues", genericTitle: true, message: "Issues launch requested" });
+  assert.equal(generic.querySelector(".notification-center__title").textContent, "Issues launch requested");
+  assert.equal(generic.querySelector(".notification-center__message"), null);
+});
+
+test("AC-028: rows stand under their day, newest day first, and a repeat moves to its latest day", () => {
+  let clock = new Date(2026, 11, 20, 12);
+  const { document, center } = setup({ now: () => clock });
+  center.record({ kind: "a", title: "old" });
+  center.record({ kind: "a", title: "repeated" });
+  clock = new Date(2026, 11, 23, 23, 59);
+  center.record({ kind: "a", title: "late" });
+  clock = new Date(2026, 11, 24, 0, 1);
+  center.record({ kind: "a", title: "repeated" });
+  center.record({ kind: "a", title: "new" });
+  const days = [...document.querySelectorAll(".notification-center__day")].map(day => [
+    day.getAttribute("aria-label"), day.querySelector(".notification-center__day-title span").textContent,
+    [...day.querySelectorAll(".notification-center__title")].map(title => title.textContent)]);
+  assert.deepEqual(days.slice(0, 2), [["Today", "2", ["new", "repeated"]], ["Yesterday", "1", ["late"]]]);
+  assert.equal(days.length, 3);
+  assert.deepEqual(days[2].slice(1), ["1", ["old"]]);
+  assert.match(days[2][0], /20/);
+});
+
+test("AC-029: a category shows only its rows, and clearing there keeps the others", () => {
+  const { document, center } = setup();
+  const pick = category => click(document, document.querySelector(`.notification-center__category-count[data-category="${category}"]`));
+  center.record({ kind: "a", category: "decision", title: "decide" });
+  center.record({ kind: "a", category: "info", title: "news" });
+  pick("report");
+  assert.equal(items(document).length, 0);
+  assert.match(document.querySelector(".notification-center__empty").textContent, /No notifications of this kind/);
+  pick("info");
+  assert.deepEqual(items(document).map(item => item.dataset.category), ["info"]);
+  const clear = document.querySelector(".notification-center__clear");
+  assert.equal(clear.textContent, 'Clear "Info"');
+  click(document, clear);
+  assert.deepEqual(center.read().rows.map(row => row.title), ["decide"]);
+  pick("all");
+  assert.equal(document.querySelector(".notification-center__clear").textContent, "Clear all");
+});
+
+test("FR-026: a row opens the target of its notice; an issue number is one", () => {
+  const opened = [];
+  const { document, center } = setup({ openTarget: target => opened.push(target) });
+  click(document, opener(center.record({ kind: "issue-monitor", title: "a", issueNumber: 7 })));
+  click(document, opener(center.recordError({ key: "k", title: "b", target: { type: "surface", surface: "settings" } })));
+  assert.equal(opener(center.record({ kind: "a", title: "c" })).tagName, "DIV");
+  assert.deepEqual(opened, [{ type: "issue", number: 7 }, { type: "surface", surface: "settings" }]);
+});
+
+test("FR-030: a notice that is read, resolved or removed settles its card once", () => {
+  const settled = [];
+  const { document, center } = setup({ onSettled: (_id, toastId) => settled.push(toastId) });
+  const row = center.record({ kind: "a", id: "card-1", title: "a" });
+  center.recordError({ key: "k", id: "card-2", title: "b" });
+  center.record({ kind: "a", id: "card-3", title: "c" });
+  click(document, opener(row));
+  click(document, row.querySelector(".notification-center__dismiss"));
+  center.resolveError("k");
+  center.clearAll();
+  assert.deepEqual(settled, ["card-1", "card-2", "card-3"]);
+  // A newer notice under the same card id keeps the card.
+  center.record({ kind: "board-mention", id: "board-mention", title: "first" });
+  center.record({ kind: "board-mention", id: "board-mention", title: "second" });
+  click(document, opener(items(document)[1]));
+  assert.equal(settled.at(-1), null);
+});
+
+// --- FR-032: the history survives a reload ---
+
+function reload(storageWindow, opts = {}) {
+  const storage = createNotificationStorage({ window: storageWindow, projectKey: "0123456789abcdef" });
+  return { storage, ...setup({ storage, ...opts }) };
+}
+
+function fakeWindow(store = new Map()) {
+  const listeners = {};
+  return {
+    store,
+    localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) },
+    setTimeout: () => 1, clearTimeout() {},
+    addEventListener: (type, listener) => (listeners[type] ??= []).push(listener),
+    emit: (type, event) => listeners[type]?.forEach(listener => listener(event)),
+  };
+}
+
+test("AC-035: rows, counts and unread come back after a reload; diagnostic details do not", () => {
+  const page = fakeWindow();
+  const opened = [];
+  let clock = new Date(2026, 11, 23, 10);
+  const before = reload(page, { now: () => clock });
+  const notice = { key: "monitor:SECRET-diagnostic", title: "Issues", message: "The scan failed.", details: "SECRET output", issueNumber: 5, condition: true };
+  before.center.recordError(notice);
+  before.center.recordError(notice);
+  const read = before.center.record({ kind: "attention", title: "seen", category: "decision" });
+  click(before.document, opener(read));
+  page.emit("pagehide");
+  assert.ok(![...page.store.values()].join().includes("SECRET"), "neither details nor the key that quotes them are stored");
+
+  clock = new Date(2026, 11, 24, 10);
+  const { document, center } = reload(page, { now: () => clock, openTarget: target => opened.push(target) });
+  assert.deepEqual(center.read().rows.map(row => [row.title, row.count, row.unread]), [["seen", 1, false], ["Issues", 2, true]]);
+  assert.equal(center.unreadHasError(), true);
+  const row = items(document)[1];
+  expand(document, row);
+  assert.match(row.textContent, /not kept after a reload/);
+  click(document, opener(row));
+  assert.deepEqual(opened, [{ type: "issue", number: 5 }]);
+
+  center.recordError(notice);
+  assert.deepEqual([center.read().rows[1].count, center.unreadCount()], [2, 0], "the page reports its current condition again: nothing new");
+  assert.match(row.textContent, /SECRET output/, "the live report brings its details back");
+  center.recordError(notice);
+  assert.deepEqual([center.read().rows[1].count, center.unreadCount()], [3, 1], "a real repeat counts");
+});
+
+test("AC-035: a failure that happens again after a reload is new", () => {
+  const page = fakeWindow();
+  const failure = { key: "command:w1", title: "Resize failed", message: "again" };
+  const before = reload(page);
+  before.center.recordError(failure);
+  before.center.markAllRead();
+  page.emit("pagehide");
+  const { center } = reload(page);
+  center.recordError(failure);
+  assert.deepEqual([center.count(), center.unreadCount(), center.read().rows[0].count], [1, 1, 2]);
+});
+
+test("AC-035: reading or removing in one tab follows in the project's other tab", () => {
+  const page = fakeWindow();
+  const first = reload(page);
+  const key = "gwt:notifications:0123456789abcdef";
+  for (const title of ["a", "b", "c"]) first.center.record({ kind: "x", title });
+  first.storage.flush();
+  const oldValue = page.store.get(key);
+  const other = fakeWindow(new Map([[key, oldValue]]));
+  const second = reload(other);
+  second.center.record({ kind: "x", title: "only here" });
+  const changed = JSON.parse(oldValue);
+  changed.rows = changed.rows.filter(row => row.title !== "b").map(row => row.title === "c" ? { ...row, unread: false } : row);
+  other.emit("storage", { key, oldValue, newValue: JSON.stringify(changed) });
+  assert.deepEqual(second.center.read().rows.map(row => [row.title, row.unread]),
+    [["only here", true], ["c", false], ["a", true]]);
+  other.emit("storage", { key, oldValue: "{", newValue: null });
+  assert.equal(second.center.count(), 3, "an unreadable value changes nothing");
+});
+
+test("a history that cannot be read or written never stops the page", () => {
+  const page = fakeWindow(new Map([["gwt:notifications:0123456789abcdef", "{\"version\":99,\"rows\":1}"]]));
+  const { storage, center } = reload(page);
+  assert.equal(center.count(), 0);
+  page.localStorage.setItem = () => { throw new Error("full"); };
+  center.record({ kind: "x", title: "a" });
+  storage.flush();
+  assert.equal(center.count(), 1);
 });
 
 test("notification-center CSS is token-only (no raw hex / rgb / rgba)", () => {
@@ -717,7 +786,9 @@ test("notification-center CSS is token-only (no raw hex / rgb / rgba)", () => {
   }
 });
 
-test("severity styling never borrows the accent color", () => {
+test("the marks take their color from state tokens and never borrow the accent", () => {
+  assert.match(ruleBlock('.notification-center__severity[data-icon="error"]'), /--color-state-blocked/);
+
   for (const { selector, body } of notificationCenterRules()) {
     if (!selector.includes("severity")) {
       continue;
@@ -750,8 +821,8 @@ test("every notice has one of three categories, shown on its row", () => {
   const labels = items(document).map(item => [
     item.dataset.category, item.querySelector(".notification-center__category").textContent]);
   assert.deepEqual(labels, [
-    ["info", "Info"], ["decision", "Decision"], ["decision", "Decision"], ["info", "Info"], ["info", "Info"],
-    ["report", "Completion report"], ["decision", "Decision"],
+    ["info", "Info"], ["decision", "Needs answer"], ["decision", "Needs answer"], ["info", "Info"], ["info", "Info"],
+    ["report", "Completed"], ["decision", "Needs answer"],
   ]);
   assert.deepEqual(center.read().rows.map(row => row.category),
     ["info", "decision", "decision", "info", "info", "report", "decision"]);
@@ -776,13 +847,13 @@ test("unread decisions are counted apart from the other unread notices", () => {
   center.recordError({ key: "surface:board", title: "Board failed to load" });
   assert.equal(center.unreadDecisions(), 2);
   assert.equal(center.unreadCount(), 4);
-  center.open();
+  center.markAllRead();
   assert.equal(center.unreadDecisions(), 0);
 });
 
-test("the drawer counts the notices in each category, and a repeated notice counts once", () => {
+test("the screen counts the notices in each category, and a repeated notice counts once", () => {
   const { document, center } = setup();
-  assert.deepEqual(categoryCounts(document), { decision: "Decision 0", report: "Completion report 0", info: "Info 0" });
+  assert.deepEqual(categoryCounts(document), { all: "All 0", decision: "Needs answer 0", report: "Completed 0", info: "Info 0" });
 
   const decision = { kind: "needs_human", category: "decision", level: "warn", title: "Needs human", issueNumber: 12 };
   center.record(decision);
@@ -794,11 +865,11 @@ test("the drawer counts the notices in each category, and a repeated notice coun
   assert.equal(items(document).length, 3, "the same notice is one row");
   const repeated = items(document).find(item => item.dataset.category === "decision");
   assert.equal(repeated.querySelector(".notification-center__count").textContent, "×3");
-  assert.deepEqual(categoryCounts(document), { decision: "Decision 1", report: "Completion report 1", info: "Info 1" });
+  assert.deepEqual(categoryCounts(document), { all: "All 3", decision: "Needs answer 1", report: "Completed 1", info: "Info 1" });
   assert.deepEqual(center.read().categoryCounts, { decision: 1, report: 1, info: 1 });
 
   click(document, repeated.querySelector(".notification-center__dismiss"));
-  assert.deepEqual(categoryCounts(document), { decision: "Decision 0", report: "Completion report 1", info: "Info 1" });
+  assert.deepEqual(categoryCounts(document), { all: "All 2", decision: "Needs answer 0", report: "Completed 1", info: "Info 1" });
   center.clearAll();
   assert.deepEqual(center.read().categoryCounts, { decision: 0, report: 0, info: 0 });
 });
@@ -835,12 +906,9 @@ test("Issue #8700 expanding original reports does not activate the jump or count
   const row = center.recordError({ ...notice, message: "<b>first</b>" });
   center.recordError({ ...notice, message: "second" });
   center.recordSurfaceNotice({ ...notice, message: "status" });
-  const details = row.querySelector(".notification-center__occurrences");
-  assert.ok(details);
-  details.querySelector("summary").dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
+  expand(document, row);
   assert.equal(jumps, 0);
-  details.open = true;
-  details.dispatchEvent(new document.defaultView.Event("toggle"));
+  const details = row.querySelector(".notification-center__more");
   assert.equal(details.querySelectorAll("li").length, 2);
   assert.ok(details.textContent.includes("<b>first</b>"));
   assert.equal(details.querySelector("b"), null);

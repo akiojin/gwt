@@ -905,6 +905,43 @@ test("issue #5646: Restart now previews typed impact and requires an explicit co
   );
 });
 
+test("agents in a seat host are announced as continuing, and only real losses ask to wait", () => {
+  const preview = (impact) => {
+    const fixture = createFixture();
+    const controller = createUpdateCtaController(fixture.options);
+    controller.showReadyPending("9.26.0");
+    fixture.document.getElementById("update-cta").click();
+    fixture.document.querySelector("[data-update-modal-restart-now]").click();
+    controller.handleUpdateRestartImpact({
+      request_id: fixture.sent.at(-1).request_id, issue_numbers: [42], ...impact,
+    });
+    const modal = fixture.document.getElementById("update-modal");
+    const primary = (name) => modal.querySelector(`[data-update-modal-${name}]`)
+      .classList.contains("update-modal__btn--primary");
+    return { text: modal.textContent, restart: primary("confirm-restart"), wait: primary("wait-for-idle") };
+  };
+  const agent = { kind: "active_pane", state: "running" };
+  const claim = { kind: "pending_acquire_claim", issue_number: 42 };
+
+  const all = preview({ blocking: [agent, agent], continuing_agents: 2 });
+  assert.match(all.text, /Restart gwt\?/);
+  assert.match(all.text, /The agents keep working while gwt restarts/);
+  assert.doesNotMatch(all.text, /stops|interrupted/);
+  assert.deepEqual([all.restart, all.wait], [true, false]);
+
+  const some = preview({ blocking: [agent, agent], continuing_agents: 1 });
+  assert.match(some.text, /1 of 2 agents keep working.*Restart now stops the others/);
+  assert.deepEqual([some.restart, some.wait], [false, true]);
+
+  const claimed = preview({ blocking: [agent, claim], continuing_agents: 1 });
+  assert.match(claimed.text, /The agents keep working.*Pending claims and verification are interrupted/);
+  assert.deepEqual([claimed.restart, claimed.wait], [false, true]);
+
+  const none = preview({ blocking: [agent], continuing_agents: 0 });
+  assert.match(none.text, /Restart now stops these agents/);
+  assert.deepEqual([none.restart, none.wait], [false, true]);
+});
+
 test("issue #5646: waiting for all agents uses the idle apply route", () => {
   const fixture = createFixture();
   const controller = createUpdateCtaController(fixture.options);
@@ -1585,7 +1622,7 @@ test("issue #7248: app.js records every apply failure outside the CTA status gat
   assert.match(block, /updateApplyFailureModel\.update\(\(\) => failure\)/);
   assert.match(block, /applyUpdateApplyError\(failure\)/);
   const failureSink = appSource.match(/updateApplyFailureModel\.subscribe\([\s\S]*?\n      \}\);/)?.[0];
-  assert.match(failureSink, /notificationCenter\.recordError\(\{ category: "info", \.\.\.updateApplyFailureNotice\(failure\) \}\)/);
+  assert.match(failureSink, /notificationCenter\.recordError\(\{ category: "info", target: SETTINGS_SCREEN, \.\.\.updateApplyFailureNotice\(failure\) \}\)/);
   assert.match(failureSink, /applyUpdateApplyFailure\(failure\)/);
   assert.doesNotMatch(failureSink, /status/, "the history sink never reads the CTA status");
   const resultSink = appSource.match(/updateApplyResultModel\.subscribe\([\s\S]*?\n      \}\);/)?.[0];
