@@ -993,6 +993,7 @@ pub(crate) enum OwnerMessage {
     PaneOutput(PaneRuntimeEvent, pane_runtime::WaitingOutput),
     Transport(TransportEvent),
     MonitorWindowSnapshot(mpsc::Sender<Option<crate::IssueMonitorWindowSnapshot>>),
+    DriveAgentSwitch,
     GuiAttached {
         instance: uuid::Uuid,
         reply: oneshot::Sender<Result<u64, String>>,
@@ -1013,6 +1014,11 @@ pub struct OwnerHandle {
         Arc<std::sync::OnceLock<crate::monitor_duplicate_runtime::MonitorRuntimeScan>>,
 }
 impl OwnerHandle {
+    /// Look at the save and switch requests now rather than at the next wake.
+    pub(crate) fn drive_agent_switch(&self) {
+        let _ = self.sender.send(OwnerMessage::DriveAgentSwitch);
+    }
+
     pub(crate) fn monitor_window_snapshot(&self) -> Option<crate::IssueMonitorWindowSnapshot> {
         let now = gwt_core::operation_deadline::now();
         let timeout = std::time::Duration::from_secs(1);
@@ -2811,6 +2817,10 @@ impl OwnerState {
                 OwnerMessage::Pane(event) => self.pane_event(event),
                 OwnerMessage::PaneOutput(event, _waiting) => self.pane_event(event),
                 OwnerMessage::Transport(event) => self.handle_transport_event(event),
+                OwnerMessage::DriveAgentSwitch => {
+                    let (reply, _) = oneshot::channel();
+                    self.begin_agent_switch(None, reply);
+                }
                 OwnerMessage::MonitorWindowSnapshot(reply) => {
                     let _ = reply
                         .send((!self.stopping).then(|| self.owner_monitor_window_snapshot("")));

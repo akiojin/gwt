@@ -2607,6 +2607,7 @@ fn spawn_issue_monitor_worker(
                                     let review_deferred = matches!(&control, IssueMonitorControl::ReviewDispatchDeferred(_));
                                     let launch_ack = matches!(&control, IssueMonitorControl::Launched { .. });
                                     let window_snapshot = matches!(&control, IssueMonitorControl::WindowSnapshot { .. });
+                                    let project_drain = matches!(&control, IssueMonitorControl::ProjectDrain);
                                     let observation_kind = control.observation_kind();
                                     let previous_policy = monitor.max_active_agents_policy();
                                     let capacity_started = Instant::now();
@@ -2646,6 +2647,10 @@ fn spawn_issue_monitor_worker(
                                         Some(completion),
                                     ));
                                     let control_apply = apply_started.elapsed();
+                                    if let Some(owner) = native_owner.as_ref().filter(|_| project_drain) {
+                                        // The seats are asked to save now, not at the next wake.
+                                        owner.drive_agent_switch();
+                                    }
                                     if window_snapshot {
                                         if let Some(snapshot) = monitor.fresh_window_snapshot(&gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()) {
                                             let observed_at = snapshot.observed_at.clone();

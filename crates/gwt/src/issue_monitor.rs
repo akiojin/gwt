@@ -46,10 +46,11 @@ pub use schedule::{
 pub use switch::{
     mutate_project_agent_switch, AgentSwitchAction, AgentSwitchCheckpoint, AgentSwitchDisposition,
     AgentSwitchIntent, AgentSwitchRequest, AgentSwitchResumeCondition, AgentSwitchSnapshot,
-    AgentSwitchSource, AgentSwitchStage, AgentSwitchView,
+    AgentSwitchSource, AgentSwitchStage, AgentSwitchStop, AgentSwitchView,
 };
 pub(crate) use switch::{
     mutate_project_agent_switch_as_pm, refresh_agent_switch_return_dependencies,
+    request_save_before_stop,
 };
 pub use switch_checkpoint::{
     load_switch_resume_source, observe_agent_switch_checkpoint_cwd, observe_agent_switch_cwd,

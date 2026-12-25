@@ -913,12 +913,14 @@ hosts are excluded before repository identity resolution. Its shared candidate
 cache never replaces fresh endpoint and process checks.
 
 `workspace.project_prune` inspects abandoned stores under `~/.gwt/projects`
-without changing them by default. Review its candidate hashes and `manifest_hash`,
-then pass `dry_run:false` with that hash to move eligible stores to
-`~/.gwt/project-quarantine/<id>/`. No files are deleted. Open projects, active
-Sessions, PM stores, recent writes, unknown data and malformed state are retained.
-A dry run reports `protection_changed:true` if the fleet changes during inspection;
-applying always reloads protection and refuses further changes. A changed plan
+without changing them by default. It lists stores that nothing has written to for
+more than 180 days. Review its candidate hashes and `manifest_hash`, then pass
+`dry_run:false` with that hash to move the listed stores to
+`~/.gwt/project-quarantine/<id>/`, or add `ids` to move only some of them. No files
+are deleted. Open projects, active Sessions, PM stores, recent writes, unknown data
+and malformed state are retained. A dry run reports `protection_changed:true` if the
+fleet changes during inspection; applying reloads protection whenever the fleet
+changes and keeps every store that became protected. A changed plan
 requires another dry run. Each quarantine includes a recovery
 manifest; after closing gwt, a store can be moved back to its original hash only
 if that destination is absent.
@@ -1306,6 +1308,9 @@ Issue rows. Operators can stop a failed launch with `issue.monitor.stop`,
 `params.number`, and `params.reason`, even after its live claim/window identity
 was lost. The saved failed window is used only while it still belongs to that
 Issue; stopping records a persistent hold and returns any pane to close.
+To keep the work of a running agent, set `params.wait_for_save` to `true`: the
+agent is asked to commit and hand over first, and ends only after that was
+verified. Turning autonomous mode off asks every running agent the same, once.
 The hold appears with its reason and removes the Issue from this host's launch
 queue by default. Set `params.remove_from_queue` to `false` to keep queue
 membership while holding the Issue. Launch failures show their category and

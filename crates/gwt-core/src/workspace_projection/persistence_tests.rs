@@ -14927,6 +14927,32 @@ fn legacy_event(
     event
 }
 
+/// Dropping a field that this version writes itself would lose, on the next
+/// read, who recorded an event and what a recovery undid.
+#[test]
+fn decoding_keeps_every_field_this_version_writes() {
+    let mut event = WorkEvent::new(
+        WorkEventKind::Resume,
+        "work-provenance",
+        UtcTimestamp::from_unix_seconds(50_000).unwrap(),
+    );
+    event.source_operation = Some("workspace.recover".to_string());
+    event.authority_class = Some(WorkAuthorityClass::PrimaryAgent);
+    event.execution_generation = Some("generation-1".to_string());
+    event.recovery = Some(WorkRecoveryLink {
+        terminal_event_id: "event-terminal".to_string(),
+        reason: "closed by mistake".to_string(),
+    });
+    let line = serde_json::to_vec(&event).expect("encode");
+
+    let DecodedWorkspaceWorkEvent::Known(decoded) =
+        decode_workspace_work_event_line(&line).expect("decode")
+    else {
+        panic!("a known kind stays readable");
+    };
+    assert_eq!(*decoded, event);
+}
+
 /// SPEC-2359 Phase W-16 (FR-393): a legacy mega-item whose events span
 /// multiple branches is decomposed into canonical branch-keyed items.
 /// Titles/agents follow each branch's events; the legacy item disappears;
@@ -15013,6 +15039,58 @@ fn legacy_multi_branch_work_item_is_decomposed_per_branch() {
         second, 0,
         "idempotent: canonical items are not re-decomposed"
     );
+}
+
+/// A completion records no branch. Only the legacy shell mixes unrelated
+/// Works, so a Work keyed by its own branch or Session keeps its completion.
+#[test]
+fn decomposition_keeps_the_branchless_completion_of_an_own_work() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project_root = temp.path().join("repo");
+    let at = |minute: i64| UtcTimestamp::from_unix_seconds(40_000 + minute * 60).unwrap();
+    let foo_id = canonical_work_id(&project_root, Some("work/foo"), None).unwrap();
+    let bar_id = canonical_work_id(&project_root, Some("work/bar"), None).unwrap();
+
+    for (name, item_id, done_id) in [
+        ("branch", foo_id.as_str(), foo_id.as_str()),
+        ("session", "work-session-abc", bar_id.as_str()),
+    ] {
+        let work_items_path = temp.path().join(format!("{name}.json"));
+        let mut projection = WorkItemsProjection::empty(at(0));
+        for (minute, branch) in [(0, "work/foo"), (1, "work/bar")] {
+            projection.apply_event(legacy_event(
+                item_id,
+                Some(branch),
+                Some(branch),
+                Some("sess-abc"),
+                at(minute),
+            ));
+        }
+        projection.apply_event(WorkEvent::new(WorkEventKind::Done, item_id, at(2)));
+        save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+            .expect("seed works");
+
+        assert_eq!(
+            decompose_legacy_multi_branch_work_items_paths(&work_items_path, &project_root)
+                .expect("decompose"),
+            1,
+            "{name}"
+        );
+        let reloaded = load_workspace_work_items_from_path(&work_items_path)
+            .expect("load works")
+            .expect("projection exists");
+        let completed = reloaded
+            .work_items
+            .iter()
+            .filter(|item| {
+                item.events
+                    .iter()
+                    .any(|event| event.kind == WorkEventKind::Done)
+            })
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(completed, [done_id], "{name}");
+    }
 }
 
 /// SPEC-2359 Phase W-16 (FR-393): single-branch items (the normal
@@ -16028,6 +16106,55 @@ fn repair_resume_owner_bleed_keeps_legitimate_duplicates_below_threshold() {
             .all(|item| item.owner.as_deref() == Some("SPEC-2359")),
         "below-threshold duplicates keep their owner"
     );
+}
+
+/// A second and third start of one Issue get their own branches. The branch
+/// names prove that the shared owner is real, so nothing leaked between them.
+#[test]
+fn repair_resume_owner_bleed_keeps_repeated_starts_of_one_issue() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work_items_path = temp.path().join("works.json");
+    let current_path = temp.path().join("current.json");
+    let now = UtcTimestamp::from_unix_seconds(31_500).unwrap();
+
+    let mut projection = WorkItemsProjection::empty(now);
+    for (index, branch) in ["work/issue-42", "work/issue-42-2", "work/issue-42-followup"]
+        .iter()
+        .enumerate()
+    {
+        let work_id = format!("work-{}-0000000{index}", branch.replace('/', "-"));
+        projection.apply_event(bleed_backfill_event(&work_id, branch, index as i64));
+        let mut resume = bleed_resume_event(&work_id, index as i64);
+        resume.owner = Some("Issue #42".to_string());
+        projection.apply_event(resume);
+    }
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("save works");
+
+    let report =
+        repair_resume_owner_bleed_paths(&work_items_path, &current_path, now).expect("repair");
+    assert_eq!(report.sanitized_events, 0);
+    let kept = load_workspace_work_items_from_path(&work_items_path)
+        .expect("load works")
+        .expect("projection exists");
+    assert!(kept
+        .work_items
+        .iter()
+        .all(|item| item.owner.as_deref() == Some("Issue #42")));
+
+    // The same stamp under another Issue's owner is still a leak.
+    for item in &mut projection.work_items {
+        for event in &mut item.events {
+            if event.owner.is_some() {
+                event.owner = Some("Issue #4".to_string());
+            }
+        }
+    }
+    save_workspace_work_items_projection_to_path(&work_items_path, &projection)
+        .expect("save works");
+    let report =
+        repair_resume_owner_bleed_paths(&work_items_path, &current_path, now).expect("repair");
+    assert_eq!(report.sanitized_events, 3);
 }
 
 #[test]

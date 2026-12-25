@@ -402,6 +402,13 @@ pub enum IssueCommand {
         delivery_id: Option<String>,
         window_id: Option<String>,
     },
+    /// Issue #9165: ask one seat to save its work first. The seat ends once the
+    /// saved work was verified, and stays when it gives no answer.
+    MonitorStopAfterSave {
+        project_root: Option<std::path::PathBuf>,
+        number: u64,
+        reason: String,
+    },
     /// SPEC-3431 FR-029〜031: revoke one launch and requeue its issue at the
     /// head so the currently saved launch profile picks it up.
     ///

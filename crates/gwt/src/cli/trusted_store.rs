@@ -363,6 +363,12 @@ const WORKTREE_MARKER_FILE: &str = "worktree-path.txt";
 /// accumulate forever.
 const GC_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// The worktree path recorded for a trusted directory, if any.
+pub(crate) fn recorded_worktree(trusted_dir: &Path) -> io::Result<Option<PathBuf>> {
+    Ok(read_from_resolved_dir(trusted_dir, WORKTREE_MARKER_FILE)?
+        .map(|recorded| PathBuf::from(recorded.trim())))
+}
+
 fn stamp_worktree_marker(trusted_dir: &Path, worktree: &Path) {
     let marker = trusted_dir.join(WORKTREE_MARKER_FILE);
     if marker.exists() {
@@ -378,8 +384,9 @@ fn stamp_worktree_marker(trusted_dir: &Path, worktree: &Path) {
 
 /// T-181 core: best-effort GC of sibling trusted directories whose recorded
 /// worktree no longer exists and whose newest file is older than the
-/// retention window. Marker-less directories (pre-T-181) are left alone —
-/// GC never guesses. Runs from launch materialization; failures only warn.
+/// retention window. A registered worktree on a detached volume is only out of
+/// reach. Marker-less directories (pre-T-181) are left alone — GC never
+/// guesses. Runs from launch materialization; failures only warn.
 pub fn gc_best_effort(current_worktree: &Path) {
     gc_with_retention(current_worktree, GC_RETENTION);
 }
@@ -403,7 +410,10 @@ fn gc_with_retention(current_worktree: &Path, retention: Duration) {
         let Ok(recorded) = fs::read_to_string(&marker) else {
             continue;
         };
-        if Path::new(recorded.trim()).exists() {
+        let recorded = Path::new(recorded.trim());
+        if recorded.exists()
+            || gwt_core::repo_hash::linked_worktree_is_offline(current_worktree, recorded)
+        {
             continue;
         }
         if newest_modification_age(&dir).is_none_or(|age| age < retention) {
@@ -722,6 +732,38 @@ mod tests {
             format!("{:x}", Sha256::digest(b"corrupt authority"))
         );
         assert_ne!(quarantined.destination, collision);
+    }
+
+    #[test]
+    fn gc_keeps_the_records_of_a_worktree_on_a_detached_volume() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(root.path()).unwrap();
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo_with_origin(&repo);
+        let volume = root.join("volume");
+        let worktree = volume.join("linked");
+        gwt_git::WorktreeManager::new(&repo)
+            .create_detached("HEAD", &worktree)
+            .unwrap();
+        let mirror = worktree.join("execution-control.json");
+        write_with_mirror(&worktree, "execution-control.json", &mirror, b"{}").unwrap();
+        let records = trusted_dir_for_worktree(&worktree).unwrap();
+
+        let detached = root.join("detached");
+        fs::rename(&volume, &detached).unwrap();
+        gc_with_retention(&repo, Duration::ZERO);
+        assert!(records.exists(), "the worktree is only out of reach");
+
+        fs::rename(&detached, &volume).unwrap();
+        fs::remove_dir_all(&worktree).unwrap();
+        gc_with_retention(&repo, Duration::ZERO);
+        assert!(!records.exists(), "a deleted worktree's records expire");
     }
 
     // T-181: GC removes orphaned sibling entries (marker points at a gone

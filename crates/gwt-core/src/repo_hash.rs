@@ -647,6 +647,21 @@ pub fn linked_worktree_roots(common_dir: &Path) -> Vec<PathBuf> {
     roots
 }
 
+/// Whether `worktree` is still registered in the repository of `repo_root`, but
+/// its whole location is out of reach, as it is while an external volume is
+/// detached. A deleted worktree leaves the folder that held it behind, and a
+/// removed one is no longer registered.
+pub fn linked_worktree_is_offline(repo_root: &Path, worktree: &Path) -> bool {
+    let missing = |path: &Path| path.try_exists().is_ok_and(|exists| !exists);
+    worktree.parent().is_some_and(missing)
+        && missing(worktree)
+        && resolve_repository_common_dir(repo_root).is_some_and(|common_dir| {
+            linked_worktree_roots(&common_dir)
+                .iter()
+                .any(|root| root == worktree)
+        })
+}
+
 /// A bare repository has no working tree, so recognise it by its git layout.
 fn is_bare_repository(path: &Path) -> bool {
     observe_identity_path(path);
@@ -686,6 +701,27 @@ pub fn configured_origin_url(repo_root: &Path) -> Option<String> {
         .flatten()
 }
 
+/// The section a trimmed Git config line opens. Git allows a comment after the
+/// header, and a quoted subsection may hold `]` or a comment character.
+fn git_config_section(line: &str) -> Option<&str> {
+    let body = line.strip_prefix('[')?;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in body.char_indices() {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ']' if !quoted => {
+                let rest = body[index + 1..].trim_start();
+                return (rest.is_empty() || rest.starts_with(['#', ';'])).then(|| &body[..index]);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn count_origin_urls_in_git_config(config: &str) -> usize {
     let mut in_origin_remote = false;
     let mut count = 0;
@@ -694,10 +730,7 @@ fn count_origin_urls_in_git_config(config: &str) -> usize {
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if let Some(section) = line
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-        {
+        if let Some(section) = git_config_section(line) {
             in_origin_remote = is_origin_remote_section(section.trim());
             continue;
         }
@@ -821,10 +854,7 @@ fn read_git_config_chain(
         let line = raw_line.trim();
         let mut include_path = None;
         if !line.is_empty() && !line.starts_with('#') && !line.starts_with(';') {
-            if let Some(section) = line
-                .strip_prefix('[')
-                .and_then(|value| value.strip_suffix(']'))
-            {
+            if let Some(section) = git_config_section(line) {
                 include_enabled = include_section_enabled(section.trim(), repo_root, git_dir);
             } else if include_enabled {
                 if let Some((key, value)) = line.split_once('=') {
@@ -975,10 +1005,7 @@ fn parse_origin_url_from_git_config(config: &str) -> Option<String> {
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if let Some(section) = line
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-        {
+        if let Some(section) = git_config_section(line) {
             in_origin_remote = is_origin_remote_section(section.trim());
             continue;
         }
@@ -1019,10 +1046,7 @@ fn parse_url_rewrite_rules_from_git_config(config: &str) -> Vec<UrlRewriteRule> 
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if let Some(section) = line
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-        {
+        if let Some(section) = git_config_section(line) {
             current_base = url_rewrite_base_from_section(section.trim());
             continue;
         }
@@ -1046,8 +1070,12 @@ fn parse_url_rewrite_rules_from_git_config(config: &str) -> Vec<UrlRewriteRule> 
 }
 
 fn url_rewrite_base_from_section(section: &str) -> Option<String> {
-    if section.len() >= 4 && section[..3].eq_ignore_ascii_case("url") {
-        let rest = section[3..].trim_start();
+    if let Some(rest) = section
+        .get(..3)
+        .filter(|name| name.eq_ignore_ascii_case("url"))
+        .and_then(|_| section.get(3..))
+    {
+        let rest = rest.trim_start();
         if let Some(value) = rest.strip_prefix('.') {
             let value = value.trim();
             return (!value.is_empty()).then(|| value.to_string());
@@ -1157,6 +1185,78 @@ mod tests {
         let second = make("second.git");
         assert_eq!(child_bare_repositories(root.path()), vec![first, second]);
         assert_eq!(repository_common_dir(root.path()), None);
+    }
+
+    #[test]
+    fn git_config_section_headers_may_carry_a_comment() {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let mut init = crate::process::hidden_command("git");
+        init.args(["init", "--quiet"]).current_dir(repo.path());
+        scrub_git_env(&mut init);
+        assert!(init.status().expect("git init").success());
+        let config = repo.path().join(".git/config");
+        let mut text = fs::read_to_string(&config).expect("config");
+        text.push_str(concat!(
+            "[url \"https://example.invalid/\"] ; short]cut\n\tinsteadOf = ex:\n",
+            "[remote \"origin\"] # the [main] one\n\turl = ex:acme/commented.git\n",
+        ));
+        fs::write(&config, text).expect("write config");
+
+        assert_eq!(
+            configured_origin_url(repo.path()).as_deref(),
+            Some("https://example.invalid/acme/commented.git")
+        );
+        assert_eq!(
+            git_config_section("[branch \"a]b\"]"),
+            Some("branch \"a]b\"")
+        );
+        assert_eq!(git_config_section("[core] bare = true"), None);
+    }
+
+    #[test]
+    fn only_a_registered_worktree_with_its_location_gone_is_offline() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(root.path()).expect("canonical root");
+        let repo = root.join("repo");
+        let volume = root.join("volume");
+        fs::create_dir_all(&repo).expect("repo");
+        let git = |args: &[&str]| {
+            let mut command = crate::process::hidden_command("git");
+            command
+                .args([
+                    "-c",
+                    "user.name=gwt",
+                    "-c",
+                    "user.email=gwt@example.invalid",
+                ])
+                .args(args)
+                .current_dir(&repo);
+            scrub_git_env(&mut command);
+            assert!(command.status().expect("git").success(), "git {args:?}");
+        };
+        git(&["init", "--quiet"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "init"]);
+        let worktree = volume.join("feature");
+        git(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            worktree.to_str().expect("utf-8 path"),
+        ]);
+        assert!(!linked_worktree_is_offline(&repo, &worktree), "present");
+
+        let detached = root.join("detached");
+        fs::rename(&volume, &detached).expect("detach the volume");
+        assert!(linked_worktree_is_offline(&repo, &worktree), "volume gone");
+        assert!(
+            !linked_worktree_is_offline(&repo, &volume.join("never-registered")),
+            "an unregistered path is not a worktree"
+        );
+
+        fs::rename(&detached, &volume).expect("attach the volume");
+        fs::remove_dir_all(&worktree).expect("delete the worktree");
+        assert!(!linked_worktree_is_offline(&repo, &worktree), "deleted");
     }
 
     #[test]
