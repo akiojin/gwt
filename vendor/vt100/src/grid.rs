@@ -64,6 +64,8 @@ impl Grid {
     }
 
     pub fn set_size(&mut self, size: Size) {
+        // Before the columns: a row that leaves keeps its full width.
+        self.drop_rows_to(size.rows);
         if size.cols != self.size.cols {
             for row in &mut self.rows {
                 row.wrap(false);
@@ -96,6 +98,34 @@ impl Grid {
         }
         if self.saved_pos.col > self.size.cols - 1 {
             self.saved_pos.col = self.size.cols - 1;
+        }
+    }
+
+    /// A lower window gives up what is below the cursor, then the oldest rows,
+    /// which go into the history, as xterm.js does on the page.
+    fn drop_rows_to(&mut self, rows: u16) {
+        while self.rows.len() > usize::from(rows) {
+            if self.rows.len() > usize::from(self.pos.row) + 1 {
+                self.rows.pop();
+                continue;
+            }
+            let removed = self.rows.remove(0);
+            self.pos.row -= 1;
+            self.push_scrollback(removed);
+        }
+    }
+
+    fn push_scrollback(&mut self, row: crate::row::Row) {
+        if self.scrollback_len == 0 {
+            return;
+        }
+        self.scrollback.push_back(row);
+        while self.scrollback.len() > self.scrollback_len {
+            self.scrollback.pop_front();
+        }
+        if self.scrollback_offset > 0 {
+            self.scrollback_offset =
+                self.scrollback.len().min(self.scrollback_offset + 1);
         }
     }
 
@@ -807,18 +837,10 @@ impl Grid {
             let removed = self.rows.remove(usize::from(self.scroll_top));
             // Line feeds in a top-anchored region enter xterm history even
             // with a composer below it. Keep explicit CSI S behavior unchanged.
-            if self.scrollback_len > 0
-                && self.scroll_top == 0
+            if self.scroll_top == 0
                 && (allow_partial_scrollback || self.scroll_bottom == self.size.rows - 1)
             {
-                self.scrollback.push_back(removed);
-                while self.scrollback.len() > self.scrollback_len {
-                    self.scrollback.pop_front();
-                }
-                if self.scrollback_offset > 0 {
-                    self.scrollback_offset =
-                        self.scrollback.len().min(self.scrollback_offset + 1);
-                }
+                self.push_scrollback(removed);
             }
         }
     }

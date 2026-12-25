@@ -17,6 +17,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 const SCHEMA_VERSION: u32 = 1;
+/// A change holds the registrations for one small read and write.
+const STORE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// When a registered script is started. Each timing is a hook event gwt
 /// already receives from the agent.
@@ -160,7 +162,28 @@ fn script_state(script: &Path) -> ScriptState {
     ScriptState::Ready
 }
 
+/// Hold the registrations while they are read, changed and written back, so
+/// that two changes made at once both last.
+fn lock_store(store_path: &Path) -> io::Result<fs::File> {
+    if let Some(parent) = store_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(store_path.with_extension("lock"))?;
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + STORE_LOCK_WAIT,
+    );
+    gwt_core::operation_deadline::lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
 fn apply_at(store_path: &Path, project_root: &Path, change: UserHookChange) -> Result<(), String> {
+    let _lock = lock_store(store_path)
+        .map_err(|error| format!("Registered hooks are being changed elsewhere: {error}"))?;
     let mut hooks = load_from(store_path)
         .map_err(|error| format!("Registered hooks could not be read: {error}"))?;
     match change {
@@ -196,13 +219,8 @@ fn apply_at(store_path: &Path, project_root: &Path, change: UserHookChange) -> R
         hooks,
     };
     let bytes = serde_json::to_vec_pretty(&store).map_err(|error| error.to_string())?;
-    let save = || -> io::Result<()> {
-        if let Some(parent) = store_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        gwt_core::atomic_file::write_atomic(store_path, &bytes)
-    };
-    save().map_err(|error| format!("Registered hooks could not be saved: {error}"))
+    gwt_core::atomic_file::write_atomic(store_path, &bytes)
+        .map_err(|error| format!("Registered hooks could not be saved: {error}"))
 }
 
 /// Register or remove a hook for the project. The message of a refusal is
@@ -357,6 +375,39 @@ mod tests {
         apply_at(&store, &project, remove.clone()).unwrap();
         assert!(audit_at(&store).hooks.is_empty());
         assert!(apply_at(&store, &project, remove).is_err());
+    }
+
+    #[test]
+    fn a_change_waits_for_the_one_in_progress_and_keeps_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().join("user-hooks.json");
+        for name in ["first.sh", "second.sh"] {
+            script(temp.path(), name, "#!/bin/sh\n");
+        }
+        // Another process has read the registrations and is about to save.
+        let held = lock_store(&store).unwrap();
+        let (started, waiting) = std::sync::mpsc::channel();
+        let (second_store, project) = (store.clone(), temp.path().to_path_buf());
+        let second = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            apply_at(
+                &second_store,
+                &project,
+                register(UserHookTiming::Stop, "second.sh"),
+            )
+        });
+        waiting.recv().unwrap();
+        let first = Store {
+            schema_version: SCHEMA_VERSION,
+            hooks: vec![UserHook {
+                timing: UserHookTiming::Stop,
+                script: temp.path().join("first.sh").to_string_lossy().into_owned(),
+            }],
+        };
+        fs::write(&store, serde_json::to_vec(&first).unwrap()).unwrap();
+        drop(held);
+        second.join().unwrap().unwrap();
+        assert_eq!(audit_at(&store).hooks.len(), 2);
     }
 
     #[test]

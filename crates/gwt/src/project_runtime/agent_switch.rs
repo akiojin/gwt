@@ -37,6 +37,7 @@ pub(super) fn drive_pending(
     let path = gwt::issue_monitor_prefs_path_for_repo_path(root);
     if let Some(_guard) = SwitchTickGuard::claim(root) {
         recover_previous_host_intents(root).map_err(|error| error.to_string())?;
+        ask_seats_of_a_stopping_project(root, sessions).map_err(|error| error.to_string())?;
         let prefs = gwt::load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?;
         for intent in local_pending_switches(&prefs) {
             if let Err(error) = drive_switch(
@@ -104,6 +105,27 @@ pub(super) fn drive_pending(
             prefs.agent_switch_snapshot(gwt_core::paths::project_scope_hash(root).as_str())
         })
         .map_err(|error| error.to_string())
+}
+
+/// Issue #9165: a stopping Project asks every seat that runs here, once, to
+/// finish the piece of work it is on, save it and end. A seat that cannot be
+/// asked stays in the list of remaining seats, where a person decides.
+fn ask_seats_of_a_stopping_project(root: &Path, sessions: &Path) -> io::Result<()> {
+    let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(root))?;
+    for issue_number in
+        prefs.seats_to_ask_before_stop(&gwt::process::current_hostname(), Some(std::process::id()))
+    {
+        let stop = gwt::issue_monitor::AgentSwitchStop {
+            reason: "The Project is stopping".into(),
+            project_deadline_ms: prefs.stop_deadline_ms,
+        };
+        if let Err(error) =
+            gwt::issue_monitor::request_save_before_stop(root, sessions, issue_number, stop)
+        {
+            tracing::info!(issue_number, %error, "a seat of the stopping Project was not asked to save");
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn has_pending_local_switch(root: &Path) -> io::Result<bool> {
@@ -202,7 +224,7 @@ fn recover_previous_host_intents(root: &Path) -> io::Result<()> {
                     | AgentSwitchStage::CheckpointVerified
             ) {
                 prefs
-                    .cancel_agent_switch(&old.request.operation_id)
+                    .cancel_agent_switch_of_ended_host(&old.request.operation_id)
                     .map_err(switch_io)?;
             } else {
                 prefs.transition_agent_switch(&old.request.operation_id, AgentSwitchStage::Unknown,
@@ -237,6 +259,11 @@ fn checkpoint_prompt(intent: &AgentSwitchIntent) -> String {
     let operation = &intent.request.operation_id;
     let source = intent.source.assignment.issue_number.unwrap_or_default();
     let (purpose, resume, next_issue) = match intent.request.target_issue_number {
+        _ if intent.stop.is_some() => (
+            "before this seat ends. Finish the piece of work you are on now and begin no other; the Issue itself goes on later".into(),
+            " Pass no resume_condition.",
+            "another Issue".into(),
+        ),
         Some(target) => (
             format!("before switching this member to Issue #{target}"),
             "",
@@ -559,6 +586,9 @@ fn drive_switch(
             AgentSwitchDisposition::SwitchToTarget => {
                 "The current assignment or next plan changed. Current work is kept; refresh plans."
             }
+            AgentSwitchDisposition::SaveAndReturn if intent.stop.is_some() => {
+                "The seat changed, or the Project was started again. Current work is kept."
+            }
             AgentSwitchDisposition::SaveAndReturn => {
                 "The current assignment or return dependencies changed. Current work is kept."
             }
@@ -852,7 +882,19 @@ fn drive_switch(
                             delivery_id: intent.source.assignment.delivery_id.clone() };
                         let stopped = match intent.request.disposition {
                             AgentSwitchDisposition::SwitchToTarget => monitor.stop_only_with_settlement(&target, "Saved checkpoint switch", &now, gwt::IssueMonitorExecutionSettlement::Active),
-                            AgentSwitchDisposition::SaveAndReturn => monitor.stop_for_save_and_return(&target, &now),
+                            AgentSwitchDisposition::SaveAndReturn => match &intent.stop {
+                                None => monitor.stop_for_save_and_return(&target, &now),
+                                // The Project goes on from here when it is started again.
+                                Some(stop) if stop.project_deadline_ms.is_some() => {
+                                    let stopped = monitor.stop_for_save_and_return(&target, &now);
+                                    monitor.terminal_queue_push(&[proof.issue_number], "project stop", &now);
+                                    stopped
+                                }
+                                Some(stop) => {
+                                    let saved = intent.checkpoint.as_ref().map_or("", |saved| saved.verified_head.as_str());
+                                    monitor.stop_only_with_settlement(&target, &format!("{} (work saved in commit {saved})", stop.reason), &now, gwt::IssueMonitorExecutionSettlement::Active)
+                                }
+                            },
                         };
                         if !matches!(stopped, gwt::IssueMonitorStopOutcome::Stopped { .. }) {
                             return Err(switch_io("Exact source could not be stopped"));
