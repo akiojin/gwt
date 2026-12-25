@@ -76,7 +76,7 @@ test.describe("Monitor views", () => {
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${name}: page`).toBe(true);
         expect(await monitor(page).evaluate(node => [...node.querySelectorAll(".works-overview, .works-full")]
           .every(part => part.scrollWidth <= part.clientWidth + 1)), `${name}: Monitor`).toBe(true);
-        expect(await monitor(page).evaluate(node => [...node.querySelectorAll(".works-split-pane > header button, .works-full-header > button")]
+        expect(await monitor(page).evaluate(node => [...node.querySelectorAll(".works-split-pane > header button, .works-full-header > button, .works-full-step > button")]
           .filter(button => {
             if (!button.getClientRects().length) return false;
             const text = document.createRange(); text.selectNodeContents(button);
@@ -114,6 +114,13 @@ test.describe("Monitor views", () => {
       await expect(monitor(page).locator(".works-full-question")).toContainText("version and summary");
       await monitor(page).locator('.works-full-header [data-action="details"]').click();
       await expect(monitor(page).locator('.works-full-details [data-fact="Branch"]')).toContainText("2 ahead of develop");
+      // The controls stay on one line and the line about what runs is whole.
+      expect(await monitor(page).locator(".works-full-header").evaluate(header => {
+        const row = (selector: string) => { const box = header.querySelector(selector)!.getBoundingClientRect(); return box.top + box.height / 2; };
+        const text = document.createRange(); text.selectNodeContents(header.querySelector(".works-full-state-line")!);
+        return { sameLine: ["previous", "details"].every(action => Math.abs(row(`[data-action="${action}"]`) - row('[data-action="next"]')) < 3),
+          stateLines: new Set([...text.getClientRects()].filter(line => line.width > 1).map(line => Math.round(line.top))).size };
+      })).toEqual({ sameLine: true, stateLines: 1 });
       await check("session");
     });
   }

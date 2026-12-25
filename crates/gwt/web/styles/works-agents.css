@@ -435,9 +435,9 @@
    The full text stays in the DOM. */
 @media (max-width: 600px) {
   .works-full-header { gap: var(--space-0-5) var(--space-2); padding: var(--space-1) var(--space-2); }
-  .works-full-header > button { min-width: 44px; min-height: 44px; }
-  .works-full-header > [data-action="previous"],
-  .works-full-header > [data-action="next"] { order: 1; }
+  .works-full-header > button,
+  .works-full-step > button { min-width: 44px; min-height: 44px; }
+  .works-full-step { order: 1; }
   .works-full-name { flex: 1 1 0; }
   /* The rest of a label stays for assistive technology. */
   .works-full-wide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -611,11 +611,14 @@
 .works-full-siblings { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
 .works-surface .works-full-siblings button { display: inline-flex; align-items: center; gap: var(--space-1); }
 .works-surface .works-full-siblings button[aria-current] { border-color: var(--color-accent); background: var(--color-accent-soft); }
+/* Both arrows and the place between them move to the next line together. */
+.works-full-step { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--space-2); }
 .works-full-position { font-variant-numeric: tabular-nums; }
 .works-full-question { display: flex; flex-shrink: 0; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); background: var(--color-warning-soft); font-size: var(--type-caption); }
 .works-full-question-text { flex: 1 1 auto; min-width: 0; max-height: 6em; overflow: auto; overflow-wrap: anywhere; }
 .works-full-question button { flex: 0 0 auto; white-space: nowrap; }
-.works-full-header > button { font-family: var(--font-body); white-space: nowrap; }
+.works-full-header > button,
+.works-full-step > button { font-family: var(--font-body); white-space: nowrap; }
 .works-full-body { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
 .works-full-details { display: flex; flex: 0 0 320px; flex-direction: column; gap: var(--space-3); min-width: 0; padding: var(--space-3); border-inline-start: 1px solid var(--color-border); background: var(--color-surface); overflow: auto; }
 .works-full-keys,
@@ -641,6 +644,15 @@
 /* One row of controls: the arrow says the rest, and its name stays for assistive technology. */
 @container (max-width: 1000px) {
   .works-full-back-label { display: none; }
+}
+/* What runs has the first line to itself and the controls have the second, so
+   a longer state never moves a control or the terminal below. */
+@media (min-width: 601px) {
+  @container (max-width: 1000px) {
+    .works-full-header { row-gap: var(--space-1); }
+    .works-full-header::before { flex: 0 0 100%; order: 1; content: ""; }
+    .works-full-header > :is(.works-full-siblings, .works-full-step, .works-full-confirm, [data-action]:not([data-action="back"])) { order: 2; }
+  }
 }
 @container (max-width: 900px) {
   /* Over the terminal, so opening it never resizes the agent's screen. */
@@ -672,8 +684,9 @@
   .works-surface :is(.works-views button, .works-shell, .works-controls button, .monitor-panel button, .monitor-actions button, .monitor-phone-actions button, .monitor-idle button,
     .monitor-link, .works-split-choices button, .works-split-pane header button, .monitor-results button, .works-full-question button, .works-empty button) { min-height: 44px; min-width: 44px; }
   /* Three rows: these move into Details. */
-  .works-full-header > :is(.works-full-state, .works-full-siblings, .works-full-position, [data-action="copy-output"], [data-action="attach-files"],
-    [data-action="stop"], [data-action="resume"], .works-full-back-label, .works-full-confirm) { display: none; }
+  .works-full-header > :is(.works-full-state, .works-full-siblings, [data-action="copy-output"], [data-action="attach-files"],
+    [data-action="stop"], [data-action="resume"], .works-full-back-label, .works-full-confirm),
+  .works-full-position { display: none; }
   .works-full-back-label { display: none; }
   .works-full-header > [data-action="details"] { order: 1; font-size: 0; }
   .works-full-header > [data-action="details"]::before { font-size: var(--type-lg); content: "\22ef"; }
