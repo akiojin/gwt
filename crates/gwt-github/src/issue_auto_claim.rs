@@ -428,7 +428,7 @@ fn hand_over_target(claim: &ClaimComment) -> Option<&str> {
 }
 
 /// The spelling GitHub allows for an account, with the suffix of an App.
-fn is_account(login: &str) -> bool {
+pub fn is_account(login: &str) -> bool {
     let name = login.strip_suffix("[bot]").unwrap_or(login);
     !name.is_empty()
         && name.len() <= 100

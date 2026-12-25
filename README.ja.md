@@ -1338,38 +1338,12 @@ Monitor が自律起動した Codex が作業途中に「Selected model is at ca
 待ち、Session の置換・精算を検出した場合は送りません。再失敗時も既存の PM 通知を
 保持します。手動起動した Session の続行は操作者が行います。
 
-`issue.monitor.tiers.set` に `{"auto":true}` を渡すと、エージェント・モデル・
-推論レベルの自動選択を有効にできます。候補プールを設定しなくても、Codex Luna /
-Claude Haiku、Codex Sol / Claude Sonnet、Codex Astra / Claude Opus の3段を使えます。
-段は0始まりで、エージェントの成果に由来する失敗回数・Issueに保持した下限・SPEC Issueなら1の最大値を使い、
-最上段で頭打ちになります。再試行の許可条件と終端処理は従来どおりです。
-各段のprovider選択は既存の候補選択規則を使い、候補がなければ次の段へ進みます。
-通常の自動起動は、現在のモデルと推論レベルを反映するため新しいセッションを使います。
-回答済みhandoffは元のセッションへ配送し、段の履歴は変更しません。
-インフラ障害や終了証拠のない終了では段を上げません。ただし、従来の再試行予算と
-backoffに使う総試行回数には数えます。
-
-`issue.monitor.tiers.set` の `tiers` にプロファイル配列の配列を渡すと段を変更でき、
-省略すると既定に戻ります。`{"auto":false}` で保存済みの手動プールに戻ります。
-`issue.monitor.tier.set` の `number` と `tier` でIssueの段の下限を引き上げ、
-次回起動にも保持できます。`issue.monitor.tiers` は設定・Issue履歴・最下段での
-着地率を返します（着地の観測がなければ `null`）。判定不能な終了の累計も確認できます。
-条件付きで `tiers.set` を実行する場合は、`issue.monitor.status` または
-`issue.monitor.tiers` の fresh な `saved_config` と `config_token` を読み、
-その token を `expected_config_token` として渡します。不一致なら設定ファイル全体を
-変更せず拒否するため、status を再読して変更を再判断し、成功後も読み戻して確認します。
-token は保存された `launch_auto` と `launch_tiers` を含みます。guard の省略は従来互換を保ち、
-null・空白・文字列以外は拒否します。値の比較であり、ABA 履歴は検知しません。
-条件付きの `tier.set` にも、同じ fresh な設定 token を `expected_config_token` として渡せます。
-保存設定が変わった後の tier 番号の適用を防ぎます。競合時は設定ファイル全体を変更せず拒否するため、
-status を再読して変更を再判断し、成功後も読み戻して確認します。guard の検証と省略時の互換性は同じです。
-これは保存設定の比較であり、個別 override の履歴や ABA 履歴は検知しません。
-既存の段の下限を下げない更新は維持します。
-`issue.monitor.status` の各行には `launch_tier` と `landing_tier` に加え、総試行回数の
-`attempts`、段に数えなかった `non_agent_attempts`、差分の `tier_input` が表示されます。
-着地は、担当Issueとセッションが一致するWorkの `done` 更新成功を指します。
-Issueのcloseやcancelだけでは数えません。エージェントによる完了宣言を測るため、
-後からPRが失敗すると着地率は楽観的になります。この指標にPRのマージは不要です。
+失敗しても、gwt がモデルや推論を自動で強くすることはありません。課題ごとの Level と、
+失敗した後にどうするかは PM が決めます。以前あった段の自動選択（`issue.monitor.tiers`）は
+なくなりました。保存済みの値は設定ファイルに残りますが、何にも使いません。
+`issue.monitor.status` の各行には、総試行回数の `attempts` と、そのうちインフラ障害や
+終了証拠のない終了の回数である `non_agent_attempts` が表示されます。
+どちらも再試行の予算と backoff に数えます。
 
 `issue.monitor.status` の `event_history` には、最新100件の Monitor 通知を古い順に保持します。
 各項目は `id`、RFC3339形式の `recorded_at`、同時刻の通知順を保つ `sequence`、`issue_number`、通知種別の `level`
@@ -1783,6 +1757,13 @@ share_progress = true
 （`{"issue":123,"action":{"kind":"hand_over","to":"<GitHub のアカウント>","branch":"<枝>"}}`）で
 申し出ます。24 時間、または相手が断るまで、ほかの人はその Issue を始められません。相手は
 Issue を普段どおり始めると受け取れます。`withdraw` で取り下げ、`decline` で断ります。
+
+掲示板を GitHub Discussions で共有している間（`[board.discussions] enabled = true`）は、
+別の人の PM に相談できます。`pm.team_question` で開いている相談を読み、`pm.team_question.change`
+（`{"action":{"kind":"ask","to":"<GitHub のアカウント>","text":"...","issue":123}}`）で聞き、
+答え、閉じます。文はリポジトリの Discussions に残るので、公開リポジトリではだれでも読めます。
+人が書かないままエージェントの投稿が 6 つ続くと、次の投稿は断られます。人がその Discussion に
+コメントすると、また 6 つまで書けます。
 
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を

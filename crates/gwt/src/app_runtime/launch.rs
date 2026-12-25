@@ -122,7 +122,6 @@ struct AgentWindowSpawnOptions {
     agent_kanban_target: Option<AgentKanbanLaunchTarget>,
     continuation: Option<PendingContinueWork>,
     prepared_monitor_admission: Option<PreparedIssueMonitorSpawnAdmission>,
-    monitor_requested_tier: Option<u8>,
     deliver_pending_autonomous_answer: bool,
 }
 
@@ -555,7 +554,6 @@ impl AppRuntime {
         workspace_resume_context: Option<WorkspaceResumeContext>,
         feedback: LaunchFeedbackContext,
         prepared: Option<PreparedIssueMonitorSpawnAdmission>,
-        requested_tier: Option<u8>,
         deliver_pending_answer: bool,
         selected_agent_member_id: Option<String>,
     ) -> Result<Vec<OutboundEvent>, String> {
@@ -567,7 +565,6 @@ impl AppRuntime {
                 workspace_resume_context,
                 launch_feedback_context: Some(feedback),
                 prepared_monitor_admission: prepared,
-                monitor_requested_tier: requested_tier,
                 deliver_pending_autonomous_answer: deliver_pending_answer,
                 ..Default::default()
             },
@@ -783,7 +780,6 @@ impl AppRuntime {
             agent_kanban_target,
             continuation,
             prepared_monitor_admission,
-            monitor_requested_tier,
             deliver_pending_autonomous_answer,
         } = options;
         if continuation.is_some() {
@@ -809,7 +805,6 @@ impl AppRuntime {
             workspace_resume_context: resume_context.clone(),
             launch_feedback_context,
             manual_successor: ManualSuccessorChoice::from_intent(&config.execution_intent)?,
-            monitor_requested_tier,
             deliver_pending_autonomous_answer,
         };
         // Focus and layout are GUI projections. Admission, names, claims,
