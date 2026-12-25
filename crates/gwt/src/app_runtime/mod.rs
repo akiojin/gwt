@@ -17892,7 +17892,7 @@ impl AppRuntime {
                         .pending_launch_feedback_contexts
                         .get(&window_id)
                         .and_then(|feedback| feedback.pending_review_dispatch.as_deref())
-                        .filter(|_| gwt::machine_agent_admission::is_auto_capacity_hold(&detail));
+                        .filter(|_| gwt::machine_agent_admission::is_capacity_hold(&detail));
                     let mut events = if let Some(dispatch) = deferred_review {
                         self.defer_issue_monitor_review_dispatch_events(&context, dispatch)
                     } else {

@@ -8432,6 +8432,7 @@ pub(super) fn seed_owner_fixture_roster(project: &Path, capacity: usize) {
             avatar: Default::default(),
             only_projects: Default::default(),
             left_out: false,
+            place: false,
         })
         .collect(),
     });

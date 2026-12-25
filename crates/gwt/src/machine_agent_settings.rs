@@ -19,6 +19,20 @@ pub struct Policy {
     pub mode: IssueMonitorMaxActiveMode,
     pub manual_limit: Option<usize>,
     pub last_change: Option<IssueMonitorMaxActiveChange>,
+    /// How much work runs at once on this computer (work-slots FR-004), also
+    /// while Auto may lower it. Unset until [`settle_worker_count`] decided it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_count: Option<usize>,
+}
+
+/// How much work a new computer does at once (work-slots FR-007).
+pub const NEW_COMPUTER_WORKERS: usize = 2;
+
+impl Policy {
+    /// "Do less while this computer is busy" (work-slots FR-005).
+    pub fn lowers_when_busy(&self) -> bool {
+        self.mode == IssueMonitorMaxActiveMode::Auto
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -146,6 +160,7 @@ pub fn set_with_control_id(
             mode: IssueMonitorMaxActiveMode::Auto,
             manual_limit: None,
             last_change: None,
+            worker_count: None,
         },
         applied_controls: BTreeMap::new(),
     });
@@ -256,6 +271,10 @@ fn apply_unlocked(
         },
         manual_limit: change.max_active_agents_override,
         last_change: Some(change.clone()),
+        // Going back to Auto keeps the number.
+        worker_count: change
+            .max_active_agents_override
+            .or(stored.policy.worker_count),
     };
     save(&stored)?;
     Ok(stored.policy)
@@ -406,6 +425,7 @@ fn legacy_policy() -> io::Result<Policy> {
                     last_change: legacy
                         .max_active_last_change
                         .and_then(|change| serde_json::from_value(change).ok()),
+                    worker_count: None,
                 },
             ));
         }
@@ -414,7 +434,132 @@ fn legacy_policy() -> io::Result<Policy> {
         mode: IssueMonitorMaxActiveMode::Auto,
         manual_limit: None,
         last_change: None,
+        worker_count: None,
     }))
+}
+
+/// Decide once how much work runs at once here (work-slots FR-007): what this
+/// computer could do before the number was one for all projects. Returns the
+/// policy, still without a number while a project cannot be read.
+pub fn settle_worker_count() -> io::Result<Policy> {
+    let policy = ensure_migrated()?;
+    if policy.worker_count.is_some() {
+        return Ok(policy);
+    }
+    // Read before the settings lock is taken: a project's writer holds its own
+    // lock while it waits for this one.
+    let Some(before) = workers_before()? else {
+        return Ok(policy);
+    };
+    let _lock = lock()?;
+    let mut stored = load_stored()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "machine agent settings disappeared",
+        )
+    })?;
+    if stored.policy.worker_count.is_none() {
+        // A fixed number stays the most there may be, and stays fixed.
+        let count = stored
+            .policy
+            .manual_limit
+            .map_or(before, |limit| limit.min(before));
+        stored.policy.worker_count = Some(count);
+        if stored.policy.manual_limit.is_some() {
+            stored.policy.manual_limit = Some(count);
+        }
+        save(&stored)?;
+    }
+    Ok(stored.policy)
+}
+
+/// How many agents could work at once: those of every project whose Issues
+/// start, or everybody registered here when no project does. `None` while a
+/// project cannot be read.
+fn workers_before() -> io::Result<Option<usize>> {
+    let entries = match fs::read_dir(gwt_core::paths::gwt_projects_dir()) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut running = 0;
+    for entry in entries.into_iter().flatten() {
+        let path = entry?.path().join("project-state/issue-monitor.json");
+        if !path.try_exists()? {
+            continue;
+        }
+        let prefs = match crate::load_issue_monitor_prefs(&path) {
+            Ok(prefs) => prefs,
+            Err(error) => {
+                tracing::warn!(%error, "the number of agents is decided once every project can be read");
+                return Ok(None);
+            }
+        };
+        if prefs.enabled {
+            running += prefs
+                .agent_roster
+                .map_or(1, |roster| roster.implementation_enabled_count());
+        }
+    }
+    if running > 0 {
+        return Ok(Some(running));
+    }
+    let registered = crate::agent_registry::SessionMemberSnapshot::load()?
+        .members()
+        .iter()
+        .filter(|member| !member.holds_pm_role() && member.only_projects.is_empty())
+        .count();
+    Ok(Some(if registered == 0 {
+        NEW_COMPUTER_WORKERS
+    } else {
+        registered
+    }))
+}
+
+/// Set how much work runs at once, whether a busy computer does less, or both.
+/// What is `None` stays as it is.
+pub fn set_workers(
+    count: Option<usize>,
+    lower_when_busy: Option<bool>,
+    changed_at: &str,
+) -> io::Result<Policy> {
+    if count == Some(0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "at least one Issue must be able to run",
+        ));
+    }
+    settle_worker_count()?;
+    let _lock = lock()?;
+    let mut stored = load_stored()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "machine agent settings disappeared",
+        )
+    })?;
+    let count = count
+        .or(stored.policy.worker_count)
+        .or(stored.policy.manual_limit)
+        .unwrap_or(NEW_COMPUTER_WORKERS);
+    let lower = lower_when_busy.unwrap_or_else(|| stored.policy.lowers_when_busy());
+    let manual_limit = (!lower).then_some(count);
+    // Versions before this one read `mode` and `manual_limit` only.
+    stored.policy = Policy {
+        mode: if lower {
+            IssueMonitorMaxActiveMode::Auto
+        } else {
+            IssueMonitorMaxActiveMode::Manual
+        },
+        manual_limit,
+        last_change: Some(IssueMonitorMaxActiveChange {
+            changed_at: changed_at.to_string(),
+            source: IssueMonitorMaxActiveChangeSource::Gui,
+            max_active_agents_override: manual_limit,
+        }),
+        worker_count: Some(count),
+    };
+    save(&stored)?;
+    Ok(stored.policy)
 }
 
 fn legacy_project(path: &Path) -> io::Result<Option<(LegacyPrefs, SystemTime)>> {
@@ -677,6 +822,118 @@ mod tests {
         assert_eq!(
             ensure_migrated().unwrap_err().kind(),
             io::ErrorKind::InvalidData
+        );
+    }
+
+    fn project(name: &str, enabled: bool, agents: usize) -> PathBuf {
+        let mut prefs = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
+        prefs["enabled"] = json!(enabled);
+        let members: Vec<_> = (0..agents)
+            .map(|index| {
+                json!({
+                    "agent_member_id": uuid::Uuid::new_v4().to_string(),
+                    "name": format!("Agent {index}"), "created_at": "2026-10-01T00:00:00Z",
+                })
+            })
+            .collect();
+        prefs["agent_roster"] = json!({"schema_version": 1, "revision": 1, "members": members});
+        legacy(name, prefs)
+    }
+
+    /// work-slots AC-005.
+    #[test]
+    fn the_first_number_is_what_could_run_before_and_stays() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let settled = |projects: &[(&str, bool, usize)], fixed: Option<usize>| {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            for (name, enabled, agents) in projects {
+                project(name, *enabled, *agents);
+            }
+            if let Some(limit) = fixed {
+                set(
+                    Some(limit),
+                    IssueMonitorMaxActiveChangeSource::Gui,
+                    "before",
+                )
+                .unwrap();
+                // The version before this one kept no number of its own.
+                let mut stored: serde_json::Value =
+                    serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+                stored.as_object_mut().unwrap().remove("worker_count");
+                fs::write(path(), stored.to_string()).unwrap();
+            }
+            let first = settle_worker_count().unwrap();
+            project("later", true, 9);
+            assert_eq!(settle_worker_count().unwrap(), first);
+            assert_eq!(load().unwrap(), Some(first.clone()));
+            (first.worker_count, first.lowers_when_busy())
+        };
+        let one = [("a", true, 4), ("off", false, 3)];
+        assert_eq!(settled(&one, None), (Some(4), true));
+        assert_eq!(settled(&one, Some(2)), (Some(2), false));
+        assert_eq!(settled(&one, Some(8)), (Some(4), false));
+        assert_eq!(
+            settled(&[("a", true, 4), ("b", true, 4)], None),
+            (Some(8), true)
+        );
+        assert_eq!(settled(&[], None), (Some(NEW_COMPUTER_WORKERS), true));
+    }
+
+    #[test]
+    fn a_project_that_cannot_be_read_puts_the_first_number_off() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        ensure_migrated().unwrap();
+        let broken = project("a", true, 4);
+        fs::write(&broken, "{").unwrap();
+        assert_eq!(settle_worker_count().unwrap().worker_count, None);
+        fs::remove_file(&broken).unwrap();
+        project("a", true, 4);
+        assert_eq!(settle_worker_count().unwrap().worker_count, Some(4));
+    }
+
+    /// work-slots FR-004 and FR-005: the number and the switch are separate,
+    /// and a version that knows only the old fields reads the same choice.
+    #[test]
+    fn the_number_and_the_switch_change_on_their_own() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let seen = |policy: Policy| (policy.mode, policy.manual_limit, policy.worker_count);
+        let (auto, manual) = (
+            IssueMonitorMaxActiveMode::Auto,
+            IssueMonitorMaxActiveMode::Manual,
+        );
+        assert_eq!(
+            seen(set_workers(Some(5), None, "1").unwrap()),
+            (auto, None, Some(5))
+        );
+        assert_eq!(
+            seen(set_workers(None, Some(false), "2").unwrap()),
+            (manual, Some(5), Some(5))
+        );
+        assert_eq!(
+            seen(set_workers(Some(3), None, "3").unwrap()),
+            (manual, Some(3), Some(3))
+        );
+        // The older controls say the same with one field.
+        let source = IssueMonitorMaxActiveChangeSource::JsonOperation;
+        assert_eq!(seen(set(None, source, "4").unwrap()), (auto, None, Some(3)));
+        assert_eq!(
+            seen(set(Some(6), source, "5").unwrap()),
+            (manual, Some(6), Some(6))
+        );
+        assert_eq!(
+            set_workers(Some(0), None, "6").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
         );
     }
 

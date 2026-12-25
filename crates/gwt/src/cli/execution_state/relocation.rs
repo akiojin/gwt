@@ -41,7 +41,7 @@ pub(super) fn has_unbound_mirror(worktree: &Path) -> bool {
 }
 
 // Original binding -> current physical path hash. No chained lookups.
-fn read_moves(root: &Path) -> io::Result<BTreeMap<String, String>> {
+pub(super) fn read_moves(root: &Path) -> io::Result<BTreeMap<String, String>> {
     let Some(body) = trusted_store::read_from_resolved_dir(root, MOVES)? else {
         return Ok(BTreeMap::new());
     };
@@ -73,16 +73,23 @@ pub(super) fn binding(dir: &Path, canonical: &Path) -> io::Result<String> {
     let root = dir
         .parent()
         .ok_or_else(|| invalid_generation_data("missing trusted root"))?;
+    binding_among(&read_moves(root)?, canonical)
+}
+
+/// [`binding`] for a caller that resolves many worktrees of one repository.
+pub(super) fn binding_among(
+    moves: &BTreeMap<String, String>,
+    canonical: &Path,
+) -> io::Result<String> {
     let physical = canonical_worktree_binding_hash(canonical);
-    let moves = read_moves(root)?;
     if let Some(destination) = moves.get(&physical) {
         return Err(generation_conflict(format!(
             "worktree binding {physical} already moved to {destination}"
         )));
     }
     Ok(moves
-        .into_iter()
-        .find_map(|(original, current)| (current == physical).then_some(original))
+        .iter()
+        .find_map(|(original, current)| (*current == physical).then(|| original.clone()))
         .unwrap_or(physical))
 }
 
