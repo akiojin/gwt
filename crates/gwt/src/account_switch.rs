@@ -18,6 +18,17 @@ const CLAUDE_RESUME_OWNER_UNCONFIRMED: &str = "Cannot resume this Claude Code co
 const CLAUDE_RESUME_ACCOUNT_MISSING: &str =
     "Cannot resume Claude Code without the original conversation account.";
 
+/// Whether `detail` refuses a conversation for its account. Asking again for
+/// the same conversation gets the same answer; only a new one can start.
+pub(crate) fn refuses_conversation_account(detail: &str) -> bool {
+    [
+        CLAUDE_RESUME_OWNER_UNCONFIRMED,
+        CLAUDE_RESUME_ACCOUNT_MISSING,
+    ]
+    .iter()
+    .any(|refusal| detail.contains(refusal))
+}
+
 /// The account a saved Claude Code conversation was started with. A Claude
 /// conversation resumes only under that account, so a Session that never
 /// recorded it (Sessions saved before accounts were recorded) cannot resume.
