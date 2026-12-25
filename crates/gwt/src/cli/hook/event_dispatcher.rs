@@ -783,18 +783,25 @@ fn handle_stop(
     run_value(event, "overall-pm-answer", || {
         super::overall_pm::handle_stop(input, worktree_root, current_session)
     });
-    run_step(event, "runtime-state", || {
-        crate::daemon_runtime::handle_runtime_state_owned(event, input, completion).map(|_| ())
-    })?;
+    let publish = || {
+        run_step(event, "runtime-state", || {
+            crate::daemon_runtime::handle_runtime_state_owned(event, input, completion).map(|_| ())
+        })
+    };
+    // A busy lock costs this Stop neither its checks nor, once they are done,
+    // a second try. Without one the pane reads Running until the next event.
+    let publish_again = match publish() {
+        Err(error) if error.is_lock_wait_expired() => {
+            tracing::warn!(%error, "Stop was not published yet; trying again after the checks");
+            true
+        }
+        published => {
+            published?;
+            completion.is_some_and(|completion| !completion.began())
+        }
+    };
     run_step(event, "forward", || {
         crate::daemon_runtime::handle_forward_for_event(event, input)
-    })?;
-    run_step(event, "coordination-event", || {
-        crate::daemon_runtime::handle_coordination_event(event, input)
-    })?;
-
-    let reminder = run_step(event, "board-reminder", || {
-        board_reminder::handle_with_input(event, input)
     })?;
     // Every check runs once and one response names everything that holds this
     // Stop, so settling one reason never uncovers the next one.
@@ -908,7 +915,22 @@ fn handle_stop(
             _ => {}
         }
     }
-    if let Some(reason) = combined_stop_reason(stop_reasons) {
+    if publish_again {
+        if let Some(completion) = completion.filter(|completion| !completion.began()) {
+            completion.begin_again();
+        }
+        publish()?;
+    }
+    // Some tools report a turn that is over whatever gwt answers. Holding it
+    // would leave a finished pane marked Running.
+    let held = combined_stop_reason(stop_reasons).filter(|_| {
+        let can_be_held = super::provider_event::stop_can_be_held(input);
+        if !can_be_held {
+            tracing::warn!("the turn ended although checks were still open");
+        }
+        can_be_held
+    });
+    if let Some(reason) = held {
         run_step(event, "blocked-stop-runtime-state", || {
             crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
         })?;
@@ -917,6 +939,14 @@ fn handle_stop(
             stop_warnings,
         ));
     }
+    // Only a turn that really ends is announced on the Board and gets the
+    // reminder: a held one goes on, and its reminder would never be shown.
+    run_step(event, "coordination-event", || {
+        crate::daemon_runtime::handle_coordination_event(event, input)
+    })?;
+    let reminder = run_step(event, "board-reminder", || {
+        board_reminder::handle_with_input(event, input)
+    })?;
     run_step(event, "completed-stop", || match completion {
         Some(completion) => completion.finish_stop(false).map(|_| ()),
         None => Ok(()),
@@ -3726,6 +3756,71 @@ mod tests {
         let text = combined_stop_reason(vec!["first".into(), "second".into()]).unwrap();
         assert!(text.starts_with("2 checks hold this Stop."), "{text}");
         assert!(text.ends_with("(1/2) first\n\n(2/2) second"), "{text}");
+    }
+
+    /// A held Stop used to post "ready for the next instruction" each time, and
+    /// to leave a pane marked Running when the tool could not go on anyway.
+    #[test]
+    fn a_stop_is_announced_only_when_the_turn_really_ends() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let worktree = tempfile::tempdir().unwrap();
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let mut session = Session::new(worktree.path(), "feature/demo", AgentId::OpenCode);
+        session.agent_session_id = Some("agent-123".to_string());
+        session.linked_issue_number = Some(7);
+        let session_id = session.id.clone();
+        session.save(&sessions_dir).unwrap();
+        let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        gwt_core::skill_state::save(
+            worktree.path(),
+            "build-spec",
+            &gwt_core::skill_state::SkillState {
+                start_evidence: None,
+                active: true,
+                owner_spec: Some(7),
+                started_at: gwt_core::timestamp::UtcTimestamp::now(),
+                phase: None,
+                session_id: session_id.clone(),
+            },
+        )
+        .unwrap();
+        let stop = |payload: serde_json::Value| {
+            let output = handle_with_input(
+                "Stop",
+                &payload.to_string(),
+                worktree.path(),
+                Some(&session_id),
+            )
+            .expect("hook output");
+            let runtime = gwt_agent::SessionRuntimeState::load(&runtime_path).unwrap();
+            let announced = gwt_core::coordination::load_snapshot(worktree.path())
+                .unwrap()
+                .board
+                .entries
+                .iter()
+                .filter(|entry| entry.body.contains("ready for the next instruction"))
+                .count();
+            (
+                matches!(output, HookOutput::StopBlock { .. }),
+                runtime.status,
+                announced,
+            )
+        };
+
+        let held = stop(serde_json::json!({ "session_id": "agent-123" }));
+        assert_eq!(held, (true, gwt_agent::AgentStatus::Running, 0));
+        let interrupted = stop(serde_json::json!({
+            "session_id": "agent-123", "native_event": "session.idle", "interrupted": true
+        }));
+        assert_eq!(interrupted, (false, gwt_agent::AgentStatus::Idle, 1));
     }
 
     #[test]

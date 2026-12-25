@@ -105,8 +105,8 @@ pub fn run_feedback_private_role(argv: &[String]) -> Option<i32> {
 pub use actions::{ActionsCommand, ActionsDispatchCall, ActionsRerunTarget, ReleasePolicyContext};
 pub use board::{BoardCommand, BoardPostCommand};
 pub use commands::{
-    CriterionJudgment, IssueCommand, IssueLabelAction, IssueMonitorPriorityPosition, PrCommand,
-    StartGateAction,
+    CriterionJudgment, IssueBodyEdit, IssueCommand, IssueLabelAction, IssueMonitorPriorityPosition,
+    PrCommand, StartGateAction,
 };
 pub use completion_pr::CompletionPrCandidate;
 pub use diagnostics::DiagnosticsCommand;

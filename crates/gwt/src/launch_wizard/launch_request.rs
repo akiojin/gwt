@@ -1775,11 +1775,17 @@ mod tests {
     #[test]
     fn run_agent_setup_for_install_route_launches_installer_shell() {
         let mut state = uninstalled_antigravity_state();
+        state.branch_name = "work/issue-42".to_string();
         state.apply(LaunchWizardAction::RunAgentSetup);
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(request)) => match request.as_ref() {
                 LaunchWizardLaunchRequest::Shell(config) => {
                     assert_eq!(config.display_name, "Antigravity CLI Setup");
+                    assert_eq!(
+                        (&config.branch, &config.base_branch),
+                        (&None, &None),
+                        "an installer must not create the wizard's branch and worktree"
+                    );
                     assert_eq!(config.runtime_target, gwt_agent::LaunchRuntimeTarget::Host);
                     assert_eq!(config.working_dir, state.context.worktree_path);
                     let args = config

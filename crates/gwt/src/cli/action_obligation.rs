@@ -508,6 +508,28 @@ fn classify_prompt_for_worktree(
     kind
 }
 
+/// The trusted ledger is damaged. Its mirror still holds the earlier requests,
+/// so the ledger goes on from there when the mirror is intact. The damaged
+/// file is moved aside for inspection instead of being written over.
+fn recover_damaged(worktree: &Path, damage: &str) -> Option<ActionObligationState> {
+    let mirror = fs::read(state_path(worktree))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ActionObligationState>(&bytes).ok())
+        .filter(|state| !state.content_hash.is_empty() && integrity_ok(state));
+    let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(worktree)
+        .map(|dir| dir.join("action-obligations.json"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| state_path(worktree));
+    let aside = crate::cli::trusted_store::quarantine_file(&trusted);
+    tracing::warn!(
+        damage,
+        recovered = mirror.is_some(),
+        aside = ?aside.map(|moved| moved.destination),
+        "action obligation ledger was damaged"
+    );
+    mirror
+}
+
 fn mark_locked(
     worktree: &Path,
     session_id: &str,
@@ -515,15 +537,21 @@ fn mark_locked(
     kind: ObligationKind,
 ) -> io::Result<()> {
     let digest = prompt_digest(prompt);
-    let mut state = match load(worktree) {
-        Ok(Some(state)) if state.session_id == session_id && integrity_ok(&state) => state,
-        // New session (or tampered/unreadable state) starts a fresh ledger.
-        _ => ActionObligationState {
+    let kept = match load(worktree) {
+        Ok(state) => state
+            .map(|state| integrity_ok(&state).then_some(state).ok_or("integrity"))
+            .transpose(),
+        Err(_) => Err("unreadable"),
+    }
+    .unwrap_or_else(|damage| recover_damaged(worktree, damage));
+    // A new session starts a fresh ledger.
+    let mut state = kept
+        .filter(|state| state.session_id == session_id)
+        .unwrap_or_else(|| ActionObligationState {
             session_id: session_id.to_string(),
             obligations: Vec::new(),
             content_hash: String::new(),
-        },
-    };
+        });
     // Re-submitting the same prompt refreshes the open obligation instead
     // of stacking duplicates.
     if let Some(entry) = state
@@ -1326,6 +1354,55 @@ mod tests {
             "issue.comment",
         );
         assert!(open_obligation_refusal(dir.path(), "sess-1", &[ObligationKind::Pr]).is_none());
+    }
+
+    /// A damaged ledger used to be replaced by an empty one, and the requests
+    /// before it could be left undone without a word.
+    #[test]
+    fn a_damaged_ledger_goes_on_from_its_mirror_and_is_kept_aside() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(dir.path()).unwrap();
+        let ledger = trusted.join("action-obligations.json");
+
+        mark_from_prompt(dir.path(), "sess-1", "PR を作成して").unwrap();
+        fs::write(&ledger, "{ half").unwrap();
+        mark_from_prompt(dir.path(), "sess-1", "バグを修正して").unwrap();
+        assert_eq!(
+            open_kinds(dir.path(), "sess-1"),
+            vec![ObligationKind::Pr, ObligationKind::Implementation]
+        );
+        let aside = || {
+            fs::read_dir(&trusted)
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+                .count()
+        };
+        assert_eq!(aside(), 1);
+
+        // Another session's mirror never carries over.
+        fs::write(&ledger, "{ half").unwrap();
+        mark_from_prompt(dir.path(), "sess-2", "バグを修正して").unwrap();
+        assert_eq!(
+            open_kinds(dir.path(), "sess-2"),
+            vec![ObligationKind::Implementation]
+        );
+
+        // With both copies damaged nothing is left to go on from.
+        fs::write(&ledger, "{ half").unwrap();
+        fs::write(state_path(dir.path()), "{ half").unwrap();
+        mark_from_prompt(dir.path(), "sess-2", "テストを実行して").unwrap();
+        assert_eq!(
+            open_kinds(dir.path(), "sess-2"),
+            vec![ObligationKind::Verification]
+        );
+        assert_eq!(aside(), 3);
     }
 
     // T-248 absorbed core: revival reopens only DEFERRED entries of the

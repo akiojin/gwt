@@ -270,11 +270,14 @@ pub fn prepare_agent_launch(
     // Process Console lines into the agent terminal. Host launches keep
     // their immediate-PTY behavior untouched (FR-142).
     let emit = Arc::new(emit);
+    let console_scope = gwt_core::process_console::ProcessConsoleScope::unique();
+    let _console_scope = gwt_core::process_console::ProcessConsoleScope::enter(Some(console_scope));
     let docker_output_mirror = (config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker)
         .then(|| {
             let output = Arc::clone(&emit);
             DockerLaunchOutputMirror::start_with_hub(
                 gwt_core::process_console::global(),
+                console_scope,
                 move |data| {
                     output(AgentLaunchEvent::TerminalOutput { data });
                 },
@@ -2079,16 +2082,6 @@ pub fn register_codex_managed_project_trust_for_resolved_launch_with_host_contex
 }
 
 pub fn sanitize_launch_log_error(error: &str) -> String {
-    let sensitive_env_keys = [
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "GITHUB_TOKEN",
-        "GH_TOKEN",
-        "GWT_HOOK_TOKEN",
-        "HOOK_TOKEN",
-    ];
     let sensitive_flags = [
         "--api-key",
         "--apikey",
@@ -2123,10 +2116,7 @@ pub fn sanitize_launch_log_error(error: &str) -> String {
         }
         if let Some((key, _value)) = token.split_once('=') {
             let normalized_key = key.trim_matches(|ch: char| matches!(ch, '"' | '\''));
-            if sensitive_env_keys
-                .iter()
-                .any(|candidate| normalized_key.eq_ignore_ascii_case(candidate))
-            {
+            if gwt_agent::is_secret_env_key(normalized_key) {
                 tokens.push(format!("{normalized_key}=[REDACTED]"));
                 continue;
             }

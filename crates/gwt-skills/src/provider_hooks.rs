@@ -632,7 +632,11 @@ export const GwtHooks = async (context) => {{
       {{ sessionID }},
       {{}},
       context,
-      {{ last_assistant_message: textOf(last?.parts), stop_hook_active: continued.has(sessionID) }},
+      {{
+        last_assistant_message: textOf(last?.parts),
+        stop_hook_active: continued.has(sessionID),
+        interrupted: wasStopped(last),
+      }},
     );
     if (result.decision !== "block" || !result.reason || wasStopped(last)) return;
     continued.set(sessionID, result.reason);

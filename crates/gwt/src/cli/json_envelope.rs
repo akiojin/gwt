@@ -990,7 +990,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "issue.edit" => CliCommand::Issue(IssueCommand::Edit {
             number: required_u64(params, "number")?,
             title: optional_string(params, "title")?,
-            body: optional_string(params, "body")?,
+            body: issue_body_edit(params)?,
+            expected_body_version: optional_string(params, "expected_body_version")?,
             // Absent or `null` means "leave labels alone"; only an explicit
             // empty array clears them.
             labels: lookup(params, "labels")
@@ -2880,6 +2881,28 @@ fn forward_targets(
 
 fn overall_pm(command: OverallPmCommand) -> CliCommand {
     CliCommand::Pm(crate::cli::pm::PmCommand::Overall(command))
+}
+
+fn issue_body_edit(
+    params: &Map<String, Value>,
+) -> Result<Option<super::IssueBodyEdit>, CliParseError> {
+    let whole = optional_string(params, "body")?.map(super::IssueBodyEdit::Whole);
+    let Some(passage) = lookup(params, "body_replace").filter(|value| !value.is_null()) else {
+        return Ok(whole);
+    };
+    let text = |key| passage.get(key).and_then(Value::as_str);
+    match (text("old"), text("new")) {
+        (Some(old), Some(new)) if whole.is_none() && !old.is_empty() => {
+            Ok(Some(super::IssueBodyEdit::Passage {
+                old: old.to_string(),
+                new: new.to_string(),
+            }))
+        }
+        _ => Err(CliParseError::InvalidValue {
+            flag: "body_replace",
+            reason: "pass {\"old\": \"<text now in the body>\", \"new\": \"<text instead>\"}, without body",
+        }),
+    }
 }
 
 fn issue_label(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
@@ -8867,6 +8890,45 @@ mod tests {
             cleared,
             CliCommand::Issue(IssueCommand::Edit { labels: Some(ref labels), .. }) if labels.is_empty()
         ));
+    }
+
+    #[test]
+    fn issue_edit_takes_a_body_version_and_one_passage() {
+        let command = ok(
+            "issue.edit",
+            json!({"number": 7, "expected_body_version": "v1",
+                "body_replace": {"old": "drop this", "new": ""}}),
+        );
+        let CliCommand::Issue(IssueCommand::Edit {
+            body,
+            expected_body_version,
+            ..
+        }) = command
+        else {
+            panic!("issue.edit");
+        };
+        assert_eq!(expected_body_version.as_deref(), Some("v1"));
+        assert_eq!(
+            body,
+            Some(crate::cli::IssueBodyEdit::Passage {
+                old: "drop this".into(),
+                new: String::new(),
+            })
+        );
+        for refused in [
+            json!({"number": 7, "body": "b", "body_replace": {"old": "a", "new": "b"}}),
+            json!({"number": 7, "body_replace": {"old": "a"}}),
+            json!({"number": 7, "body_replace": {"old": "", "new": "b"}}),
+            json!({"number": 7, "body_replace": "a"}),
+        ] {
+            assert!(matches!(
+                err("issue.edit", refused),
+                CliParseError::InvalidValue {
+                    flag: "body_replace",
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]

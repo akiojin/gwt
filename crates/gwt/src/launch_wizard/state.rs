@@ -1898,7 +1898,9 @@ impl LaunchWizardState {
 
         let config = ShellLaunchConfig {
             working_dir: self.context.worktree_path.clone(),
-            branch: (!self.branch_name.is_empty()).then(|| self.branch_name.clone()),
+            // Setup state is host-global. Naming the wizard's branch here would
+            // create it, its worktree and its remote branch for an installer.
+            branch: None,
             base_branch: None,
             display_name: format!("{} Setup", descriptor.display_name),
             runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
