@@ -2334,9 +2334,10 @@ pub fn is_terminal_report(data: &[u8]) -> bool {
         };
         let report = match (&body[..end], body[end]) {
             ([], b'I' | b'O') => true,
-            ([b'<', at @ ..], b'M' | b'm') => {
-                at.split(|byte| *byte == b';').next().is_some_and(passes_over)
-            }
+            ([b'<', at @ ..], b'M' | b'm') => at
+                .split(|byte| *byte == b';')
+                .next()
+                .is_some_and(passes_over),
             // F3 with a modifier looks like a cursor report, so `R` counts.
             ([b'?' | b'>', ..], b'c') | (b"0", b'n') | ([b'?', .., b'$'], b'y') => true,
             _ => false,
@@ -4395,7 +4396,9 @@ mod tests {
         let mut echoed = Vec::new();
         while !echoed.ends_with(b"[O") {
             let mut byte = [0];
-            reader.read_exact(&mut byte).expect("the report was written");
+            reader
+                .read_exact(&mut byte)
+                .expect("the report was written");
             echoed.push(byte[0]);
         }
         assert!(String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
