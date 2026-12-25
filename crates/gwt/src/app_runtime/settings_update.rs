@@ -627,11 +627,13 @@ impl AppRuntime {
         change: Option<gwt::machine_settings::MachineSettingsChange>,
     ) -> Vec<OutboundEvent> {
         let path = gwt_core::paths::gwt_config_path();
+        let last_used = self.last_used_project();
         let proxy = self.proxy.clone();
         self.blocking_tasks.spawn(move || {
+            let last_used = last_used.as_deref();
             let event = match change {
-                Some(change) => gwt::machine_settings::update_event(&path, &change),
-                None => gwt::machine_settings::get_event(&path),
+                Some(change) => gwt::machine_settings::update_event(&path, last_used, &change),
+                None => gwt::machine_settings::get_event(&path, last_used),
             };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 client_id, event,

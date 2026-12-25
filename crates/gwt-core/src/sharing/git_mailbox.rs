@@ -60,6 +60,13 @@ impl GitMailbox {
         self
     }
 
+    /// Ask the remote once, before anything is settled on it.
+    pub fn reach(&self) -> Result<(), LinkError> {
+        let _lock = self.lock()?;
+        self.remote_git(&["ls-remote", &self.remote, REMOTE_PREFIX])
+            .map(drop)
+    }
+
     fn repository(&self) -> PathBuf {
         self.root.join("mailbox.git")
     }
@@ -231,8 +238,8 @@ impl GitMailbox {
     }
 
     fn fetch(&self) -> Result<(), LinkError> {
-        let recent = fs::read_to_string(self.fetched_marker())
-            .is_ok_and(|remote| remote == self.remote)
+        let last = fs::read_to_string(self.fetched_marker()).ok();
+        let recent = last.as_ref() == Some(&self.remote)
             && fs::metadata(self.fetched_marker())
                 .and_then(|metadata| metadata.modified())
                 .is_ok_and(|at| {
@@ -253,7 +260,21 @@ impl GitMailbox {
             &self.remote,
             &refspec,
         ])?;
+        if last.is_some_and(|last| last != self.remote) {
+            self.start_on_this_remote()?;
+        }
         fs::write(self.fetched_marker(), &self.remote).map_err(local)
+    }
+
+    /// What was published belongs to the remote used until now. The branch this
+    /// machine left on this one, if any, is the one to go on from.
+    fn start_on_this_remote(&self) -> Result<(), LinkError> {
+        self.git(&["update-ref", "-d", ATTEMPTED], b"")?;
+        match self.resolve(&format!("{COPY_PREFIX}{}", self.me)) {
+            Some(own) => self.git(&["update-ref", PUBLISHED, &own], b""),
+            None => self.git(&["update-ref", "-d", PUBLISHED], b""),
+        }
+        .map(drop)
     }
 
     /// `file` of every machine, in one call. `None` where it does not exist.
@@ -500,6 +521,24 @@ mod tests {
         original
             .publish(&document(&original, "p", "three"))
             .unwrap();
+    }
+
+    #[test]
+    fn another_remote_starts_afresh_and_the_first_one_goes_on() {
+        let fixture = Fixture::new();
+        let elsewhere = Fixture::new();
+        let a = fixture.machine("a");
+        a.reach().unwrap();
+        a.collect("p").unwrap();
+        a.publish(&document(&a, "p", "one")).unwrap();
+        let moved = GitMailbox::new(&a.root, &elsewhere.remote, a.me.clone());
+        for (link, on, name) in [(&moved, &elsewhere, "two"), (&a, &fixture, "three")] {
+            link.collect("p").unwrap();
+            link.publish(&document(link, "p", name)).unwrap();
+            assert_eq!(names(&on.machine("b").collect("p").unwrap()), [name]);
+        }
+        let gone = GitMailbox::new(&a.root, "/nowhere/shared.git", a.me.clone());
+        assert!(matches!(gone.reach(), Err(LinkError::Unreachable(_))));
     }
 
     #[test]

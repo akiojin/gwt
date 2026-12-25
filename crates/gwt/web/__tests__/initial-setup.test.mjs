@@ -1,4 +1,4 @@
-// The first setup in two steps (first-run-setup FR-014 to FR-022).
+// The first setup on one screen (first-run-setup FR-036 to FR-043).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -18,7 +18,13 @@ const checks = (over = {}) => {
   return { kind: "setup_checks", checks: list, can_continue: (ok("claude") || ok("codex")) && ok("github") && ok("git") };
 };
 
-function fixture({ first = view(), found = checks(), search = "" } = {}) {
+const mine = (status, over = {}) => ({ kind: "github_apps", view: {
+  repository: "", identity: { kind: "login" }, others: [], leftovers: [],
+  mine: { account: "octo", repository: "", status, missing_permissions: [], installed_on: [], used_by: [], ...over },
+} });
+const appReady = mine("created", { name: "gwt-octo", bot_login: "gwt-octo[bot]", record_id: "a1" });
+
+function fixture({ first = view(), found = checks(), search = "", app = appReady } = {}) {
   const { document, window } = parseHTML(indexHtml);
   const sockets = [];
   class FakeSocket {
@@ -40,6 +46,7 @@ function fixture({ first = view(), found = checks(), search = "" } = {}) {
   socket.handlers.open();
   socket.deliver(first);
   if (found) socket.deliver(found);
+  if (found && app) socket.deliver(app);
   const setup = () => document.querySelector("[data-initial-setup]");
   const find = selector => setup().querySelector(selector);
   const sent = kind => socket.sent.filter(message => message.kind === kind);
@@ -53,18 +60,14 @@ function fixture({ first = view(), found = checks(), search = "" } = {}) {
   return { document, socket, setup, find, sent, type, submit, press: selector => find(selector).click(), hub: () => document.querySelector("[data-hub]").dataset.hubView };
 }
 
-test("AC-008: a ready machine goes from its checks to Home with what is proposed", () => {
+test("AC-022: a ready machine goes to Home with one press, with what is proposed", () => {
   const { hub, setup, find, press, sent, socket, document } = fixture();
   assert.equal(hub(), "setup");
   assert.equal(document.querySelector("[data-setup]").parentElement.hidden, true, "the earlier setup is not shown");
   assert.equal(document.body.classList.contains("route-body--setup"), true);
   assert.equal(sent("get_setup_checks").length, 1);
-  assert.equal(setup().querySelector("h2").textContent, "Everything is ready");
-  press("[data-setup-next]");
-  assert.equal(setup().dataset.setupStep, "2");
-  assert.deepEqual([...setup().querySelectorAll("[data-setup-person] b")].map(name => name.textContent), ["Mio", "Ren", "Sora"]);
-  assert.match(setup().textContent, /change files and run commands without asking/);
-  assert.match(setup().textContent, /up to 2 things at a time/);
+  assert.doesNotMatch(setup().textContent, /Mio|Ren|Sora|Next|Back/, "nobody has to be named, and there are no steps");
+  assert.equal(find("[data-setup-reason]"), null);
   assert.equal(sent("start_first_run_setup").length, 0, "nothing starts before Start");
   press("[data-setup-start]");
   assert.deepEqual(sent("start_first_run_setup"), [
@@ -77,7 +80,50 @@ test("AC-008: a ready machine goes from its checks to Home with what is proposed
   assert.equal(document.body.classList.contains("route-body--setup"), false);
 });
 
-test("a machine without the two-step setup keeps the earlier one", () => {
+test("AC-027: what every machine needs comes first and in order, then the tools", () => {
+  const { find, setup } = fixture({ found: checks({
+    git: { id: "git", state: "missing", reason: "identity_needed" },
+    github: { id: "github", state: "missing", reason: "not_signed_in" },
+  }) });
+  const ids = part => [...find(`[data-setup-part="${part}"]`).querySelectorAll("[data-setup-check]")].map(row => row.dataset.setupCheck);
+  assert.deepEqual([...setup().querySelectorAll("[data-setup-part]")].map(part => part.dataset.setupPart), ["required", "folder", "tools"]);
+  assert.deepEqual(ids("required"), ["git", "github", "github-app"]);
+  assert.deepEqual(ids("tools"), ["claude", "codex"]);
+  assert.equal(find('[data-setup-check="github"] [data-setup-action="signIn"]').disabled, true, "Git comes first");
+  assert.equal(find("[data-setup-reason]").textContent, "2 left: Git and GitHub.");
+  assert.equal(find("[data-setup-start]").disabled, true);
+});
+
+// github-identity-separation FR-051: the App is looked for once GitHub knows
+// who the person is, and nothing starts before this computer can use it.
+test("AC-028: gwt's GitHub App is the third thing every machine needs", () => {
+  const found = checks();
+  const { find, sent, socket } = fixture({ found: { ...found, can_continue: false }, app: mine("not_created") });
+  const row = () => find('[data-setup-check="github-app"]');
+  assert.equal(row().querySelector(".gwt-initial__mark").textContent, "3");
+  assert.deepEqual(sent("github_apps").map(message => [message.action.kind, Boolean(message.person)]), [["read", false], ["find", true]]);
+  assert.equal(find("[data-setup-reason]").textContent, "1 left: gwt's GitHub App.");
+  socket.deliver(mine("not_created"));
+  assert.match(row().textContent, /Create/);
+  assert.equal(find("[data-setup-start]").disabled, true);
+  assert.equal(sent("get_setup_checks").length, 1);
+
+  socket.deliver(appReady);
+  assert.equal(row().dataset.state, "ready");
+  assert.equal(sent("get_setup_checks").length, 2, "only the backend says that everything is there");
+  assert.equal(find("[data-setup-start]").disabled, true);
+  socket.deliver(found);
+  assert.equal(find("[data-setup-start]").disabled, false);
+});
+
+test("AC-025: what Start allows is said whether or not it can be pressed", () => {
+  for (const over of [{}, { github: { id: "github", state: "missing", reason: "not_signed_in" } }]) {
+    const { find } = fixture({ found: checks(over) });
+    assert.match(find("[data-setup-about]").textContent, /change files and run commands without asking/);
+  }
+});
+
+test("a machine without this setup keeps the earlier one", () => {
   const plain = view();
   delete plain.view.crew;
   const old = fixture({ first: plain, found: null });
@@ -93,11 +139,11 @@ test("AC-009: something missing and something that could not be checked read dif
     github: { id: "github", state: "unknown", reason: "offline" },
   }) });
   assert.match(find('[data-setup-check="claude"]').textContent, /install/i);
-  assert.match(find('[data-setup-check="codex"]').textContent, /Sign in/);
+  assert.match(find('[data-setup-check="codex"]').textContent, /Add account/);
   assert.match(find('[data-setup-check="github"]').textContent, /Could not check: this computer is offline/);
   assert.equal(find('[data-setup-check="github"]').dataset.state, "unknown");
-  assert.equal(find("[data-setup-next]").disabled, true);
-  assert.match(setup().querySelector("[data-setup-reason]").textContent, /one tool that can do the work and GitHub are ready/);
+  assert.equal(find("[data-setup-start]").disabled, true);
+  assert.match(setup().querySelector("[data-setup-reason]").textContent, /^2 left: GitHub and a tool with an account\.$/);
   assert.ok(find("[data-setup-check-again]"));
 });
 
@@ -196,62 +242,37 @@ test("Git's name and email are saved from here", () => {
   assert.deepEqual(sent("save_git_identity"), [{ kind: "save_git_identity", name: "Example", email: "dev@example.com" }]);
 });
 
-test("AC-011: agents can be added, changed and removed down to one", () => {
-  const { setup, find, press, submit, type, sent } = fixture();
-  press("[data-setup-next]");
-  const edit = at => setup().querySelectorAll("[data-setup-person] button")[at].click();
-  edit(1);
-  assert.equal(find("[data-agent-save]").disabled, false);
-  type("[data-agent-name]", "mio");
-  assert.match(find("[data-agent-reason]").textContent, /already used/);
-  type("[data-agent-name]", "Kai");
-  type("[data-agent-personality]", "Short answers.");
-  setup().querySelectorAll('[data-agent-editor] [role="radio"]')[3].click();
-  submit("[data-agent-save]");
-  assert.equal(find("[data-agent-editor]"), null);
-  edit(2);
-  press("[data-agent-remove]");
-  assert.match(setup().textContent, /Works on one thing at a time/);
-  assert.match(setup().textContent, /separate session just to check/);
-  edit(1);
-  assert.equal(find("[data-agent-remove]").disabled, true);
-  press("[data-agent-cancel]");
-  press("[data-setup-start]");
-  assert.deepEqual(sent("start_first_run_setup")[0].crew, {
-    pm: { name: "Mio" },
-    agents: [{ name: "Kai", avatar: { kind: "default", color: 3 }, personality: "Short answers." }],
-  });
-});
-
-test("a refused start says why and keeps what was written", () => {
-  const { find, press, socket, setup, hub } = fixture();
-  press("[data-setup-next]");
+test("a refused start says why and can be pressed again", () => {
+  const { find, press, socket, hub } = fixture();
   press("[data-setup-start]");
   socket.deliver({ kind: "first_run_setup_error", message: "Could not start: the disk is full." });
   assert.match(find("[data-setup-error]").textContent, /disk is full/);
   assert.equal(find("[data-setup-start]").disabled, false);
-  assert.equal(setup().dataset.setupStep, "2");
   assert.equal(hub(), "setup");
 });
 
 // Decided 2026-12-25: the switch is in the details of the Claude account only.
 test("reading Claude's usage is neither offered nor turned on here", () => {
   const { setup, press, sent } = fixture();
-  press("[data-setup-next]");
   assert.equal(setup().querySelector("[data-setup-read-usage]"), null);
   press("[data-setup-start]");
   assert.equal(sent("set_claude_account_usage_enabled").length, 0);
 });
 
 test("a tool that is not installed is its name and one button", () => {
-  const { find, setup } = fixture({ found: checks({
+  const { find, setup, press } = fixture({ found: checks({
     claude: { id: "claude", state: "missing", reason: "not_installed", tool: installable() },
     codex: { ...ready("codex"), tool: { name: "Codex", sign_in: "terminal", runs_work: true, accounts: ["a@example.com", "b@example.com"], add_account: "new" } },
   }) });
   const rows = [...setup().querySelectorAll("[data-setup-check]")].map(row => row.dataset.setupCheck);
-  assert.deepEqual(rows, ["claude", "codex", "github", "git"], "installed or not, in one order");
+  assert.deepEqual(rows, ["git", "github", "github-app", "claude", "codex"], "installed or not, in one order");
   assert.equal(find('[data-setup-check="claude"]').textContent, "Claude CodeInstall");
-  assert.match(find('[data-setup-check="codex"]').textContent, /a@example\.com, b@example\.com.*Add account/);
+  const codex = find('[data-setup-check="codex"]');
+  assert.equal(codex.textContent, "Codex2 accountsAdd account");
+  press('[data-setup-check="codex"] [data-setup-action="accounts"]');
+  assert.deepEqual([...codex.querySelectorAll(".gwt-initial__accounts li")].map(name => name.textContent), ["a@example.com", "b@example.com"]);
+  press('[data-setup-check="codex"] [data-setup-action="accounts"]');
+  assert.equal(codex.querySelector(".gwt-initial__accounts"), null);
 });
 
 test("an account is added under its tool, and one left half way is finished first", () => {
@@ -278,8 +299,11 @@ test("a person with only an API key adds it here, and one line says it costs mon
   });
   const { find, press, sent, socket, document } = fixture({ found: claude({ api_key: { service: "Anthropic" } }) });
   const row = '[data-setup-check="claude"]';
+  assert.equal(find(row).textContent, "Claude CodeAdd account", "one button, whatever the kind");
+  press(`${row} [data-setup-action="ways"]`);
+  assert.match(find(`${row} [data-setup-action="signIn"]`).textContent, /plan/);
+  assert.match(find(`${row} [data-setup-action="apiKey"]`).textContent, /Anthropic bills you for what gwt uses with it/);
   press(`${row} [data-setup-action="apiKey"]`);
-  assert.match(find(row).textContent, /Anthropic bills you for what gwt uses with this key/);
   assert.equal(find(`${row} [data-setup-key]`).getAttribute("type"), "password");
 
   const submit = () => {
@@ -303,18 +327,61 @@ test("a person with only an API key adds it here, and one line says it costs mon
   socket.deliver({ kind: "execution_environments" });
   assert.equal(sent("get_setup_checks").length, asked + 1);
   socket.deliver(claude({ accounts: ["Anthropic …ture"], api_key: { service: "Anthropic" } }, { state: "ready" }));
+  press(`${row} [data-setup-action="accounts"]`);
   assert.match(find(row).textContent, /Anthropic …ture/);
   assert.equal(find(`${row} [data-setup-key]`), null);
-  assert.equal(find("[data-setup-next]").disabled, false);
+  assert.equal(find("[data-setup-start]").disabled, false);
 });
 
 test("a computer that cannot keep a key says so instead of asking for one", () => {
   const { find, press } = fixture({ found: checks({
     codex: { id: "codex", state: "missing", reason: "not_signed_in", tool: { name: "Codex", sign_in: "terminal", runs_work: true, api_key: { service: "OpenAI", refusal: "This computer has no credential store that gwt can use." } } },
   }) });
+  press('[data-setup-check="codex"] [data-setup-action="ways"]');
   press('[data-setup-check="codex"] [data-setup-action="apiKey"]');
   assert.match(find('[data-setup-check="codex"]').textContent, /no credential store/);
   assert.equal(find('[data-setup-check="codex"] [data-setup-key]'), null);
   press('[data-setup-check="codex"] [data-setup-action="cancelKey"]');
+  press('[data-setup-check="codex"] [data-setup-action="ways"]');
   assert.ok(find('[data-setup-check="codex"] [data-setup-action="signIn"]'));
+});
+
+test("AC-026: where projects go is shown with a value in force, and changing it is up to the person", () => {
+  const { find, press, sent, socket, setup, submit } = fixture();
+  assert.equal(sent("get_machine_settings").length, 1);
+  const settings = over => socket.deliver({ kind: "machine_settings", projects_folder: "/home/example/Workspace", ...over });
+  assert.equal(find("[data-projects-folder-change]").disabled, true, "nothing is guessed before the answer");
+  settings();
+  assert.equal(find("[data-projects-folder-path]").textContent, "/home/example/Workspace");
+  assert.equal(find("[data-setup-start]").disabled, false, "the first value is enough to go on");
+
+  press("[data-projects-folder-change]");
+  const picker = (kind, over) => socket.deliver({ kind, purpose: "clone_parent", request_id: 7, ...over });
+  press("[data-projects-folder-choose]");
+  assert.equal(sent("select_clone_project_parent").length, 1);
+  picker("picker_started");
+  assert.equal(find("[data-projects-folder-choose]").disabled, true);
+  picker("picker_cancelled");
+  assert.equal(find("[data-projects-folder-input]").value, "/home/example/Workspace");
+  press("[data-projects-folder-choose]");
+  picker("picker_started", { request_id: 8 });
+  picker("picker_selected", { request_id: 8, path: "/data/code" });
+  assert.equal(find("[data-projects-folder-input]").value, "/data/code");
+  assert.match(find(".gwt-folder__inside").textContent, /code\/.*my-project\//, "it shows what is made there");
+  assert.equal(sent("update_machine_settings").length, 0, "choosing alone changes nothing");
+  submit("[data-projects-folder-save]");
+  assert.deepEqual(sent("update_machine_settings"), [{ kind: "update_machine_settings", projects_folder: "/data/code" }]);
+
+  settings({ error: "this is a file, not a folder" });
+  assert.match(setup().querySelector("[data-projects-folder] [role=alert]").textContent, /not a folder/);
+  assert.equal(find("[data-projects-folder-input]").value, "/data/code", "what was written stays to be corrected");
+  submit("[data-projects-folder-save]");
+  settings({ projects_folder: "/data/code", projects_folder_note: "This is on an external drive." });
+  assert.equal(find("[data-projects-folder-input]"), null);
+  assert.equal(find("[data-projects-folder-path]").textContent, "/data/code");
+  assert.match(find("[data-projects-folder-note]").textContent, /external drive/);
+
+  press("[data-projects-folder-change]");
+  press("[data-projects-folder-cancel]");
+  assert.equal(sent("update_machine_settings").length, 2);
 });
