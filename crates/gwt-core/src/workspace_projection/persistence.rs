@@ -8398,9 +8398,11 @@ fn worktree_head_commit_time(worktree_path: &Path) -> Option<UtcTimestamp> {
 /// canonical branch identities is re-keyed here: its events are replayed per
 /// branch into canonical branch-derived items (`canonical_work_id`), titles
 /// and agents follow each branch's events, and the legacy shell (including
-/// branchless heartbeat events) is dropped. Canonical/per-session items have
-/// a single branch, so a second run finds nothing to decompose (idempotent —
-/// no marker file needed). Returns the number of decomposed legacy items.
+/// branchless heartbeat events) is dropped. A Work keyed by its own branch or
+/// Session keeps its branchless events: a completion records no branch.
+/// Canonical/per-session items have a single branch, so a second run finds
+/// nothing to decompose (idempotent — no marker file needed). Returns the
+/// number of decomposed legacy items.
 pub fn decompose_legacy_multi_branch_work_items_paths(
     work_items_path: &Path,
     project_root: &Path,
@@ -8439,16 +8441,32 @@ fn decompose_legacy_multi_branch_work_items_paths_locked(
             continue;
         }
         decomposed += 1;
-        for event in &item.events {
-            let Some(branch) = event
+        // A Work keyed by one of its branches, or by its Session, names what a
+        // branchless event is about. Only the legacy shell fused unrelated
+        // Works, so only its branchless events are dropped with it.
+        let own_branch_work = branch_identities.iter().any(|branch| {
+            canonical_work_id(project_root, Some(branch), None).as_deref() == Some(&item.id)
+        });
+        let session_work = item.id.starts_with("work-session-");
+        let mut events = item.events.iter().collect::<Vec<_>>();
+        events.sort_by_key(|event| event.updated_at);
+        let mut last_branch_work_id = None;
+        for event in events {
+            let branch = event
                 .execution_container
                 .as_ref()
-                .and_then(|container| container.branch.as_deref())
-            else {
-                // Branchless heartbeat of the legacy shell — dropped with it.
-                continue;
+                .and_then(|container| container.branch.as_deref());
+            let work_id = match branch {
+                Some(branch) => {
+                    let work_id = canonical_work_id(project_root, Some(branch), None);
+                    last_branch_work_id.clone_from(&work_id);
+                    work_id
+                }
+                None if own_branch_work => Some(item.id.clone()),
+                None if session_work => last_branch_work_id.clone(),
+                None => None,
             };
-            let Some(work_id) = canonical_work_id(project_root, Some(branch), None) else {
+            let Some(work_id) = work_id else {
                 continue;
             };
             let mut event = event.clone();
@@ -8530,6 +8548,15 @@ fn resume_bleed_key(event: &WorkEvent) -> Option<(String, String, String)> {
         owner.to_string(),
         next_action.to_string(),
     ))
+}
+
+/// The Issue number a Work owner label names (`Issue #42`, `SPEC-42`).
+fn work_owner_issue_number(owner: &str) -> Option<u64> {
+    owner
+        .rsplit(|character: char| !character.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// #3065: the contaminated identity pair carried by one bleed event —
@@ -8617,8 +8644,17 @@ fn repair_resume_owner_bleed_paths_locked(
             .find(|branch| !branch.is_empty())
             .map(|branch| format!("branch:{}", canonical_work_branch_identity(branch)))
             .unwrap_or_else(|| format!("work:{}", item.id));
+        let own_issue = item
+            .execution_containers
+            .iter()
+            .filter_map(|container| container.branch.as_deref())
+            .find_map(super::identity::issue_number_in_work_branch);
         for event in &item.events {
             if let Some(key) = resume_bleed_key(event) {
+                // A branch minted for this very Issue proves the owner.
+                if own_issue.is_some() && own_issue == work_owner_issue_number(&key.1) {
+                    continue;
+                }
                 stamped.entry(key).or_default().insert(identity.clone());
             }
         }
@@ -10305,6 +10341,10 @@ fn work_event_field_is_known(field: &str) -> bool {
             | "board_entry_id"
             | "execution_container"
             | "related_work_item_id"
+            | "source_operation"
+            | "authority_class"
+            | "execution_generation"
+            | "recovery"
             | "updated_at"
     )
 }

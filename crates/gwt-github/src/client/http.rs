@@ -3773,7 +3773,7 @@ query($owner:String!,$repo:String!,$number:Int!,$after:String){
         number title body state updatedAt author{login __typename}
         labels(first:50){nodes{name}}
         comments(first:100, after:$after){
-          nodes{databaseId body createdAt updatedAt author{login __typename}}
+          nodes{databaseId body createdAt updatedAt authorAssociation author{login __typename}}
           pageInfo{ hasNextPage endCursor }
         }
       }

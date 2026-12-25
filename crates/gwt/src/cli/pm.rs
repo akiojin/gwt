@@ -59,6 +59,8 @@ pub enum PmCommand {
         issue: u64,
         action: crate::request_task_sharing::issue_work::WorkAction,
     },
+    /// Who works on which Issue of the repository, on any machine.
+    TeamWork,
     ProjectExecutionStatus {
         operation_id: Option<String>,
     },
@@ -476,6 +478,19 @@ pub(super) fn run<E: CliEnv>(
             RequestTasksCall::RequestChange(&request),
             out,
         ),
+        PmCommand::TeamWork => {
+            let root =
+                crate::issue_cache::issue_cache_root_for_repo_path_or_detached(env.repo_path());
+            let view = crate::request_task_sharing::team::read(
+                &gwt_github::Cache::new(root),
+                env.client(),
+                gwt_core::timestamp::UtcTimestamp::now(),
+            )
+            .map_err(|error| refusal(format!("pm.team_work: {error}")))?;
+            out.push_str(&serde_json::to_string(&view).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
         PmCommand::ProjectExecutionStatus { operation_id } => {
             let status =
                 super::project_execution_policy::status(env.repo_path(), operation_id.as_deref())

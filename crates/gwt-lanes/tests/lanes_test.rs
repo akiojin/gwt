@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gwt_lanes::{
-    Decider, Event, Host, Keeper, Lane, LaneStatus, Note, Notice, OpenError, Outbox, Outcome,
-    Phase, Refused, Reply, Settings, What,
+    Decider, Event, Host, Keeper, Lane, LaneStatus, NoErrand, Note, Notice, OpenError, Outbox,
+    Outcome, Phase, Refused, Reply, Settings, What,
 };
 
 /// A limit for calls that take one. Only a broken lane reaches it.
@@ -62,10 +62,11 @@ impl Decider for Ledger {
     type Notice = State;
     type Job = Job;
     type Done = u32;
+    type Errand = NoErrand;
 
     fn decide(&mut self, event: Event<Self>, out: &mut Outbox<Self>) {
         match event {
-            Event::Started | Event::Stopping => {}
+            Event::Started { .. } | Event::Back(..) | Event::Stopping => {}
             Event::Notice(state) => self.seen.push(state),
             Event::Done(number) => {
                 self.numbers.push(number);

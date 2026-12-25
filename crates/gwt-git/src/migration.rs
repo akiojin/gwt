@@ -580,6 +580,9 @@ pub const ORIGIN_WILDCARD_FETCH_REFSPEC: &str = "+refs/heads/*:refs/remotes/orig
 /// Returns the previous refspec value (`Some`) when a rewrite happened so the
 /// caller can record it in the migration backup for rollback, or `None` when
 /// the repository already had the canonical wildcard form (idempotent).
+///
+/// Several refspecs are a choice somebody made (`refs/pull/*` for example).
+/// They all stay, and the wildcard joins them when it is missing.
 pub fn normalize_fetch_refspec(repo: &Path) -> Result<Option<String>> {
     // First confirm an `origin` remote exists at all. `git clone --bare`
     // sets `remote.origin.url` but on some git versions omits
@@ -602,7 +605,7 @@ pub fn normalize_fetch_refspec(repo: &Path) -> Result<Option<String>> {
 
     let config_write = crate::repository::lock_repository_config_write(repo)?;
     let read = hidden_command("git")
-        .args(["config", "--get", "remote.origin.fetch"])
+        .args(["config", "--get-all", "remote.origin.fetch"])
         .current_dir(repo)
         .output()
         .map_err(|e| {
@@ -618,24 +621,24 @@ pub fn normalize_fetch_refspec(repo: &Path) -> Result<Option<String>> {
         // "needs canonicalization" path the single-branch case takes.
         String::new()
     };
-    if current == ORIGIN_WILDCARD_FETCH_REFSPEC {
+    let refspecs = current.lines().map(str::trim).collect::<Vec<_>>();
+    if refspecs.contains(&ORIGIN_WILDCARD_FETCH_REFSPEC) {
         return Ok(None);
     }
+    let keeps_existing = refspecs.len() > 1;
     // For rollback bookkeeping we report `None` when there was no prior
     // value (origin had no `fetch`) so the executor knows nothing must be
     // restored; we still proceed to write + fetch below.
-    let previous = if current.is_empty() {
+    let previous = if current.is_empty() || keeps_existing {
         None
     } else {
         Some(current.clone())
     };
 
     let write = hidden_command("git")
-        .args([
-            "config",
-            "remote.origin.fetch",
-            ORIGIN_WILDCARD_FETCH_REFSPEC,
-        ])
+        .arg("config")
+        .args(keeps_existing.then_some("--add"))
+        .args(["remote.origin.fetch", ORIGIN_WILDCARD_FETCH_REFSPEC])
         .current_dir(repo)
         .output()
         .map_err(|e| {
