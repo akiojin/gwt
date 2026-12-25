@@ -14,15 +14,17 @@ export function projectAutonomyOperation({ send, onForceStopResult }) {
   };
 }
 
-export function createProjectAutonomyControl({ document, projectTitle = "", send, onForceStopResult }) {
+export function createProjectAutonomyControl({ document, projectTitle = "", send, onForceStopResult, execution = null }) {
   const element = createDetachedIslandContainer(document);
   const title = () => (typeof projectTitle === "function" ? projectTitle() : projectTitle);
   const onSetRunning = projectAutonomyOperation({ send, onForceStopResult });
-  const props = autonomy => ({ autonomy, projectTitle: title(), onSetRunning });
-  const island = mountIsland("project-autonomy", element, props(null));
+  let shown = null;
+  const props = () => ({ autonomy: shown, execution: execution?.read() ?? null, projectTitle: title(), onSetRunning });
+  const island = mountIsland("project-autonomy", element, props());
+  const release = execution?.subscribe(() => island.update(props()));
   return {
     element,
-    update(autonomy) { island.update(props(autonomy)); },
-    unmount() { island.unmount(); },
+    update(autonomy) { shown = autonomy; island.update(props()); },
+    unmount() { release?.(); island.unmount(); },
   };
 }

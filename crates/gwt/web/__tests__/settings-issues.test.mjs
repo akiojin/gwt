@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { bindControlExplanations, setControlExplanation } from "../control-explanations.js";
+import { createProjectAutonomyControl } from "../project-autonomy.js";
+import { createProjectExecutionPolicyModel, projectExecutionStatus } from "../project-execution-policy-model.js";
 import { choose, createSettings, flip, openTab, panel, rowTitles } from "./settings-harness.mjs";
 
 const autonomous = body => body.querySelector('[aria-label="Autonomous"]');
@@ -63,6 +65,23 @@ test("the tools have a screen of their own", () => {
   open({ section: "supported-agents" });
   body.querySelector('[data-action="manage-agent-tools"]').click();
   assert.equal(opened, 2);
+});
+
+// Issue #8511: the control is drawn while the settings are being drawn, and
+// what the project is doing stands below it from the start.
+test("the project's state stands below its stop and start", () => {
+  const policy = createProjectExecutionPolicyModel("0123456789abcdef");
+  const { surface, document, body, show } = createSettings({ createProjectAutonomyControl: options =>
+    createProjectAutonomyControl({ ...options, document, execution: projectExecutionStatus(policy.model, options) }) });
+  show(body);
+  const row = body.querySelector('[data-settings-launch-action="project-autonomy"]');
+  const line = row.querySelector("[data-project-execution-status]");
+  assert.equal(line?.textContent, "Project · Project A: Unknown · Saved choice: Unknown · Observation unavailable · Observed Not observed");
+  assert.ok([...row.querySelectorAll('[role="status"]')].at(-1) === line, "below the control's own state");
+  surface.applyIssueSettingsStatus({ enabled: true, active_count: 0 }, "/projects/A");
+  policy.applyStatus({ project_key: "0123456789abcdef", generation: 1, revision: 1, choice: "continue", effective_state: "running", start_reason: "user_continue" });
+  assert.match(row.textContent, /Project A: Running · Saved choice: Continue/);
+  assert.ok(row.querySelector("[data-project-execution-status]") === line);
 });
 
 test("this project starts, stops and runs Autonomous, and never writes a capacity", () => {
