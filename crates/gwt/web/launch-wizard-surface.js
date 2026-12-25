@@ -26,6 +26,7 @@ import {
   buildReasoningField,
   buildToggleField,
   ultrafastUnavailableReason,
+  unavailableOption,
 } from "/launch-controls.js";
 
 // SPEC-2359 W-24 (FR-572) / #3410: conversation history and Execution
@@ -114,6 +115,7 @@ export function createLaunchWizardSurface({
             if (deferred.wizard) {
               launchWizardOpenError = null;
             }
+            resetWizardPromptForOpening(deferred.wizard);
             launchWizard = deferred.wizard;
           } else if (deferred.kind === "launch_wizard_open_error") {
             clearLaunchWizardPendingAction();
@@ -621,7 +623,10 @@ export function createLaunchWizardSurface({
             select.appendChild(option);
           }
           const hasSelected = options.some((item) => item.value === selectedValue);
-          select.value = hasSelected ? selectedValue : options[0].value;
+          if (!hasSelected && selectedValue) {
+            select.insertBefore(unavailableOption(document, selectedValue), select.firstChild);
+          }
+          select.value = hasSelected || selectedValue ? selectedValue : options[0].value;
           select.addEventListener("change", () => onChange(select.value));
         }
         field.appendChild(select);
@@ -899,6 +904,20 @@ export function createLaunchWizardSurface({
       // for showing the optional work-registration prompt and advisory.
       function isStartWorkLaunch() {
         return Boolean(launchWizard) && launchWizard.show_branch_controls === false;
+      }
+
+      // A wizard that opens starts without the text written in the last one:
+      // that text would be shown here but never reach the new launch.
+      function resetWizardPromptForOpening(nextWizard) {
+        if (launchWizard || !nextWizard) return;
+        clearTimeout(wizardAdvisoryTimer);
+        wizardAdvisoryTimer = 0;
+        wizardAdvisoryRequestSeq += 1;
+        wizardAdvisoryLatestRequestId = wizardAdvisoryRequestSeq;
+        wizardAdvisoryLoading = false;
+        wizardAdvisoryResults = [];
+        wizardPromptDraft = "";
+        wizardPromptBackendValue = "";
       }
 
       function flushWizardPromptDraft() {
@@ -2443,6 +2462,7 @@ export function createLaunchWizardSurface({
         if (event.wizard) {
           launchWizardOpenError = null;
         }
+        resetWizardPromptForOpening(event.wizard);
         launchWizard = event.wizard;
         publishLaunchWizardVisibility();
         renderLaunchWizard();

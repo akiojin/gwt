@@ -125,6 +125,11 @@ export function buildSegmentedField(doc, { label, options, selectedValue, onChan
     return radio;
   });
 
+  // With no option chosen, the group still has to be reachable by keyboard.
+  if (radios.length && !radios.some((radio) => radio.getAttribute("aria-checked") === "true")) {
+    radios[0].setAttribute("tabindex", "0");
+  }
+
   const commit = (value) => {
     // Focusable so its state can be read, but never chosen.
     if (list.some((option) => option.disabled && option.value === value)) return;
@@ -166,6 +171,16 @@ export function buildSegmentedField(doc, { label, options, selectedValue, onChan
 
 // --- native select fallback ------------------------------------------------
 
+// A saved value that is no longer offered stays visible as what it is. Showing
+// the first offered option instead would name a value that is not in use.
+export function unavailableOption(doc, value) {
+  const option = doc.createElement("option");
+  option.value = value;
+  option.textContent = `${value} (not available)`;
+  option.disabled = true;
+  return option;
+}
+
 function buildSelectField(
   doc,
   { label, options, selectedValue, onChange, wide, emptyLabel = "Unavailable" },
@@ -189,7 +204,10 @@ function buildSelectField(
       select.appendChild(option);
     }
     const hasSelected = list.some((item) => item.value === selectedValue);
-    const chosen = hasSelected ? selectedValue : list[0].value;
+    if (!hasSelected && selectedValue) {
+      select.insertBefore(unavailableOption(doc, selectedValue), select.firstChild);
+    }
+    const chosen = hasSelected || selectedValue ? selectedValue : list[0].value;
     for (const option of select.children) {
       if (option.getAttribute("value") === chosen) option.setAttribute("selected", "");
     }

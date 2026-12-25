@@ -565,3 +565,15 @@ test("wizard surface extends the interaction guard to the reasoning slider", () 
     "expected focusout on the slider to release the wizard interaction guard",
   );
 });
+
+test("a saved value that is no longer offered is named, not replaced by the first option", () => {
+  const { document } = parseHTML("<html><body></body></html>");
+  const options = ["a", "b", "c", "d", "e"].map(value => ({ value, label: value.toUpperCase() }));
+  const field = buildChoiceOrSelectField(document, { label: "Model", options, selectedValue: "retired", onChange() {} });
+  const chosen = [...field.querySelectorAll("option")].filter(option => option.hasAttribute("selected"));
+  assert.deepEqual(chosen.map(option => [option.textContent, option.disabled]), [["retired (not available)", true]]);
+
+  const group = buildSegmentedField(document, { label: "Runtime", options: options.slice(0, 2), selectedValue: "retired", onChange() {} });
+  assert.equal(group.querySelector('[aria-checked="true"]'), null);
+  assert.equal(group.querySelectorAll('[tabindex="0"]').length, 1, "the group is still reachable by keyboard");
+});

@@ -157,6 +157,24 @@ function dispatchPointerActivation(document, button) {
   );
 }
 
+test("a wizard that opens does not show the request written in the last one", () => {
+  const harness = createWizardHarness();
+  try {
+    const open = () => harness.surface.applyLaunchWizardStateEvent({ wizard: holderWizard({ show_branch_controls: false, show_manual_setup: true }) });
+    const request = () => harness.document.querySelector(".launch-intake-input");
+    open();
+    request().value = "Fix the login";
+    request().dispatchEvent(new harness.document.defaultView.Event("input"));
+    open();
+    assert.equal(request().value, "Fix the login", "an update of the open wizard keeps the text");
+    harness.surface.applyLaunchWizardStateEvent({ wizard: null });
+    open();
+    assert.equal(request().value, "");
+  } finally {
+    harness.restore();
+  }
+});
+
 test("saved unavailable Codex model stays visible until an explicit new selection", () => {
   const harness = createWizardHarness();
   try {
