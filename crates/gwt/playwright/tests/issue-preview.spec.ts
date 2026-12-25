@@ -119,7 +119,7 @@ test.describe("Issue preview placement", () => {
     await expect(preview).toBeVisible(); await expect(page.locator(".issue-preview-mode")).toHaveText("Read-only preview");
     await page.evaluate(() => window.__emitAgentOutput("SIMULTANEOUS LIVE OUTPUT"));
     await expect(preview).toContainText("SIMULTANEOUS LIVE OUTPUT");
-    await expect(right.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail > pre')).toContainText("SIMULTANEOUS LIVE OUTPUT");
+    await expect(right.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail .terminal-text-preview')).toContainText("SIMULTANEOUS LIVE OUTPUT");
     await right.locator('.work-row[data-window-id="tab-issue::agent-preview-2"] .work-open').click();
     await page.evaluate(() => window.__emitAgentOutput("HIDDEN AGENT LIVE PREVIEW"));
     await expect(preview).toContainText("HIDDEN AGENT LIVE PREVIEW");
