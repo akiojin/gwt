@@ -407,6 +407,10 @@ pub struct Session {
     /// revision of the table that named it. Absent when something else did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_rank: Option<String>,
+    /// The gwt Session whose unfinished work this one took over because the
+    /// tool before it reached its usage limit (Issue #9052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_over_from: Option<String>,
     /// Issue #9052: the last time another model stood in for the requested
     /// one, by a downgrade gwt was allowed or by the tool itself. Kept after
     /// the requested model returns.
@@ -676,6 +680,7 @@ impl Session {
             agent_name: None,
             agent_member_id: None,
             model_rank: None,
+            took_over_from: None,
             model_substitution: None,
             agent_session_id: None,
             session_history: Vec::new(),

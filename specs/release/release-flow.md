@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 11
+version: 12
 revision: 1
 status: current
 depends_on: []
@@ -33,7 +33,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 
 リリースフロー全体像：develop（バージョン更新・CHANGELOG 更新・コミット）→ PR（develop → main）→ main（マージ）→ CI 自動実行（release.yml）→ GitHub Release（タグ・バイナリ・CHANGELOG）+ npm publish。develop → main は一方通行。main → develop の同期は行わない。
 
-前提：本仕様は #1927（インフラ SPEC）のビルド配布部分を継承・拡張したもの。Conventional Commits でコミットメッセージを管理（commitlint で CI 強制）。Cargo.toml の `workspace.package.version` がバージョンの唯一のソース。main への PR は develop からのみ許可（pr-source-check.yml で CI 強制）。
+前提：本仕様は #1927（インフラ SPEC）のビルド配布部分を継承・拡張したもの。Conventional Commits でコミットメッセージを管理（commitlint を手元の commit-msg hook で強制。FR-005）。Cargo.toml の `workspace.package.version` がバージョンの唯一のソース。main への PR は develop からのみ許可（pr-source-check.yml で CI 強制）。
 
 ## 対象外
 
@@ -130,7 +130,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-002**: npm パッケージ `@akiojin/gwt` の postinstall スクリプトが GitHub Releases からバイナリをダウンロードする。postinstall がスキップされた場合（bunx 等）、`bin/gwt.cjs` ラッパーが初回実行時にオンデマンドでダウンロードする。（廃止済み：npm と bunx での配布は 2026-05-21 の変更（コミット c8d269c072「npm の配布経路を外す」）で製品から無くなった。配布は GitHub Releases の installer と portable archive で行う。削除せず明記して残す）
 - **FR-003**: Conventional Commits を解析してバージョンを判定する（feat→minor、fix→patch、!→major、それ以外→patch）。※転記注記 (1) 参照：現行規約と FR-RA2 により major 判定は置き換えられている。
 - **FR-004**: `Cargo.toml` の `workspace.package.version` がバージョンの唯一のソース。全 crate は `version.workspace = true` で統一される。`package.json` のバージョンも同期する。（廃止済み：この行のうち、npm・bunx・`package.json` に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
-- **FR-005**: commitlint により Conventional Commits 形式が CI およびローカル（husky commit-msg hook）で強制される。
+- **FR-005**: commitlint により Conventional Commits 形式がローカル（husky commit-msg hook）で強制される。CI は形式の違反で落とさない。develop 向けの pull request では検査自体を動かさない（`specs/ci/pr-ci-throughput.md` FR-023）。
 
 ### /release プロセス
 
@@ -269,3 +269,4 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - v9 r1（2026-12-24、#5170）：意味変更。RC の公開に、Build と Test の検査の成功を条件として加えた（FR-RC11・AC-023）。develop 向け PR から Mac と Windows のテストを外すのに合わせ、壊れた RC が自動更新で配られないようにするためである。
 - v10 r1（2026-12-25、#8149）：npm・bunx での配布に関わる部分（US-1、FR-002・FR-004・FR-015・FR-023、AC-002・AC-004、NF-001）に「廃止済み」と明記した。Prepare Release の実装が develop へ直接 push していて FR-RA5〜FR-RA8 と食い違うことを、各行に記録した（どちらへ合わせるかは未決）。文面は変えていない。
 - v11 r1（2026-12-25、#5177）：意味変更。FR-RS1 を、develop への反映と `release/vX.Y.Z` の作成を 1 つの push で行う定めに変えた。間で失敗すると、版だけが develop に残り、やり直しも次の RC も止まるためである。
+- v12 r1（2026-12-25、#8149）：意味変更。FR-005 を、コミットの書式を手元の commit-msg hook で強制し、CI では落とさない定めに変えた。`lint.yml` の検査は以前から失敗を無視する設定で、「CI で強制」は実装と合っていなかった。オーナーは develop の時点での書式の検査を不要とした（2026-12-24、`specs/ci/pr-ci-throughput.md` FR-023）。

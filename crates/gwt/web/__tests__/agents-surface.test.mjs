@@ -1092,6 +1092,7 @@ test("#9052: Traits name the model each tool starts for the chosen proficiency",
   f.flush();
   const root = f.surface.element, note = root.querySelector("[data-level-models]"), field = root.querySelector('[data-trait="proficiency"]');
   const choose = value => { [...field.options].find(o => o.value === value).selected = true; field.dispatchEvent(new f.window.Event("change")); };
+  assert.equal(note.previousElementSibling, field.closest("label"), "the models stand right below the level");
   assert.equal(note.hidden, true);
   choose("level_2");
   assert.equal(note.textContent, "Model for Level 2. Claude Code: Opus. Codex: gpt-8-sol. Other tools use the model set in the tool. A higher level uses up the plan's limits faster; choose a lower level for this agent to save them.");

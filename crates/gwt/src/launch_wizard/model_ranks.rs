@@ -1,16 +1,19 @@
-//! The model each proficiency level starts with, per tool (Issue #9052, the
-//! model-capability-mapping specification).
+//! Which level each model counts as, and the model a tool starts for a level
+//! (Issue #9052, the model-capability-mapping specification).
 //!
-//! The table names model series, not generations: Claude Code resolves its
-//! own alias, and Codex's newest listed model of the series is used. A new
-//! generation therefore needs no change here. Change a row, together with
-//! FR-003 of the specification, only when a series itself changes.
+//! This is gwt's one table. Claude and OpenAI models are named by series:
+//! Claude Code resolves its own alias, and Codex's newest listed model of the
+//! series is used, so a new generation needs no change here. Every other model
+//! is named exactly, because its maker's next one may be far stronger or
+//! weaker. A model that is not here is never chosen by gwt. Change a row
+//! together with FR-003 of the specification, which says how the first values
+//! were set.
 
 use crate::agent_names::Proficiency;
 use gwt_agent::AgentId;
 
 /// Names the table in Session records. Change it with any row.
-pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-24";
+pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-25";
 
 const LEVELS: [Proficiency; 3] = [
     Proficiency::Level1,
@@ -18,60 +21,128 @@ const LEVELS: [Proficiency; 3] = [
     Proficiency::Level3,
 ];
 
+/// The series of a maker, weakest level first.
+const CLAUDE: [&str; 3] = ["sonnet", "opus", "fable"];
+const OPENAI: [&str; 3] = ["terra", "sol", "astra"];
+
+const OTHER_MODELS: [(&str, Proficiency); 8] = [
+    ("gemini-4-neon", Proficiency::Level3),
+    ("gemini-4-carbon", Proficiency::Level3),
+    ("gemini-4-hydrogen", Proficiency::Level2),
+    ("gemini-4-argon", Proficiency::Level1),
+    ("grok-4.7", Proficiency::Level1),
+    ("glm-5.3", Proficiency::Level1),
+    ("kimi-k3.1-pro", Proficiency::Level1),
+    ("deepseek-v4.1-flash", Proficiency::Level1),
+];
+
+/// The level of a model by the name a tool gives it, with or without its
+/// provider in front (`anthropic/claude-opus-5-6` is an Opus). `None` for a
+/// model that is not in the table, a smaller edition of one included.
+pub(crate) fn level_of_model(model: &str) -> Option<Proficiency> {
+    let name = model.trim().to_ascii_lowercase();
+    let name = name.rsplit('/').next().unwrap_or_default();
+    let level = |series: [&str; 3], word: &str| {
+        let index = series.iter().position(|name| *name == word)?;
+        Some(LEVELS[index])
+    };
+    let words: Vec<_> = name.split(['-', ' ']).collect();
+    match words[..] {
+        [alias] if CLAUDE.contains(&alias) => level(CLAUDE, alias),
+        ["claude", series, ..] => level(CLAUDE, series),
+        ["gpt", .., series] => level(OPENAI, series),
+        _ => OTHER_MODELS
+            .iter()
+            .find(|(model, _)| *model == name)
+            .map(|(_, level)| *level),
+    }
+}
+
 /// What a tool starts for one proficiency level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RankedModel {
-    /// The tool has no row, so gwt does not choose its model.
+    /// gwt has no list of this tool's models, so it does not choose one.
     ToolChooses,
     Model(String),
-    /// The tool does not list the series of this level now.
+    /// The tool offers no model of this level now.
     Unavailable {
-        series: &'static str,
+        /// The series the level needs, where the maker has series.
+        series: Option<&'static str>,
     },
 }
 
-/// The series of a tool, weakest level first.
-fn series(tool: &AgentId) -> Option<[&'static str; 3]> {
+fn at_level(tool: &AgentId, level: Proficiency) -> RankedModel {
+    let index = level as usize;
     match tool {
-        AgentId::ClaudeCode => Some(["sonnet", "opus", "fable"]),
-        AgentId::Codex => Some(["terra", "sol", "astra"]),
-        _ => None,
+        AgentId::ClaudeCode => RankedModel::Model(CLAUDE[index].to_string()),
+        AgentId::Codex => codex_model(level),
+        AgentId::GrokBuild => OTHER_MODELS
+            .iter()
+            .find(|(model, offered)| model.starts_with("grok-") && *offered == level)
+            .map_or(RankedModel::Unavailable { series: None }, |(model, _)| {
+                RankedModel::Model((*model).to_string())
+            }),
+        _ => RankedModel::ToolChooses,
     }
 }
 
-fn at_level(tool: &AgentId, level: Proficiency) -> RankedModel {
-    let Some(series) = series(tool) else {
-        return RankedModel::ToolChooses;
-    };
-    let series = series[level as usize];
-    if *tool != AgentId::Codex {
-        return RankedModel::Model(series.to_string());
-    }
-    // Codex lists its models in its own priority order, newest first.
+/// The newest model of the level Codex offers. It lists them in its own
+/// priority order, newest first.
+fn codex_model(level: Proficiency) -> RankedModel {
     super::codex_models::current_rows()
         .iter()
-        .find(|row| row.slug.rsplit('-').next() == Some(series))
-        .map_or(RankedModel::Unavailable { series }, |row| {
-            RankedModel::Model(row.slug.clone())
-        })
+        .find(|row| level_of_model(&row.slug) == Some(level))
+        .map_or(
+            RankedModel::Unavailable {
+                series: Some(OPENAI[level as usize]),
+            },
+            |row| RankedModel::Model(row.slug.clone()),
+        )
 }
 
-/// The model `tool` starts for `level`. With `allow_lower` the nearest lower
-/// level the tool offers stands in for one it does not; never a higher one.
-pub(crate) fn model_for(tool: &str, level: Proficiency, allow_lower: bool) -> RankedModel {
-    let Some(tool) = gwt_agent::resolve_agent_id(tool) else {
-        return RankedModel::ToolChooses;
+/// The model `tool` starts for `level`. No other level ever stands in for it.
+pub(crate) fn model_for(tool: &str, level: Proficiency) -> RankedModel {
+    gwt_agent::resolve_agent_id(tool)
+        .map_or(RankedModel::ToolChooses, |tool| at_level(&tool, level))
+}
+
+/// Whether gwt knows which models `tool` starts.
+pub(crate) fn has_levels(tool: &str) -> bool {
+    model_for(tool, Proficiency::Level1) != RankedModel::ToolChooses
+}
+
+/// The level to start work at whose level nobody decided. It is `first`, unless
+/// no model of any of `tools` is in that row at all: a machine with Grok Build
+/// alone starts at Level 1 instead of waiting for a tool it does not have. A
+/// tool whose list lacks the model only now still counts.
+pub(crate) fn first_level_offered(tools: &[String], first: Proficiency) -> Proficiency {
+    let offers = |level: Proficiency| {
+        tools
+            .iter()
+            .any(|tool| model_for(tool, level) != RankedModel::Unavailable { series: None })
     };
-    let wanted = at_level(&tool, level);
-    if !allow_lower || !matches!(wanted, RankedModel::Unavailable { .. }) {
-        return wanted;
-    }
-    LEVELS[..level as usize]
-        .iter()
-        .rev()
-        .map(|lower| at_level(&tool, *lower))
-        .find(|model| matches!(model, RankedModel::Model(_)))
-        .unwrap_or(wanted)
+    let index = first as usize;
+    let nearest = LEVELS[..=index].iter().rev().chain(&LEVELS[index + 1..]);
+    nearest
+        .copied()
+        .find(|level| offers(*level))
+        .unwrap_or(first)
+}
+
+/// Why `tool` cannot start work of `level` now, in words for the user, or
+/// `None` when it can. A tool gwt knows no models of gives no reason here.
+pub(crate) fn level_unavailable(tool: &str, level: Proficiency) -> Option<String> {
+    let RankedModel::Unavailable { series } = model_for(tool, level) else {
+        return None;
+    };
+    let name = gwt_agent::resolve_agent_id(tool)?
+        .display_name()
+        .to_string();
+    let level = level as usize + 1;
+    Some(match series {
+        Some(series) => format!("{name} lists no {series} model, which Level {level} needs"),
+        None => format!("{name} offers no Level {level} model"),
+    })
 }
 
 /// What a Session records about the level that chose its model, or `None` when
@@ -80,8 +151,8 @@ pub(crate) fn model_for(tool: &str, level: Proficiency, allow_lower: bool) -> Ra
 pub(crate) struct RankRecord {
     /// `level_3@<table revision>`, so a later table can be told apart.
     pub rank: String,
-    /// The series of the level, when the tool does not offer it and a lower
-    /// level or the tool's own default stands in.
+    /// The series of the level, when the tool does not offer it and the tool's
+    /// own default stands in (only a Project Manager starts so).
     pub substituted_for: Option<&'static str>,
 }
 
@@ -91,14 +162,9 @@ pub(crate) fn rank_record(
     model: Option<&str>,
 ) -> Option<RankRecord> {
     let tool = gwt_agent::resolve_agent_id(tool)?;
-    let is = |level: &Proficiency| matches!(at_level(&tool, *level), RankedModel::Model(name) if Some(name.as_str()) == model);
     let substituted_for = match at_level(&tool, level) {
-        RankedModel::Unavailable { series }
-            if model.is_none() || LEVELS[..level as usize].iter().any(is) =>
-        {
-            Some(series)
-        }
-        RankedModel::Model(_) if is(&level) => None,
+        RankedModel::Unavailable { series } if model.is_none() => series,
+        RankedModel::Model(name) if Some(name.as_str()) == model => None,
         _ => return None,
     };
     Some(RankRecord {
@@ -113,7 +179,7 @@ pub(crate) fn level_models(tool: &str) -> std::collections::BTreeMap<String, Opt
     LEVELS
         .iter()
         .zip(["level_1", "level_2", "level_3"])
-        .filter_map(|(level, id)| match model_for(tool, *level, false) {
+        .filter_map(|(level, id)| match model_for(tool, *level) {
             RankedModel::ToolChooses => None,
             RankedModel::Model(model) => Some((id.to_string(), Some(model))),
             RankedModel::Unavailable { .. } => Some((id.to_string(), None)),
@@ -127,10 +193,7 @@ mod tests {
     use crate::launch_wizard::codex_models::test_override;
 
     fn models(tool: &str) -> Vec<RankedModel> {
-        LEVELS
-            .iter()
-            .map(|level| model_for(tool, *level, false))
-            .collect()
+        LEVELS.iter().map(|level| model_for(tool, *level)).collect()
     }
 
     fn named(models: [&str; 3]) -> Vec<RankedModel> {
@@ -148,11 +211,65 @@ mod tests {
             named(["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.3-astra"]),
             "the bundled list when Codex has written none"
         );
-        for tool in ["grok", "agy", "opencode", "my-codex-wrapper", ""] {
+        let none = RankedModel::Unavailable { series: None };
+        assert_eq!(
+            models("grok"),
+            vec![RankedModel::Model("grok-4.7".into()), none.clone(), none]
+        );
+        for tool in ["agy", "opencode", "my-codex-wrapper", ""] {
             assert_eq!(models(tool), vec![RankedModel::ToolChooses; 3], "{tool}");
             assert!(level_models(tool).is_empty(), "{tool}");
         }
     }
+
+    #[test]
+    fn undecided_work_starts_at_a_level_the_machine_has() {
+        use Proficiency::{Level1, Level2, Level3};
+        let first = |tools: &[&str], level| {
+            let tools: Vec<_> = tools.iter().map(|tool| tool.to_string()).collect();
+            first_level_offered(&tools, level)
+        };
+        assert_eq!(first(&["grok"], Level3), Level1);
+        assert_eq!(first(&["grok"], Level2), Level1);
+        assert_eq!(first(&["grok", "claude"], Level2), Level2);
+        assert_eq!(first(&["codex"], Level3), Level3);
+        assert_eq!(first(&["opencode"], Level2), Level2);
+        assert_eq!(first(&[], Level2), Level2);
+    }
+
+    /// AC-008: a level belongs to the model, whichever tool names it.
+    #[test]
+    fn a_model_has_the_same_level_in_every_tool_and_an_unknown_one_has_none() {
+        let level = |model: &str| level_of_model(model).map(|level| level as usize + 1);
+        for (model, expected) in [
+            ("fable", 3),
+            ("claude-fable-5-2", 3),
+            ("anthropic/claude-opus-5-6", 2),
+            ("Claude Sonnet 5.6", 1),
+            ("openai/gpt-6.3-astra", 3),
+            ("gpt-6.1-sol", 2),
+            ("gpt-6.1-terra", 1),
+            ("zai/glm-5.3", 1),
+            ("gemini-4-neon", 3),
+            (" grok-4.7 ", 1),
+        ] {
+            assert_eq!(level(model), Some(expected), "{model}");
+        }
+        for model in [
+            "",
+            "haiku",
+            "claude-haiku-5-5",
+            "gpt-9-astra-mini",
+            "gpt-6-luna",
+            "glm-5.3-flash",
+            "glm-6",
+            "opus-clone",
+            "local/sol",
+        ] {
+            assert_eq!(level(model), None, "{model}");
+        }
+    }
+
     fn codex_lists(path: &std::path::Path, slugs: &[&str]) {
         let models: Vec<_> = slugs
             .iter()
@@ -168,7 +285,7 @@ mod tests {
     }
 
     /// Codex's own list decides the generation, and a level it does not list
-    /// is never started as another one unless a downgrade is allowed.
+    /// is never started as another one.
     #[test]
     fn the_live_codex_list_decides_what_a_level_can_start() {
         let home = tempfile::tempdir().unwrap();
@@ -190,26 +307,23 @@ mod tests {
         );
 
         codex_lists(&path, &["gpt-8-terra-long", "gpt-7-terra"]);
-        let missing = RankedModel::Unavailable { series: "astra" };
-        assert_eq!(model_for("codex", Proficiency::Level3, false), missing);
-        assert_eq!(
-            model_for("codex", Proficiency::Level3, true),
-            RankedModel::Model("gpt-7-terra".into()),
-            "the nearest lower level it lists"
-        );
+        let missing = RankedModel::Unavailable {
+            series: Some("astra"),
+        };
+        assert_eq!(model_for("codex", Proficiency::Level3), missing);
         let record = |level, model| {
             rank_record("codex", level, model).map(|record| (record.rank, record.substituted_for))
         };
         let level_3 = format!("level_3@{MODEL_RANKS_REVISION}");
         assert_eq!(
             record(Proficiency::Level3, Some("gpt-7-terra")),
-            Some((level_3.clone(), Some("astra"))),
-            "a lower model stands in for the requested level"
+            None,
+            "a lower level never stands in"
         );
         assert_eq!(
             record(Proficiency::Level3, None),
             Some((level_3, Some("astra"))),
-            "so does the tool's default, which starts a Project Manager"
+            "the tool's default, which starts a Project Manager"
         );
         assert_eq!(
             record(Proficiency::Level1, Some("gpt-7-terra")),
@@ -225,13 +339,6 @@ mod tests {
         assert_eq!(
             level_models("codex")["level_1"].as_deref(),
             Some("gpt-7-terra")
-        );
-
-        codex_lists(&path, &["gpt-9-astra"]);
-        assert_eq!(
-            model_for("codex", Proficiency::Level1, true),
-            RankedModel::Unavailable { series: "terra" },
-            "a downgrade never starts a higher level"
         );
     }
 }

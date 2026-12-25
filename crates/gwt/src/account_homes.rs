@@ -277,6 +277,24 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
     signed_in.then_some(SignIn { identity: None })
 }
 
+/// The email address of the sign-in at `home` (`None` is the tool's own), for
+/// a tool that keeps one where gwt can read it. It may be of an earlier
+/// sign-in, so ask [`sign_in_state`] whether there is one.
+pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
+    let agent = resolve_agent_id(tool)?;
+    let home = match home {
+        Some(home) => home.to_owned(),
+        None => gwt_config::home::user_home()?.join(local_home_name(&agent)?),
+    };
+    match agent {
+        AgentId::ClaudeCode => gwt_core::usage::claude::read_profile_account_email(&home),
+        AgentId::Codex => fs::read_to_string(home.join("auth.json"))
+            .ok()
+            .and_then(|auth| gwt_core::usage::codex::parse_auth_account_label(&auth)),
+        _ => None,
+    }
+}
+
 fn has_file_sign_in(tool: &str, home: &Path) -> bool {
     let read = |name| {
         let path = home.join(name);

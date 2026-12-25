@@ -7,7 +7,7 @@
 //! so every rule is fixed by unit tests (FR-002) rather than left to the
 //! launched agent's judgment.
 
-use crate::issue_monitor_gate::{heading_text, split_explicit_id, ACCEPTANCE_HEADINGS};
+use crate::issue_monitor_gate::{split_explicit_id, AcceptanceBlock};
 
 /// The phase an Issue launches in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,22 +197,20 @@ struct CriterionItem {
 }
 
 /// Every checklist item the acceptance classifier would read, using its block
-/// rules: a recognized heading opens a block, any other heading or a gwt-spec
-/// artifact marker closes it.
+/// rules ([`AcceptanceBlock`]); a gwt-spec artifact marker closes the block.
 fn criterion_items(lines: &[&str]) -> Vec<CriterionItem> {
-    let mut in_block = false;
+    let mut block = AcceptanceBlock::default();
     let mut items = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        if let Some((heading, _)) = heading_text(line) {
-            in_block = ACCEPTANCE_HEADINGS.contains(&heading.as_str());
+        if block.heading(line).is_some() {
             continue;
         }
-        if !in_block {
+        if !block.is_open() {
             continue;
         }
         let item = line.trim_start();
         if item.starts_with("<!--") && item.contains("artifact:") {
-            in_block = false;
+            block.close();
             continue;
         }
         let Some(after_bullet) = item.strip_prefix("- ").or_else(|| item.strip_prefix("* ")) else {

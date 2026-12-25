@@ -1,5 +1,6 @@
 // Settings > Phone connection (Issue #6476).
 import { useState } from "react";
+import { Help, SettingsRow as Row } from "../components/SettingsRow.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 const selectState = state => state;
@@ -7,17 +8,9 @@ const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).pad
 const day = unix =>
   new Date(unix * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
 
-const Help = ({ children }) => <p className="settings-help">{children}</p>;
 const Outside = ({ href, children }) => <a className="phone-link" href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
 const Press = ({ primary = false, onClick, children, ...rest }) =>
   <button type="button" className={`wizard-button${primary ? " primary" : ""}`} onClick={onClick} {...rest}>{children}</button>;
-
-function Row({ title, help, children }) {
-  return <div className="settings-row">
-    <div className="settings-row-text"><span className="settings-row-title">{title}</span><Help>{help}</Help></div>
-    <div className="settings-row-control">{children}</div>
-  </div>;
-}
 
 /// A step that disconnects somebody asks once more in place.
 function Guarded({ title, help, question, label, keep, onConfirm }) {

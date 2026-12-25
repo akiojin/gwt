@@ -412,42 +412,52 @@ pub(crate) fn default_launch_tuning(
 /// agent's level.
 const TRAIT_REASONING_STEPS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// Give the candidate the agent's fixed traits on the tool it is about to
-/// run (SPEC #7007 items 48 and 181).
-///
-/// The common level becomes the tool's own step of the same strength; a tool
-/// without that step takes the nearest one below it, and a tool with no
-/// reasoning steps is passed none. An unset level or speed keeps the
+/// The tool's own step for a common reasoning level (SPEC #7007 items 48 and
+/// 181). A tool without that step takes the nearest one below it, and a tool
+/// with no reasoning steps is passed none.
+pub(crate) fn reasoning_step(
+    agent_id: &str,
+    model: Option<&str>,
+    level: crate::agent_names::TraitReasoningLevel,
+) -> Option<String> {
+    use crate::agent_names::TraitReasoningLevel;
+    let tool = gwt_agent::resolve_agent_id(agent_id);
+    let tool = tool.as_ref().map_or(agent_id, gwt_agent::AgentId::command);
+    let wanted = match level {
+        TraitReasoningLevel::Low => 0,
+        TraitReasoningLevel::Standard => 1,
+        TraitReasoningLevel::High => 2,
+        TraitReasoningLevel::Max => 4,
+    };
+    let models = current_model_options(tool);
+    let model = model.or(models.first().map(String::as_str)).unwrap_or("");
+    let offered = reasoning_options_for_agent_model(tool, model, false);
+    TRAIT_REASONING_STEPS[..=wanted]
+        .iter()
+        .rev()
+        .find(|step| offered.iter().any(|option| option.stored_value == **step))
+        .map(|step| (*step).to_string())
+}
+
+/// Give the candidate the tool's own step for a common reasoning level.
+pub(crate) fn apply_reasoning(
+    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+    level: crate::agent_names::TraitReasoningLevel,
+) {
+    profile.reasoning = reasoning_step(&profile.agent_id, profile.model.as_deref(), level);
+}
+
+/// Give the candidate the agent's fixed speed. An unset one keeps the
 /// candidate's value.
-pub(crate) fn apply_agent_traits(
+pub(crate) fn apply_agent_speed(
     profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
     traits: &crate::agent_names::AgentTraits,
 ) {
-    use crate::agent_names::{TraitReasoningLevel, TraitSpeed};
+    use crate::agent_names::TraitSpeed;
     let tool = gwt_agent::resolve_agent_id(&profile.agent_id);
     let tool = tool
         .as_ref()
         .map_or(profile.agent_id.as_str(), gwt_agent::AgentId::command);
-    if let Some(level) = traits.reasoning_level {
-        let wanted = match level {
-            TraitReasoningLevel::Low => 0,
-            TraitReasoningLevel::Standard => 1,
-            TraitReasoningLevel::High => 2,
-            TraitReasoningLevel::Max => 4,
-        };
-        let models = current_model_options(tool);
-        let model = profile
-            .model
-            .as_deref()
-            .or(models.first().map(String::as_str))
-            .unwrap_or("");
-        let offered = reasoning_options_for_agent_model(tool, model, false);
-        profile.reasoning = TRAIT_REASONING_STEPS[..=wanted]
-            .iter()
-            .rev()
-            .find(|step| offered.iter().any(|option| option.stored_value == **step))
-            .map(|step| (*step).to_string());
-    }
     if let Some(speed) = traits.speed {
         profile.codex_speed = match (tool, speed) {
             ("codex", TraitSpeed::Fast) => gwt_agent::CodexSpeed::Fast,
@@ -1405,13 +1415,7 @@ mod tests {
         use crate::agent_names::{AgentTraits, TraitReasoningLevel as Level, TraitSpeed as Speed};
         let reasoning = |agent: &str, model: Option<&str>, level: Level| {
             let mut profile = traits_candidate(agent, model);
-            apply_agent_traits(
-                &mut profile,
-                &AgentTraits {
-                    reasoning_level: Some(level),
-                    ..AgentTraits::default()
-                },
-            );
+            apply_reasoning(&mut profile, level);
             profile.reasoning
         };
         for (level, expected) in [
@@ -1459,7 +1463,7 @@ mod tests {
             let mut profile = traits_candidate(agent, None);
             profile.fast_mode = true;
             profile.codex_speed = gwt_agent::CodexSpeed::Fast;
-            apply_agent_traits(
+            apply_agent_speed(
                 &mut profile,
                 &AgentTraits {
                     speed: Some(speed),
@@ -1484,14 +1488,14 @@ mod tests {
         let mut untouched = traits_candidate("codex", Some("unlisted-model"));
         untouched.codex_speed = Fast;
         let before = untouched.clone();
-        apply_agent_traits(
+        apply_agent_speed(
             &mut untouched,
             &AgentTraits {
                 personality: Some("Verify first.".into()),
                 ..AgentTraits::default()
             },
         );
-        assert_eq!(untouched, before, "an unset level or speed changes nothing");
+        assert_eq!(untouched, before, "an unset speed changes nothing");
     }
 
     #[test]

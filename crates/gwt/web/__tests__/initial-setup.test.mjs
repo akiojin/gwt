@@ -48,10 +48,9 @@ function fixture({ first = view(), found = checks(), search = "" } = {}) {
     input.value = value;
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
   };
-  // linkedom neither submits a form nor ticks a box on a click.
+  // linkedom does not submit a form on a click.
   const submit = selector => find(selector).closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-  const tick = selector => { const box = find(selector); box.checked = true; box.click(); };
-  return { document, socket, setup, find, sent, type, submit, tick, press: selector => find(selector).click(), hub: () => document.querySelector("[data-hub]").dataset.hubView };
+  return { document, socket, setup, find, sent, type, submit, press: selector => find(selector).click(), hub: () => document.querySelector("[data-hub]").dataset.hubView };
 }
 
 test("AC-008: a ready machine goes from its checks to Home with what is proposed", () => {
@@ -93,19 +92,58 @@ test("AC-009: something missing and something that could not be checked read dif
     codex: { id: "codex", state: "missing", reason: "not_signed_in" },
     github: { id: "github", state: "unknown", reason: "offline" },
   }) });
-  assert.match(find('[data-setup-check="claude"]').textContent, /Not installed/);
+  assert.match(find('[data-setup-check="claude"]').textContent, /install/i);
   assert.match(find('[data-setup-check="codex"]').textContent, /Sign in/);
   assert.match(find('[data-setup-check="github"]').textContent, /Could not check: this computer is offline/);
   assert.equal(find('[data-setup-check="github"]').dataset.state, "unknown");
   assert.equal(find("[data-setup-next]").disabled, true);
-  assert.match(setup().querySelector("[data-setup-reason]").textContent, /one tool and GitHub are ready/);
+  assert.match(setup().querySelector("[data-setup-reason]").textContent, /one tool that can do the work and GitHub are ready/);
   assert.ok(find("[data-setup-check-again]"));
 });
 
+const installable = (over = {}) => ({
+  name: "Claude Code", sign_in: "terminal", runs_work: true,
+  install: { command: "npm install -g example", source: "npm", may_edit_shell_startup: true, ...over },
+});
+
+// tools-and-accounts FR-012: nothing is installed before the person has seen
+// the command, where it comes from, and what else changes.
+test("installing shows what it does first, and starts only on the second press", () => {
+  const missing = { id: "hermes", state: "missing", reason: "not_installed", tool: { ...installable({ source: "hermesagent.com", also_installs: "Python and Node.js" }), name: "Hermes Agent" } };
+  const { find, press, sent } = fixture({ found: checks({ codex: missing }) });
+  const row = () => find('[data-setup-check="hermes"]');
+  assert.match(row().textContent, /^Hermes Agent/, "a tool brings its own name");
+  press('[data-setup-check="hermes"] [data-setup-action="plan"]');
+  assert.equal(sent("maintain_supported_agent").length, 0);
+  assert.equal(row().querySelector("code").textContent, "npm install -g example");
+  assert.match(row().textContent, /from hermesagent\.com.*also installs Python and Node\.js.*startup file/);
+  press('[data-setup-check="hermes"] [data-setup-action="cancelInstall"]');
+  assert.equal(row().querySelector("code"), null);
+  press('[data-setup-check="hermes"] [data-setup-action="plan"]');
+  press('[data-setup-check="hermes"] [data-setup-action="install"]');
+  assert.deepEqual(sent("maintain_supported_agent"), [{ kind: "maintain_supported_agent", agent_id: "hermes", action: "install" }]);
+});
+
+test("a tool gwt cannot install or ask about says so", () => {
+  const { find, press, sent } = fixture({ found: { ...checks(), checks: [...checks().checks,
+    { id: "zcode", state: "missing", reason: "not_installed", tool: { name: "ZCode", sign_in: "elsewhere", runs_work: false, install_page: "https://example.test/install" } },
+    { id: "qwen", state: "unknown", reason: "no_answer", tool: { name: "Qwen Code", sign_in: "in_tool", runs_work: false } },
+  ] } });
+  const zcode = find('[data-setup-check="zcode"]');
+  assert.equal(zcode.querySelector("code"), null);
+  press('[data-setup-check="zcode"] [data-setup-action="plan"]');
+  assert.equal(zcode.querySelector('[data-setup-action="install"]'), null);
+  assert.equal(zcode.querySelector("code").textContent, "https://example.test/install");
+  assert.match(find('[data-setup-check="qwen"]').textContent, /no way to tell gwt/);
+  press('[data-setup-check="qwen"] [data-setup-action="signIn"]');
+  assert.deepEqual(sent("start_tool_sign_in"), [{ kind: "start_tool_sign_in", tool: "qwen" }]);
+});
+
 test("a failed install says why and how to do it by hand, then checks again", () => {
-  const missing = { id: "claude", state: "missing", reason: "not_installed", install_command: "npm install -g example" };
+  const missing = { id: "claude", state: "missing", reason: "not_installed", install_command: "npm install -g example", tool: installable() };
   const { find, press, sent, socket } = fixture({ found: checks({ claude: missing }) });
   assert.equal(find('[data-setup-check="claude"] code'), null);
+  press('[data-setup-check="claude"] [data-setup-action="plan"]');
   press('[data-setup-check="claude"] [data-setup-action="install"]');
   assert.deepEqual(sent("maintain_supported_agent"), [{ kind: "maintain_supported_agent", agent_id: "claude", action: "install" }]);
   assert.equal(find('[data-setup-check="claude"]').dataset.state, "busy");
@@ -122,10 +160,12 @@ test("a tool that needs Node.js says so while Node.js is missing", () => {
   const codex = command => ({ id: "codex", state: "missing", reason: "not_installed", needs_first: "node", ...(command && { install_command: command }) });
   const known = fixture({ found: checks({ codex: codex("brew install node") }) });
   const row = known.find('[data-setup-check="codex"]');
-  assert.match(row.textContent, /needs Node\.js, which is missing too/);
+  known.press('[data-setup-check="codex"] [data-setup-action="plan"]');
+  assert.match(row.textContent, /needs Node\.js, which is not installed/);
   assert.equal(row.querySelector('[data-setup-action="install"]'), null);
   assert.equal(row.querySelector("code").textContent, "brew install node");
   const other = fixture({ found: checks({ codex: codex() }) });
+  other.press('[data-setup-check="codex"] [data-setup-action="plan"]');
   assert.match(other.find('[data-setup-check="codex"]').textContent, /as nodejs\.org describes/);
 });
 
@@ -194,10 +234,40 @@ test("a refused start says why and keeps what was written", () => {
   assert.equal(hub(), "setup");
 });
 
-test("Claude's usage is read only when the person allows it", () => {
-  const { tick, press, sent } = fixture();
+// Decided 2026-12-25: the switch is in the details of the Claude account only.
+test("reading Claude's usage is neither offered nor turned on here", () => {
+  const { setup, press, sent } = fixture();
   press("[data-setup-next]");
-  tick("[data-setup-read-usage]");
+  assert.equal(setup().querySelector("[data-setup-read-usage]"), null);
   press("[data-setup-start]");
-  assert.deepEqual(sent("set_claude_account_usage_enabled"), [{ kind: "set_claude_account_usage_enabled", enabled: true }]);
+  assert.equal(sent("set_claude_account_usage_enabled").length, 0);
+});
+
+test("a tool that is not installed is its name and one button", () => {
+  const { find, setup } = fixture({ found: checks({
+    claude: { id: "claude", state: "missing", reason: "not_installed", tool: installable() },
+    codex: { ...ready("codex"), tool: { name: "Codex", sign_in: "terminal", runs_work: true, accounts: ["a@example.com", "b@example.com"], add_account: "new" } },
+  }) });
+  const rows = [...setup().querySelectorAll("[data-setup-check]")].map(row => row.dataset.setupCheck);
+  assert.deepEqual(rows, ["claude", "codex", "github", "git"], "installed or not, in one order");
+  assert.equal(find('[data-setup-check="claude"]').textContent, "Claude CodeInstall");
+  assert.match(find('[data-setup-check="codex"]').textContent, /a@example\.com, b@example\.com.*Add account/);
+});
+
+test("an account is added under its tool, and one left half way is finished first", () => {
+  const codex = add_account => checks({ codex: { ...ready("codex"), tool: { name: "Codex", sign_in: "terminal", runs_work: true, accounts: ["a@example.com"], add_account } } });
+  const { find, press, sent, socket } = fixture({ found: codex("new") });
+  const add = '[data-setup-check="codex"] [data-setup-action="addAccount"]';
+  press(add);
+  assert.deepEqual(sent("add_pool_account"), [{ kind: "add_pool_account", tool: "codex" }]);
+  socket.deliver({ kind: "pool_account_login_started", login_id: "l1", account_id: "codex-2" });
+  assert.ok(find('[data-setup-check="codex"] [data-setup-terminal]'));
+  press('[data-setup-check="codex"] [data-setup-action="cancelSignIn"]');
+  assert.deepEqual(sent("close_pool_account_login"), [{ kind: "close_pool_account_login", login_id: "l1" }]);
+
+  socket.deliver(codex({ unfinished: "codex-2" }));
+  press(add);
+  assert.deepEqual(sent("sign_in_pool_account"), [{ kind: "sign_in_pool_account", account_id: "codex-2" }]);
+  socket.deliver({ kind: "execution_environment_error", message: "Could not open the sign-in terminal." });
+  assert.match(find('[data-setup-check="codex"]').textContent, /Could not open the sign-in terminal/);
 });
