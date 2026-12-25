@@ -77,6 +77,12 @@ test("A work asked for before its live activity arrives opens once it does, unle
   assert.equal(plain.surface.element.querySelector(".works-full").hidden, true, "an ordinary open does not wait");
 });
 
+test("An agent that Works has no row for has no terminal identity here, even before its terminal opens", async () => {
+  // The Issue output of a just started agent asks with no terminal root yet.
+  const f = await fixture();
+  assert.equal(f.surface.nativeIdentity("just-started", undefined), null);
+});
+
 test("Works preserves same-identity full presentation across unavailable activity and clear, revoking input before render", async () => {
   const f = await fixture(null, projectCatalog(), undefined, true);
   f.surface.openWork(live[0]);
@@ -789,8 +795,8 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     window: {}, requestSocketSnapshots: () => events.push("resync"), workspaceWindowById: () => windows[0],
     Terminal: NativeTerminal, FitAddon: class {}, resolveTerminalTheme: () => ({}), resolveTerminalFontFamily: () => "mono", isBlinkBrowser: () => false,
     installTerminalViewportRefreshHandlers: () => noop, createTerminalSnapshotWriteCoordinator: () => ({}),
-    // app.js imports this gate. The eval of createTerminalRuntime does not see imports.
-    createTerminalInputCommitGate,
+    // app.js imports these. The eval of createTerminalRuntime does not see imports.
+    createTerminalInputCommitGate, installServerWidths: noop,
   };
   for (const name of ["renderedTerminalPackets", "decoderMap", "deferredTerminalSessions", "windowRuntimeStateMap", "windowRuntimeStateSinceMap", "renderedWindowElementKeys", "renderedRuntimeStatusKeys", "renderedAgentKanbanBodyKeys", "renderedIssuePreviewBodyKeys", "renderedIssueWindowHeaderKeys", "pendingSnapshotMap", "boardStateMap", "logStateMap"]) env[name] = new Map();
   const factory = new Function(...Object.keys(env), Object.values(definitions).join("\n") + `\nreturn { adapters: {${Object.entries(adapters).map(([key,value]) => `${key}:${value}`).join(",")}}, bind(surface){worksSurface=surface;}, workspace(next){appState=next;return renderWorkspace(next.tabs[0].workspace);}, create:createTerminalRuntime, leave(){setWorksHost(null);}, enter(){setWorksHost(document.querySelector("main"));} };`);

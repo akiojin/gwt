@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 20
+version: 21
 revision: 1
 status: current
 depends_on: []
@@ -275,7 +275,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 
 - FR-105（Heading parity）: acceptance criteria classifier は `Acceptance Criteria` と `受け入れ条件` を同じ canonical block heading として認識し、既存の日本語互換見出しを後退させてはならない。
 - FR-106（Explicit criterion identity）: autonomous review の fail-closed coverage のため、machine-checkable item は checklist 内の明示的な `AC-N:` 識別子を要求する。この requirement は gwt-register-issue template と gwt-pm guidance に同じ意味で明記する。
-- FR-107（Typed readiness diagnosis）: classifier は heading の有無、checklist item の有無、valid criterion ID の有無を区別し、eligibility failure は最初に欠けている構造を英語の actionable reason で返す。一律の block 不在 reason を使わない。
+- FR-107（Typed readiness diagnosis）: classifier は heading の有無、checklist item の有無、valid criterion ID の有無を区別し、eligibility failure は最初に欠けている構造を英語の actionable reason で返す。一律の block 不在 reason を使わない。（2026-12-25 オーナー決定）受け入れ基準の見出しの下にある、より深い見出し（`##` に対する `###` など）は、基準をまとめる区切りとして扱い、その下の項目も基準として読む。範囲は、同じ深さか、それより浅い見出しで終わる。
 - FR-108（Guidance parity）: gwt-register-issue、generated gwt-pm guidance、README.md、README.ja.md は認識する日英見出しと `- [ ] AC-N:` requirement を同等に説明する。
 - FR-109（Plain Issue body edit operation）: `issue.edit` JSON operation は positive Issue number と non-empty full body を受け取り、既存 Issue client mutation を通じて本文を全置換する。成功時は authoritative snapshot を cache に保存し、issue update outcome / obligation evidence を記録する。SPEC section edit、title/label/state mutation、direct `gh` bypass は行わない。（2026-12-25 追記、#9151）`issue.view` は本文の版（`body_version`）を返す。`issue.edit` に `expected_body_version` を渡すと、いまの本文の版と違うときは何も書かず、`conflict` といまの版を返す。書いた後は、新しい版を返す。本文の一部だけを替える `body_replace`（`old` と `new`）は、`old` がいまの本文にちょうど 1 か所あるときだけ書く。題とラベルだけの変更には版が要らない。
 
@@ -1051,7 +1051,8 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
-- v20 r1（2026-12-25、#7007、オーナー決定）：意味変更。ラベルで自動の対象を決める所を外した。FR-4158-8・AC-4158-6 を足し、FR-4158-1・2・4〜6、AC-4158-1〜4 に、実装から外したことを書いた。前の版で保存した値は消さない。
+- v21 r1（2026-12-25、#7007、オーナー決定）：意味変更。ラベルで自動の対象を決める所を外した。FR-4158-8・AC-4158-6 を足し、FR-4158-1・2・4〜6、AC-4158-1〜4 に、実装から外したことを書いた。前の版で保存した値は消さない。
+- v20 r1（2026-12-25、#8526）：意味変更。FR-107 に、受け入れ基準の下の小見出しも読む決まりを足した（オーナー決定）。
 - v19 r1（2026-12-25、#9165）：意味変更。FR-8006-R2 に、止めるための保存の終わり方を足した。
 - v18 r1（2026-12-25、#9151）：意味変更。FR-109 に、読んだ後に変わった本文へ書かないこと、一部だけを替える形を足した。
 - v17 r1（2026-12-25、#8526）：意味変更。FR-5080-1 に、読み直し中に書き換えられた 1 件の扱いを足した。FR-226 に、捨てた scan の理由の記録と、起動先の候補が減ったという観測の終わりを足した。

@@ -35,6 +35,8 @@ pub enum IssueStartWaitCode {
     SettingsMissing,
     /// GitHub sign-in is missing or expired.
     GithubSignIn,
+    /// GitHub refuses requests until its limit resets.
+    GithubLimit,
     /// gwt finishes running work before it updates.
     UpdatePending,
     /// The tool's sign-in or key is missing or expired.
@@ -368,6 +370,21 @@ impl IssueMonitorState {
                 "Sign in to GitHub again.",
             ));
         }
+        // The same windows `launch_now` answers with as `github_backoff`.
+        let refused = prefs.github_refused_until.get_or_init(|| {
+            let refusal =
+                gwt_core::github_budget::BudgetLedger::global().refusal(parse_rfc3339_utc(now)?)?;
+            Some(refusal.until)
+        });
+        if let Some(until) = refused {
+            waits.push(
+                IssueStartWait::new(
+                    Code::GithubLimit,
+                    "GitHub's request limit is reached. Issues start again when it resets.",
+                )
+                .until(Some(until.to_rfc3339_seconds())),
+            );
+        }
         if self.update_drain().is_some() {
             waits.push(IssueStartWait::new(
                 Code::UpdatePending,
@@ -453,6 +470,34 @@ mod tests {
     }
 
     const READY: &str = "## Acceptance Criteria\n- [ ] AC-1: works\n";
+
+    /// github-api-budget FR-006: an Issue held by GitHub's limit says so, with
+    /// when it goes on.
+    #[test]
+    fn a_reached_github_limit_is_named_until_it_resets() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut monitor = monitor(&[41]);
+        monitor.record_candidate(issue(41, READY));
+        let now = parse_rfc3339_utc(NOW).unwrap();
+        gwt_core::github_budget::BudgetLedger::global().record_block(
+            &gwt_core::github_quota::RateLimitBlock {
+                resource: "core".to_string(),
+                limit: 5000,
+                remaining: 0,
+                reset_at: now + time::Duration::seconds(300),
+            },
+            now,
+        );
+        let waits = monitor.start_waits_at(41, NOW);
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert_eq!(waits[0].code, IssueStartWaitCode::GithubLimit);
+        assert_eq!(waits[0].until.as_deref(), Some("2026-12-24T00:05:00Z"));
+        assert!(!monitor
+            .start_waits_at(41, "2026-12-24T00:05:01Z")
+            .iter()
+            .any(|wait| wait.code == IssueStartWaitCode::GithubLimit));
+    }
 
     #[test]
     fn low_memory_is_named_instead_of_a_full_queue() {

@@ -117,6 +117,7 @@ fn home_answers_and_defers_through_the_queue_without_a_pm() {
                 recommendation: Some("Keep JSON".into()),
                 reason: None,
                 session_id: Some("waiting-agent".into()),
+                from_pm: false,
             },
         )
         .unwrap()
@@ -261,6 +262,7 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
                 recommendation: Some("Keep".into()),
                 reason: None,
                 session_id: Some("waiting-agent".into()),
+                from_pm: false,
             },
         )
         .unwrap();

@@ -80,6 +80,32 @@ fn feedback_decision(root: &Path, id: &str, prompt: &str) -> gwt_core::Result<()
     .map(|_| ())
 }
 
+/// Whether the user's answer is a yes to sending: the Send option itself, or a
+/// typed answer that says nothing but yes. Anything longer, "Send nothing"
+/// included, keeps the report local.
+fn consents_to_send(answer: &str) -> bool {
+    let answer = answer.trim();
+    let typed = answer
+        .trim_end_matches(['.', '!', '。', '！'])
+        .trim_end()
+        .to_lowercase();
+    answer == FEEDBACK_SEND
+        || matches!(
+            typed.as_str(),
+            "send"
+                | "send it"
+                | "yes"
+                | "yes, send it"
+                | "送る"
+                | "送信"
+                | "送信する"
+                | "送って"
+                | "送ってください"
+                | "送ってよい"
+                | "はい"
+        )
+}
+
 /// Nothing leaves for akiojin/gwt until the user answers the feedback's
 /// Decide card (Issue #8083). `None`: the card is waiting and the report
 /// stays local. Any answer other than Send keeps it local.
@@ -97,9 +123,10 @@ fn decide_consent(root: &Path, id: &str, prompt: &str) -> Result<Option<bool>, S
                     .as_ref()
                     .is_some_and(|answer| answer.by == AnsweredBy::User) =>
         {
-            Ok(Some(item.answer.is_some_and(|answer| {
-                answer.text.trim().starts_with("Send")
-            })))
+            Ok(Some(
+                item.answer
+                    .is_some_and(|answer| consents_to_send(&answer.text)),
+            ))
         }
         Some(item) if item.status == DecisionStatus::Open => Ok(None),
         _ => {
@@ -177,9 +204,9 @@ pub fn run<E: super::CliEnv>(
                 if record.author == gwt_core::feedback::FeedbackAuthor::User
                     && !matches!(command, FeedbackCommand::Status { .. }) =>
             {
-                return Err(super::io_as_api_error(io::Error::other(
-                    "a person wrote this report at the GUI; only they can send it, in Report a gwt bug > History",
-                )));
+                return Err(gwt_github::SpecOpsError::Operation(
+                    "a person wrote this report at the GUI; only they can send it, in Report a gwt bug > History".into(),
+                ));
             }
             StoredFeedback::Manual(_) => {}
         }
@@ -266,7 +293,7 @@ pub(super) fn safe_intake_required(root: &Path) -> bool {
 }
 
 fn safe_storage_error() -> gwt_github::SpecOpsError {
-    super::io_as_api_error(io::Error::other("feedback storage unavailable or invalid"))
+    gwt_github::SpecOpsError::Operation("feedback storage unavailable or invalid".into())
 }
 
 fn render_auto_result(
@@ -387,7 +414,7 @@ fn run_auto_existing<E: super::CliEnv>(
                     record.state,
                     FeedbackState::Failed | FeedbackState::Withheld
                 ) {
-                    return Err(super::io_as_api_error(io::Error::other("automatic feedback retry requires a failed or withheld receipt; uncertain delivery cannot be retried")));
+                    return Err(gwt_github::SpecOpsError::Operation("automatic feedback retry requires a failed or withheld receipt; uncertain delivery cannot be retried".into()));
                 }
                 record.state = FeedbackState::Queued;
                 record.error = None;
@@ -3038,6 +3065,30 @@ mod tests {
         let path = preview_path(dir.path(), &record.id);
         assert!(card.materials.contains(&path.display().to_string()));
         assert_eq!(std::fs::read_to_string(path).unwrap(), prompt);
+    }
+
+    #[test]
+    fn only_a_plain_yes_sends_the_report() {
+        for yes in [
+            FEEDBACK_SEND,
+            " Send ",
+            "send it.",
+            "Yes",
+            "送ってください。",
+            "はい",
+        ] {
+            assert!(consents_to_send(yes), "{yes}");
+        }
+        for no in [
+            FEEDBACK_KEEP_LOCAL,
+            "Send nothing",
+            "Send later, after I check it",
+            "Sending is not OK",
+            "送らないで",
+            "",
+        ] {
+            assert!(!consents_to_send(no), "{no}");
+        }
     }
 
     /// Issue #8083 AC-7: a foreign report waits in Decide and is sent only

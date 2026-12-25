@@ -29,9 +29,11 @@ mod feedback_owner_bootstrap;
 mod feedback_supervisor;
 mod fleet;
 mod fleet_disposition;
+mod error_mapping;
 mod github_budget;
 pub mod governance;
 pub mod gwtd_resolver;
+mod handover;
 pub mod hook;
 pub mod host_contract;
 mod host_operation;
@@ -80,7 +82,7 @@ mod workflow;
 pub(crate) mod workspace;
 pub(crate) mod worktree_gc;
 
-use std::{io, path::PathBuf};
+use std::path::PathBuf;
 
 /// Private fixed-binary feedback roles run before normal CLI initialization.
 /// Invalid frames and unsupported platforms fail without diagnostics or hooks.
@@ -113,7 +115,9 @@ pub use discuss::DiscussAction;
 pub use discussion::DiscussionCommand;
 pub(crate) use env::ClientRef;
 pub use env::{dispatch, CliEnv, DefaultCliEnv, TargetIssueCreateCall, TestEnv};
-use gwt_github::{ApiError, SpecOpsError};
+use error_mapping::{io_as_api_error, serde_as_api_error};
+use gwt_github::SpecOpsError;
+pub use handover::HandoverCommand;
 pub use index::{IndexCommand, IndexScope};
 pub use memory::MemoryCommand;
 pub(crate) use pm::session_is_registered_pm;
@@ -152,6 +156,7 @@ pub enum CliCommand {
     /// SPEC-3248 P7A: `intake.outcome.record` JSON operation (FR-012).
     Intake(intake_outcome::IntakeCommand),
     Diagnostics(DiagnosticsCommand),
+    Handover(HandoverCommand),
     Memory(MemoryCommand),
     /// Issue #7742: the gwtd decision queue (`decision.*`).
     Decision(decision::DecisionCommand),
@@ -305,18 +310,18 @@ pub enum PaneCommand {
         started_before: String,
         apply: bool,
     },
-    /// `pane.send` (SPEC-3050: self-only injection
-    /// into the calling agent's own pane).
+    /// `pane.send` (SPEC-3050): self-only injection into the agent's own pane.
     Send { id: Option<String>, text: String },
-    /// `pm.message.send` (SPEC-3431 FR-111 / T-206): PM-privileged delivery
-    /// into another agent pane of the same project. The authenticated server
-    /// principal is the sole caller authority; `project_root` only selects an
-    /// explicit project view with the same semantics as `pm.status`.
+    /// `pm.message.send` (SPEC-3431 FR-111, FR-211): a registered PM writes
+    /// into another pane of its project. The server principal is the sole
+    /// authority; `project_root` selects a view as in `pm.status`.
     PmSend {
         project_root: Option<String>,
         id: String,
         text: String,
         operation_id: Option<String>,
+        reply_timeout_secs: Option<u64>,
+        replaces: Option<String>,
     },
 }
 /// Sub-action for `plan.*` / `build.*` (SPEC-1935 FR-014q/r).
@@ -693,12 +698,8 @@ pub(crate) fn run_collect<E: CliEnv>(
             expected_hook_bin,
             repair,
         }) => {
-            let worktree = if purpose == Some(hook::health::HookDoctorPurpose::ManagedBrowser) {
-                gwt_core::paths::resolve_current_worktree_root(env.repo_path())
-            } else {
-                env.repo_path().to_path_buf()
-            };
-            let mut input = hook::health::ManagedHookHealthInput::new(&worktree);
+            let mut input =
+                hook::health::ManagedHookHealthInput::for_doctor(env.repo_path(), purpose);
             if let Some(path) = runtime_state_path {
                 input = input.with_runtime_state_path(path);
             }
@@ -715,6 +716,7 @@ pub(crate) fn run_collect<E: CliEnv>(
             0
         }
         CliCommand::Diagnostics(inner) => diagnostics::run(env, inner, &mut out)?,
+        CliCommand::Handover(inner) => handover::run(inner, &mut out)?,
         CliCommand::PmAuthorization(inner) => pm_authorization::run(env, inner, &mut out)?,
         CliCommand::HostOperation(inner) => host_operation::run(env, inner, &mut out)?,
         CliCommand::Mobile(inner) => mobile::run(inner, &mut out)?,
@@ -764,14 +766,6 @@ pub fn run<E: CliEnv>(env: &mut E, cmd: CliCommand) -> Result<i32, SpecOpsError>
         .write_all(out.as_bytes())
         .map_err(io_as_api_error)?;
     Ok(code)
-}
-
-fn io_as_api_error(err: io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
-}
-
-fn serde_as_api_error(err: serde_json::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
 }
 
 #[cfg(test)]
@@ -944,9 +938,6 @@ mod tests {
             crate::cli::issue::issue_state_label(IssueState::Closed),
             "CLOSED"
         );
-        assert!(io_as_api_error(io::Error::other("boom"))
-            .to_string()
-            .contains("boom"));
         assert!(crate::cli::pr::edit_or_create_repo_guard("", "repo").is_err());
         assert!(crate::cli::pr::edit_or_create_repo_guard("akiojin", "gwt").is_ok());
     }

@@ -186,7 +186,7 @@ pub enum PresetKind {
     Verification,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Proficiency {
     #[serde(rename = "level_1")]
     Level1,
@@ -240,15 +240,13 @@ impl AgentTraits {
     }
 }
 
-/// Start a registered agent's candidate with that agent's fixed reasoning and
-/// speed.
+/// Start a registered agent's candidate with that agent's fixed speed. The
+/// reasoning belongs to the Issue (Issue #9052).
 ///
-/// The reasoning step depends on the model, so set the candidate's model
-/// first (`execution_environments::candidate_as_started`).
 /// Call it before the execution environment's runtime options and before any
 /// value chosen for one launch, which wins over the traits (item 189). A
 /// candidate that names no registered agent is left as it is.
-pub fn apply_member_traits(
+pub(crate) fn apply_member_speed(
     prefs: &crate::IssueMonitorPrefs,
     profile: &mut crate::IssueMonitorLaunchProfile,
 ) {
@@ -257,8 +255,37 @@ pub fn apply_member_traits(
         .as_deref()
         .and_then(|member_id| member_traits(prefs, member_id));
     if let Some(traits) = traits {
-        crate::launch_wizard::apply_agent_traits(profile, &traits);
+        crate::launch_wizard::apply_agent_speed(profile, &traits);
     }
+}
+
+/// What to say when an agent that is set to work fast starts at the standard
+/// speed (Issue #9052, launch-resolver FR-023).
+pub fn standard_speed_reason(
+    project_root: &Path,
+    member_id: &str,
+    config: &gwt_agent::LaunchConfig,
+) -> Option<String> {
+    if config.fast_mode || config.codex_speed != gwt_agent::CodexSpeed::Off {
+        return None;
+    }
+    let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+    let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
+    let speed = member_traits(&prefs, member_id)?.speed?;
+    if speed == TraitSpeed::Normal {
+        return None;
+    }
+    let allowed = crate::execution_environments::load().is_ok_and(|store| store.paid_speed_allowed);
+    let reason = crate::execution_environments::paid_speed(
+        config.agent_id.command(),
+        config.model.as_deref(),
+        allowed,
+    )
+    .map_or_else(
+        || format!("{} has no faster speed", config.agent_id.display_name()),
+        str::to_string,
+    );
+    Some(format!("Working at the standard speed: {reason}."))
 }
 
 /// The traits a registered agent works with in this project.
@@ -2012,10 +2039,8 @@ pub(crate) fn reserve_review_member(
                     && m.implementation_eligible()
                     && !excluded.contains(id)
                     && ensure_available_initial(&m.name, active).is_ok()
-                    && prefs.member_environment_allows_tool(id, &tool)
-                    && (m.agent_id.as_ref() == Some(&tool)
-                        || prefs.environment_lists_tool(&tool)
-                        || prefs.member_environment_overrides_tool(id, &tool))
+                    && prefs.environment_allows_tool(&tool)
+                    && (m.agent_id.as_ref() == Some(&tool) || prefs.environment_lists_tool(&tool))
                     && !prefs
                         .agent_issue_schedule
                         .reservations
@@ -2123,7 +2148,7 @@ fn reserve_project_member_inner(
     };
     // A replacement materializer keeps the member but may choose a different
     // tool. Record only this attempt's choice and notify on its ACK.
-    let record_switch = |prefs: &mut crate::IssueMonitorPrefs, member_id: &str| -> io::Result<()> {
+    let record_switch = |prefs: &mut crate::IssueMonitorPrefs| -> io::Result<()> {
         if let (Some(number), Some(delivery), Some(tool)) =
             (issue_number, delivery_id, requested_tool.as_deref())
         {
@@ -2132,7 +2157,7 @@ fn reserve_project_member_inner(
             }) {
                 let store = crate::execution_environments::load()?;
                 prefs.pending_launch_deliveries[index].environment_switch =
-                    prefs.environment_switch(&store, member_id, tool);
+                    prefs.environment_switch(&store, number, tool);
             }
         }
         Ok(())
@@ -2165,7 +2190,7 @@ fn reserve_project_member_inner(
                             && claim.owner == pending.claim_owner
                     })
             });
-            if !prefs.enabled || prefs.launch_auto || !confirmed_delivery
+            if !prefs.enabled || !confirmed_delivery
                 || intent.source.assignment.host_id != host
                 || !intent.runtime_exit_confirmed
                 || intent.checkpoint.is_none()
@@ -2187,17 +2212,14 @@ fn reserve_project_member_inner(
         };
         let inherited_member_id = resume.as_ref().map(|(_, member)| member.as_str()).or(inherited_member_id);
         let (dead, waiting) = settle_dead_assignments(prefs, &dead);
-        let listed = requested_tool.as_deref().is_some_and(|tool| {
-            prefs.environment_lists_tool(tool)
-                || selected_member_id.is_some_and(|id| prefs.member_environment_overrides_tool(id, tool))
-        });
+        let listed = requested_tool.as_deref().is_some_and(|tool| prefs.environment_lists_tool(tool));
         let matches_tool = |member: &AgentMember| matches_tool(member, listed);
         let runs = |profile: &crate::IssueMonitorLaunchProfile, tool: &String| listed || &profile.agent_id == tool;
         if !listed && selected_member_id.is_some_and(|id| {
             !requested_tool.as_ref().is_some_and(|tool| {
                 prefs.launch_profile_pool().iter().any(|profile| {
                     profile.agent_member_id.as_deref() == Some(id) && runs(profile, tool)
-                }) || prefs.member_launch_candidate(id).is_some_and(|profile| runs(&profile, tool))
+                }) || prefs.member_launch_candidate(id, issue_number).is_some_and(|profile| runs(&profile, tool))
             })
         }) {
             return Err(std::io::Error::other("Selected registered Agent profile changed; wait and reload before launching"));
@@ -2270,7 +2292,7 @@ fn reserve_project_member_inner(
             }
             let result = roster.members[index].clone();
             prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, true, &host);
-            record_switch(prefs, &result.agent_member_id)?;
+            record_switch(prefs)?;
             return Ok(result);
         }
         let existing = roster.members.iter().position(|member| {
@@ -2322,7 +2344,7 @@ fn reserve_project_member_inner(
             if resume.is_none() {
                 prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, inherited_member_id == Some(result.agent_member_id.as_str()), &host);
             }
-            record_switch(prefs, &result.agent_member_id)?;
+            record_switch(prefs)?;
             return Ok(result);
         }
         for member in &mut roster.members {
@@ -2466,7 +2488,7 @@ succeeded_sessions: Vec::new(),
         } else {
             prefs.abandon_agent_switch_for_source_resume(issue_number, &result.agent_member_id, inherited_member_id == Some(result.agent_member_id.as_str()), &host);
         }
-        record_switch(prefs, &result.agent_member_id)?;
+        record_switch(prefs)?;
         Ok(result)
     })
     .map_err(|error| error.to_string())?;
@@ -4869,11 +4891,24 @@ mod tests {
                 .remove(0)
         };
         assert_eq!(pending().environment_switch, None);
+        let hold = |held: bool| {
+            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                prefs.provider_quota_holds.clear();
+                if held {
+                    let until = "2999-01-01T00:00:00Z".to_string();
+                    prefs.provider_quota_holds.insert("codex".into(), until);
+                }
+                Ok(())
+            })
+            .unwrap();
+        };
+        hold(true);
         assert_eq!(reserve("claude").unwrap(), first);
         assert_eq!(
             pending().environment_switch,
             Some(("codex".into(), "claude".into()))
         );
+        hold(false);
         assert_eq!(reserve("codex").unwrap(), first);
         assert_eq!(pending().environment_switch, None);
     }

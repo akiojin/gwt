@@ -1249,11 +1249,11 @@ fn format_author(entry: &BoardEntry) -> String {
 }
 
 fn io_as_spec_ops_error(err: io::Error) -> SpecOpsError {
-    SpecOpsError::from(gwt_github::client::ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 fn gwt_error_to_spec_ops_error(err: gwt_core::GwtError) -> SpecOpsError {
-    SpecOpsError::from(gwt_github::client::ApiError::Network(err.to_string()))
+    SpecOpsError::Operation(err.to_string())
 }
 
 #[cfg(test)]

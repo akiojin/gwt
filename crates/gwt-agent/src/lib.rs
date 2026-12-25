@@ -14,6 +14,7 @@ pub mod custom;
 pub mod detect;
 pub mod environment;
 pub mod launch;
+pub mod model_connection;
 pub mod permission_mode;
 pub mod prepare;
 pub mod presets;

@@ -46,6 +46,7 @@ mod runtime_health_poller;
 mod runtime_support;
 mod session_ledger_cache;
 mod session_retention;
+mod shutdown_signals;
 mod update_front_door;
 mod usage_poller;
 mod work_events_ingest;
@@ -2460,6 +2461,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSystemSettings
             | FrontendEvent::UpdateSystemSettings { .. }
             | FrontendEvent::GetMachineSettings
+            | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetNotificationSettings
             | FrontendEvent::UpdateNotificationSettings { .. }
@@ -4215,9 +4217,6 @@ mod tests {
             autonomous_mode: false,
             automatic_start_notice: false,
             autonomous_issues: Vec::new(),
-            tier_facts: Vec::new(),
-            tier_config_token: String::new(),
-            launch_tiers: Vec::new(),
             agent_blackout: None,
             quota_hold: None,
             github_budget: None,
@@ -5923,6 +5922,7 @@ mod tests {
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
             update_drain_host_blockers: None,
+            github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(60),
             work_known_branch_refs: HashMap::new(),
             work_dirty_branches: HashMap::new(),
@@ -11519,6 +11519,11 @@ fn main() -> std::io::Result<()> {
     )));
     let clients = ClientHub::default();
     let attachment_uploads = AttachmentUploadStore::in_system_temp();
+    drop(
+        runtime
+            .handle()
+            .spawn_blocking(AttachmentUploadStore::remove_abandoned_in_system_temp),
+    );
     let bootstrap_proxy = proxy.clone();
     let bootstrap_uploads = attachment_uploads.clone();
     let bootstrap_tasks = BlockingTaskSpawner::tokio(runtime.handle().clone());
@@ -11900,34 +11905,16 @@ fn main() -> std::io::Result<()> {
         );
     }
 
-    // SPEC #2920 Phase 4 / FR-097: cross-platform graceful shutdown via
-    // SIGINT / SIGTERM. Both route through `UserEvent::QuitApp` so the
-    // event loop closure runs the same cleanup as the tray Quit click.
+    // SPEC #2920 Phase 4 / FR-097: a stop signal goes through
+    // `UserEvent::QuitApp`, so the event loop closure runs the same cleanup as
+    // the tray Quit click.
     {
-        let proxy_for_int = proxy.clone();
-        drop(runtime.handle().spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                eprintln!("gwt: SIGINT received, shutting down…");
-                let _ = proxy_for_int.send_event(UserEvent::QuitApp {
-                    reason: GuiShutdownReason::QuitApp,
-                });
-            }
-        }));
-        #[cfg(unix)]
-        {
-            let proxy_for_term = proxy.clone();
-            drop(runtime.handle().spawn(async move {
-                use tokio::signal::unix::{signal, SignalKind};
-                if let Ok(mut sig) = signal(SignalKind::terminate()) {
-                    if sig.recv().await.is_some() {
-                        eprintln!("gwt: SIGTERM received, shutting down…");
-                        let _ = proxy_for_term.send_event(UserEvent::QuitApp {
-                            reason: GuiShutdownReason::QuitApp,
-                        });
-                    }
-                }
-            }));
-        }
+        let proxy = proxy.clone();
+        shutdown_signals::watch(runtime.handle(), move || {
+            let _ = proxy.send_event(UserEvent::QuitApp {
+                reason: GuiShutdownReason::QuitApp,
+            });
+        });
     }
 
     if let Some(parent) = transient_parent {

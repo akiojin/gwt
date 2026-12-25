@@ -2817,6 +2817,26 @@ body {
   box-shadow: 0 1px 0 var(--color-border);
 }
 
+.settings-row-control > a.wizard-button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+/* SPEC developer-mode: everything a saved capture will hold. */
+.developer-mode-contents {
+  max-height: 320px;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  line-height: 1.5;
+  user-select: text;
+}
+
 .settings-row.settings-row-stacked {
   flex-direction: column;
   align-items: stretch;

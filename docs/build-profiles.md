@@ -2,6 +2,7 @@
 
 Issue [#4824](https://github.com/akiojin/gwt/issues/4824) reduces development
 and test build cost without changing optimization levels or release profiles.
+The release profile was changed separately; see [Release profile](#release-profile).
 The test profile inherits the development profile.
 
 ## Settings and tradeoffs
@@ -76,6 +77,26 @@ run on the same source took 200.51 seconds cold and 1.31 seconds warm, with
 5,597,305,665 target bytes. External compiler CPU/duration remained zero.
 This final-set sample is 37.19% faster than the original two-run cold mean;
 the separate profile and native linker comparisons above determine adoption.
+
+## Release profile
+
+`[profile.release]` uses `lto = "thin"` with 16 codegen units. Until 2026-12-25
+it used fat LTO with one codegen unit, which keeps rustc on one core for most of
+the build. The comparison below built `gwt-core` and the other libraries, then
+`gwtd`, then `gwt`, without a cache, on two GitHub-hosted macOS arm64 runners
+(3 cores, 7 GB) on 2026-12-25.
+
+| Setting | Libraries | `gwtd` | `gwt` | Total | `gwt` size | Swap used |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fat, 1 unit | 28:25 | 8:58 | 19:39 | 57:02 | 61.3 MB | 215 MB |
+| thin, 16 units | 10:55 | 4:53 | 7:43 | 23:31 | 74.4 MB | 0 |
+
+Speed was compared on Linux x86_64, in interleaved runs
+(median, fat then thin): loading a 2,700-Work projection 109.1 / 111.7 ms, saving
+it 747 / 754 ms, and parsing 60,000 colored terminal lines with `vt100`
+106.5 / 116.5 ms. The first two are within the run-to-run spread. Terminal
+parsing is about 9% slower, 0.01 seconds per 60,000 lines. Compressed, `gwtd`
+grows from 22.3 MB to 23.6 MB.
 
 ## CI observation and reproduction
 

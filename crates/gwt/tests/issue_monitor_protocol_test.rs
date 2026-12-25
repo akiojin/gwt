@@ -262,9 +262,6 @@ fn backend_issue_monitor_status_serializes_for_monitor_card() {
             update_drain: None,
             update_drain_release: None,
             autonomous_issues: Vec::new(),
-            tier_facts: Vec::new(),
-            tier_config_token: String::new(),
-            launch_tiers: Vec::new(),
             agent_blackout: None,
             launch_profile_candidates: Vec::new(),
             effective_launch_profile: None,
@@ -291,25 +288,9 @@ fn backend_issue_monitor_status_serializes_for_monitor_card() {
     assert_eq!(value["status"]["active_issue_number"], 42);
     assert_eq!(value["status"]["launch_profile_source"], "last_settings");
     let mut status = value["status"].clone();
-    status["tier_facts"] = serde_json::json!([{
-        "issue_number": 42, "recorded_launch_tier": 0, "recorded_landing_tier": 0,
-        "history_floor": 0, "minimum_tier_override": 0,
-        "agent_failures": 1, "next_minimum_tier": 1,
-        "confirmed_launch": {"tier": 0, "window_id": "tab-1::agent-42", "delivery_id": "launch:effect-42"}
-    }]);
-    let decoded: IssueMonitorStatusView = serde_json::from_value(status.clone()).unwrap();
-    assert_eq!(
-        serde_json::to_value(decoded).unwrap()["tier_facts"],
-        status["tier_facts"]
-    );
-    status.as_object_mut().unwrap().remove("tier_facts");
     status.as_object_mut().unwrap().remove("needs_human_count");
     let legacy: IssueMonitorStatusView = serde_json::from_value(status).unwrap();
     assert_eq!(legacy.needs_human_count, None);
-    assert!(serde_json::to_value(legacy)
-        .unwrap()
-        .get("tier_facts")
-        .is_none());
     assert_eq!(
         value["status"]["launch_profile_summary"],
         "codex / gpt-5.5 / high / host"

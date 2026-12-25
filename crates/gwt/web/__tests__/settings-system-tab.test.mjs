@@ -8,6 +8,7 @@
 // settings-surface.js. Renderer/source patterns are pinned against the
 // extracted module; receive() dispatch case arms stay pinned to app.js.
 
+import { createDeveloperMode } from "../developer-mode.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -61,8 +62,9 @@ function loadFunctionWithDeps(name, deps) {
   )();
 }
 
-function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
+function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager, createDeveloperMode, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
+  if (createDeveloperMode) Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
   // linkedom exposes HTMLSelectElement.value as getter-only.
   Object.defineProperty(window.HTMLSelectElement.prototype, "value", { configurable: true, writable: true, value: "" });
   const sent = [];
@@ -77,7 +79,9 @@ function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mo
     AUTOMATIC_REPORTS_NOTE, document, window, createInteractionGuard, createUiStateStore, setControlExplanation, bindControlExplanations, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason,
     SETUP_REVIEW_STEPS, firstRunSetupUrlPath,
   );
+  const developerMode = createDeveloperMode?.({ replies: createUiStateStore(null), send: message => { sent.push(message); return "sent"; } });
   const surface = factory({
+    developerMode,
     scheduleFrame: frameScheduler,
     send: message => { const result = onSend?.(message); sent.push(message); return result; },
     createNode(tag, className, text) {
@@ -95,7 +99,7 @@ function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mo
     },
   });
   const body = document.querySelector("main");
-  return { surface, body, document, window, sent, flush };
+  return { surface, body, document, window, sent, flush, developerMode };
 }
 
 test("Hook Center is a project Settings tab that starts a read-only audit on selection", () => {
@@ -1771,4 +1775,20 @@ test("the number of Monitor output lines is not a setting (settings-and-profiles
   assert.equal(body.querySelector('[aria-label="Monitor output lines"]'), null);
   assert.doesNotMatch(body.textContent, /output lines/i);
   assert.doesNotMatch(settingsSource, /works_preview_lines|worksPreviewLines/);
+});
+
+test("Developer Mode stands under Measurement and is read only while that tab is shown", () => {
+  const { surface, body, sent, developerMode } = createSettingsHarness({ createDeveloperMode });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const asked = () => sent.filter(message => message.kind === "developer_mode");
+  assert.equal(asked().length, 0);
+  body.querySelector('[data-settings-tab="metrics"]').click();
+  assert.deepEqual(asked().map(message => message.action), ["status"]);
+  const panel = body.querySelector('[data-settings-panel="metrics"]');
+  const titles = () => [...panel.querySelectorAll(".settings-row-title")].map(title => title.textContent);
+  assert.deepEqual(titles().slice(2), ["Developer Mode", "Record for a while", "Record the next start"]);
+  assert.match(panel.textContent, /changes only what is recorded, not how gwt works/);
+  assert.ok(developerMode);
+  body.querySelector('[data-settings-tab="general"]').click();
+  assert.equal(titles().length, 2);
 });

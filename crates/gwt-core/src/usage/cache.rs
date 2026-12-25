@@ -94,8 +94,22 @@ impl CodexTranscript {
 struct ClaudeTranscript {
     session: SessionUsage,
     events: Vec<ConsumptionEvent>,
+    /// The answer behind each of `events`. A continued conversation copies
+    /// earlier answers into its own transcript.
+    event_answers: Vec<Option<u64>>,
+    recent_answers: claude::RecentAnswers<CountedAnswer>,
     observed_at: Option<UtcTimestamp>,
     incomplete: bool,
+}
+
+/// What one answer added to the summary, so its next line can replace it.
+struct CountedAnswer {
+    input: u64,
+    output: u64,
+    total: u64,
+    cache_read: Option<u64>,
+    cache_creation: Option<u64>,
+    event: Option<usize>,
 }
 
 impl Default for ClaudeTranscript {
@@ -103,6 +117,8 @@ impl Default for ClaudeTranscript {
         Self {
             session: claude::parse_claude_transcript("", ""),
             events: Vec::new(),
+            event_answers: Vec::new(),
+            recent_answers: claude::RecentAnswers::default(),
             observed_at: None,
             incomplete: false,
         }
@@ -115,19 +131,40 @@ impl ClaudeTranscript {
         if next.state != UsageState::Ok {
             return;
         }
+        let Ok(obj) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let answer = claude::answer_key(&obj);
+        let counted = answer.and_then(|answer| self.recent_answers.get(answer));
         let session = &mut self.session;
         let first = session.state != UsageState::Ok;
         session.state = UsageState::Ok;
-        session.input_tokens += next.input_tokens;
-        session.output_tokens += next.output_tokens;
-        session.total_tokens += next.total_tokens;
+        let replaced =
+            |tokens: u64, old: Option<u64>, new: u64| tokens.saturating_sub(old.unwrap_or(0)) + new;
+        session.input_tokens = replaced(
+            session.input_tokens,
+            counted.map(|counted| counted.input),
+            next.input_tokens,
+        );
+        session.output_tokens = replaced(
+            session.output_tokens,
+            counted.map(|counted| counted.output),
+            next.output_tokens,
+        );
+        session.total_tokens = replaced(
+            session.total_tokens,
+            counted.map(|counted| counted.total),
+            next.total_tokens,
+        );
         session.cache_read_tokens = if first {
             next.cache_read_tokens
         } else {
             session
                 .cache_read_tokens
                 .zip(next.cache_read_tokens)
-                .map(|(a, b)| a + b)
+                .map(|(sum, new)| {
+                    replaced(sum, counted.and_then(|counted| counted.cache_read), new)
+                })
         };
         session.cache_creation_tokens = if first {
             next.cache_creation_tokens
@@ -135,7 +172,9 @@ impl ClaudeTranscript {
             session
                 .cache_creation_tokens
                 .zip(next.cache_creation_tokens)
-                .map(|(a, b)| a + b)
+                .map(|(sum, new)| {
+                    replaced(sum, counted.and_then(|counted| counted.cache_creation), new)
+                })
         };
         if next.model.is_some() {
             session.model = next.model;
@@ -151,12 +190,32 @@ impl ClaudeTranscript {
             session.context_used_tokens,
             session.context_limit_tokens,
         );
-        let events = consumption::parse_claude_events(line);
-        self.incomplete |= events.is_empty();
-        if let Some((at, _)) = events.last() {
-            self.observed_at = Some(*at);
+        let mut index = counted.and_then(|counted| counted.event);
+        match consumption::claude_event(&obj) {
+            None => self.incomplete = true,
+            Some(event) => {
+                self.observed_at = Some(event.0);
+                match index {
+                    Some(index) => self.events[index] = event,
+                    None => {
+                        index = Some(self.events.len());
+                        self.events.push(event);
+                        self.event_answers.push(answer);
+                    }
+                }
+            }
         }
-        self.events.extend(events);
+        self.recent_answers.replace(
+            answer,
+            CountedAnswer {
+                input: next.input_tokens,
+                output: next.output_tokens,
+                total: next.total_tokens,
+                cache_read: next.cache_read_tokens,
+                cache_creation: next.cache_creation_tokens,
+                event: index,
+            },
+        );
     }
 }
 
@@ -438,6 +497,7 @@ impl UsageCache {
         self.consumption_paths
             .insert(provider, paths.iter().cloned().collect());
         let mut events = Vec::new();
+        let mut answers = HashSet::new();
         for path in paths {
             match provider {
                 UsageProvider::Codex => {
@@ -447,7 +507,16 @@ impl UsageCache {
                 }
                 UsageProvider::ClaudeCode => {
                     if let Some(summary) = self.claude.read(&path, ClaudeTranscript::apply) {
-                        events.extend_from_slice(&summary.events);
+                        events.extend(
+                            summary
+                                .events
+                                .iter()
+                                .zip(&summary.event_answers)
+                                .filter(|(_, answer)| {
+                                    answer.is_none_or(|answer| answers.insert(answer))
+                                })
+                                .map(|(event, _)| *event),
+                        );
                     }
                 }
                 _ => {}
@@ -517,6 +586,68 @@ mod tests {
         cache.begin_poll();
         assert!(cache.codex_session_at(home.path(), "owned", now).is_some());
         assert_eq!(cache.bytes_read(), bytes);
+    }
+
+    /// Claude Code writes an answer once per content block and repeats its
+    /// usage; a continued conversation copies the answers before it.
+    #[test]
+    fn one_claude_answer_counts_once_however_many_lines_report_it() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("projects/project");
+        fs::create_dir_all(&project).unwrap();
+        let line = |id: &str, second: u32, output: u64| {
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": format!("2026-10-15T12:00:{second:02}Z"),
+                "requestId": format!("req_{id}"),
+                "message": {"id": id, "usage": {
+                    "input_tokens": 10, "output_tokens": output,
+                    "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5
+                }}
+            })
+            .to_string()
+                + "\n"
+        };
+        let first = line("msg_1", 0, 1) + &line("msg_2", 1, 7) + &line("msg_1", 2, 3);
+        fs::write(project.join("one.jsonl"), &first).unwrap();
+        let now = UtcTimestamp::parse_rfc3339("2026-10-15T12:30:30Z").unwrap();
+        let mut cache = UsageCache::default();
+        let read = |cache: &mut UsageCache| {
+            cache.begin_poll();
+            cache.claude_session_at(home.path(), "one", now).unwrap()
+        };
+        let usage = read(&mut cache);
+        assert_eq!((usage.input_tokens, usage.output_tokens), (20, 10));
+        assert_eq!(usage.total_tokens, 240);
+        assert_eq!(usage.cache_read_tokens, Some(200));
+        assert_eq!(usage.cache_creation_tokens, Some(10));
+        assert_eq!(usage.telemetry.unwrap().today_tokens, Some(240));
+
+        // The answer goes on after a poll.
+        let last = line("msg_1", 3, 30);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(project.join("one.jsonl"))
+            .unwrap()
+            .write_all(last.as_bytes())
+            .unwrap();
+        let usage = read(&mut cache);
+        assert_eq!((usage.input_tokens, usage.output_tokens), (20, 37));
+        let whole = claude::parse_claude_transcript("one", &(first.clone() + &last));
+        assert_eq!(usage.total_tokens, whole.total_tokens);
+        assert_eq!(usage.cache_read_tokens, whole.cache_read_tokens);
+
+        fs::write(
+            project.join("two.jsonl"),
+            first + &last + &line("msg_3", 4, 2),
+        )
+        .unwrap();
+        cache.begin_poll();
+        let week_start = now - SignedDuration::days(1);
+        let consumption = cache.claude_consumption(home.path(), week_start, now);
+        assert_eq!(consumption.this_week.input, 30);
+        assert_eq!(consumption.this_week.output, 39);
+        assert_eq!(consumption.this_week.cached, 315);
     }
 
     #[test]

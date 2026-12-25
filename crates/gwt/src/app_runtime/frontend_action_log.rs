@@ -768,6 +768,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("update_system_settings", "settings")
             .target(language)
             .force(codex_trust_managed_hooks.unwrap_or(false)),
+        FrontendEvent::DeveloperMode { request, .. } => {
+            FrontendUserActionLog::new("developer_mode", "settings").mode(request.name())
+        }
         FrontendEvent::GetMachineSettings => {
             FrontendUserActionLog::new("get_machine_settings", "settings")
         }
@@ -904,11 +907,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("issue_monitor_queue_move", "issue_monitor")
                 .target(issue_number.to_string())
         }
-        FrontendEvent::SetIssueMonitorTier {
-            issue_number, tier, ..
-        } => FrontendUserActionLog::new("set_issue_monitor_tier", "issue_monitor")
-            .target(issue_number.to_string())
-            .mode(tier.to_string()),
         FrontendEvent::OpenIssueMonitor => {
             FrontendUserActionLog::new("open_issue_monitor", "issue_monitor")
         }
