@@ -251,7 +251,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(accounts.getByRole('heading', { name: 'Usage by provider' })).toBeVisible();
       await expect(accounts.getByRole('region', { name: /^(Hermes Agent|OpenClaw|OpenCode) accounts$/ })).toHaveCount(0);
       await compare(project, 'accounts', 'tools', 'tools-pool');
-      await accounts.getByRole('button', { name: 'Tool management' }).click();
+      await accounts.getByRole('button', { name: 'Tools section' }).click();
       await expect(project.locator('.surface-area')).toContainText(/Tools/i);
       await compare(project, 'tool-management', 'tools', 'tools-supported');
       await navigation.getByRole('button', { name: 'Settings', exact: true }).click();

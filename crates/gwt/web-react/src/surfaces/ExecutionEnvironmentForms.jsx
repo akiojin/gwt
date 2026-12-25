@@ -1,22 +1,12 @@
-import { useEffect, useId, useState } from "react";
-import { CopilotTokenFields, submitCopilot } from "./AccountPool.jsx";
+import { useState } from "react";
 
 // Issue #7741 (SPEC #7007 items 77-82): adding an execution environment and
 // what can be changed on one. Every choice comes from the backend; one that
 // is not available stays visible, disabled, with its reason.
 
-function Choice({ name, checked, label, hint, reason, onPick }) {
-  return (
-    <label className="gwt-env__choice" data-blocked={reason ? "" : undefined}>
-      <input type="radio" name={name} checked={checked} disabled={Boolean(reason)} onChange={onPick} />
-      <span><b>{label}</b>{reason || hint ? <span>{reason || hint}</span> : null}</span>
-    </label>
-  );
-}
-
 // Every project that takes new ones starts using this one at once
 // (runtime-environment-model FR-021), so it is said before it is added.
-function LaterProjects({ projects }) {
+export function LaterProjects({ projects }) {
   if (!projects.length) return null;
   return (
     <div className="exec-env__hint exec-env__later" data-later-projects>
@@ -31,85 +21,42 @@ function LaterProjects({ projects }) {
   );
 }
 
-// Tool first, then what it connects to, the same two steps for every tool.
-export function AddEnvironment({ model, headingRef, onNavigate, onAdd, onSignIn, onSaveCopilot }) {
-  const id = useId();
-  const [toolId, setToolId] = useState(null);
-  const [chosen, choose] = useState(null);
-  const [name, setName] = useState(null);
-  const tools = model.choices || [];
-  const tool = tools.find(item => item.id === toolId) || null;
-  const usable = (tool?.connections || []).filter(item => !item.blockedReason);
-  const connection = usable.find(item => item.id === chosen) || (usable.length === 1 ? usable[0] : null);
-  const copilot = tool?.id === "gh" && connection?.kind === "sign_in";
-  const label = connection?.kind === "account" ? "Add" : copilot ? "Save sign-in" : "Start sign-in";
+// The other tools on one account's plan. A tool that may not use it stays
+// listed with the reason.
+export function SharedTools({ account, choices = [], sharing, saving, onOpen, onAdd }) {
+  if (!account || (!choices.length && !sharing.length)) return null;
   return (
-    <>
-      <div className="exec-env__header">
-        <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Execution environments</button>
-        <h1 ref={headingRef} tabIndex={-1}>Add an execution environment</h1>
-        <p className="exec-env__lead">Choose a tool, then what it connects to.</p>
-      </div>
-      {!model.loaded ? <p className="exec-env__hint" role="status">Loading tools…</p> : null}
-      <form className="gwt-env__form" aria-label="Add an execution environment" onSubmit={event => {
-        event.preventDefault();
-        if (!connection || model.saving) return;
-        if (connection.kind === "account") onAdd({ account_id: connection.accountId, via_tool: tool.id, name: (name ?? connection.name).trim() || null });
-        else if (copilot) submitCopilot(event.currentTarget, (login, token) => onSaveCopilot(null, login, token));
-        else onSignIn(tool.id);
-      }}>
-        <fieldset>
-          <legend>Tool</legend>
-          <div className="gwt-env__choices">
-            {tools.map(item => {
-              // One reason for every connection is the tool's own; several are read per connection.
-              const reasons = new Set(item.connections.map(option => option.blockedReason));
-              return <Choice key={item.id} name={`${id}-tool`} checked={tool?.id === item.id} label={item.name}
-                hint={reasons.has(null) ? item.note : "Nothing else can be connected now. Choose it to see why."}
-                reason={reasons.size === 1 ? [...reasons][0] : null} onPick={() => { setToolId(item.id); choose(null); setName(null); }} />;
-            })}
-          </div>
-        </fieldset>
-        {tool ? (
-          <fieldset>
-            <legend>{`Connect ${tool.name} to`}</legend>
-            <div className="gwt-env__choices">
-              {tool.connections.map(item => (
-                <Choice key={item.id} name={`${id}-connection`} checked={connection?.id === item.id} label={item.label} hint={item.hint}
-                  reason={item.blockedReason} onPick={() => { choose(item.id); setName(null); }} />
-              ))}
-            </div>
-          </fieldset>
-        ) : null}
-        {connection?.kind === "account" ? (
-          <>
-            <label className="exec-env__field">
-              <span>Name</span>
-              <input type="text" value={name ?? connection.name} onChange={event => setName(event.target.value)} />
-            </label>
-            <p className="exec-env__hint">{`Sign in to this plan in ${tool.name} itself. gwt reads its settings and does not change them.`}</p>
-          </>
-        ) : copilot ? <CopilotTokenFields /> : null}
-        {connection ? <LaterProjects projects={(model.laterProjects || []).filter(project => connection.kind === "sign_in" || !project.signInsOnly)} /> : null}
-        {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
-        <div className="exec-env__actions">
-          <button type="button" onClick={() => onNavigate("environments")}>Cancel</button>
-          <button type="submit" className="exec-env__primary" disabled={!connection || model.saving}>{label}</button>
-        </div>
-        {connection ? null : <p className="exec-env__reason">{tool ? "Choose what it connects to." : "Choose a tool."}</p>}
-      </form>
-    </>
+    <section className="exec-env__detail" aria-label="Other tools on this plan">
+      <h2>Other tools on this plan</h2>
+      <ul className="gwt-env__choices gwt-account__tools">
+        {sharing.map(item => (
+          <li key={item.id}>
+            <span><b>{item.toolName}</b></span>
+            <button type="button" aria-label={`Details for ${item.toolName}`} onClick={() => onOpen(item.id)}>Details</button>
+          </li>
+        ))}
+        {choices.map(item => (
+          <li key={item.tool} data-blocked={item.blockedReason ? "" : undefined}>
+            <span><b>{item.toolName}</b>{item.blockedReason || item.note ? <span>{item.blockedReason || item.note}</span> : null}</span>
+            {item.blockedReason ? null : (
+              <button type="button" aria-label={`Use this plan in ${item.toolName}`} disabled={saving} onClick={() => onAdd({ account_id: account.id, via_tool: item.tool, name: item.name })}>Use here</button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
-export function EnvironmentName({ name, onSave }) {
+// `automatic` is what stands there until the person gives a name.
+export function EnvironmentName({ name, automatic = null, onSave }) {
   const [value, setValue] = useState(name);
   const next = value.trim();
   return (
     <form className="gwt-env__name" aria-label="Name" onSubmit={event => { event.preventDefault(); if (next && next !== name) onSave(next); }}>
       <label className="exec-env__field">
         <span>Name</span>
-        <input type="text" value={value} onChange={event => setValue(event.target.value)} />
+        <input type="text" value={value} placeholder={automatic || undefined} onChange={event => setValue(event.target.value)} />
       </label>
       <button type="submit" disabled={!next || next === name}>Rename</button>
     </form>

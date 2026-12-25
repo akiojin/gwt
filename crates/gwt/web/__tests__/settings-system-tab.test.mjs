@@ -11,6 +11,7 @@
 import { createDeveloperMode } from "../developer-mode.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "../supported-agents.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -71,12 +72,12 @@ function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mo
   const frames = new Set();
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
   const frameScheduler = scheduleFrame || (callback => { frames.add(callback); return () => frames.delete(callback); });
-  const factory = Function("AUTOMATIC_REPORTS_NOTE", "document", "window", "createInteractionGuard", "createUiStateStore", "setControlExplanation", "bindControlExplanations",
+  const factory = Function("AUTOMATIC_REPORTS_NOTE", "NO_SUPPORTED_AGENTS", "createSupportedAgents", "supportedAgentMaintained", "supportedAgentsListed", "document", "window", "createInteractionGuard", "createUiStateStore", "setControlExplanation", "bindControlExplanations",
     "renderIndexSettingsPanel", "renderCustomAgentEnvEditor", "renderHookCenterPanel", "hookRepairUnavailableReason",
     "SETUP_REVIEW_STEPS", "firstRunSetupUrlPath", `${settingsSource
       .replace(/^import .*;\r?\n/gm, "")
       .replace(/^export /gm, "")}\nreturn createSettingsSurface;`)(
-    AUTOMATIC_REPORTS_NOTE, document, window, createInteractionGuard, createUiStateStore, setControlExplanation, bindControlExplanations, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason,
+    AUTOMATIC_REPORTS_NOTE, NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed, document, window, createInteractionGuard, createUiStateStore, setControlExplanation, bindControlExplanations, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason,
     SETUP_REVIEW_STEPS, firstRunSetupUrlPath,
   );
   const developerMode = createDeveloperMode?.({ replies: createUiStateStore(null), send: message => { sent.push(message); return "sent"; } });
@@ -899,15 +900,15 @@ test("Supported Agents sends maintenance requests and exposes failures and autom
   assert.match(panel.textContent, /installed agents with a verified update route/i);
   // Issue #7744: only the windows running a tool hold back its maintenance.
   assert.match(panel.textContent, /refused while an agent window is running that tool/i);
-  const supportedAgentsModel = createUiStateStore({
-    agents, autoUpdate: false, maintenanceByAgent: {},
-  });
-  const handlers = Function("supportedAgentsModel", "send", `
+  const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS);
+  const supported = createSupportedAgents({ send: message => messages.push(message), model: supportedAgentsModel });
+  const handlers = Function("supportedAgentsModel", "supportedAgents", "supportedAgentsListed", "supportedAgentMaintained", "renderSupportedAgentPanels", "send", `
     ${extractFunctionSource(settingsSource, "supportedAgentPanelOptions")}
     ${extractFunctionSource(settingsSource, "applySupportedAgentList")}
     ${extractFunctionSource(settingsSource, "applySupportedAgentMaintenance")}
     return { supportedAgentPanelOptions, applySupportedAgentList, applySupportedAgentMaintenance };
-  `)(supportedAgentsModel, message => messages.push(message));
+  `)(supportedAgentsModel, supported, supportedAgentsListed, supportedAgentMaintained, () => {}, message => messages.push(message));
+  handlers.applySupportedAgentList({ agents, auto_update: false, maintenance_pending: false });
   let renders = 0;
   supportedAgentsModel.subscribe(state => state, state => {
     renders += 1;

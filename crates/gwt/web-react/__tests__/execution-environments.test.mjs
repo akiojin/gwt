@@ -6,7 +6,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
 import { ExecutionEnvironments } from "../src/surfaces/ExecutionEnvironments.jsx";
-import { accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows } from "../../web/execution-environments.js";
+import { accountColumn, accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows, toolRows } from "../../web/execution-environments.js";
 import { createUiStateStore } from "../../web/ui-state-store.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,14 +100,14 @@ async function mount(reported, {
   const focused = [];
   window.HTMLElement.prototype.focus = function focus() { focused.push(this); };
   const known = loaded ? definitions : null;
+  const rows = connectionRows(known, accountPools(known, accountRows(snapshot)), environmentRows(known, snapshot, agents));
   const state = () => ({
-    loaded, definitions: known,
-    rows: connectionRows(known, accountPools(known, accountRows(snapshot)), environmentRows(known, snapshot, agents)),
+    loaded, definitions: known, rows, column: accountColumn(known, rows),
     choices: addChoices(known), activeSessions: known?.active_sessions || [], providerUsage: providerRows(snapshot),
     error: null, saving: false, saved: false, ...extra,
   });
   const model = createUiStateStore({ ...state(), view }, { scheduleFrame: callback => { callback(); return () => {}; } });
-  const calls = { tools: 0, collection: [], rendered: [], added: [], updated: [], deleted: [], pool: [], priority: [] };
+  const calls = { tools: [], collection: [], rendered: [], added: [], updated: [], deleted: [], pool: [], priority: [], server: [] };
   const navigate = (name, key = null) => model.update(current => ({ ...current, view: { name, key } }));
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(ExecutionEnvironments, {
@@ -117,7 +117,9 @@ async function mount(reported, {
       return { account: { provider }, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
     },
     onNavigate: navigate,
-    onOpenToolManagement: () => { calls.tools += 1; },
+    onTool: (kind, id) => calls.tools.push([kind, id]),
+    onCopy: text => calls.tools.push(["copy", text]),
+    onAutoUpdate: enabled => calls.tools.push(["auto", enabled]),
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
     onCheckAgain: () => { calls.checked = (calls.checked || 0) + 1; },
     onAdd: input => calls.added.push(input),
@@ -127,10 +129,15 @@ async function mount(reported, {
     onAddPoolAccount: tool => calls.pool.push(["add", tool]),
     onSignInPoolAccount: id => calls.pool.push(["sign-in", id]),
     onSaveCopilotAccount: (...values) => calls.pool.push(["save-copilot", ...values]),
-    onMove: (id, direction) => calls.pool.push(["move", id, direction]),
+    onMove: (id, to) => calls.pool.push(["move", id, to]),
+    onUse: (id, on) => calls.pool.push(["on", id, on]),
+    onSaveApiKey: (tool, key) => calls.pool.push(["api-key", tool, key]),
+    onLook: (address, key) => calls.server.push(["look", address, key]),
+    onForgetLook: () => calls.server.push(["forget"]),
+    onAddServer: input => calls.server.push(["add", input]),
+    onChangeServer: action => calls.server.push(["change", action]),
     onRename: (id, name) => calls.pool.push(["rename", id, name]),
     onUseForPm: (id, used) => calls.pool.push(["pm", id, used]),
-    onUsePoolAccount: id => calls.pool.push(["use", id]),
     onDeletePoolAccount: id => calls.pool.push(["delete", id]),
     onResumeNextPoolAccount: id => calls.pool.push(["resume", id]),
   })));
@@ -143,7 +150,11 @@ async function mount(reported, {
   };
   const button = label => [...document.querySelectorAll("button")].find(item =>
     item.textContent.trim() === label || item.getAttribute("aria-label") === label);
-  return { document, model, calls, click, change, button, focused };
+  const type = async (element, value) => { await act(async () => {
+    // linkedom reports no change of a controlled field to React.
+    element[Object.keys(element).find(key => key.startsWith("__reactProps"))].onChange({ target: { value } });
+  }); };
+  return { document, model, calls, click, change, type, button, focused };
 }
 
 const second = { id: "claude-2", tool: "claude", tool_name: "Claude Code", service_name: "Claude", name: "Claude Code 2", sign_in: "signed_out" };
@@ -152,29 +163,30 @@ const withSecond = (...environments) => {
   return { ...view, accounts: [view.accounts[0], second, view.accounts[1]] };
 };
 const detail = key => ({ name: "detail", key });
-const rowOf = (document, id) => document.querySelector(`[data-environment="${id}"]`);
+const rowOf = (document, id) => document.querySelector(`[data-account="${id}"]`);
 const submit = async document => act(async () => {
   document.querySelector("form.gwt-env__form").dispatchEvent(new document.defaultView.Event("submit", { bubbles: true, cancelable: true }));
 });
 
-test("Issue #8713 keeps the tool sections in order and has no section of its own for accounts", async () => {
+test("Issue #8713 puts the accounts first and has no section for distribution", async () => {
   const { document } = await mount({ accounts: [] });
   const sections = [...document.querySelectorAll("[data-tool-section]")];
-  assert.deepEqual(sections.map(item => item.textContent), ["Agents", "Tools", "Execution environments", "Distribution", "Hooks"]);
-  assert.equal(sections[2].getAttribute("aria-current"), "page");
+  assert.deepEqual(sections.map(item => item.textContent), ["Accounts", "Tools", "Agents", "Hooks"]);
+  assert.equal(sections[0].getAttribute("aria-current"), "page");
 });
 
-test("a row is one tool and what it connects to, with every window of its plan", async () => {
+test("a row is one account with its maker, its tools and every window of its plan", async () => {
   const { document } = await mount({ accounts: [claude(), codex({ limit_reached: true })] }, { definitions: withSecond(definition("claude"), definition("codex")) });
-  const rows = [...document.querySelectorAll("[data-environment]")];
-  assert.deepEqual(rows.map(row => [row.dataset.environment, row.querySelector(".gwt-env__place").textContent, row.querySelector("b").textContent]), [
-    ["claude", "1", "Claude Code 1"], ["claude-2", "2", "Claude Code 2"], ["codex", "3", "Codex 1"],
+  const rows = [...document.querySelectorAll("[data-account]")];
+  assert.deepEqual(rows.map(row => [row.dataset.account, row.querySelector(".gwt-env__place").textContent, row.querySelector(".gwt-account__maker").textContent]), [
+    ["claude", "1", "Anthropic Claude"], ["claude-2", "2", "Anthropic Claude"], ["codex", "3", "OpenAI ChatGPT"],
   ]);
-  assert.match(rows[0].textContent, /Claude Code × Claude sign-in/);
+  assert.match(rows[0].querySelector(".gwt-env__open").textContent, /work@example\.test/);
+  assert.equal(rows[0].querySelector(".gwt-account__tools-used").textContent, "Claude Code");
   assert.deepEqual([...rows[0].querySelectorAll(".op-usage-win__lbl")].map(item => item.textContent), ["5-hour", "Weekly", "Opus weekly"]);
   assert.equal(rows[1].querySelector(".gwt-env__state").textContent, "Sign-in needed");
   assert.equal(rows[2].querySelector(".gwt-env__state").textContent, "Limit reached");
-  assert.doesNotMatch(document.body.textContent, /account/i, "people see tools and execution environments only");
+  assert.doesNotMatch(document.body.textContent, /environment/i, "people see tools and accounts only");
 });
 
 // spec-coverage G083, G090 and G092.
@@ -190,16 +202,40 @@ test("unreadable, old and paid usage are told apart from an unused plan", async 
   assert.equal(await stateOf(claude()), undefined);
 });
 
-test("rows are signed in to and moved from the list", async () => {
+const accountsOf = document => [...document.querySelectorAll("[data-account]")].map(row => row.dataset.account);
+
+test("accounts are signed in to, moved and switched off from the list", async () => {
   const definitions = withSecond(definition("claude"), definition("codex"));
   definitions.pool_providers.push({ tool: "claude", tool_name: "Claude Code", service_name: "Claude" });
-  const { click, button, calls } = await mount({ accounts: [claude(), codex()] }, { definitions });
-  assert.equal(button("Sign in to Claude Code 1"), undefined);
+  const { document, click, button, calls } = await mount({ accounts: [claude(), codex()] }, { definitions });
+  assert.deepEqual(accountsOf(document), ["claude", "claude-2", "codex"]);
+  const press = (id, name) => rowOf(document, id).querySelector(`[data-move="${name}"]`);
   await click(button("Sign in to Claude Code 2"));
-  assert.equal(button("Move Claude Code 1 up").disabled, true);
-  assert.equal(button("Move Codex 1 down").disabled, true);
-  await click(button("Move Codex 1 up"));
-  assert.deepEqual(calls.pool, [["sign-in", "claude-2"], ["move", "codex", "up"]]);
+  assert.equal(press("claude", "up").disabled, true);
+  assert.equal(press("codex", "down").disabled, true);
+  await click(press("codex", "up"));
+  assert.match(document.querySelector('.repo-screen__sr[role="status"]').textContent, /^Codex 1 is number 2 now\.$/);
+  await click(rowOf(document, "claude").querySelector('[role="switch"]'));
+  assert.deepEqual(calls.pool, [["sign-in", "claude-2"], ["move", "codex", 1], ["on", "claude", false]]);
+});
+
+test("a second press at the same spot goes on with the account that just moved", async () => {
+  const { document, model, calls } = await mount({ accounts: [claude(), codex()] }, { definitions: withSecond(definition("claude"), definition("codex")) });
+  const press = async (id, at) => act(async () => {
+    const event = new document.defaultView.Event("click", { bubbles: true });
+    Object.defineProperties(event, { clientX: { value: 500 }, clientY: { value: 200 }, detail: { value: 1 }, timeStamp: { value: at } });
+    rowOf(document, id).querySelector('[data-move="down"]').dispatchEvent(event);
+  });
+  await press("claude", 1000);
+  await act(async () => model.update(state => {
+    const [first, second, third] = state.column;
+    return { ...state, column: [{ ...second, place: 1, canMoveUp: false }, { ...first, place: 2, canMoveUp: true }, third] };
+  }));
+  // The other account is under the pointer now.
+  await press("claude-2", 1600);
+  assert.deepEqual(calls.pool, [["move", "claude", 1], ["move", "claude", 2]]);
+  await press("claude-2", 9000);
+  assert.deepEqual(calls.pool.at(-1), ["move", "claude-2", 1], "later, a press is for the row it is on");
 });
 
 test("the landing view chooses the open project's environments and a page without a project has none", async () => {
@@ -229,24 +265,24 @@ test("the landing view chooses the open project's environments and a page withou
 
 test("empty and loading states are told apart", async () => {
   const empty = await mount({ accounts: [] }, { definitions: definitionsOf() });
-  assert.match(empty.document.body.textContent, /No execution environments yet/);
+  assert.match(empty.document.body.textContent, /No accounts yet/);
   const loading = await mount(null, { loaded: false });
-  assert.match(loading.document.body.textContent, /Loading execution environments…/);
+  assert.match(loading.document.body.textContent, /Loading accounts…/);
 });
 
 test("a row opens its detail with the usage card, its sign-in and the projects that use it", async () => {
   const listed = definition("codex", { projects: [{ project_root: "/p/alpha", title: "alpha", priority: 2 }] });
-  const { document, click, button, calls, focused } = await mount({ accounts: [codex({ account_label: "work@example.test", plan: "Plus" })] }, { definitions: definitionsOf(listed) });
+  const { document, model, click, button, calls, focused } = await mount({ accounts: [codex({ account_label: "work@example.test", plan: "Plus" })] }, { definitions: definitionsOf(listed) });
   assert.deepEqual(focused, [], "the first render leaves focus alone");
-  await click(button("Details for Codex 1"));
-  assert.equal(document.querySelector("h1").textContent, "Codex 1");
+  await click(rowOf(document, "codex").querySelector(".gwt-env__open"));
+  assert.equal(document.querySelector("h1").textContent, "OpenAI ChatGPT");
   assert.equal(focused.at(-1), document.querySelector("h1"));
   assert.equal(document.querySelector("[data-usage-slot] .op-usage-card__name").textContent, "usage card for codex:codex");
   assert.ok(calls.rendered.includes("codex:codex"));
   assert.match(document.body.textContent, /Signed in · work@example\.test · Plus/);
-  assert.equal(document.querySelector("[data-used-by]").textContent, "alpha (number 2)");
+  assert.equal(document.querySelector("[data-used-by]").textContent, "alpha");
   await click(button("Tool update available"));
-  assert.equal(calls.tools, 1);
+  assert.deepEqual(model.read().view, { name: "tool", key: "codex" });
 });
 
 test("Claude usage collection is switched from the detail", async () => {
@@ -261,7 +297,7 @@ test("Claude usage collection is switched from the detail", async () => {
 test("an environment that shares a plan says so, and one the Project Manager leaves out can be added", async () => {
   const definitions = definitionsOf(definition("claude"), hermes());
   const own = await mount({ accounts: [claude()] }, { definitions, view: detail("claude") });
-  assert.match(own.document.body.textContent, /Claude Code 1 \(via Hermes Agent\) uses the same plan/);
+  assert.match(own.document.body.textContent, /Hermes Agent uses the same plan/);
   const only = own.document.querySelector('[aria-label="Tool and connection"] input[type=checkbox]');
   assert.deepEqual([only.checked, only.disabled], [true, true], "the last one stays");
   const via = await mount({ accounts: [claude()] }, { definitions, view: detail("claude:hermes") });
@@ -271,25 +307,86 @@ test("an environment that shares a plan says so, and one the Project Manager lea
   assert.deepEqual(via.calls.pool, [["pm", "claude:hermes", true]]);
 });
 
-test("adding starts with the tool and explains what cannot be connected", async () => {
-  const { document, click, button, calls } = await mount({ accounts: [claude()] });
-  await click(button("Add an execution environment"));
-  const choice = text => [...document.querySelectorAll(".gwt-env__choice")].find(item => item.querySelector("b").textContent === text);
-  assert.equal(choice("Antigravity CLI").querySelector("input").disabled, true);
-  assert.match(choice("Antigravity CLI").textContent, /not installed/);
-  assert.match(choice("Hermes Agent").textContent, /only in its own apps/);
-  assert.equal(button("Start sign-in").disabled, true);
+const makerOf = (document, id) => document.querySelector(`[data-maker="${id}"]`);
+const withKeys = (view = DEFAULT_DEFINITIONS) => ({
+  ...view, pool_providers: view.pool_providers.map(item => (item.tool === "claude" ? { ...item, api_key: { service: "Anthropic" } } : item)),
+});
 
-  await click(choice("Claude Code").querySelector("input"));
-  assert.ok(choice("Sign in to Claude"));
+test("adding starts with whose account it is, and a plan needs only its sign-in", async () => {
+  const { document, click, button, calls } = await mount({ accounts: [claude()] });
+  await click(button("Add account"));
+  assert.deepEqual([...document.querySelectorAll("[data-maker]")].map(item => item.dataset.maker), ["claude", "gh", "agy", "local"]);
+  assert.equal(makerOf(document, "agy").disabled, true);
+  assert.match(makerOf(document, "agy").textContent, /not installed/);
+  await click(makerOf(document, "claude"));
+  assert.equal(document.querySelector("h1").textContent, "Add an Anthropic Claude account");
+  assert.equal(document.querySelector('[aria-label="How to use it"]'), null, "there is only one way");
   await submit(document);
   assert.deepEqual(calls.pool, [["add", "claude"]]);
+});
 
-  await click(choice("OpenClaw").querySelector("input"));
-  assert.match(choice("Claude plan").textContent, /only in its own apps/);
-  assert.match(document.body.textContent, /gwt reads its settings and does not change them/);
+// tools-and-accounts FR-023: choosing the key is the person's choice, and what
+// it costs is said there in one line.
+test("an API key is chosen by the person, who sees that it is billed", async () => {
+  const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions: withKeys(), view: { name: "add", key: null } });
+  await click(makerOf(document, "claude"));
+  assert.doesNotMatch(document.body.textContent, /bills you/);
+  await click(button("API key"));
+  assert.match(document.body.textContent, /Anthropic bills you for what gwt uses with it\./);
+  const key = document.querySelector('[name="key"]');
+  assert.equal(key.getAttribute("type"), "password");
+  key.value = " fixture-key ";
   await submit(document);
+  assert.deepEqual(calls.pool, [["api-key", "claude", "fixture-key"]]);
+});
+
+// tools-and-accounts FR-015 to FR-018
+test("a local model is looked at first, then added with one of its models", async () => {
+  const { document, model, click, change, type, button, calls } = await mount({ accounts: [] }, { view: { name: "add", key: null } });
+  await click(makerOf(document, "local"));
+  assert.equal(button("Add").disabled, true);
+  assert.equal(button("Check the connection").disabled, true);
+  await type(document.querySelector('[name="address"]'), "http://192.168.0.20:1234");
+  document.querySelector('[name="key"]').value = "fixture-key";
+  await click(button("Check the connection"));
+  assert.deepEqual(calls.server.at(-1), ["look", "http://192.168.0.20:1234", "fixture-key"]);
+  const look = found => act(async () => model.update(state => ({ ...state, look: { address: "http://192.168.0.20:1234", checking: false, found: null, error: null, ...found } })));
+  await look({ error: "The server did not answer." });
+  assert.equal(document.querySelector('[role="alert"]').textContent, "The server did not answer.");
+  await look({ found: { models: ["one", "two"], sends_in_clear: true, tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] } });
+  assert.match(document.body.textContent, /not encrypted/);
+  assert.match(document.body.textContent, /Tools that can use it: Claude Code, Qwen Code \(not installed\)\./);
+  await change(document.querySelector('[name="model"]'), "two");
+  await submit(document);
+  assert.deepEqual(calls.server.at(-1), ["add", { address: "http://192.168.0.20:1234", model: "two", key: "fixture-key" }]);
+});
+
+test("a local model's key, model and name change on its own page", async () => {
+  const server = { id: "model-server-1", name: "192.168.0.20:1234", address: "http://192.168.0.20:1234", model: "one", models: ["one", "two"], key_end: "9c1d", tools: [], not_ready: null };
+  const { document, change, click, button, calls } = await mount({ accounts: [] }, { definitions: { ...DEFAULT_DEFINITIONS, model_servers: [server] }, view: detail("model-server-1") });
+  assert.match(document.body.textContent, /••••9c1d/);
+  assert.match(document.body.textContent, /No tool of gwt can use this server/);
+  await change(document.querySelector('[name="model"]'), "two");
+  await act(async () => document.querySelector('form[aria-label="Model"]').dispatchEvent(new document.defaultView.Event("submit", { bubbles: true, cancelable: true })));
+  await click(button("Read the list again"));
+  await click(button("Remove"));
+  await click(button("Delete…"));
+  await click(button("Delete"));
+  assert.deepEqual(calls.server, ["choose_model", "refresh", "set_key", "delete"].map(kind =>
+    ["change", { kind, id: "model-server-1", ...(kind === "choose_model" && { model: "two" }) }]));
+});
+
+test("another tool takes the plan of an account from its details", async () => {
+  const own = await mount({ accounts: [claude()] }, { view: detail("claude") });
+  const section = own.document.querySelector('[aria-label="Other tools on this plan"]');
+  assert.match(section.textContent, /Hermes Agent.*only in its own apps/);
+  assert.equal(section.querySelector("button"), null);
+  const { click, button, calls } = await mount({ accounts: [codex()] }, { view: detail("codex") });
+  await click(button("Use this plan in OpenClaw"));
   assert.deepEqual(calls.added, [{ account_id: "codex", via_tool: "openclaw", name: "ChatGPT (OpenClaw)" }]);
+  const shared = await mount({ accounts: [claude()] }, { definitions: definitionsOf(definition("claude"), hermes()), view: detail("claude") });
+  assert.deepEqual([...shared.document.querySelectorAll('[aria-label="Other tools on this plan"] button')].map(item => item.getAttribute("aria-label")),
+    ["Details for Hermes Agent"], "the account's own tool is not among the others");
 });
 
 // launch-profile-candidate-pool FR-4153
@@ -297,8 +394,8 @@ test("a mistake in a tool's settings file names the file, the line and the next 
   const problem = { path: "/home/dev/.codex/config.toml", line: 12, reason: "It does not follow the TOML format." };
   const definitions = definitionsOf(definition("codex", { settings_problem: problem }));
   const { document, click, button, calls } = await mount({ accounts: [] }, { definitions });
-  assert.match(document.querySelector(".gwt-env__row").textContent, /Settings file needs a fix/);
-  await click(document.querySelector(".gwt-env__open"));
+  assert.match(rowOf(document, "codex").textContent, /Settings file needs a fix/);
+  await click(rowOf(document, "codex").querySelector(".gwt-env__open"));
   const section = document.querySelector("[data-settings-problem]");
   assert.match(section.textContent, /Codex cannot read its settings file.*config\.toml.*Look at line 12/);
   await click(button("Check again"));
@@ -312,19 +409,15 @@ test("the projects that would use a new one at once are named before it is added
     { id: "b", title: "beta", signInsOnly: true, url: "/p/b?view=settings" },
   ];
   const { document, click } = await mount({ accounts: [claude()] }, { view: { name: "add", key: null }, extra: { laterProjects } });
-  const choice = text => [...document.querySelectorAll(".gwt-env__choice")].find(item => item.querySelector("b").textContent === text);
   assert.equal(document.querySelector("[data-later-projects]"), null);
-  await click(choice("Claude Code").querySelector("input"));
+  await click(makerOf(document, "claude"));
   assert.match(document.querySelector("[data-later-projects]").textContent, /^2 projects will use it/);
   assert.equal(document.querySelector("[data-later-projects] a").getAttribute("href"), "/p/a?view=settings");
-  // One that keeps its own list only takes another sign-in of what it has.
-  await click(choice("OpenClaw").querySelector("input"));
-  assert.match(document.querySelector("[data-later-projects]").textContent, /^1 project will use it as soon as you add it:alphaWhat/);
 });
 
 test("Copilot takes a masked token instead of a sign-in terminal", async () => {
   const { document, click, calls } = await mount({ accounts: [] }, { view: { name: "add", key: null } });
-  await click([...document.querySelectorAll(".gwt-env__choice")].find(item => item.querySelector("b").textContent === "GitHub Copilot").querySelector("input"));
+  await click(makerOf(document, "gh"));
   const token = document.querySelector('[name="token"]');
   assert.equal(token.getAttribute("type"), "password");
   document.querySelector('[name="login"]').value = "octo";
@@ -446,7 +539,7 @@ test("sessions can be resumed on the next sign-in", async () => {
     { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
   ] };
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions });
-  assert.match(document.querySelector("[data-account-session]").textContent, /Using Claude Code 1.*Claude Code 2 → Claude Code 1 \(rate limit\)/s);
+  assert.match(document.querySelector("[data-account-session]").textContent, /Using Claude work@example\.test.*Claude Code 2 → Claude work@example\.test \(rate limit\)/s);
   await click(button("Resume on the next sign-in"));
   assert.deepEqual(calls.pool, [["resume", "w1"]]);
 });
@@ -464,4 +557,46 @@ test("the usage of every tool marks unreadable usage as n/a", async () => {
     assert.match(item(provider).textContent, /n\/a/, provider);
     assert.match(item(provider).getAttribute("title"), /limits are unknown/, provider);
   }
+});
+
+// tools-and-accounts FR-028 and FR-029: the tools beside the accounts.
+const toolCatalog = (extra = {}) => ({
+  autoUpdate: false, maintenanceByAgent: {}, agents: [
+    ...agents.map(agent => ({ ...agent, available_version: "0.165.0" })),
+    { id: "opencode", name: "OpenCode", installed: false, install: { command: "npm install -g opencode-ai", source: "npm", may_edit_shell_startup: false } },
+  ], ...extra,
+});
+const mountTools = async (shown, view = { name: "tools", key: null }, extra = {}) => {
+  const known = definitionsOf(definition("claude"), definition("codex"));
+  const rows = connectionRows(known, accountPools(known, accountRows({ accounts: [] })), environmentRows(known, { accounts: [] }, agents));
+  return mount({ accounts: [] }, { definitions: known, view, extra: {
+    tools: toolRows(toolCatalog(extra), accountColumn(known, rows), [{ id: "codex", tool: "codex" }], shown),
+    toolsLoaded: true, autoUpdate: false, toolsError: "",
+  } });
+};
+
+test("the tools are rows with a name and buttons, and a press opens the rest", async () => {
+  const { document, click, button, calls } = await mountTools({ accounts: "claude" });
+  assert.equal(document.querySelector("h1").textContent, "Tools");
+  assert.equal(document.querySelector('[data-tool-section="tools"]').getAttribute("aria-current"), "page");
+  const row = id => document.querySelector(`[data-setup-check="${id}"]`);
+  assert.equal(row("opencode").querySelector(".gwt-initial__row").textContent, "OpenCodeInstall");
+  assert.equal(row("codex").querySelector(".gwt-initial__row").textContent, "Codex1 accountUpdateAdd account");
+  await click(button("Install: OpenCode"));
+  await click(button("Add account: Codex"));
+  await click(button("Details for Codex"));
+  await click(row("claude").querySelector(".gwt-initial__accounts button"));
+  const auto = document.querySelector(".settings-toggle input");
+  await act(async () => auto[Object.keys(auto).find(key => key.startsWith("__reactProps"))].onChange({ target: { checked: true } }));
+  assert.deepEqual(calls.tools, [["plan", "opencode"], ["addAccount", "codex"], ["open", "codex"], ["account", "claude"], ["auto", true]]);
+});
+
+test("a tool's details never call an unknown version up to date", async () => {
+  const extra = { agents: [{ ...agents[0], update_check_error: "The npm registry did not answer." }] };
+  const { document, model, click, button } = await mountTools({}, { name: "tool", key: "claude" }, extra);
+  assert.equal(document.querySelector("h1").textContent, "Claude Code");
+  assert.match(document.body.textContent, /The npm registry did not answer\./);
+  assert.doesNotMatch(document.body.textContent, /Up to date/);
+  await click(button("← Tools"));
+  assert.equal(model.read().view.name, "tools");
 });
