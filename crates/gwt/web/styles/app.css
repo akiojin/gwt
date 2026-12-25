@@ -3531,10 +3531,12 @@ summary.profile-group-title:focus-visible {
     flex-wrap: wrap;
   }
 
+  /* Rounded corners take no taps, so the whole square stays the target. */
   :root[data-theme] .settings-switch {
     width: 44px;
     height: 44px;
     min-height: 44px;
+    border-radius: 0;
   }
 
   .settings-switch::before {
@@ -7281,7 +7283,8 @@ a.gwt-hub__project:hover,
 .issue-queue-column .knowledge-row-main > div { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; }
 .issue-queue-column .knowledge-row-number { flex: 0 0 auto; min-width: 7ch; }
 .issue-queue-column .knowledge-row-title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.issue-queue-column .issue-card-labels { flex: 0 1 auto; flex-wrap: nowrap; margin: 0; overflow: hidden; }
+/* The title gives way first: a label cut to one letter says nothing. */
+.issue-queue-column .issue-card-labels { flex: 0 0 auto; flex-wrap: nowrap; max-width: 40%; margin: 0; overflow: hidden; }
 .issue-queue-column .knowledge-row-secondary { padding-left: calc(7ch + var(--space-2)); }
 .issue-queue-column .knowledge-row > :is(.issue-agent-status, .issue-card-updated) { grid-column: 2 / -1; }
 .issue-row-agents { display: flex; flex: 0 0 auto; gap: var(--space-0-5); }

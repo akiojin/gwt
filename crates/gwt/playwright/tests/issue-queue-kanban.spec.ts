@@ -1758,6 +1758,10 @@ test("the list groups issues by what they wait for and fits every width", async 
       return buttons.some(button => text.some(part => part.right > button.left + 0.5 && part.left < button.right - 0.5
         && part.bottom > button.top + 0.5 && part.top < button.bottom - 0.5));
     }).map(node => (node as HTMLElement).dataset.issueNumber)), `no button covers a row's text at ${width}px`).toEqual([]);
+    if (width > 600) {
+      expect(await row(page, 12).locator(".issue-card-label").evaluate(node => node.scrollWidth <= node.clientWidth),
+        `a label reads in full beside a long title at ${width}px`).toBe(true);
+    }
     const listShot = info.outputPath(`issues-list-${width}.png`);
     await page.screenshot({ path: listShot });
     await info.attach(`issues-list-${width}`, { path: listShot, contentType: "image/png" });
