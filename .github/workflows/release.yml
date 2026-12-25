@@ -193,7 +193,9 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: gwt-${{ matrix.platform }}
+          # Named after the build settings below: an existing cache is never
+          # rewritten, so new settings need a new name.
+          key: gwt-symbols-${{ matrix.platform }}
         continue-on-error: true
       # Issue #4191 AC-2: keyed on scripts/ci-apt.sh, which owns the package
       # list, so a changed set is never served the previous archive.
@@ -229,7 +231,31 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: ${{ needs.create-tag.outputs.prerelease == 'true' && 'thin' || 'fat' }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.create-tag.outputs.prerelease == 'true' && '16' || '1' }}
+          # The next step takes the symbols out of the binaries and keeps them.
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ${{ runner.os == 'Linux' && 'off' || 'packed' }}
         run: cargo build --release -p gwt --target ${{ matrix.target }} --bin gwt --bin gwtd
+      # release-flow FR-I04-1: what ships holds no symbols; the symbols of every
+      # release are kept under the build IDs of its binaries. The artifact name
+      # must not start with gwt-, or the release would publish it.
+      - name: Take the symbols out of the binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/release_symbols.py \
+            --bin-dir "target/${{ matrix.target }}/release" --out symbols \
+            --version "$RELEASE_VERSION" --platform "${{ matrix.platform }}" gwt gwtd
+          tar -czf "symbols-${{ matrix.platform }}.tar.gz" symbols
+          ls -l "symbols-${{ matrix.platform }}.tar.gz"
+      - name: Keep the symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: symbols-${{ matrix.platform }}
+          path: symbols-${{ matrix.platform }}.tar.gz
+          compression-level: 0
+          retention-days: 90
+          if-no-files-found: error
       # Nothing else runs the files that ship. The Intel macOS build has no
       # runner of its own architecture here; on Windows gwt has no console.
       - name: Check the version the binaries report
