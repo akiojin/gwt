@@ -4708,15 +4708,10 @@ fn registered_member(member: gwt::agent_registry::SessionMember) -> Option<Strin
 
 /// What one contributor's sessions have in common: the member, or the id an
 /// old record names although it is not registered any more.
-fn past_key(
-    session: &gwt_agent::Session,
-    member_ids: &std::collections::BTreeMap<String, Option<String>>,
-) -> Option<String> {
-    member_ids
-        .get(&session.id)
-        .cloned()
-        .flatten()
-        .or_else(|| session.agent_member_id.clone())
+fn past_key<'a>(session: &'a gwt_agent::Session, member_id: Option<&'a str>) -> &'a str {
+    member_id
+        .or(session.agent_member_id.as_deref())
+        .unwrap_or(&session.id)
 }
 
 fn roster_project_name(root: Option<&Path>) -> String {
@@ -5005,7 +5000,8 @@ fn agent_roster_view_from_snapshot(
             .map(gwt_core::repo_hash::RepoHash::as_str),
         sessions,
     );
-    let member_ids: BTreeMap<_, _> = sessions
+    // The member of each of `sessions`.
+    let member_ids: Vec<Option<String>> = sessions
         .iter()
         .map(|session| {
             let resolved = match member_snapshot {
@@ -5015,7 +5011,7 @@ fn agent_roster_view_from_snapshot(
                 Some(snapshot) => snapshot.resolve_session(session).ok().flatten(),
                 None => None,
             };
-            Ok((session.id.clone(), resolved))
+            Ok(resolved)
         })
         .collect::<std::io::Result<_>>()?;
     let project_key = context.project_key.as_str();
@@ -5030,10 +5026,20 @@ fn agent_roster_view_from_snapshot(
                     != Some(recorded)
         })
     };
+    let member_of = |index: usize| member_ids[index].as_deref();
     let sessions_by_id: HashMap<_, _> = sessions
         .iter()
-        .map(|&session| (session.id.as_str(), session))
+        .enumerate()
+        .map(|(index, session)| (session.id.as_str(), index))
         .collect();
+    // One pass for all members: a project can have tens of thousands of
+    // Sessions (Issue #8121).
+    let mut sessions_by_member: HashMap<&str, Vec<&Arc<gwt_agent::Session>>> = HashMap::new();
+    for (index, &session) in sessions.iter().enumerate() {
+        if let Some(member) = member_of(index) {
+            sessions_by_member.entry(member).or_default().push(session);
+        }
+    }
     let mut posts_by_session: HashMap<_, Vec<_>> = HashMap::new();
     for entry in entries {
         if let Some(session_id) = entry.origin_session_id.as_deref() {
@@ -5123,14 +5129,10 @@ fn agent_roster_view_from_snapshot(
         .iter()
         .filter(|member| !member.belongs_to_another_project(project_key))
         .map(|member| {
-            let mut assigned: Vec<_> = sessions
-                .iter()
-                .copied()
-                .filter(|session| {
-                    member_ids.get(&session.id).and_then(|id| id.as_deref())
-                        == Some(member.agent_member_id.as_str())
-                })
-                .collect();
+            let mut assigned = sessions_by_member
+                .get(member.agent_member_id.as_str())
+                .cloned()
+                .unwrap_or_default();
             if member.place && member.assignment.is_none() && assigned.is_empty() {
                 // Nobody registered it and nothing ran in it (work-slots FR-027).
                 return Ok(None);
@@ -5196,22 +5198,23 @@ fn agent_roster_view_from_snapshot(
         })
         .filter_map(std::io::Result::transpose)
         .collect::<std::io::Result<_>>()?;
-    let mut past: BTreeMap<String, gwt::AgentPastContributorView> = BTreeMap::new();
+    let mut past: BTreeMap<&str, gwt::AgentPastContributorView> = BTreeMap::new();
     for entry in entries {
         let (Some(session_id), Some(name)) = (&entry.origin_session_id, &entry.origin_agent_name)
         else {
             continue;
         };
-        let session = sessions_by_id.get(session_id.as_str()).copied();
+        let index = sessions_by_id.get(session_id.as_str()).copied();
+        let session = index.map(|index| sessions[index]);
         if is_pm(
             session_id,
             session.map(|session| session.worktree_path.as_path()),
         ) {
             continue;
         }
-        let key = session
-            .and_then(|session| past_key(session, &member_ids))
-            .unwrap_or_else(|| session_id.clone());
+        let key = index.map_or(session_id.as_str(), |index| {
+            past_key(sessions[index], member_of(index))
+        });
         let kind = session
             .map(|session| {
                 if session.review_dispatch {
@@ -5270,14 +5273,14 @@ fn agent_roster_view_from_snapshot(
     }
     // The Session ledger also proves contributions that never posted to Board.
     // Stable member ids aggregate current records; legacy Sessions stay separate.
-    for session in &sessions {
+    for (index, session) in sessions.iter().enumerate() {
         let Some(name) = session.agent_name.as_ref() else {
             continue;
         };
         if is_pm(&session.id, Some(&session.worktree_path)) {
             continue;
         }
-        let key = past_key(session, &member_ids).unwrap_or_else(|| session.id.clone());
+        let key = past_key(session, member_of(index));
         let contributor = past
             .entry(key)
             .or_insert_with(|| gwt::AgentPastContributorView {
@@ -5310,9 +5313,10 @@ fn agent_roster_view_from_snapshot(
     let inventory = gwt::session_inventory::observe_sessions(&context.project_root, sessions_dir);
     let mut by_session = BTreeMap::new();
     for observed in inventory.sessions {
-        let Some(session) = sessions_by_id.get(observed.session_id.as_str()) else {
+        let Some(&index) = sessions_by_id.get(observed.session_id.as_str()) else {
             continue;
         };
+        let session = sessions[index];
         let posts = posts_for(&session.id);
         let last = posts.iter().max_by_key(|entry| entry.created_at);
         by_session.insert(

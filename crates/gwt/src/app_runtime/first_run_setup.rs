@@ -49,6 +49,15 @@ impl AppRuntime {
         }
     }
 
+    /// The project used last that is in some folder.
+    pub(super) fn last_used_project(&self) -> Option<PathBuf> {
+        self.recent_projects
+            .iter()
+            .map(|project| &project.path)
+            .find(|path| path.parent().is_some())
+            .cloned()
+    }
+
     /// Whether the person has used a project on this machine.
     pub(super) fn knows_a_project(&self) -> bool {
         self.listed_tabs().next().is_some() || !self.recent_projects.is_empty()
@@ -101,20 +110,27 @@ impl AppRuntime {
         repository: Option<String>,
         path: Option<String>,
     ) -> Vec<OutboundEvent> {
-        // Next to the project used last, or in the home folder.
-        let clone_parent = self
-            .recent_projects
-            .iter()
-            .find_map(|project| project.path.parent().map(Path::to_path_buf))
-            .or_else(gwt_config::home::user_home);
-        // A folder of the same name is already there.
-        let clone_exists = repository
+        let last_used = self.last_used_project();
+        let name = repository
             .as_deref()
             .and_then(|repository| repository.rsplit('/').next())
-            .zip(clone_parent.as_ref())
-            .is_some_and(|(name, parent)| !name.is_empty() && parent.join(name).exists());
-        let clone_parent = clone_parent.map(|path| path.display().to_string());
-        let answer = move |request_id: String, result: Result<_, String>, environments_chosen| {
+            .map(str::to_owned);
+        // Where the project would be put, and whether its name is taken there.
+        let place = move || {
+            let parent = gwt::machine_settings::projects_folder(
+                &gwt_core::paths::gwt_config_path(),
+                last_used.as_deref(),
+                gwt_config::home::user_home().as_deref(),
+            );
+            let taken = name
+                .zip(parent.as_ref())
+                .is_some_and(|(name, parent)| !name.is_empty() && parent.join(name).exists());
+            (parent.map(|path| path.display().to_string()), taken)
+        };
+        let answer = |request_id: String,
+                      result: Result<_, String>,
+                      environments_chosen: bool,
+                      (clone_parent, clone_exists): (Option<String>, bool)| {
             let (inspection, error) = match result {
                 Ok(inspection) => (Some(Box::new(inspection)), None),
                 Err(message) => (None, Some(message)),
@@ -124,13 +140,12 @@ impl AppRuntime {
                 environments_chosen,
                 inspection,
                 error,
-                clone_parent: clone_parent.clone(),
+                clone_parent,
                 clone_exists,
             }
         };
         let config = self.profile_config_path();
         let proxy = self.proxy.clone();
-        let refuse = answer.clone();
         let (reply_to, id) = (client_id.clone(), request_id.clone());
         match self.blocking_tasks.try_spawn(move || {
             let result = ProjectSource::from_request(repository, path).and_then(|source| {
@@ -145,13 +160,13 @@ impl AppRuntime {
             };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 reply_to,
-                answer(id, result, chosen),
+                answer(id, result, chosen, place()),
             )]));
         }) {
             Ok(_) => Vec::new(),
             Err(error) => vec![OutboundEvent::reply(
                 client_id,
-                refuse(request_id, Err(error.to_string()), false),
+                answer(request_id, Err(error.to_string()), false, (None, false)),
             )],
         }
     }
@@ -172,7 +187,7 @@ impl AppRuntime {
         };
         let found = checks::run(&checks::setup_tools(), probe, Arc::new(known));
         Ok(BackendEvent::SetupChecks {
-            can_continue: checks::can_continue(&found),
+            can_continue: checks::can_continue(&found, gwt::github_apps::set_up_here()),
             checks: found,
         })
     }

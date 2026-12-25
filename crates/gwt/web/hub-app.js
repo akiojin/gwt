@@ -26,6 +26,8 @@ import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
 import { createCrewSettings } from "./crew-settings.js";
 import { createInitialSetup } from "./initial-setup.js";
+import { createGithubApps } from "./github-apps.js";
+import { createProjectsFolder } from "./projects-folder.js";
 import { createOpenProject, isOpenProjectRequest } from "./open-project.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
@@ -250,7 +252,10 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const picker = createFolderPickerController({
     send,
     onChange: (pending, message) => {
-      if (!pending) openProject.folderChosen(null);
+      if (!pending) {
+        openProject.folderChosen(null);
+        projectsFolder.folderChosen(null, message);
+      }
       openFolder.textContent = pending ? "Choosing folder…" : "Open Folder…";
       openFolder.setAttribute("aria-busy", String(Boolean(pending)));
       cloneState = { ...cloneState, pickerPending: Boolean(pending), pickerMessage: message };
@@ -260,6 +265,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onSelected: (event) => {
       if (event.purpose === "clone_parent") {
         if (folderFor === "open") { openProject.folderChosen(event.path); return; }
+        if (folderFor === "setup") { projectsFolder.folderChosen(event.path); return; }
         cloneState = { ...cloneState, parentPath: event.path, error: "" };
         renderClone();
       }
@@ -301,11 +307,16 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // The same setup in two steps, for a machine that uses the overall Project
   // Manager. Which one shows follows the machine, never a choice on the page.
   const setupEvents = createUiStateStore(null);
+  const projectsFolder = createProjectsFolder({ send, chooseFolder: () => beginFolder("setup") });
+  const githubApps = createGithubApps({ document: doc, window: win, send });
+  doc.body.append(githubApps.element);
+  const githubAppsReplies = createUiStateStore(null);
+  githubAppsReplies.subscribe(reply => reply, reply => { if (reply) githubApps.received(reply); });
   const initialSetup = createInitialSetup({
     document: doc, send, events: setupEvents,
     onHome: () => showView("home"),
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
-    createCanvas: () => doc.createElement("canvas"),
+    projectsFolder, githubApps,
   });
   const { element: earlierSetupView } = setup;
   const { element: initialSetupView } = initialSetup;
@@ -695,6 +706,11 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   function renderCloneResult(event) {
     switch (event.kind) {
+      // Where this computer puts new projects is where a clone starts from.
+      case "machine_settings":
+        if (!cloneState.open || cloneState.cloning || cloneState.parentPath) return;
+        cloneState = { ...cloneState, parentPath: event.projects_folder || "" };
+        break;
       case "clone_project_parent_selected":
         cloneState = { ...cloneState, parentPath: event.path || "", error: "" };
         break;
@@ -766,8 +782,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (event && picker.receive(event)) return;
     if (event?.kind === 'home_conversation') tasksRefresh.update(() => event.request_id);
     if (event && home.receive(event)) return;
+    if (event?.kind === "github_apps") { githubAppsReplies.update(() => ({ ...event })); return; }
     if (event?.kind === "first_run_setup") setupSnapshots.update(() => ({ ...event.view }));
     if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
+    if (event?.kind === "machine_settings") {
+      projectsFolder.receive(event);
+      receiveClone(event);
+    }
     if (SETUP_EVENT_KINDS.has(event?.kind)) setupEvents.update(() => ({ ...event }));
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;
@@ -799,7 +820,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     }
     if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision",
       "load_home_sessions", "home_message_move", "home_message_cancel",
-      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup"].includes(message.kind)) return "unavailable";
+      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "github_apps"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
   }
@@ -819,6 +840,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       home.connected();
       setup.connected();
       initialSetup.connected();
+      githubApps.reconnected();
+      projectsFolder.connected();
       crewSettings.connected();
       openProject.connected();
       const replayedCloneSearchQueries = [];
@@ -852,6 +875,8 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       home.connectionLost();
       setup.connectionLost();
       initialSetup.connectionLost();
+      githubApps.connectionLost();
+      projectsFolder.connectionLost();
       crewSettings.connectionLost();
       openProject.connectionLost();
       environments.connectionLost();
@@ -873,6 +898,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function openCloneDialog(mode = cloneState.mode) {
     cloneState = { ...cloneState, open: true, mode, error: "", progress: "", existingProjectUrl: "" };
     renderClone();
+    if (!cloneState.parentPath) send({ kind: "get_machine_settings" });
   }
   openFolder.addEventListener("click", () => openFolderDialog());
   cloneButton.addEventListener("click", () => openCloneDialog());
@@ -896,7 +922,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     // A Settings link opens the setup on the step it names.
     if (params.get("step")) {
       setup.showStep(params.get("step"));
-      initialSetup.showStep(params.get("step"));
     }
     if (action === "open-folder") openFolderDialog();
     else if (action === "clone") openCloneDialog();
