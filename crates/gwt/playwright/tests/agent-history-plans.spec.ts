@@ -77,7 +77,7 @@ test.describe("Agent history and planned assignments", () => {
 
   // Issue #4777 AC-HO1/AC-HO2.
   test("the history and Past name their project and repository, and separate another repository's issues", async ({ page }, info) => {
-    await rail(page).click();
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     const history = surface(page).locator(".agent-history");
     await expect(history.locator("[data-history-scope]")).toHaveText("Project Alpha · acme/alpha");
     const earlier = history.locator('tr[data-session-id="moved"] td').nth(1);
