@@ -171,6 +171,7 @@ class InProcessYieldTests(unittest.TestCase):
                 )
             self.assertTrue(result.get("ok"), result)
             self.assertTrue(result.get("yielded"), result)
+            self.assertIs(result.get("budget_exhausted"), False, result)
             self.assertEqual(result.get("newly_embedded"), 1, result)
 
 

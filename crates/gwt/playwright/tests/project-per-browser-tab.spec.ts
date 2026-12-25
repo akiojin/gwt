@@ -188,7 +188,7 @@ test.describe("Project-per-Browser-Tab (live)", () => {
         await hubTab.goto(liveGwtProjectsUrl(base!));
         await expect(hubTab.locator("[data-hub]")).toBeVisible();
         const projectPopup = hubTab.waitForEvent("popup");
-        await hubTab.locator(`[data-hub-list="open"] a[href="/p/${projectB.project_key}"]`).click();
+        await hubTab.locator(`[data-hub-list="open"] a.gwt-hub__project[href="/p/${projectB.project_key}"]`).click();
         const projectTab = await projectPopup;
         await expect.poll(() => projectTab.url()).toBe(liveGwtProjectUrl(base!, projectB.project_key));
         await projectTab.close();
@@ -227,7 +227,7 @@ test.describe("Project-per-Browser-Tab (live)", () => {
         }
         await expect(page.locator('[data-hub-action="open-folder"]')).toBeVisible();
         await expect(page.locator('[data-hub-action="clone"]')).toBeVisible();
-        const links = hub.locator('[data-hub-list="open"] a');
+        const links = hub.locator('[data-hub-list="open"] a.gwt-hub__project');
         await expect(links.first()).toBeVisible();
         for (const link of await links.all()) {
           await expect(link).toHaveAttribute("href", /^\/p\/[0-9a-f]{16}$/);

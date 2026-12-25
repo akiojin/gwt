@@ -137,6 +137,19 @@ pub(super) fn dispatch_input<E: CliEnv>(
     let operation = parsed.operation.clone();
     let declared_block = parsed.declared_block;
     let requested_project_root = parsed.requested_project_root;
+    if let Some(message) =
+        super::hook::workflow_policy::operation_denial(&operation, env.repo_path())
+    {
+        let payload = serde_json::json!({
+            "ok": false, "operation": operation, "exit_code": 2,
+            "error_category": "permission", "error_code": "PERMISSION_DENIED", "error": message,
+        });
+        if let Err(error) = write_dispatch_response(env, &mut captured, &payload) {
+            return report_undelivered_response(env, prog, &operation, &error);
+        }
+        let _ = writeln!(env.stderr(), "{prog} {operation}: {message}");
+        return 2;
+    }
     // SPEC #3700 FR-002 / Issue #4145 AC-1: every JSON-envelope operation
     // funnels through here, so one timer covers the whole `op` stream. The
     // collector is fail-open and is only installed by the `gwtd` binary, so
@@ -845,8 +858,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "board.show" => board_show(params)?,
         "board.post" => board_post(params)?,
         "board.sync" => {
-            reject_unknown_params(params, &[], "board.sync")?;
-            CliCommand::Board(BoardCommand::Sync)
+            reject_unknown_params(params, &["retry"], "board.sync")?;
+            CliCommand::Board(BoardCommand::Sync {
+                retry: optional_bool(params, "retry")?.unwrap_or(false),
+            })
         }
         "board.config.show" | "board.config-show" => {
             CliCommand::Board(crate::cli::board::BoardCommand::ConfigShow)
@@ -1365,6 +1380,40 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     CliParseError::InvalidJson(format!("resume_condition: {error}"))
                 })?,
         }),
+        "issue.monitor.start_gate.read" => {
+            reject_unknown_params(params, &["project_root"], envelope.operation.as_str())?;
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::cli::StartGateAction::Read,
+            })
+        }
+        "issue.monitor.first_order.propose" => {
+            reject_unknown_params(
+                params,
+                &["project_root", "order"],
+                envelope.operation.as_str(),
+            )?;
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::cli::StartGateAction::ProposeFirstOrder {
+                    order: required_string(params, "order")?,
+                },
+            })
+        }
+        "issue.monitor.outside_issue.ask" => {
+            reject_unknown_params(
+                params,
+                &["project_root", "issue_number", "summary"],
+                envelope.operation.as_str(),
+            )?;
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: optional_path(params, "project_root")?,
+                action: crate::cli::StartGateAction::AskAboutOutsideIssue {
+                    issue_number: required_u64(params, "issue_number")?,
+                    summary: required_string(params, "summary")?,
+                },
+            })
+        }
         "issue.monitor.schedule.read" => CliCommand::Issue(IssueCommand::MonitorSchedule {
             project_root: optional_path(params, "project_root")?,
             action: crate::issue_monitor::AgentScheduleAction::Read,
@@ -2940,9 +2989,24 @@ fn required_nonempty_workspace_reopen_string(
 fn board_show(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
     reject_unknown_params(
         params,
-        &["workspace", "all", "limit", "unresolved", "unread"],
+        &[
+            "workspace",
+            "all",
+            "limit",
+            "unresolved",
+            "unread",
+            "discussion",
+            "owner",
+        ],
         "board.show",
     )?;
+    if optional_bool(params, "discussion")?.unwrap_or(false) {
+        reject_unknown_params(params, &["discussion", "owner"], "board.show discussion")?;
+        return Ok(CliCommand::Board(BoardCommand::ShowDiscussion {
+            owner: optional_string(params, "owner")?,
+        }));
+    }
+    reject_key(params, "owner", "board.show owner needs discussion:true")?;
     if optional_bool(params, "unread")?.unwrap_or(false) {
         reject_unknown_params(params, &["unread", "limit"], "board.show unread")?;
         return Ok(CliCommand::Board(BoardCommand::ShowUnread {
@@ -2995,6 +3059,12 @@ fn board_post(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> 
         targets: optional_string_vec(params, "targets")?,
         mentions: optional_string_vec(params, "mentions")?,
         resolves: optional_string_or_string_vec(params, "resolves")?,
+        discussion: lookup(params, "discussion")
+            .map(|act| {
+                serde_json::from_value(act.clone())
+                    .map_err(|error| CliParseError::InvalidJson(format!("discussion: {error}")))
+            })
+            .transpose()?,
         broadcast: optional_bool(params, "broadcast")?.unwrap_or(false),
     });
     Ok(CliCommand::Board(match intent_id {
@@ -4085,6 +4155,47 @@ mod tests {
             "params": params,
         })
         .to_string()
+    }
+
+    /// The hook sees a command line. An operation that reaches gwtd another way
+    /// meets the same refusal, before anything runs.
+    #[test]
+    fn gwtd_refuses_what_the_calling_session_may_not_run() {
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut env = TestEnv::new(repo);
+        let mut call = |operation: &str, params: Value| -> (i32, Value) {
+            env.stdout.clear();
+            env.stderr.clear();
+            env.stdin = envelope(operation, params);
+            let code = super::dispatch(&mut env, "gwtd");
+            (code, serde_json::from_slice(&env.stdout).unwrap())
+        };
+        let create = json!({"title":"t","body":"b"});
+
+        {
+            let _review =
+                ScopedEnvOverride::set(crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV, "1");
+            let (code, reply) = call("pr.comment", json!({"number":1,"body":"b"}));
+            assert_eq!((code, &reply["error_category"]), (2, &json!("permission")));
+            assert!(reply["error"].as_str().unwrap().contains("`pr.comment`"));
+            let (_, reply) = call("execution.status", json!({}));
+            assert_ne!(reply["error_category"], "permission", "{reply}");
+        }
+
+        let _pm = ScopedEnvOverride::set(crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV, temp.path());
+        let (code, reply) = call("issue.create", create.clone());
+        assert_eq!((code, &reply["error_category"]), (2, &json!("permission")));
+        assert!(reply["error"].as_str().unwrap().contains("issue.spec.list"));
+        call("issue.spec.list", json!({}));
+        let (code, reply) = call("issue.create", create);
+        assert_eq!(code, 0, "{reply}");
     }
 
     #[test]
@@ -8144,6 +8255,40 @@ mod tests {
     }
 
     #[test]
+    fn start_gate_operations_ask_in_the_pms_words_and_cannot_carry_an_answer() {
+        assert_eq!(
+            ok(
+                "issue.monitor.first_order.propose",
+                json!({"order": "#1 first"})
+            ),
+            CliCommand::Issue(IssueCommand::MonitorStartGate {
+                project_root: None,
+                action: crate::cli::StartGateAction::ProposeFirstOrder {
+                    order: "#1 first".into()
+                },
+            })
+        );
+        let _ = ok("issue.monitor.start_gate.read", json!({}));
+        let _ = ok(
+            "issue.monitor.outside_issue.ask",
+            json!({"issue_number": 42, "summary": "Asks for a dark theme"}),
+        );
+        let _ = err(
+            "issue.monitor.outside_issue.ask",
+            json!({"issue_number": 42}),
+        );
+        for operation in [
+            "issue.monitor.first_order.propose",
+            "issue.monitor.outside_issue.ask",
+        ] {
+            let _ = err(
+                operation,
+                json!({"order": "x", "issue_number": 42, "summary": "x", "answer": "Start in this order"}),
+            );
+        }
+    }
+
+    #[test]
     fn issue_monitor_schedule_operations_require_complete_reassignment_observation() {
         assert_eq!(
             ok("issue.monitor.schedule.read", json!({})),
@@ -8548,6 +8693,38 @@ mod tests {
                 })
             ),
             CliCommand::Board(_)
+        ));
+    }
+
+    #[test]
+    fn board_post_carries_how_a_question_ends() {
+        let command = ok(
+            "board.post",
+            json!({
+                "kind": "status",
+                "body": "checked",
+                "discussion": {
+                    "type": "close_question",
+                    "question_id": "q1",
+                    "ending": "resolved",
+                    "evidence": ["crates/a.rs:10"],
+                },
+            }),
+        );
+        let CliCommand::Board(BoardCommand::Post(command)) = command else {
+            panic!("board.post must stay a normal post");
+        };
+        assert!(matches!(
+            command.discussion,
+            Some(gwt_core::coordination::BoardDiscussionAct::CloseQuestion { ref question_id, .. })
+                if question_id == "q1"
+        ));
+        assert!(matches!(
+            err(
+                "board.post",
+                json!({"kind": "status", "body": "b", "discussion": {"type": "unknown"}})
+            ),
+            CliParseError::InvalidJson(message) if message.starts_with("discussion:")
         ));
     }
 

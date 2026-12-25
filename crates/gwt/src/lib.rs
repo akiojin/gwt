@@ -23,6 +23,8 @@ pub mod autonomous_handoff;
 pub mod backend_service;
 pub mod board_audience;
 pub mod board_discussion_sync;
+pub mod board_discussion_view;
+pub mod board_discussions;
 pub mod board_provider;
 pub mod board_read_receipts;
 pub mod board_remote;
@@ -53,6 +55,7 @@ pub mod index_search;
 mod index_status_projection;
 pub mod index_worker;
 pub mod issue_cache;
+pub mod issue_edit;
 pub mod issue_monitor;
 pub mod issue_monitor_authz;
 pub mod issue_monitor_ci;
@@ -80,6 +83,7 @@ pub mod mobile_host;
 pub mod mobile_input_permit;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
+pub mod monitor_issue_state;
 pub mod native_app;
 pub mod native_notification_permission;
 pub mod native_notifications;
@@ -217,8 +221,8 @@ pub use issue_monitor::{
     bind_autonomous_handoff_delivery_target_from_prefs, claim_alongside_launch,
     clear_issue_monitor_authority_fence, clear_wait_on_record, decide_merged_issue_settlement,
     declare_wait_on_record, establish_issue_monitor_authority_fence, fail_launch_reservation,
-    fail_waiting_alongside_launch, first_reasoning, invalidate_wait_on_record,
-    is_auto_improve_candidate, is_legacy_git_launch_failure_for_project,
+    fail_waiting_alongside_launch, first_reasoning, hold_until_first_order,
+    invalidate_wait_on_record, is_auto_improve_candidate, is_legacy_git_launch_failure_for_project,
     issue_monitor_authority_fence_path, issue_monitor_launch_delivery_notes,
     issue_monitor_launch_plan, issue_monitor_launch_profile_pool_summary,
     issue_monitor_launch_profile_summary, issue_monitor_launch_prompt,
@@ -235,23 +239,23 @@ pub use issue_monitor::{
     record_autonomous_handoff_delivery_failure_from_prefs, record_autonomous_question_handoff,
     refuse_issue_restores, save_issue_monitor_prefs, scan_issue_monitor_candidates,
     scan_issue_monitor_candidates_with_provenance, select_launch_profile,
-    take_autonomous_resume_prompt_from_prefs, try_acquire_issue_monitor_local_fallback_lease,
-    try_mutate_issue_monitor_prefs, try_mutate_issue_monitor_prefs_without_authority_fence,
-    AutonomousHandoffDeliveryAttempt, AutonomousHandoffDeliveryFailureOutcome,
-    AutonomousHandoffDeliveryPreparation, AutonomousHandoffResumption, AutonomousIssueRecord,
-    AutonomousPendingQuestion, AutonomousPhase, AutonomousReviewDispatch,
-    AutonomousSteeringRequest, AutonomousWaitDeclaration, AutonomousWaitInvalidation,
-    AutonomousWaitOutcome, DeliveringExit, EligibilityDecision, IssueMonitorAgentStatus,
-    IssueMonitorAuthorityFence, IssueMonitorAuthorityFenceState, IssueMonitorAuthorityLease,
-    IssueMonitorCandidateSource, IssueMonitorClaimIdentity, IssueMonitorConfig,
-    IssueMonitorControlReceipt, IssueMonitorEffectAttemptKey, IssueMonitorEffectPayload,
-    IssueMonitorEffectState, IssueMonitorExecutionSettlement, IssueMonitorFailedIssue,
-    IssueMonitorFailoverOutcome, IssueMonitorFailure, IssueMonitorFailureClass,
-    IssueMonitorIdleKind, IssueMonitorIdlePaneClose, IssueMonitorIdleReconciliation,
-    IssueMonitorIdleReleaseRequest, IssueMonitorIdleWindow, IssueMonitorInboxItem,
-    IssueMonitorIssue, IssueMonitorIssueState, IssueMonitorLaunchBindingReconciliation,
-    IssueMonitorLaunchIdentity, IssueMonitorLaunchPlan, IssueMonitorLaunchProfile,
-    IssueMonitorLaunchProfileCandidate, IssueMonitorLaunchProfilePatch,
+    take_autonomous_resume_prompt_from_prefs, take_start_answers,
+    try_acquire_issue_monitor_local_fallback_lease, try_mutate_issue_monitor_prefs,
+    try_mutate_issue_monitor_prefs_without_authority_fence, AutonomousHandoffDeliveryAttempt,
+    AutonomousHandoffDeliveryFailureOutcome, AutonomousHandoffDeliveryPreparation,
+    AutonomousHandoffResumption, AutonomousIssueRecord, AutonomousPendingQuestion, AutonomousPhase,
+    AutonomousReviewDispatch, AutonomousSteeringRequest, AutonomousWaitDeclaration,
+    AutonomousWaitInvalidation, AutonomousWaitOutcome, DeliveringExit, EligibilityDecision,
+    IssueMonitorAgentStatus, IssueMonitorAuthorityFence, IssueMonitorAuthorityFenceState,
+    IssueMonitorAuthorityLease, IssueMonitorCandidateSource, IssueMonitorClaimIdentity,
+    IssueMonitorConfig, IssueMonitorControlReceipt, IssueMonitorEffectAttemptKey,
+    IssueMonitorEffectPayload, IssueMonitorEffectState, IssueMonitorExecutionSettlement,
+    IssueMonitorFailedIssue, IssueMonitorFailoverOutcome, IssueMonitorFailure,
+    IssueMonitorFailureClass, IssueMonitorIdleKind, IssueMonitorIdlePaneClose,
+    IssueMonitorIdleReconciliation, IssueMonitorIdleReleaseRequest, IssueMonitorIdleWindow,
+    IssueMonitorInboxItem, IssueMonitorIssue, IssueMonitorIssueState,
+    IssueMonitorLaunchBindingReconciliation, IssueMonitorLaunchIdentity, IssueMonitorLaunchPlan,
+    IssueMonitorLaunchProfile, IssueMonitorLaunchProfileCandidate, IssueMonitorLaunchProfilePatch,
     IssueMonitorLaunchProfileSource, IssueMonitorLaunchProfileSwitchError,
     IssueMonitorLaunchRequest, IssueMonitorLaunchSessionStrategy, IssueMonitorLaunchedIssue,
     IssueMonitorLaunchingIssue, IssueMonitorPrefs, IssueMonitorPrefsReset,
@@ -266,12 +270,12 @@ pub use issue_monitor::{
     IssueMonitorStopTarget, IssueMonitorTerminalWindowFacts, IssueMonitorUpdateDrain,
     IssueMonitorUpdateDrainControl, IssueMonitorUpdateDrainReason, IssueMonitorWaitSummary,
     IssueMonitorWindowObservation, IssueMonitorWindowSnapshot, IssueReadinessFailure,
-    IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord, LaunchProfileSelection,
-    LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement, MergedIssueSettlementAction,
-    MonitorInboxState, NeedsHumanKind, PendingIssueMonitorEffect, ProjectExecutionEnvironment,
-    WorkSettingsAuthor, AUTONOMOUS_WAIT_MAX_SECS, IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS,
-    LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION, STRANDED_LAUNCHED_ROW_GRACE_SECS,
-    UPDATE_DRAIN_RELEASE_OPERATION,
+    IssueStartGate, IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord,
+    LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement,
+    MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind, PendingIssueMonitorEffect,
+    ProjectExecutionEnvironment, WorkSettingsAuthor, AUTONOMOUS_WAIT_MAX_SECS,
+    IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS, LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
+    STRANDED_LAUNCHED_ROW_GRACE_SECS, UPDATE_DRAIN_RELEASE_OPERATION,
 };
 pub use knowledge_bridge::{
     load_knowledge_bridge, load_knowledge_bridge_detail, refresh_knowledge_bridge_cache,

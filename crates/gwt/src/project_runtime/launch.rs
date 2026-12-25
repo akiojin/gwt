@@ -22,7 +22,8 @@ use crate::{
         DockerLaunchBinding,
     },
     launch_runtime::{
-        apply_windows_host_shell_wrapper, install_launch_gwt_bin_env, resolve_launch_worktree,
+        apply_windows_host_shell_wrapper, install_launch_gwt_bin_env,
+        resolve_and_hold_launch_worktree,
     },
     refresh_managed_gwt_assets_for_agent_with_codex_hook_discovery_mode,
     session_launch::recovery::{
@@ -304,7 +305,8 @@ pub fn prepare_agent_launch(
         }
         let phase = LaunchPhaseTimer::start("worktree");
         emit(AgentLaunchEvent::Stage(LaunchStage::Worktree));
-        resolve_launch_worktree(Path::new(&project_root), &mut config)?;
+        let worktree_hold =
+            resolve_and_hold_launch_worktree(Path::new(&project_root), &mut config)?;
         let managed_codex_worktree = if issue_monitor_trust_candidate.is_some()
             && config.agent_id == gwt_agent::AgentId::Codex
         {
@@ -1029,6 +1031,7 @@ pub fn prepare_agent_launch(
             remove_env: config.remove_env.clone(),
             cwd: pm_provider_runtime_dir(&config).or_else(|| config.working_dir.clone()),
             resource_policy,
+            worktree_hold,
         };
         // Issue #3490 AC-1: without a Backend Override profile every Codex
         // process shares the user's `~/.codex`, and two of them

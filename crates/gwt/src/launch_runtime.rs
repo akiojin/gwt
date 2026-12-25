@@ -1,10 +1,13 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
+use gwt_core::operation_deadline::NamedFileLock;
+
 use crate::docker_launch::{
-    docker_binary_for_launch, docker_compose_exec_env_args, ensure_docker_launch_service_ready,
+    docker_binary_for_launch, docker_compose_exec_env_args, ensure_docker_shell_service_ready,
     resolve_docker_launch_plan, resolve_docker_shell_command, DOCKER_GWTD_BIN_PATH,
 };
 use crate::launch_stage::LaunchStage;
@@ -141,6 +144,100 @@ pub(crate) fn with_launch_worktree_materialization_lock<T>(
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
     }
+}
+
+/// Keeps the cleanup of finished worktrees (`worktree::removal`) away from the
+/// worktree a launch has chosen. The launch writes into it long before the
+/// agent process and the Session exist by which the cleanup recognizes a
+/// worktree in use (Issue #9053).
+///
+/// A shared file lock: any number of launches may hold one worktree, and the
+/// hold of a gwt that crashed is gone with its process.
+#[derive(Debug, Clone)]
+pub struct LaunchWorktreeHold {
+    _lock: Arc<NamedFileLock>,
+}
+
+fn launch_worktree_hold_path(worktree: &Path) -> std::io::Result<PathBuf> {
+    let dir = gwt_core::paths::gwt_home().join("locks/launch-worktree-hold");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.join(format!(
+        "{}.lock",
+        gwt_core::repo_hash::compute_path_hash(worktree)
+    )))
+}
+
+/// Waits while a cleanup is removing `worktree`; the caller checks afterwards
+/// that it is still there.
+fn hold_launch_worktree(worktree: &Path) -> Result<LaunchWorktreeHold, String> {
+    #[cfg(test)]
+    before_worktree_hold::run();
+    launch_worktree_hold_path(worktree)
+        .and_then(|path| NamedFileLock::acquire_shared(&path, "launch_worktree_hold"))
+        .map(|lock| LaunchWorktreeHold {
+            _lock: Arc::new(lock),
+        })
+        .map_err(|error| format!("failed to hold worktree {}: {error}", worktree.display()))
+}
+
+/// Shut launches out of `worktree` while it is removed, or `None` when one is
+/// being prepared in it.
+pub(crate) fn exclude_launches_from_worktree(
+    worktree: &Path,
+) -> Result<Option<NamedFileLock>, String> {
+    match launch_worktree_hold_path(worktree)
+        .and_then(|path| NamedFileLock::try_acquire(&path, "worktree_removal"))
+    {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Causal test boundary: a cleanup that finishes between the moment a launch
+/// chose a worktree and the moment it holds it.
+#[cfg(test)]
+pub(crate) mod before_worktree_hold {
+    use std::cell::RefCell;
+
+    type Action = Box<dyn FnOnce()>;
+    thread_local! {
+        static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn once(action: impl FnOnce() + 'static) {
+        ACTION.with(|slot| *slot.borrow_mut() = Some(Box::new(action)));
+    }
+
+    pub(super) fn run() {
+        if let Some(action) = ACTION.with(|slot| slot.borrow_mut().take()) {
+            action();
+        }
+    }
+}
+
+/// Resolve a worktree with `resolve` and hold it. When a cleanup removed it
+/// between the two, `resolve` runs again and creates it anew. A directory the
+/// caller had `chosen` itself is not replaced.
+fn resolve_and_hold<C: Clone>(
+    config: &mut C,
+    chosen: bool,
+    resolve: impl Fn(&mut C) -> Result<(), String>,
+    working_dir: impl Fn(&C) -> Option<&Path>,
+) -> Result<Option<LaunchWorktreeHold>, String> {
+    const ATTEMPTS: usize = 3;
+    for _ in 0..ATTEMPTS {
+        let mut resolved = config.clone();
+        resolve(&mut resolved)?;
+        let hold = working_dir(&resolved)
+            .map(hold_launch_worktree)
+            .transpose()?;
+        if chosen || working_dir(&resolved).is_none_or(Path::is_dir) {
+            *config = resolved;
+            return Ok(hold);
+        }
+    }
+    Err("the worktree was removed each time this launch chose it".to_string())
 }
 
 pub fn resolve_launch_worktree_request(
@@ -315,7 +412,19 @@ fn resolve_launch_worktree_request_locked(
                 // A stale local ref would otherwise materialize the worktree
                 // behind the pushed work, which is how #3551 spent ten days
                 // off `develop`. A shared worktree stays as its agent has it.
-                fast_forward_stale_launch_ref(main_repo_path, branch_name, &remote_branch_ref)?;
+                // Where the branch is checked out, its files have to move with
+                // the ref: left behind, they would read as a change that undoes
+                // the pushed work.
+                match usable_worktree.as_deref() {
+                    Some(worktree) => {
+                        base_freshness::fast_forward_clean_checkout(worktree, &remote_branch_ref)
+                    }
+                    None => fast_forward_stale_launch_ref(
+                        main_repo_path,
+                        branch_name,
+                        &remote_branch_ref,
+                    )?,
+                }
             }
         }
     }
@@ -676,6 +785,35 @@ pub fn resolve_launch_worktree(
     Ok(())
 }
 
+/// [`resolve_launch_worktree`], and keep the cleanup away from the worktree
+/// for as long as the returned hold lives.
+pub(crate) fn resolve_and_hold_launch_worktree(
+    repo_path: &Path,
+    config: &mut gwt_agent::LaunchConfig,
+) -> Result<Option<LaunchWorktreeHold>, String> {
+    let chosen = config.working_dir.is_some();
+    resolve_and_hold(
+        config,
+        chosen,
+        |config| resolve_launch_worktree(repo_path, config),
+        |config| config.working_dir.as_deref(),
+    )
+}
+
+/// [`resolve_and_hold_launch_worktree`] for a shell window.
+pub(crate) fn resolve_and_hold_shell_launch_worktree(
+    repo_path: &Path,
+    config: &mut ShellLaunchConfig,
+) -> Result<Option<LaunchWorktreeHold>, String> {
+    let chosen = config.working_dir.is_some();
+    resolve_and_hold(
+        config,
+        chosen,
+        |config| resolve_shell_launch_worktree(repo_path, config),
+        |config| config.working_dir.as_deref(),
+    )
+}
+
 pub fn resolve_shell_launch_worktree(
     repo_path: &Path,
     config: &mut ShellLaunchConfig,
@@ -763,6 +901,7 @@ pub fn build_shell_process_launch_with_stages(
             cwd: Some(worktree),
             // Shell panes keep the direct spawn route (SPEC #1921 FR-237).
             resource_policy: None,
+            worktree_hold: None,
         });
     }
 
@@ -771,22 +910,28 @@ pub fn build_shell_process_launch_with_stages(
     let runtime =
         gwt_docker::detect::ResolvedContainerRuntime::resolve(&docker_binary_for_launch())?;
     ensure_docker_launch_runtime_ready_for_runtime(&runtime)?;
-    crate::docker_launch::ensure_docker_gwt_binary_setup_for_runtime(&launch, runtime.kind())?;
-    ensure_docker_launch_service_ready(&launch, config.docker_lifecycle_intent, on_stage)?;
+    ensure_docker_shell_service_ready(
+        &launch,
+        runtime.kind(),
+        config.docker_lifecycle_intent,
+        on_stage,
+    )?;
     let shell_command = resolve_docker_shell_command(&launch)?;
     env.insert("GWT_PROJECT_ROOT".to_string(), launch.container_cwd.clone());
     install_launch_gwt_bin_env(&mut env, gwt_agent::LaunchRuntimeTarget::Docker)?;
     config.docker_service = Some(launch.service.clone());
     config.env_vars = env.clone();
 
-    let mut args = vec![
-        "compose".to_string(),
-        "-f".to_string(),
-        launch.compose_file.display().to_string(),
+    let mut args = vec!["compose".to_string()];
+    for compose_file in launch.compose_files_for_runtime() {
+        args.push("-f".to_string());
+        args.push(compose_file.display().to_string());
+    }
+    args.extend([
         "exec".to_string(),
         "-w".to_string(),
         launch.container_cwd.clone(),
-    ];
+    ]);
     args.extend(docker_compose_exec_env_args(&env));
     args.push(launch.service);
     args.push(shell_command);
@@ -799,6 +944,7 @@ pub fn build_shell_process_launch_with_stages(
         remove_env: Vec::new(),
         cwd: Some(worktree),
         resource_policy: None,
+        worktree_hold: None,
     })
 }
 
@@ -2082,6 +2228,83 @@ mod tests {
         );
     }
 
+    /// The pushed work reaches the files as well as the branch. A ref that moved
+    /// alone would leave a staged change that undoes it.
+    #[test]
+    fn fresh_launch_brings_a_checkout_that_is_behind_up_with_its_files() {
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = init_launch_test_repo(temp.path());
+        let branch = "work/issue-behind";
+        let worktree = temp.path().join("existing-worktree");
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                worktree.to_str().unwrap(),
+                "origin/develop",
+            ],
+        );
+        fs::write(worktree.join("pushed.txt"), "pushed\n").expect("write");
+        run_git(&worktree, &["add", "pushed.txt"]);
+        run_git(&worktree, &["commit", "-m", "pushed work"]);
+        run_git(&worktree, &["push", "origin", branch]);
+        run_git(&worktree, &["reset", "--hard", "HEAD~1"]);
+        let resolve = || {
+            resolve_launch_worktree_request(
+                &repo,
+                Some(branch),
+                &mut Some("origin/develop".to_string()),
+                &mut None,
+                &mut HashMap::new(),
+            )
+            .expect("the existing worktree is used")
+        };
+        let staged = || {
+            let output = gwt_core::process::run_git_logged(
+                &["status", "--porcelain", "--untracked-files=no"],
+                Some(&worktree),
+            )
+            .expect("status");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+
+        // Work in progress stays exactly as it is, on the commit it is on.
+        let tracked = worktree.join("README.md");
+        let original = fs::read_to_string(&tracked).expect("a tracked file");
+        fs::write(&tracked, "in progress\n").expect("edit");
+        resolve();
+        assert_eq!(staged(), " M README.md\n");
+        assert!(!worktree.join("pushed.txt").exists());
+
+        // Neither the person's merge options nor a slow hook may get in the way.
+        run_git(
+            &repo,
+            &[
+                "config",
+                &format!("branch.{branch}.mergeOptions"),
+                "--squash",
+            ],
+        );
+        let hook_ran = temp.path().join("hook-ran");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let hook = repo.join(".git/hooks/post-merge");
+            fs::create_dir_all(hook.parent().unwrap()).expect("hooks");
+            fs::write(&hook, format!("#!/bin/sh\n: > '{}'\n", hook_ran.display())).expect("hook");
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        fs::write(&tracked, original).expect("restore");
+        resolve();
+        assert_eq!(staged(), "");
+        assert!(worktree.join("pushed.txt").is_file());
+        assert!(!hook_ran.exists(), "the launch does not wait for hooks");
+    }
+
     #[test]
     fn worktree_holder_with_dead_child_is_not_kept_alive_by_gui_host() {
         let temp = tempdir().unwrap();
@@ -2950,29 +3173,37 @@ $path = $Prompt.Split('`')[1]
         );
     }
 
+    /// A Compose project behind a fake Docker CLI that logs its calls and
+    /// reports the service state a test sets.
     #[cfg(unix)]
-    #[test]
-    fn docker_shell_launch_pins_one_stateful_runtime_resolution() {
-        use std::os::unix::fs::PermissionsExt;
+    struct DockerShellFixture {
+        project: PathBuf,
+        wrapper: PathBuf,
+        _docker_bin: gwt_core::test_support::ScopedEnvOverride,
+        _home: gwt_core::test_support::ScopedGwtHome,
+        _temp: tempfile::TempDir,
+    }
 
-        let _env_lock = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temp = tempdir().expect("tempdir");
-        let project = temp.path().join("project");
-        let home = temp.path().join("home");
-        fs::create_dir_all(&project).expect("project dir");
-        fs::create_dir_all(&home).expect("home dir");
-        fs::write(
-            project.join("docker-compose.yml"),
-            "services:\n  app:\n    image: alpine:3.19\n    working_dir: /workspace/app\n",
-        )
-        .expect("write compose");
+    #[cfg(unix)]
+    impl DockerShellFixture {
+        fn new(state: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
 
-        let wrapper = temp.path().join("stateful-container-wrapper");
-        fs::write(
-            &wrapper,
-            r#"#!/bin/sh
+            let temp = tempdir().expect("tempdir");
+            let project = temp.path().join("project");
+            let home = temp.path().join("home");
+            fs::create_dir_all(&project).expect("project dir");
+            fs::create_dir_all(&home).expect("home dir");
+            fs::write(
+                project.join("docker-compose.yml"),
+                "services:\n  app:\n    image: alpine:3.19\n    working_dir: /workspace/app\n",
+            )
+            .expect("write compose");
+
+            let wrapper = temp.path().join("stateful-container-wrapper");
+            fs::write(
+                &wrapper,
+                r#"#!/bin/sh
 printf '%s\n' "$*" >> "${0}.calls"
 if [ "$1" = "--version" ]; then
   count=0
@@ -2990,50 +3221,88 @@ if [ "$1" = "--version" ]; then
 fi
 for arg in "$@"; do
   if [ "$arg" = "ps" ]; then
-    printf 'app\trunning\n'
+    read state < "${0}.state"
+    printf 'app\t%s\n' "$state"
     exit 0
   fi
 done
 exit 0
 "#,
-        )
-        .expect("write stateful wrapper");
-        let mut permissions = fs::metadata(&wrapper)
-            .expect("wrapper metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&wrapper, permissions).expect("chmod stateful wrapper");
+            )
+            .expect("write stateful wrapper");
+            let mut permissions = fs::metadata(&wrapper)
+                .expect("wrapper metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&wrapper, permissions).expect("chmod stateful wrapper");
+            fs::write(wrapper.with_extension("state"), format!("{state}\n"))
+                .expect("write service state");
 
-        let _docker_bin =
-            gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", wrapper.as_os_str());
-        let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
-        // The launch downloads the Linux binaries only when they are missing.
-        let bundle_dir = crate::docker_launch::resolve_user_home_dir()
-            .unwrap()
-            .join(".gwt/bin");
-        fs::create_dir_all(&bundle_dir).unwrap();
-        for name in ["gwt-linux", "gwtd-linux"] {
-            fs::write(bundle_dir.join(name), "elf").unwrap();
+            let docker_bin = gwt_core::test_support::ScopedEnvOverride::set(
+                "GWT_DOCKER_BIN",
+                wrapper.as_os_str(),
+            );
+            let gwt_home = gwt_core::test_support::ScopedGwtHome::set(&home);
+            // The launch downloads the Linux binaries only when they are missing.
+            let bundle_dir = crate::docker_launch::resolve_user_home_dir()
+                .unwrap()
+                .join(".gwt/bin");
+            fs::create_dir_all(&bundle_dir).unwrap();
+            for name in ["gwt-linux", "gwtd-linux"] {
+                fs::write(bundle_dir.join(name), "elf").unwrap();
+            }
+            Self {
+                project,
+                wrapper,
+                _docker_bin: docker_bin,
+                _home: gwt_home,
+                _temp: temp,
+            }
         }
-        let mut config = ShellLaunchConfig {
-            working_dir: Some(project.clone()),
-            branch: None,
-            base_branch: None,
-            display_name: "Docker shell".to_string(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Docker,
-            docker_service: Some("app".to_string()),
-            docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
-            windows_shell: None,
-            env_vars: HashMap::new(),
-            remove_env: Vec::new(),
-            command_override: None,
-            command_args_override: None,
-        };
 
-        let launch =
-            build_shell_process_launch(&project, &mut config).expect("Docker shell launch");
+        fn open_shell(&self) -> ProcessLaunch {
+            let mut config = ShellLaunchConfig {
+                working_dir: Some(self.project.clone()),
+                branch: None,
+                base_branch: None,
+                display_name: "Docker shell".to_string(),
+                runtime_target: gwt_agent::LaunchRuntimeTarget::Docker,
+                docker_service: Some("app".to_string()),
+                docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
+                windows_shell: None,
+                env_vars: HashMap::new(),
+                remove_env: Vec::new(),
+                command_override: None,
+                command_args_override: None,
+            };
+            build_shell_process_launch(&self.project, &mut config).expect("Docker shell launch")
+        }
 
-        assert_eq!(launch.command, wrapper.display().to_string());
+        fn override_file(&self) -> PathBuf {
+            self.project.join("docker-compose.gwt.override.yml")
+        }
+
+        /// The logged calls that contain `needle`.
+        fn calls_with(&self, needle: &str) -> usize {
+            fs::read_to_string(self.wrapper.with_extension("calls"))
+                .expect("read runtime wrapper calls")
+                .lines()
+                .filter(|call| call.contains(needle))
+                .count()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_shell_launch_pins_one_stateful_runtime_resolution() {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = DockerShellFixture::new("exited");
+
+        let launch = fixture.open_shell();
+
+        assert_eq!(launch.command, fixture.wrapper.display().to_string());
         assert!(
             launch
                 .args
@@ -3041,18 +3310,76 @@ exit 0
             "unexpected Docker shell argv: {:?}",
             launch.args
         );
-        let calls = fs::read_to_string(wrapper.with_extension("calls"))
-            .expect("read runtime wrapper calls");
         assert_eq!(
-            calls.lines().filter(|call| *call == "--version").count(),
+            fixture.calls_with("--version"),
             1,
             "the shell launch must resolve its stateful runtime exactly once"
         );
-        let managed_override = fs::read_to_string(project.join("docker-compose.gwt.override.yml"))
-            .expect("read managed override");
+        let managed_override =
+            fs::read_to_string(fixture.override_file()).expect("read managed override");
         assert!(
             managed_override.contains(gwt_docker::DOCKER_HOST_GATEWAY_EXTRA_HOST),
             "the first resolved Docker kind must stay pinned through setup"
+        );
+        assert_eq!(
+            fixture.calls_with(" up -d "),
+            1,
+            "the stopped service starts"
+        );
+        assert_eq!(
+            launch.args[..5],
+            [
+                "compose".to_string(),
+                "-f".to_string(),
+                fixture
+                    .project
+                    .join("docker-compose.yml")
+                    .display()
+                    .to_string(),
+                "-f".to_string(),
+                fixture.override_file().display().to_string(),
+            ],
+            "the shell must see the services of every Compose file"
+        );
+    }
+
+    /// Opening a shell first must neither stop the work in a running container
+    /// nor hide from the next agent launch that the container lacks gwtd.
+    #[cfg(unix)]
+    #[test]
+    fn docker_shell_leaves_the_override_of_a_running_container_to_the_agent_launch() {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = DockerShellFixture::new("running");
+
+        fixture.open_shell();
+        assert!(!fixture.override_file().exists());
+        assert_eq!(fixture.calls_with(" up "), 0);
+
+        let mut agent = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+            .working_dir(&fixture.project)
+            .build();
+        agent.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+        agent.docker_service = Some("app".to_string());
+        agent.docker_lifecycle_intent = gwt_agent::DockerLifecycleIntent::Connect;
+        crate::docker_launch::prepare_docker_runtime_for_launch(
+            &fixture.project,
+            &mut agent,
+            &mut |_| {},
+        )
+        .expect("agent launch");
+        assert!(fixture.override_file().exists());
+        assert_eq!(fixture.calls_with("--force-recreate"), 1);
+
+        let launch = fixture.open_shell();
+        assert!(launch
+            .args
+            .contains(&fixture.override_file().display().to_string()));
+        assert_eq!(
+            fixture.calls_with(" up "),
+            1,
+            "a later shell connects to the recreated container"
         );
     }
 

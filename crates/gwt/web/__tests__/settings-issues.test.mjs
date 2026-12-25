@@ -13,7 +13,7 @@ import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "../first-run-setup.js"
 import { shortIdentifier } from "../time-format.js";
 
 const source = readFileSync(new URL("../settings-surface.js", import.meta.url), "utf8");
-const candidateChoices = {
+const toolChoices = {
   agents: [
     { id: "codex", name: "Codex", is_custom: false, default_model: "gpt-6-astra", supports_fast_mode: true, supports_skip_permissions: true,
       session_modes: ["Normal", "Continue", "Resume"], models: [
@@ -31,10 +31,6 @@ const candidateChoices = {
   ], docker_services: ["dev", "worker"], default_docker_service: "dev",
 };
 
-const candidateMembers = ["codex", "claude", "hermes", "custom"].map(agent_id => ({
-  member_id: `m-${agent_id}`, agent_member_id: `m-${agent_id}`, agent_id, name: agent_id, enabled: true,
-}));
-
 function selectValue(control, value) {
   let option = [...control.options].find(option => option.value === value);
   if (!option) {
@@ -45,7 +41,7 @@ function selectValue(control, value) {
   option.selected = true;
 }
 function load(name, bindings = {}) {
-  bindings = { setControlExplanation, shortIdentifier, ultrafastUnavailableReason, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...(name === "renderAgentsSettingsPanel" ? { renderMemberTuningControls: load("renderMemberTuningControls") } : {}), ...bindings };
+  bindings = { setControlExplanation, shortIdentifier, ultrafastUnavailableReason, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...bindings };
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing ${name}`);
   const open = source.indexOf("{", source.indexOf(")", start));
@@ -55,8 +51,7 @@ function load(name, bindings = {}) {
     if (source[end] === "}") depth--;
     end++;
   }
-  const loaded = Function(...Object.keys(bindings), `return (${source.slice(start, end)})`)(...Object.values(bindings));
-  return name === "renderAgentsSettingsPanel" ? (panel, options) => loaded(panel, { availableMembers: candidateMembers, ...options }) : loaded;
+  return Function(...Object.keys(bindings), `return (${source.slice(start, end)})`)(...Object.values(bindings));
 }
 
 test("Settings entry points reuse only the requested surface owner", () => {
@@ -313,141 +308,23 @@ test("AC-6: Issues Settings exposes explanations for launch, refill and targetin
   assert.ok(parseFloat(railPopup.style.left) + Math.min(360, parseFloat(railPopup.style.maxWidth)) <= 392);
 });
 
-test("Candidates preserve runtime choices and project isolation without editing implementation defaults", () => {
-  const { document, Event } = parseHTML('<section id="a"></section><section id="b"></section>');
-  const a = document.getElementById("a"), b = document.getElementById("b"), sent = [];
-  const render = load("renderAgentsSettingsPanel");
-  render(a, { profiles: [{ agent_member_id: "m-codex", agent_id: "codex", model: "retired", reasoning: "custom", runtime_target: "Docker", docker_service: "saved-service", prefer_for: ["type:fix"] }, { agent_member_id: "m-claude", agent_id: "claude" }], choices: candidateChoices, send: message => sent.push(message) });
-  render(b, { profiles: [{ agent_member_id: "m-claude", agent_id: "claude" }], choices: candidateChoices, send: () => assert.fail("wrong project") });
-  assert.equal(a.querySelector('[data-profile-field="model"]'), null);
-  assert.equal(a.querySelector('[data-profile-field="reasoning"]'), null);
-  const docker = a.querySelector('[data-profile-field="docker_service"]');
-  assert.deepEqual([...docker.options].map(option => option.value), ["", "dev", "worker", "saved-service"]);
-  selectValue(docker, "worker"); docker.dispatchEvent(new Event("change", { bubbles: true }));
-  assert.equal(sent[0].profiles[0].docker_service, "worker");
-  assert.deepEqual(sent[0].profiles[0].prefer_for, ["type:fix"]);
-  assert.equal(Object.hasOwn(sent[0].profiles[0], "model"), false);
-  assert.equal(Object.hasOwn(sent[0].profiles[0], "reasoning"), false);
-  a.querySelector('[aria-label="Move down codex"]').click();
-  assert.deepEqual(sent.at(-1).profiles.map(profile => profile.agent_id), ["claude", "codex"]);
-  assert.match(a.textContent, /The first member in the list fixes the launch tool/);
-  assert.equal(b.querySelector('[data-profile-field="agent_member_id"]').value, "m-claude");
-});
-
-test("candidate fields save exactly once on change, never on incomplete input", () => {
-  const { document, Event } = parseHTML("<section></section>");
-  const panel = document.querySelector("section"), sent = [];
-  load("renderAgentsSettingsPanel")(panel, {
-    profiles: [{ agent_member_id: "m-codex", agent_id: "codex", model: "gpt-6-astra" }], choices: candidateChoices,
-    send: message => sent.push(message),
-  });
-  for (const input of panel.querySelectorAll('fieldset [data-profile-field]')) {
-    if (input.disabled) continue;
-    if (input.type === "checkbox") input.checked = !input.checked;
-    else if (input.localName === "select") input.options[0].selected = true;
-    else input.value = "new-value";
-    const before = sent.length;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    assert.equal(sent.length, before, "typing does not persist partial values");
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-    assert.equal(sent.length, before + 1, input.dataset.profileField);
-    assert.equal(sent.at(-1).kind, "issue_monitor_profiles_set");
-    input.dispatchEvent(new Event("blur"));
-    assert.equal(sent.length, before + 1, "blur does not duplicate change");
-  }
-  assert.ok(sent.length >= 6, "enabled fields autosave");
-  assert.equal(Boolean(panel.querySelector('[data-action="save-profiles"]')), false);
-});
-
-test("a correlated save reconciles untouched fields and preserves newer input", () => {
-  const { document, Event } = parseHTML("<section></section>");
-  const panel = document.querySelector("section");
-  load("renderAgentsSettingsPanel")(panel, {
-    profiles: [{ agent_member_id: "m-codex", agent_id: "codex", docker_service: "old", windows_shell: "high", runtime_target: "Docker" }], choices: candidateChoices,
-    send: () => { panel.dataset.pendingRequest = "7"; panel.dataset.saving = "true"; },
-  });
-  const model = panel.querySelector('[data-profile-field="docker_service"]');
-  const reasoning = panel.querySelector('[data-profile-field="windows_shell"]');
-  selectValue(model, "saved");
-  model.dispatchEvent(new Event("change", { bubbles: true }));
-  selectValue(reasoning, "unfinished");
-  reasoning.dispatchEvent(new Event("input", { bubbles: true }));
-  const reconcile = load("reconcileCandidateSave");
-  reconcile(panel, { request_id: 6, profiles: [{ agent_member_id: "m-codex", agent_id: "codex", docker_service: "stale" }] });
-  assert.equal(model.value, "saved", "stale ACK is ignored");
-  reconcile(panel, { request_id: 7, profiles: [{ agent_member_id: "m-codex", agent_id: "codex", docker_service: "normalized", windows_shell: "high" }] });
-  assert.equal(model.value, "normalized");
-  assert.equal(reasoning.value, "unfinished");
-  assert.equal(panel.dataset.dirty, "true");
-  assert.equal(panel.dataset.saving, "false");
-  selectValue(reasoning, "high");
-  model.dispatchEvent(new Event("change", { bubbles: true }));
-  reconcile(panel, { request_id: 7, profiles: [{ agent_member_id: "m-codex", agent_id: "codex", docker_service: "normalized", windows_shell: "high" }] });
-  assert.equal(panel.dataset.dirty, "false");
-  assert.match(panel.querySelector('[data-candidate-status]').textContent, /Saved candidates/);
-});
-
-test("a rejected autosave identifies the edited field and retains its value", () => {
-  const { document, Event } = parseHTML("<section></section>");
-  const panel = document.querySelector("section");
-  load("renderAgentsSettingsPanel")(panel, {
-    profiles: [{ agent_member_id: "m-codex", agent_id: "codex", prefer_for: [] }, { agent_member_id: "m-claude", agent_id: "claude", prefer_for: [] }], choices: candidateChoices,
-    send: () => { panel.dataset.pendingRequest = "1"; },
-  });
-  const input = panel.querySelector('[data-profile-field="prefer_for"]');
-  input.value = "invalid";
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-  load("renderCandidateSaveError")(panel, { request_id: 1, message: 'prefer_for entry "invalid" must match a supported tag' });
-  assert.equal(input.value, "invalid");
-  assert.equal(input.getAttribute("aria-invalid"), "true");
-  assert.match(input.closest("label").nextElementSibling.textContent, /prefer_for entry "invalid"/);
-  const model = panel.querySelector('[aria-label="Docker service claude"]');
-  selectValue(model, "valid-model");
-  model.dispatchEvent(new Event("change", { bubbles: true }));
-  load("renderCandidateSaveError")(panel, { request_id: 1, message: 'prefer_for entry "invalid" must match a supported tag' });
-  assert.equal(input.getAttribute("aria-invalid"), "true");
-  assert.equal(model.hasAttribute("aria-invalid"), false);
-});
-
-test("structural saves wait for their correlated response before allowing row edits", () => {
-  const { document, Event } = parseHTML("<section></section>");
-  const panel = document.querySelector("section"), sent = [];
-  load("renderAgentsSettingsPanel")(panel, {
-    profiles: [{ agent_member_id: "m-claude", agent_id: "claude", model: "sonnet" }, { agent_member_id: "m-codex", agent_id: "codex", model: "gpt" }],
-    send: message => { sent.push(message); panel.dataset.pendingRequest = "1"; },
-  });
-  panel.querySelector('[aria-label="Move up codex"]').click();
-  const model = panel.querySelector('[aria-label="Docker service claude"]');
-  assert.equal(model.disabled, true);
-  model.dispatchEvent(new Event("change", { bubbles: true }));
-  assert.equal(sent.length, 1);
-  assert.equal(load("reconcileCandidateSave")(panel, { request_id: 1, profiles: sent[0].profiles }), true,
-    "structural ACK requests an authoritative redraw");
-});
-
-test("Candidates follow the shared roster and retain dirty or focused controls", async () => {
+// Issue #4777 AC-CAND1: choosing which agent starts first moved to Agents, and
+// which tool starts to Available execution environments.
+test("Issues settings follow the server status and offer no launch candidates", async () => {
   const { document, Event } = parseHTML("<html><body><main></main></body></html>");
   const window = document.defaultView, sent = [];
   const frames = new Set(), flush = () => { for (const fn of [...frames]) { frames.delete(fn); fn(); } };
-  const rosterModel = createUiStateStore({ revision: null, members: [] }, { scheduleFrame: fn => { frames.add(fn); return () => frames.delete(fn); } });
-  let activeTuning = 0, tuningRenders = 0;
-  const tuningModel = createUiStateStore({ targets: {} }, { scheduleFrame: fn => { frames.add(fn); return () => frames.delete(fn); } });
-  const subscribeTuning = tuningModel.subscribeFrame.bind(tuningModel);
-  tuningModel.subscribeFrame = (selector, listener) => {
-    activeTuning++; const unsubscribe = subscribeTuning(selector, value => { tuningRenders++; listener(value); }); let active = true;
-    return () => { if (active) { active = false; activeTuning--; unsubscribe(); } };
-  };
   const factory = Function("document", "window", "createInteractionGuard", "createUiStateStore", "setControlExplanation", "bindControlExplanations",
     "renderIndexSettingsPanel", "renderCustomAgentEnvEditor", "renderHookCenterPanel", "hookRepairUnavailableReason", "createRepositoryLabelChip", "SETUP_REVIEW_STEPS", "firstRunSetupUrlPath", `${source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "")}\nreturn createSettingsSurface;`)(
     document, window, createInteractionGuard, createUiStateStore, setControlExplanation, () => {}, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason, uiContent.createRepositoryLabelChip,
     SETUP_REVIEW_STEPS, firstRunSetupUrlPath);
-  const surface = factory({ send: message => sent.push(message), rosterModel, tuningController: { model: tuningModel },
+  const surface = factory({ send: message => sent.push(message),
     scheduleFrame: fn => { frames.add(fn); return () => frames.delete(fn); },
     createNode(tag, className, text) { const node = document.createElement(tag); if (className) node.className = className; if (text) node.textContent = text; return node; },
     focusWindowLocally() {}, activeProjectTab: () => ({ project_root: "/A" }), focusOrSpawnPreset() {}, renderUsagePanel() {}, pmSettingsPanel: { mount() {} },
-    mountIssues(_windowData, host) { host.innerHTML = '<div class="issue-bridge-root"><div class="knowledge-monitor-bar"></div><div class="workspace-toolbar"></div><button data-action="monitor-settings"></button></div>'; },
   });
-  surface.renderSettingsWindow(document.querySelector("main"), { id: "settings" });
+  const body = document.querySelector("main");
+  surface.renderSettingsWindow(body, { id: "settings" });
   const limit = document.querySelector('[data-settings-panel="system"] [data-action="monitor-limit"]');
   const auto = document.querySelector('[data-action="monitor-limit-auto"]');
   assert.ok(limit.disabled && auto.disabled);
@@ -467,37 +344,6 @@ test("Candidates follow the shared roster and retain dirty or focused controls",
   surface.applyIssueSettingsStatus({...status,max_active_agents_override:null},"/A"); flush();
   assert.equal(auto.disabled,true);
   assert.equal(limit.disabled,false);
-
-  surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [{ agent_member_id: "m-claude", agent_id: "claude" }], choices: candidateChoices });
-  const panel = document.querySelector("[data-settings-candidates]");
-  assert.equal(panel.querySelector('[data-profile-field="new"]').disabled, true);
-  assert.equal(typeof surface.refreshProfilesAfterRoster, "function");
-  const readCount = () => sent.filter(message => message.kind === "get_issue_monitor_profiles").length;
-  surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [{ agent_id: "claude" }], choices: candidateChoices });
-  rosterModel.update(() => ({ project_key: "p", revision: 1, members: candidateMembers }));
-  const beforeAck = readCount();
-  surface.refreshProfilesAfterRoster({ project_key: "other", revision: 1 });
-  assert.equal(readCount(), beforeAck, "another project's ACK cannot authorize reads");
-  surface.refreshProfilesAfterRoster({ project_key: "p", revision: 1 });
-  assert.equal(readCount(), beforeAck + 1);
-  surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [{ agent_id: "claude" }], choices: candidateChoices });
-  assert.equal(readCount(), beforeAck + 1, "a stale unbound response cannot create a retry loop");
-  surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [{ agent_member_id: "m-claude", agent_id: "claude" }], choices: candidateChoices });
-  surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [{ agent_id: "claude" }], choices: candidateChoices });
-  assert.equal(readCount(), beforeAck + 2, "an unbound reply arriving after the ACK uses the same readback path");
-  surface.refreshProfilesAfterRoster({ project_key: "p", revision: 1 });
-  assert.equal(readCount(), beforeAck + 3, "a completed profile-only migration authorizes readback without a roster revision change");
-  surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [], choices: candidateChoices });
-  surface.refreshProfilesAfterRoster({ project_key: "p", revision: 1 });
-  assert.equal(readCount(), beforeAck + 3, "an empty saved pool is complete and does not request another read");
-  surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [{ agent_member_id: "m-claude", agent_id: "claude" }], choices: candidateChoices });
-  flush();
-  assert.equal(panel.querySelector('[data-profile-field="new"]').disabled, false);
-  assert.deepEqual([...panel.querySelector('[data-profile-field="new"]').options].map(option => option.value), ["", "m-codex", "m-hermes", "m-custom"]);
-  const model = panel.querySelector('[data-profile-field="docker_service"]'); selectValue(model, "draft"); model.dispatchEvent(new Event("input", { bubbles: true }));
-  rosterModel.update(state => ({ revision: 2, members: state.members.map(member => ({ ...member, name: `New ${member.name}` })) })); flush();
-  assert.ok(panel.querySelector('[data-profile-field="docker_service"]') === model);
-  assert.equal(model.value, "draft");
   surface.applyIssueSettingsStatus({ enabled: true, autonomous_mode: true }, "/A");
   surface.applySettingsRepositoryLabels({ project_root: "/A", loaded: true, labels: [{ name: "bug", color: "d73a4a" }] });
   flush();
@@ -508,159 +354,24 @@ test("Candidates follow the shared roster and retain dirty or focused controls",
   assert.equal(document.querySelector('[aria-label="bug"]').checked, false, "server status replaces an unconfirmed selection");
   assert.equal(document.querySelector('[aria-label="Autonomous"]').checked, false);
   assert.equal(document.querySelector('[aria-label="Monitoring"]'), null);
-  const rosterReads = () => sent.filter(message => message.kind === "agent_roster");
-  const beforeProfileAck = rosterReads().length;
-  const ack = { project_root: "/A", request_id: 701, profiles: [{ agent_member_id: "m-claude", agent_id: "claude" }], choices: candidateChoices };
-  surface.applyIssueMonitorProfiles(ack);
-  surface.applyIssueMonitorProfiles({ ...ack, request_id: undefined });
-  assert.equal(rosterReads().length, beforeProfileAck, "profile receivers only commit state, including same-frame readback");
-  flush();
-  assert.deepEqual(rosterReads().slice(beforeProfileAck), [{ kind: "agent_roster", action: { kind: "read" }, expected_revision: null }]);
-  surface.applyIssueMonitorProfiles(ack); flush();
-  assert.equal(rosterReads().length, beforeProfileAck + 1, "a replayed ACK cannot refresh the same save twice");
-  surface.applyIssueMonitorProfiles({ ...ack, project_root: "/B", request_id: 702 });
-  surface.applyIssueMonitorProfilesError({ project_root: "/A", request_id: 703, message: "save rejected" }); flush();
-  assert.equal(rosterReads().length, beforeProfileAck + 1, "unrelated roots and failed writes cannot request a roster read");
 
-  Object.defineProperty(document, "activeElement", { value: document.body, configurable: true });
-  panel.dataset.dirty = "false";
-  surface.applyIssueMonitorProfiles({ project_root: "/A", profiles: [
-    { agent_member_id: "m-claude", agent_id: "claude" },
-    { agent_member_id: "m-codex", agent_id: "codex" },
-  ], choices: candidateChoices }); flush();
-  const input = panel.querySelector('[data-profile-field="docker_service"]');
+  const issues = body.querySelector('[data-settings-panel="issues"]');
+  assert.ok(issues.querySelector("[data-settings-environments]"), "the tools stay on this screen");
+  assert.equal(body.querySelector("[data-settings-candidates], [data-profile-field]"), null);
+  assert.doesNotMatch(issues.textContent, /candidate|Prefer for|Use registered profiles|Session mode/i);
+  assert.deepEqual(sent.filter(message => /issue_monitor_profiles/.test(message.kind)), []);
+
+  // A status that arrives while a field is edited waits until the field is left.
+  const input = issues.querySelector('[data-settings-issues-controls] input:not([type=checkbox])');
   Object.defineProperty(document, "activeElement", { value: input, configurable: true });
-  surface.applyIssueSettingsStatus({ enabled: false, autonomous_mode: false }, "/A"); flush();
-  const body = panel.closest("[data-settings-project-root]");
+  surface.applyIssueSettingsStatus({ enabled: true, autonomous_mode: true }, "/A");
   assert.equal(body.dataset.issuesRenderDeferred, "true");
-  const move = panel.querySelector('fieldset[data-agent-id="claude"] [data-action="down"]');
+  assert.equal(input.isConnected, true);
   Object.defineProperty(document, "activeElement", { value: document.body, configurable: true });
-  const focusout = new Event("focusout", { bubbles: true });
-  Object.assign(focusout, { relatedTarget: move });
-  input.dispatchEvent(focusout);
+  input.dispatchEvent(new Event("focusout", { bubbles: true }));
   await Promise.resolve();
-  assert.equal(move.isConnected, true, "focusout must preserve the button until its native click");
-  Object.defineProperty(document, "activeElement", { value: move, configurable: true });
-  surface.applyIssueSettingsStatus({ enabled: false, autonomous_mode: false }, "/A"); flush();
-  assert.equal(move.isConnected, true, "status must preserve the now-focused button");
-  const writes = () => sent.filter(message => message.kind === "issue_monitor_profiles_set");
-  const beforeMove = writes().length;
-  move.click();
-  assert.equal(writes().length, beforeMove + 1);
-  assert.deepEqual(writes().at(-1).profiles.map(profile => profile.agent_id), ["codex", "claude"]);
-  Object.defineProperty(document, "activeElement", { value: document.body, configurable: true });
-  const liveSubscriptions = activeTuning;
-  assert.ok(liveSubscriptions > 0);
-  surface.renderSettingsWindow(body, { id: "settings" });
-  assert.equal(activeTuning, liveSubscriptions, "rebuild releases subscriptions of removed panels");
-  body.dataset.issuesRenderDeferred = "true";
-  body.querySelector('[data-profile-field="prefer_for"]').dispatchEvent(new Event("focusout", { bubbles: true }));
-  surface.disposeSettingsBody(body); body.remove(); await Promise.resolve(); flush();
-  assert.equal(activeTuning, 0, "close releases all candidate tuning subscriptions");
-  const afterClose = tuningRenders; tuningModel.update(() => ({ targets: {} })); flush();
-  assert.equal(tuningRenders, afterClose, "removed panels no longer render on tuning updates");
-  const reopened = document.createElement("main"); document.body.append(reopened);
-  surface.renderSettingsWindow(reopened, { id: "settings-reopened" });
-  assert.equal(activeTuning, liveSubscriptions, "reopen retains only the live panels");
-  reopened.remove(); surface.renderAgentBackendsPanelInAllSettingsWindows();
-  assert.equal(activeTuning, 0, "detached-body purge also releases tuning subscriptions");
-  document.body.append(reopened); surface.renderSettingsWindow(reopened, { id: "settings-reopened-again" });
-  assert.equal(activeTuning, liveSubscriptions);
-  surface.disposeSettingsBody(reopened); reopened.remove();
-  assert.equal(activeTuning, 0);
-});
-
-test("Candidates disable addition with an accessible reason when the catalog is exhausted", () => {
-  const { document } = parseHTML("<section></section>");
-  const panel = document.querySelector("section");
-  load("renderAgentsSettingsPanel")(panel, {
-    profiles: [{ agent_member_id: "m-codex", agent_id: "Codex" }], availableMembers: [candidateMembers[0]],
-    send: () => assert.fail("no available candidate"),
-  });
-  assert.equal(panel.querySelector('[data-action="add-candidate"]').disabled, true);
-  assert.match(panel.querySelector('[data-candidate-status]').textContent, /All registered members.*candidate pool/);
-});
-
-test("Use registered profiles repairs stale fixed tools without changing the pool order", () => {
-  const { document } = parseHTML("<section></section>");
-  const panel = document.querySelector("section"), sent = [];
-  const render = load("renderAgentsSettingsPanel");
-  const profiles = [
-    { agent_member_id: "m-claude", agent_id: "codex", codex_speed: "ultrafast", prefer_for: ["label:bug"],
-      model: "codex-only", reasoning: "high", version: "0.1.0", session_mode: "Continue", fast_mode: true,
-      runtime_target: "Docker", docker_service: "worker" },
-    { agent_member_id: "m-codex", agent_id: "Codex", codex_speed: "fast" },
-  ];
-  const options = { profiles, choices: candidateChoices, send: message => sent.push(message) };
-  render(panel, options);
-  assert.deepEqual(sent, [], "loading stale settings does not write them");
-  const repair = panel.querySelector('button[aria-label="Use registered profiles"]');
-  assert.ok(repair);
-  repair.click();
-  assert.equal(repair.disabled, true);
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].kind, "issue_monitor_profiles_set");
-  assert.deepEqual(sent[0].profiles.map(({ agent_member_id, agent_id, codex_speed }) =>
-    [agent_member_id, agent_id, codex_speed]), [["m-claude", "claude", "off"], ["m-codex", "codex", "fast"]]);
-  const { model, reasoning, version, session_mode, fast_mode, prefer_for, runtime_target, docker_service } = sent[0].profiles[0];
-  assert.deepEqual({ model, reasoning, version, session_mode, fast_mode, prefer_for, runtime_target, docker_service }, {
-    model: null, reasoning: null, version: null, session_mode: "Normal", fast_mode: false,
-    prefer_for: ["label:bug"], runtime_target: "Docker", docker_service: "worker",
-  });
-
-  render(panel, { ...options, profiles: sent[0].profiles });
-  assert.equal(panel.querySelector('[data-action="repair-candidates"]'), null);
-  const unavailable = candidateMembers.map(member => member.agent_id === "claude" ? { ...member, is_pm: true } : member);
-  render(panel, { ...options, availableMembers: unavailable });
-  assert.equal(panel.querySelector('[data-action="repair-candidates"]'), null);
-});
-
-test("Issue #4777 a candidate's Fast mode is saved as the speed its own tool launches with", () => {
-  const { document, Event } = parseHTML("<section></section>");
-  const panel = document.querySelector("section"), sent = [];
-  const render = load("renderAgentsSettingsPanel");
-  const show = profile => render(panel, { profiles: [profile], choices: candidateChoices, send: message => sent.push(message) });
-  const input = key => panel.querySelector(`[data-profile-field="${key}"]`);
-  const change = target => target.dispatchEvent(new Event("change", { bubbles: true }));
-  const saved = () => { const { codex_speed, fast_mode } = sent.at(-1).profiles[0]; return { codex_speed, fast_mode }; };
-
-  show({ agent_member_id: "m-codex", agent_id: "codex", codex_speed: "off", fast_mode: false });
-  input("fast_mode").checked = true; change(input("fast_mode"));
-  assert.deepEqual(saved(), { codex_speed: "fast", fast_mode: false }, "Codex launches from codex_speed");
-
-  show({ agent_member_id: "m-codex", agent_id: "codex", codex_speed: "ultrafast", fast_mode: false });
-  assert.equal(input("fast_mode").checked, true, "a faster saved speed is not shown as off");
-  change(input("prefer_for"));
-  assert.deepEqual(saved(), { codex_speed: "ultrafast", fast_mode: false }, "another edit keeps Ultrafast");
-
-  selectValue(input("agent_member_id"), "m-claude"); change(input("agent_member_id"));
-  assert.equal(sent.at(-1).profiles[0].agent_id, "claude");
-  const switched = sent.at(-1).profiles[0];
-  assert.deepEqual([Object.hasOwn(switched, "codex_speed"), Object.hasOwn(switched, "fast_mode")], [false, false],
-    "another member starts from its own saved speed, not the previous one");
-  input("fast_mode").checked = true; change(input("fast_mode"));
-  assert.deepEqual(saved(), { codex_speed: "off", fast_mode: true }, "a choice made for the new member is saved");
-
-  show({ agent_member_id: "m-claude", agent_id: "claude", codex_speed: "off", fast_mode: false });
-  input("fast_mode").checked = true; change(input("fast_mode"));
-  assert.deepEqual(saved(), { codex_speed: "off", fast_mode: true });
-});
-
-test("a rejected candidate save shows its reason inline and preserves the draft", () => {
-  const { document } = parseHTML('<div id="settings"><section data-settings-candidates data-saving="true" data-dirty="true" data-pending-request="1"><input value="draft model"><p data-candidate-status></p></section></div>');
-  const body = document.getElementById("settings");
-  body.dataset.settingsProjectRoot = "/A";
-  const apply = load("renderCandidateSaveError");
-  const panel = body.querySelector("section");
-  apply(panel, { request_id: 2, message: "Unrelated save rejected" });
-  assert.equal(panel.dataset.saving, "true", "a stale failure must not cancel this save");
-  panel.dataset.saving = "false"; // Editing while the save is in flight keeps the pending request.
-  apply(panel, { request_id: 1, message: "Candidate save rejected" });
-  assert.equal(panel.dataset.saving, "false");
-  assert.equal(panel.dataset.dirty, "true");
-  assert.equal(panel.querySelector("input").value, "draft model");
-  assert.equal(panel.querySelector('[role="alert"]').textContent, "Candidate save rejected");
-  assert.match(readFileSync(new URL("../app.js", import.meta.url), "utf8"), /case "issue_monitor_profiles_write_failed":\s*applyIssueMonitorProfilesError\(event\)/);
+  assert.equal(body.dataset.issuesRenderDeferred, undefined);
+  assert.equal(document.querySelector('[aria-label="Autonomous"]').checked, true);
 });
 
 test("section-addressed Settings selects and focuses the requested project panel", () => {
@@ -739,117 +450,11 @@ test("failed update preference save restores the last authoritative toggle value
 });
 
 
-test("Agents Settings binds registered members and keeps tool choices fixed", () => {
-  const { document, Event } = parseHTML("<section></section>");
-  const panel = document.querySelector("section"), sent = [];
-  const availableMembers = [
-    { member_id: "a", name: "Aster", agent_id: "codex", enabled: true },
-    { member_id: "b", name: "Birch", agent_id: "codex", enabled: true },
-    { member_id: "c", name: "Cedar", agent_id: "claude", enabled: true },
-  ];
-  load("renderAgentsSettingsPanel")(panel, { availableMembers, choices: candidateChoices,
-    profiles: [{ agent_member_id: "a", agent_id: "codex", model: "gpt-6-astra", reasoning: "high" }],
-    send: message => sent.push(message) });
-  const member = panel.querySelector('[data-profile-field="agent_member_id"]');
-  assert.ok(member, "Agent selects registered member identity");
-  assert.deepEqual([...member.options].map(option => option.value), ["a", "b", "c"]);
-  assert.equal(panel.querySelector('[data-profile-field="agent_id"]'), null, "tool is not editable");
-  assert.equal(panel.querySelector('[data-profile-tool]').textContent, "Codex");
-  selectValue(member, "b"); member.dispatchEvent(new Event("change", { bubbles: true }));
-  assert.equal(panel.querySelector("legend").textContent, "1. Birch");
-  assert.equal(member.getAttribute("aria-label"), "Agent Birch");
-  assert.ok(panel.querySelector('[aria-label="Docker service Birch"]'));
-  assert.equal(panel.querySelector('[aria-label="Move up Birch"]').textContent, "Move up Birch");
-  assert.ok(panel.querySelector('[aria-label="Remove Birch"]'));
-
-  assert.deepEqual(sent.at(-1).profiles[0], { agent_member_id: "b", agent_id: "codex", docker_service: null, docker_lifecycle_intent: "Connect", prefer_for: [], session_mode: "Normal", runtime_target: "Host", runtime_inherit: false, windows_shell: null, skip_permissions: false });
-  selectValue(member, "c"); member.dispatchEvent(new Event("change", { bubbles: true }));
-  assert.equal(sent.at(-1).profiles[0].agent_id, "claude");
-  assert.equal(Object.hasOwn(sent.at(-1).profiles[0], "model"), false);
-  assert.equal(Object.hasOwn(sent.at(-1).profiles[0], "reasoning"), false);
-  assert.equal(panel.querySelector('[data-profile-tool]').textContent, "Claude Code");
-  const add = panel.querySelector('[data-profile-field="new"]');
-  selectValue(add, "a"); panel.querySelector('[data-action="add-candidate"]').click();
-  assert.deepEqual(sent.at(-1).profiles.map(profile => profile.agent_member_id), ["c", "a"]);
-  assert.equal(sent.at(-1).profiles[1].agent_id, "codex");
-});
-
-test("Agents Settings preserves unavailable and legacy members without provider substitution", () => {
-  const { document } = parseHTML("<section></section>");
-  const panel = document.querySelector("section");
-  load("renderAgentsSettingsPanel")(panel, { choices: candidateChoices,
-    availableMembers: [{ member_id: "rest", name: "Legacy member", agent_id: "codex", enabled: false }],
-    profiles: [{ agent_member_id: "rest", agent_id: "codex" }, { agent_member_id: "missing", agent_id: "claude", model: "saved-model" }],
-    send: () => assert.fail("rendering must not substitute a member") });
-  assert.match(panel.querySelector('[data-agent-member-id="rest"]').textContent, /Legacy member/);
-  assert.doesNotMatch(panel.querySelector('[data-agent-member-id="rest"]').textContent, /Resting/);
-  assert.match(panel.querySelector('[data-agent-member-id="missing"]').textContent, /unavailable/i);
-  assert.equal(panel.querySelector('[data-agent-member-id="missing"] [data-profile-field="agent_member_id"]').value, "missing");
-  assert.equal(panel.querySelector('[data-agent-member-id="missing"] [data-member-tuning-field="model"]').disabled, true);
-});
-
-test("Issue #7729 AC-4: a candidate names Inherit, Host or Docker, its service and its lifecycle", () => {
-  const { document, Event } = parseHTML('<section id="docker"></section><section id="plain"></section>');
-  const panel = document.getElementById("docker"), plain = document.getElementById("plain"), sent = [];
-  const render = load("renderAgentsSettingsPanel");
-  const change = (control, value) => { selectValue(control, value); control.dispatchEvent(new Event("change", { bubbles: true })); };
-  render(panel, { profiles: [{ agent_member_id: "m-codex", agent_id: "codex", runtime_target: "Docker", docker_service: "worker", docker_lifecycle_intent: "Restart" }],
-    choices: candidateChoices, send: message => sent.push(message) });
-  const runtime = panel.querySelector('[data-profile-field="runtime_target"]');
-  assert.equal(runtime.getAttribute("aria-label"), "Runs on codex");
-  assert.deepEqual([...runtime.options].map(option => [option.value, option.textContent]),
-    [["Inherit", "Inherit (this project's last launch)"], ["Host", "Host"], ["Docker", "Docker"]]);
-  assert.equal(runtime.value, "Docker");
-  const service = panel.querySelector('[data-profile-field="docker_service"]');
-  const lifecycle = panel.querySelector('[data-profile-field="docker_lifecycle_intent"]');
-  assert.deepEqual([...lifecycle.options].map(option => [option.value, option.textContent]), [
-    ["Connect", "Connect only"], ["Start", "Start then launch"], ["Restart", "Restart then launch"],
-    ["Recreate", "Recreate then launch"], ["CreateAndStart", "Create and start then launch"],
-  ]);
-  assert.equal(lifecycle.value, "Restart");
-  assert.equal(service.closest("label").hidden, false);
-  assert.equal(lifecycle.closest("label").hidden, false);
-
-  change(lifecycle, "Recreate");
-  assert.deepEqual([sent.at(-1).profiles[0].runtime_target, sent.at(-1).profiles[0].runtime_inherit,
-    sent.at(-1).profiles[0].docker_service, sent.at(-1).profiles[0].docker_lifecycle_intent], ["Docker", false, "worker", "Recreate"]);
-
-  change(runtime, "Inherit");
-  assert.equal(sent.at(-1).profiles[0].runtime_inherit, true);
-  assert.equal(sent.at(-1).profiles[0].runtime_target, "Docker", "the place it last named is kept for the day it stops inheriting");
-  assert.equal(service.closest("label").hidden, true, "an inheriting candidate names no service");
-  assert.equal(lifecycle.closest("label").hidden, true);
-  assert.match(panel.querySelector("[data-profile-runtime-note]").textContent, /where this project's last launch ran/);
-
-  // Item 197 (1): without a Docker setup, Docker is not offered at all.
-  render(plain, { profiles: [{ agent_member_id: "m-codex", agent_id: "codex", runtime_inherit: true, runtime_target: "Host" },
-    { agent_member_id: "m-claude", agent_id: "claude", runtime_target: "Docker", docker_service: "gone" }],
-    choices: { ...candidateChoices, docker_services: [], default_docker_service: null }, send: message => sent.push(message) });
-  const [inherit, saved] = plain.querySelectorAll('[data-profile-field="runtime_target"]');
-  assert.deepEqual([...inherit.options].map(option => option.value), ["Inherit", "Host"]);
-  assert.equal(inherit.value, "Inherit");
-  assert.equal(plain.querySelector('[data-profile-field="docker_service"]').closest("label").hidden, true);
-  // Item 197 (2): a saved Docker choice is shown as saved, and the fallback is named.
-  assert.deepEqual([...saved.options].map(option => option.value), ["Inherit", "Host", "Docker"]);
-  assert.equal(saved.value, "Docker");
-  assert.match(plain.querySelectorAll("[data-profile-runtime-note]")[1].textContent, /no Docker setup.*host/i);
-});
-
-test("candidate vector omits implementation tuning even when inherited from its saved profile", () => {
-  const { document, Event } = parseHTML('<section></section>');
-  const panel = document.querySelector('section'), sent = [];
-  load('renderAgentsSettingsPanel')(panel, { profiles: [{ agent_member_id: 'm-codex', agent_id: 'codex', model: 'saved', reasoning: 'custom' }], choices: candidateChoices, send: value => sent.push(value) });
-  const runtime = panel.querySelector('[data-profile-field="runtime_target"]');
-  selectValue(runtime, 'Docker'); runtime.dispatchEvent(new Event('change', { bubbles: true }));
-  assert.equal(Object.hasOwn(sent[0].profiles[0], 'model'), false);
-  assert.equal(Object.hasOwn(sent[0].profiles[0], 'reasoning'), false);
-});
-
 test("shared member tuning preserves custom values and target revision without candidate writes", () => {
   const { document, Event } = parseHTML('<section></section>');
   const panel = document.querySelector('section'), edits = [];
   const target = { canonical: { role: 'implementation', member_id: 'm', agent_id: 'claude', revision: 'exact-token' }, draft: { agent_id: 'claude', model: 'opusplan', reasoning: 'custom-effort' }, status: 'saved' };
-  load('renderMemberTuningControls')(panel, { target, choices: candidateChoices.agents, onEdit: (...args) => edits.push(args) });
+  load('renderMemberTuningControls')(panel, { target, choices: toolChoices.agents, onEdit: (...args) => edits.push(args) });
   const model = panel.querySelector('[data-member-tuning-field="model"]');
   assert.equal(model.value, 'opusplan');
   assert.ok(model.parentElement.querySelector('datalist option[value=haiku]'), 'roster tuning choices use the shared list projection');
@@ -871,13 +476,13 @@ test("implementation execution controls preserve inheritance and offer no Permis
   document.addEventListener('op:command', event => commands.push(event.detail));
   const target = { canonical: { role: 'implementation', member_id: 'm', revision: 'r1' },
     draft: { agent_id: 'codex', model: null, reasoning: null, runtime_target: null }, status: 'saved' };
-  const render = () => load('renderMemberTuningControls')(panel, { target, choices: candidateChoices, onEdit: patch => edits.push(patch) });
+  const render = () => load('renderMemberTuningControls')(panel, { target, choices: toolChoices, onEdit: patch => edits.push(patch) });
   render();
   const tool = panel.querySelector('[data-member-tuning-field="agent_id"]');
   const runtime = panel.querySelector('[data-member-tuning-field="runtime_target"]');
   const support = panel.querySelector('[data-permissions-support]');
   assert.equal(tool.tagName, 'SELECT'); assert.equal(tool.disabled, false);
-  assert.deepEqual([...tool.options].map(option => option.value), candidateChoices.agents.map(agent => agent.id));
+  assert.deepEqual([...tool.options].map(option => option.value), toolChoices.agents.map(agent => agent.id));
   assert.equal(runtime.value, '');
   // #4777: no launch reads an agent's own Permissions, so none is offered.
   assert.equal(panel.querySelectorAll('[data-member-tuning-field="skip_permissions"]').length, 0);
@@ -914,12 +519,12 @@ test("Codex shared tuning keeps catalog order without treating unlisted models a
   const panel = document.querySelector('section'), edits = [];
   const target = { canonical: { role: 'implementation', member_id: 'm-codex', agent_id: 'codex', revision: 'core-token' },
     draft: { agent_id: 'codex', model: 'retired-model', reasoning: 'high' }, status: 'saved' };
-  const render = () => load('renderMemberTuningControls')(panel, { target, choices: candidateChoices.agents,
+  const render = () => load('renderMemberTuningControls')(panel, { target, choices: toolChoices.agents,
     onEdit: (...args) => edits.push(args) });
   render();
   const model = panel.querySelector('[data-member-tuning-field="model"]');
   assert.deepEqual([...model.parentElement.querySelectorAll('datalist option')].map(option => ({ value: option.value, label: option.label })),
-    candidateChoices.agents[0].models.map(({ value, label }) => ({ value, label })));
+    toolChoices.agents[0].models.map(({ value, label }) => ({ value, label })));
   assert.equal(model.value, 'retired-model');
   const notice = panel.querySelector('[data-model-unavailable]');
   assert.equal(notice.hidden, false);
@@ -934,7 +539,7 @@ test("Codex shared tuning keeps catalog order without treating unlisted models a
 
 test("Codex shared tuning warns about a saved model even when the public catalog is empty", () => {
   const { document } = parseHTML('<section></section>');
-  const choices = structuredClone(candidateChoices);
+  const choices = structuredClone(toolChoices);
   choices.agents.find(agent => agent.id === 'codex').models = [];
   const panel = document.querySelector('section');
   const target = { canonical: { role: 'implementation', member_id: 'm-codex', agent_id: 'codex', revision: 'core-token' },
@@ -949,7 +554,7 @@ test("Codex shared tuning warns about a saved model even when the public catalog
 test("shared tuning reports catalog failure and retries without changing either role's draft", () => {
   for (const role of ['implementation', 'pm']) {
     const { document, Event } = parseHTML('<section></section>'), host = document.querySelector('section');
-    const choices = structuredClone(candidateChoices), edits = [];
+    const choices = structuredClone(toolChoices), edits = [];
     choices.agents[0].model_catalog_warning = 'The live Codex model catalog is unavailable. Saved values are kept.';
     const target = { canonical: { role, member_id: 'member', revision: 'r1' },
       draft: { agent_id: 'codex', model: 'private-draft', reasoning: 'high' }, status: 'editing' };
@@ -969,16 +574,6 @@ test("shared tuning reports catalog failure and retries without changing either 
     assert.equal(input.value, 'private-draft'); assert.equal(input.memberComposing, true);
     assert.equal(status.hidden, true); assert.equal(retry.hidden, true); assert.deepEqual(edits, []);
   }
-});
-
-test("implementation candidate choices exclude configured or retained PM roles", () => {
-  const { document } = parseHTML('<section></section>'), panel = document.querySelector('section');
-  load('renderAgentsSettingsPanel')(panel, { profiles: [], availableMembers: [
-    { member_id: 'pm', agent_id: 'codex', name: 'PM', enabled: true, pm_project_key: 'project' },
-    { member_id: 'held', agent_id: 'codex', name: 'Held PM', enabled: true, assignment: { role: 'pm' } },
-    { member_id: 'impl', agent_id: 'codex', name: 'Implementation', enabled: true },
-  ], choices: candidateChoices, send: () => assert.fail('render is read only') });
-  assert.deepEqual([...panel.querySelector('[data-profile-field="new"]').options].map(option => option.value), ['', 'impl']);
 });
 
 test("retired shared tuning inputs cannot finish another member's composition", async () => {

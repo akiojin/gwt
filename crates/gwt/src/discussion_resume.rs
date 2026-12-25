@@ -190,6 +190,47 @@ pub fn set_proposal_status_by_label(
     })
 }
 
+/// The proposal this session may rewrite. Every session of the project shares
+/// the log and labels repeat across entries, so another session's proposal is
+/// refused rather than taken for this one's. As in [`load_pending_goal`],
+/// entries that name no session, and callers without one, are not held back.
+fn writable_proposal(
+    document: &DiscussionDocument,
+    label: &str,
+    current_session: Option<&str>,
+    eligible: impl Fn(&ParsedProposal) -> bool,
+    waiting: impl Fn(&ParsedProposal) -> bool,
+) -> io::Result<Option<ParsedProposal>> {
+    let current = current_session.map(str::trim).filter(|id| !id.is_empty());
+    let mut candidates: Vec<_> = parse_document_proposals(document, None)
+        .into_iter()
+        .filter(|proposal| proposal.label.eq_ignore_ascii_case(label) && eligible(proposal))
+        .map(|proposal| {
+            let origin = proposal_origin_session(&document.content, proposal.header_line_index);
+            (proposal, origin)
+        })
+        .collect();
+    if let Some(current) = current {
+        let owner = candidates.first().and_then(|(_, origin)| origin.clone());
+        candidates.retain(|(_, origin)| origin.as_deref().is_none_or(|origin| origin == current));
+        if let (true, Some(owner)) = (candidates.is_empty(), owner) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{label} belongs to Origin Session: {owner}; current Session: {current}. \
+                     Only the session that recorded it can change it"
+                ),
+            ));
+        }
+    }
+    // The one that is waiting comes first, since that is the one the gates
+    // name; then this session's own before an entry that names no session.
+    Ok(candidates
+        .into_iter()
+        .min_by_key(|(proposal, origin)| (!waiting(proposal), origin.as_deref() != current))
+        .map(|(proposal, _)| proposal))
+}
+
 fn proposal_origin_session(content: &str, header_line_index: usize) -> Option<String> {
     let lines: Vec<_> = content.lines().collect();
     let start = discussion_entry_heading_indices(&lines)
@@ -251,15 +292,22 @@ pub(crate) fn replace_trailing_status_tag(line: &str, new_status: &str) -> Optio
 
 /// Clear the `Next Question:` line of the named `[active]` proposal.
 /// Returns `Ok(true)` when the proposal was found and modified.
-pub fn clear_proposal_next_question(worktree: &Path, label: &str) -> io::Result<bool> {
+pub fn clear_proposal_next_question(
+    worktree: &Path,
+    label: &str,
+    current_session: Option<&str>,
+) -> io::Result<bool> {
     crate::work_notes::with_work_notes_lock(worktree, || {
         let Some(document) = read_mutable_discussion_document(worktree)? else {
             return Ok(false);
         };
-        let proposals = parse_document_proposals(&document, None);
-        let Some(target) = proposals
-            .into_iter()
-            .find(|p| p.status == ProposalStatus::Active && p.label.eq_ignore_ascii_case(label))
+        let Some(target) = writable_proposal(
+            &document,
+            label,
+            current_session,
+            |proposal| proposal.status == ProposalStatus::Active,
+            |proposal| proposal.next_question.is_some(),
+        )?
         else {
             return Ok(false);
         };
@@ -841,28 +889,36 @@ pub fn set_proposal_goal_pending_by_label(
     worktree: &Path,
     label: &str,
     condition: &str,
+    current_session: Option<&str>,
 ) -> io::Result<bool> {
     let condition = normalize_goal_condition(condition);
     if condition.is_empty() {
         return Ok(false);
     }
-    let changed = upsert_proposal_field_by_label(worktree, label, "Goal Condition", &condition)?;
-    if !changed {
-        return Ok(false);
-    }
-    upsert_proposal_field_by_label(worktree, label, "Goal State", "pending")
+    upsert_proposal_fields_by_label(
+        worktree,
+        label,
+        current_session,
+        &[
+            ("Goal Condition", condition.as_str()),
+            ("Goal State", "pending"),
+        ],
+        |_| false,
+    )
 }
 
 pub fn set_proposal_goal_state_by_label(
     worktree: &Path,
     label: &str,
     state: &str,
+    current_session: Option<&str>,
 ) -> io::Result<bool> {
-    upsert_proposal_field_by_label(
+    upsert_proposal_fields_by_label(
         worktree,
         label,
-        "Goal State",
-        &normalize_goal_condition(state),
+        current_session,
+        &[("Goal State", normalize_goal_condition(state).as_str())],
+        |proposal| select_pending_goal(std::slice::from_ref(proposal)).is_some(),
     )
 }
 
@@ -938,51 +994,53 @@ fn select_pending_goal(proposals: &[ParsedProposal]) -> Option<PendingDiscussion
         })
 }
 
-fn upsert_proposal_field_by_label(
+/// Write all `fields` of one proposal in a single locked rewrite.
+fn upsert_proposal_fields_by_label(
     worktree: &Path,
     label: &str,
-    field: &str,
-    value: &str,
+    current_session: Option<&str>,
+    fields: &[(&str, &str)],
+    waiting: impl Fn(&ParsedProposal) -> bool,
 ) -> io::Result<bool> {
     crate::work_notes::with_work_notes_lock(worktree, || {
         let Some(document) = read_mutable_discussion_document(worktree)? else {
             return Ok(false);
         };
-        let proposals = parse_document_proposals(&document, None);
-        let Some(target) = proposals.into_iter().find(|proposal| {
-            proposal.label.eq_ignore_ascii_case(label)
-                && !matches!(
+        let Some(target) = writable_proposal(
+            &document,
+            label,
+            current_session,
+            |proposal| {
+                !matches!(
                     proposal.status,
                     ProposalStatus::Parked | ProposalStatus::Rejected
                 )
-        }) else {
+            },
+            waiting,
+        )?
+        else {
             return Ok(false);
         };
 
         let mut lines: Vec<String> = document.content.lines().map(str::to_string).collect();
         let start = target.header_line_index + 1;
-        let end = lines
-            .iter()
-            .enumerate()
-            .skip(start)
-            .find_map(|(index, line)| {
-                line.trim_start()
-                    .starts_with("### Proposal ")
-                    .then_some(index)
-            })
-            .unwrap_or(lines.len());
-        let prefix = format!("- {field}:");
-        for index in start..end {
-            if lines[index].trim_start().starts_with(&prefix) {
-                let indent_len = lines[index].len() - lines[index].trim_start().len();
-                let indent: String = lines[index].chars().take(indent_len).collect();
-                lines[index] = format!("{indent}- {field}: {value}");
-                write_discussion_content(&document.path, lines, document.content.ends_with('\n'))?;
-                return Ok(true);
+        for (field, value) in fields {
+            let prefix = format!("- {field}:");
+            let existing = lines
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take_while(|(_, line)| !line.trim_start().starts_with("### Proposal "))
+                .find_map(|(index, line)| line.trim_start().starts_with(&prefix).then_some(index));
+            match existing {
+                Some(index) => {
+                    let indent_len = lines[index].len() - lines[index].trim_start().len();
+                    let indent: String = lines[index].chars().take(indent_len).collect();
+                    lines[index] = format!("{indent}- {field}: {value}");
+                }
+                None => lines.insert(start, format!("- {field}: {value}")),
             }
         }
-
-        lines.insert(start, format!("- {field}: {value}"));
         write_discussion_content(&document.path, lines, document.content.ends_with('\n'))?;
         Ok(true)
     })
@@ -1373,6 +1431,7 @@ Status: completed
             dir.path(),
             "Proposal A",
             "complete the managed hook discussion handoff",
+            None,
         )
         .unwrap();
 
@@ -1732,7 +1791,7 @@ Origin Session: s1
         std::fs::create_dir_all(discussion_path.parent().unwrap()).unwrap();
         std::fs::write(&discussion_path, sample_discussion()).unwrap();
 
-        let changed = clear_proposal_next_question(dir.path(), "Proposal A").unwrap();
+        let changed = clear_proposal_next_question(dir.path(), "Proposal A", None).unwrap();
         assert!(changed);
         let updated = read_canonical_discussion(dir.path());
         assert!(updated.contains("- Next Question:\n"));
@@ -2041,7 +2100,8 @@ Origin Session: s1
         assert!(set_proposal_goal_pending_by_label(
             dir.path(),
             "Proposal A",
-            "tests green and verification handoff ready"
+            "tests green and verification handoff ready",
+            None
         )
         .unwrap());
         assert_eq!(
@@ -2051,7 +2111,9 @@ Origin Session: s1
             Some("tests green and verification handoff ready".to_string())
         );
 
-        assert!(set_proposal_goal_state_by_label(dir.path(), "Proposal A", "started").unwrap());
+        assert!(
+            set_proposal_goal_state_by_label(dir.path(), "Proposal A", "started", None).unwrap()
+        );
         assert_eq!(load_pending_goal(dir.path(), None).unwrap(), None);
         let updated = read_canonical_discussion(dir.path());
         assert!(updated.contains("- Goal State: started"));
@@ -2131,6 +2193,68 @@ Owned by the work/issue-3460 session.
         );
     }
 
+    /// Labels repeat across the entries of a shared log. Settling "Proposal A"
+    /// must settle this session's own, and never another session's.
+    #[test]
+    fn goal_and_question_updates_touch_only_this_sessions_proposal() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(dir.path().join("gwt-home"));
+        let entry = |origin: &str, status: &str| {
+            format!(
+                "## 2026-12-24 — goal handoff\n\nStatus: active\n{origin}\n\
+                 ### Proposal A - Goal handoff [{status}]\n\
+                 - Next Question: Ready?\n\
+                 - Goal Condition: tests green\n\
+                 - Goal State: pending\n\n"
+            )
+        };
+        let theirs = entry("Origin Session: sess-owner\n", "active");
+        let mine = entry("Origin Session: sess-mine\n", "active");
+        let me = Some("sess-mine");
+
+        write_canonical_discussion(dir.path(), &format!("# Discussions\n\n{theirs}{mine}"));
+        assert!(set_proposal_goal_state_by_label(dir.path(), "Proposal A", "started", me).unwrap());
+        assert_eq!(load_pending_goal(dir.path(), me).unwrap(), None);
+        assert!(load_pending_goal(dir.path(), Some("sess-owner"))
+            .unwrap()
+            .is_some());
+        assert!(clear_proposal_next_question(dir.path(), "Proposal A", me).unwrap());
+        assert!(
+            set_proposal_goal_pending_by_label(dir.path(), "Proposal A", "docs done", me).unwrap()
+        );
+        let written = read_canonical_discussion(dir.path());
+        assert!(written.contains(&theirs), "{written}");
+        assert!(written.contains("- Next Question:\n"), "{written}");
+        assert_eq!(
+            load_pending_goal(dir.path(), me)
+                .unwrap()
+                .map(|goal| goal.condition),
+            Some("docs done".to_string())
+        );
+
+        // Only another session's proposal carries the label: refuse, unchanged.
+        let only_theirs = format!("# Discussions\n\n{theirs}");
+        write_canonical_discussion(dir.path(), &only_theirs);
+        for refused in [
+            set_proposal_goal_state_by_label(dir.path(), "Proposal A", "started", me),
+            set_proposal_goal_pending_by_label(dir.path(), "Proposal A", "docs done", me),
+            clear_proposal_next_question(dir.path(), "Proposal A", me),
+        ] {
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+        assert_eq!(read_canonical_discussion(dir.path()), only_theirs);
+
+        // An entry that names no session stops everyone, so anyone settles it,
+        // even beside an own proposal whose goal has already started.
+        let settled = mine.replace("Goal State: pending", "Goal State: started");
+        write_canonical_discussion(
+            dir.path(),
+            &format!("# Discussions\n\n{settled}{}", entry("", "chosen")),
+        );
+        assert!(set_proposal_goal_state_by_label(dir.path(), "Proposal A", "started", me).unwrap());
+        assert_eq!(load_pending_goal(dir.path(), me).unwrap(), None);
+    }
+
     /// An entry that predates the `Origin Session` field is unattributed and
     /// keeps blocking every session, exactly as before Issue #3465.
     #[test]
@@ -2193,7 +2317,8 @@ Origin Session: sess-owner
         assert!(set_proposal_goal_pending_by_label(
             dir.path(),
             "Proposal A",
-            "tests green and verification handoff ready"
+            "tests green and verification handoff ready",
+            None
         )
         .unwrap());
 

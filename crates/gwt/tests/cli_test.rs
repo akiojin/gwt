@@ -1257,6 +1257,7 @@ fn red_99_dispatch_issue_comments_prefers_cache() {
             id: CommentId(7),
             body: "Cached comment".to_string(),
             updated_at: UpdatedAt::new("cached"),
+            origin: None,
         }],
     };
     let cache = Cache::new(tmp.path().to_path_buf());

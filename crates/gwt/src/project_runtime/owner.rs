@@ -463,6 +463,10 @@ pub(crate) struct ClosingRuntime {
     /// close held the runtime. A rejected close replays them; without that
     /// the returned pane stays in `pending_exit` forever.
     held_exit: Vec<OwnerMessage>,
+    /// A peer close may still hand the runtime back, so results addressed to
+    /// that runtime wait here until the close is decided.
+    may_return: bool,
+    held_results: Vec<OwnerMessage>,
 }
 
 fn escalate_pm_account_dialog(
@@ -731,7 +735,8 @@ pub(crate) enum OwnerMessage {
     AgentSwitchSourceExited(Box<super::agent_switch::AgentSwitchSourceExited>),
     LegacyFocusPublished(Box<LegacyFocusPublication>),
     BoardNotificationFinished {
-        result: Result<(), String>,
+        /// Why the Session did not get the notification, if it did not.
+        result: Result<Option<String>, String>,
         reply: oneshot::Sender<OwnerReply>,
     },
     NamedAssignmentFinished(Result<(), String>),
@@ -1812,6 +1817,9 @@ impl OwnerState {
             let _clock = self
                 .test_operation_clock
                 .map(gwt_core::operation_deadline::ScopedOperationClock::set);
+            let Some(message) = self.hold_result_for_close(message) else {
+                continue;
+            };
             match message {
                 #[cfg(any(test, feature = "test-gh-guard"))]
                 OwnerMessage::SetOperationClock(clock, reply) => {
@@ -1852,7 +1860,10 @@ impl OwnerState {
                 OwnerMessage::AgentSwitchSourceExited(exited) => self.retire_switch_source(exited),
                 OwnerMessage::BoardNotificationFinished { result, reply } => {
                     self.input_jobs -= 1;
-                    let _ = reply.send(result.map(|_| json!({"ok":true})));
+                    let _ = reply.send(result.map(|undelivered| match undelivered {
+                        None => json!({"ok":true}),
+                        Some(reason) => json!({"ok":false,"reason":reason}),
+                    }));
                 }
                 OwnerMessage::NamedAssignmentFinished(result) => {
                     self.input_jobs -= 1;
@@ -6773,6 +6784,8 @@ impl OwnerState {
                     incarnation: runtime.incarnation,
                     pm_worktree: runtime_uses_pm_worktree(&runtime),
                     held_exit: Vec::new(),
+                    may_return: false,
+                    held_results: Vec::new(),
                 },
             );
             let (reply, closed) = oneshot::channel();
@@ -7163,7 +7176,7 @@ impl OwnerState {
                         }
                         _ => None,
                     };
-                    preparation.map_err(AgentLaunchError::from)?;
+                    let _worktree_hold = preparation.map_err(AgentLaunchError::from)?;
                     let phase = super::launch::LaunchPhaseTimer::start("owner_admission");
                     let reservation = metadata.launch_reservation_id.clone();
                     let mut admitted = super::installation::prepare_owner_agent_admission(
@@ -8846,6 +8859,8 @@ impl OwnerState {
                     incarnation,
                     pm_worktree: runtime_uses_pm_worktree(&runtime),
                     held_exit: Vec::new(),
+                    may_return: false,
+                    held_results: Vec::new(),
                 },
             );
             let deferred = self
@@ -8869,6 +8884,8 @@ impl OwnerState {
                 incarnation,
                 pm_worktree: runtime_uses_pm_worktree(&runtime),
                 held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
             },
         );
         let readiness_inflight = self.readiness_inflight(&id, incarnation);
@@ -8977,7 +8994,7 @@ impl OwnerState {
             );
             Err("close incarnation replaced".into())
         } else {
-            self.closing.remove(&id);
+            self.finish_closing(&id);
             let result = result.and_then(|()| {
                 if cause.is_diagnostic() {
                     self.persist_registry_status(
@@ -10401,6 +10418,8 @@ impl OwnerState {
                     incarnation,
                     pm_worktree: runtime.as_ref().is_some_and(runtime_uses_pm_worktree),
                     held_exit: Vec::new(),
+                    may_return: true,
+                    held_results: Vec::new(),
                 },
             );
             let expected_session_id = panes
@@ -10507,9 +10526,9 @@ impl OwnerState {
                         close.result,
                     );
                 } else if close.result.is_ok() {
-                    self.closing.remove(&close.id);
+                    self.finish_closing(&close.id);
                 } else if let Some(husk) = close.husk {
-                    self.closing.remove(&close.id);
+                    self.finish_closing(&close.id);
                     self.retirements.insert(
                         (close.id, 0),
                         Some(Retirement::StoppedWindow(Box::new(husk))),
@@ -10520,10 +10539,10 @@ impl OwnerState {
                 .get(&close.id)
                 .is_some_and(|closing| closing.incarnation == incarnation)
             {
-                let held_exit = self
+                let (held_exit, held_results) = self
                     .closing
                     .remove(&close.id)
-                    .map(|closing| closing.held_exit)
+                    .map(|closing| (closing.held_exit, closing.held_results))
                     .unwrap_or_default();
                 if let Some(runtime) = close.runtime {
                     if self.stopping {
@@ -10537,6 +10556,11 @@ impl OwnerState {
                             let _ = self.sender.send(message);
                         }
                     }
+                }
+                // Each result also settles the job it finishes, whether or not
+                // the runtime came back for it.
+                for message in held_results {
+                    let _ = self.sender.send(message);
                 }
             }
         }
@@ -12310,6 +12334,42 @@ impl OwnerState {
             false,
             pm_crash_candidate,
         );
+    }
+
+    fn finish_closing(&mut self, id: &str) {
+        if let Some(closing) = self.closing.remove(id) {
+            for message in closing.held_results {
+                let _ = self.sender.send(message);
+            }
+        }
+    }
+
+    /// Set aside the result of a job whose runtime a peer close holds. Without
+    /// that, a rejected close returns a runtime that waits for it forever.
+    fn hold_result_for_close(&mut self, message: OwnerMessage) -> Option<OwnerMessage> {
+        let (id, incarnation) = match &message {
+            OwnerMessage::AutonomousAnswerFinished {
+                id, incarnation, ..
+            }
+            | OwnerMessage::MonitorCommitted {
+                id, incarnation, ..
+            } => (id, *incarnation),
+            OwnerMessage::LegacyFocusPublished(publication) => {
+                (&publication.id, publication.incarnation)
+            }
+            _ => return Some(message),
+        };
+        match self
+            .closing
+            .get_mut(id)
+            .filter(|closing| closing.may_return && closing.incarnation == incarnation)
+        {
+            Some(closing) => {
+                closing.held_results.push(message);
+                None
+            }
+            None => Some(message),
+        }
     }
 
     /// Keep an exit lifecycle message that arrived for the exact incarnation
@@ -15407,6 +15467,8 @@ mod tests {
                 incarnation: 2,
                 pm_worktree: false,
                 held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
             },
         );
         let status = state.project_execution_status(None);
@@ -18719,6 +18781,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_close_hands_over_the_job_result_that_arrived_meanwhile() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        // A launch commit started before the close, and ends while the close
+        // holds the runtime away from the Owner.
+        let committed = |id: &str| OwnerMessage::MonitorCommitted {
+            id: id.to_string(),
+            incarnation: 1,
+            ready: true,
+            stale_runtime: None,
+            expired: false,
+            result: Ok(None),
+        };
+        let (state, receiver, handle, id, accepted) = reject_stalled_peer_close(
+            root.path(),
+            |state, _| state.input_jobs += 1,
+            |state, id| {
+                assert!(
+                    state.hold_result_for_close(committed(id)).is_none(),
+                    "nobody has the runtime this result belongs to"
+                );
+                let mut other = committed(id);
+                if let OwnerMessage::MonitorCommitted { incarnation, .. } = &mut other {
+                    *incarnation = 2;
+                }
+                assert!(state.hold_result_for_close(other).is_some());
+            },
+        );
+        assert!(!accepted, "abandoned peer close ran after its deadline");
+        let replayed = receiver
+            .try_iter()
+            .find(|message| matches!(message, OwnerMessage::MonitorCommitted { .. }))
+            .expect("the commit result dropped during the held close was never replayed");
+        assert!(state.runtimes.contains_key(&id));
+        // The Owner still counts the job, so it stops only after the result.
+        state.sender.send(replayed).unwrap();
+        let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
+        // test-hygiene: allow-wall-clock-deadline Bound fixture shutdown after releasing the worker.
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle.shutdown())
+            .await
+            .unwrap();
+        actor.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn shutdown_keeps_accepted_self_close_explicit_before_origin_commit() {
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
@@ -19053,6 +19160,8 @@ mod drop_tests {
                 incarnation: 1,
                 pm_worktree: false,
                 held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
             },
         );
         state.reconcile_failed_retirements(tick(102));

@@ -78,6 +78,7 @@ mod docker_session_persistence_tests {
             remove_env: config.remove_env,
             cwd: config.working_dir,
             resource_policy: None,
+            worktree_hold: None,
         };
         assert_eq!(process_launch.command, runtime.binary());
         let workdir_index = process_launch
@@ -1202,6 +1203,105 @@ mod agent_endpoint_env_tests {
                 .identity
                 .generation_id,
             "the successor must own a new generation, not the holder's"
+        );
+    }
+
+    /// An Issue that ran once and was then promoted to a SPEC keeps its owner
+    /// ledger. The next launch must follow that ledger, not the promoted body.
+    #[test]
+    fn fresh_launch_after_promotion_to_spec_follows_the_recorded_owner_kind() {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("home tempdir");
+        let _home = ScopedGwtHome::set(home.path());
+        let mut launch = persisted_execution_launch(home.path());
+        launch.owner.kind = crate::cli::execution_state::ExecutionOwnerKind::Issue;
+        let issuer = AgentCapabilityIssuer::for_test(
+            "http://127.0.0.1:45123/internal/hook-live",
+            "ws://127.0.0.1:46234/ws",
+            "ws://127.0.0.1:45123/internal/pane-ws",
+        );
+        FinalizedAgentCapabilityLaunch {
+            issuer: Some(&issuer),
+            sessions_dir: &launch.sessions_dir,
+            session: &mut launch.session,
+            project_root: &launch.project,
+            worktree: &launch.project,
+            producing_owner: Some(launch.owner),
+            prepared_continuation: None,
+            rebound_continuation: None,
+            execution_entrypoint: "$gwt-execute #2359",
+            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+            container_runtime: None,
+            permission_decision: None,
+        }
+        .install(&mut HashMap::new())
+        .expect("materialize the Issue generation");
+        let holder_id = launch.session.id.clone();
+        assert!(matches!(
+            crate::cli::execution_state::settle(
+                &launch.project,
+                &holder_id,
+                crate::cli::execution_state::ExecutionSettlement::Completed,
+            )
+            .expect("settle the Issue generation"),
+            crate::cli::execution_state::SettleResult::Settled(_)
+        ));
+        let mut holder =
+            gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
+                .expect("reload holder Session");
+        holder.update_status(gwt_agent::AgentStatus::Stopped);
+        holder
+            .save(&launch.sessions_dir)
+            .expect("persist stopped holder");
+
+        let entry = crate::issue_cache::issue_cache_root_for_repo_path(&launch.project)
+            .expect("cache root")
+            .join(launch.owner.number.to_string());
+        std::fs::create_dir_all(&entry).expect("create cache entry");
+        std::fs::write(
+            entry.join("body.md"),
+            "<!-- gwt-spec id=2359 version=1 -->\n",
+        )
+        .expect("write the promoted body");
+
+        let mut relaunch = gwt_agent::Session::new(
+            &launch.project,
+            "work/issue-2359",
+            gwt_agent::AgentId::Codex,
+        );
+        relaunch.project_state_root = Some(launch.project.clone());
+        relaunch.linked_issue_number = Some(launch.owner.number);
+        relaunch.update_status(gwt_agent::AgentStatus::Running);
+        FinalizedAgentCapabilityLaunch {
+            issuer: Some(&issuer),
+            sessions_dir: &launch.sessions_dir,
+            session: &mut relaunch,
+            project_root: &launch.project,
+            worktree: &launch.project,
+            producing_owner: Some(crate::cli::execution_state::ExecutionOwnerKey {
+                kind: crate::cli::execution_state::detect_owner_kind(
+                    &launch.project,
+                    launch.owner.number,
+                ),
+                number: launch.owner.number,
+            }),
+            prepared_continuation: None,
+            rebound_continuation: None,
+            execution_entrypoint: "$gwt-execute #2359",
+            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+            container_runtime: None,
+            permission_decision: None,
+        }
+        .install(&mut HashMap::new())
+        .expect("a promoted owner must still launch");
+        assert_eq!(
+            relaunch
+                .execution_binding
+                .as_ref()
+                .map(|binding| binding.owner_kind.as_str()),
+            Some("issue")
         );
     }
 

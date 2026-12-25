@@ -1,5 +1,4 @@
 use std::{
-    collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -356,6 +355,10 @@ pub(super) fn run_with_data<E: CliEnv>(
             project_root,
             action,
         } => run_monitor_schedule(env, project_root.as_deref(), action, out)?,
+        IssueCommand::MonitorStartGate {
+            project_root,
+            action,
+        } => run_monitor_start_gate(env, project_root.as_deref(), action, out)?,
         IssueCommand::MonitorAssignment {
             project_root,
             action,
@@ -1710,6 +1713,15 @@ fn run_monitor_question_answer<E: CliEnv>(
         )));
     }
     let project_root = issue_monitor_project_root(env, project_root)?;
+    // The answer is a person's. An agent that parked the question must not be
+    // the one that settles it.
+    if super::pm::ambient_session_id().is_some()
+        && !super::pm::caller_is_registered_pm(&project_root)
+    {
+        return Err(SpecOpsError::Validation(
+            "Questions are answered by the user or the registered project PM. Wait for the answer, or post what you found to the Board.".into(),
+        ));
+    }
     let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     let (_, issue_number) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
@@ -1927,6 +1939,42 @@ fn run_monitor_schedule<E: CliEnv>(
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
     out.push_str(&serde_json::to_string(&schedule).map_err(super::serde_as_api_error)?);
+    out.push('\n');
+    Ok(0)
+}
+
+fn run_monitor_start_gate<E: CliEnv>(
+    env: &E,
+    project_root: Option<&Path>,
+    action: super::StartGateAction,
+    out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    use super::StartGateAction;
+    let root = issue_monitor_project_root(env, project_root)?;
+    let reply = match action {
+        StartGateAction::Read => serde_json::to_value(
+            crate::issue_monitor::read_start_gate(&root).map_err(io_as_api_error)?,
+        ),
+        StartGateAction::ProposeFirstOrder { order } => {
+            guard_assignment_authority(&root, "issue.monitor.first_order.propose")?;
+            serde_json::to_value(
+                crate::issue_monitor::propose_first_order(&root, &order)
+                    .map_err(io_as_api_error)?,
+            )
+        }
+        StartGateAction::AskAboutOutsideIssue {
+            issue_number,
+            summary,
+        } => {
+            guard_assignment_authority(&root, "issue.monitor.outside_issue.ask")?;
+            serde_json::to_value(
+                crate::issue_monitor::ask_about_outside_issue(&root, issue_number, &summary)
+                    .map_err(io_as_api_error)?,
+            )
+        }
+    }
+    .map_err(super::serde_as_api_error)?;
+    out.push_str(&reply.to_string());
     out.push('\n');
     Ok(0)
 }
@@ -2248,7 +2296,16 @@ fn run_monitor_queue_push<E: CliEnv>(
     if let Some(member) = agent_member_id {
         guard_assignment_authority(&root, "issue.monitor.queue.push with agent_member_id")?;
         crate::load_issue_monitor_prefs(&path)
-            .and_then(|prefs| prefs.check_assignable_member(member))
+            .and_then(|prefs| {
+                prefs.check_assignable_member(member)?;
+                // Refuse before any GitHub claim is written for the Issues.
+                let host = crate::process::current_hostname();
+                numbers.iter().try_for_each(|number| {
+                    prefs
+                        .check_issue_assignment(&host, *number, member)
+                        .map(|_| ())
+                })
+            })
             .map_err(io_as_api_error)?;
     }
     let decided_by = if super::pm::caller_is_registered_pm(&root) {
@@ -4913,7 +4970,9 @@ fn run_monitor_requeue<E: CliEnv>(
     // Issue #3992 AC-5: the same projection is the only place a stranded
     // `launched` row is visible from here, so one read answers both.
     let projection = monitor_status_projection(&project_root);
-    let by_pm = super::pm::caller_is_registered_pm(&project_root);
+    // Only a person resumes past the PM's limit, so every agent session counts
+    // toward it, not just the PM's.
+    let by_agent = super::pm::ambient_session_id().is_some();
     let blocked_by_claim = projection
         .as_ref()
         .and_then(|status| agent_status_blocked_by_claim(status, number));
@@ -4947,10 +5006,12 @@ fn run_monitor_requeue<E: CliEnv>(
                     completed_stop_reason,
                 ));
             }
-            let outcome = if by_pm {
+            if by_agent {
                 if let Some(refusal) = monitor.pm_resume_refusal(number) {
                     return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
                 }
+            }
+            let outcome = if by_agent {
                 monitor.requeue_failed_issue_by_pm(number, reason, &now)
             } else {
                 monitor.requeue_failed_issue(number, reason, &now)
@@ -7162,6 +7223,7 @@ fn run_monitor_review_verdict<E: CliEnv>(
             &format!("{owner}/{repo}"),
             pr_number,
             reviewed_sha,
+            evidence_review_token.is_some(),
         )?;
         Ok(true)
     })();
@@ -7663,7 +7725,11 @@ fn run_issue_set_state<E: CliEnv>(
             IssueSettlement::Duplicate(target)
         }
         (IssueState::Closed, _) => {
-            match crate::issue_monitor_settlement::certify_completion(&project_root, &current) {
+            match crate::issue_monitor_settlement::certify_completion(
+                env.client(),
+                &project_root,
+                &current,
+            ) {
                 Ok(completion) => IssueSettlement::Completed(completion),
                 Err(refusal) => return Ok(write_issue_edit_refusal(out, number, &refusal)),
             }
@@ -7679,24 +7745,11 @@ fn run_issue_set_state<E: CliEnv>(
     let delivery_warning = if target == IssueState::Closed
         && reason != Some(gwt_github::client::IssueCloseReason::NotPlanned)
     {
-        let delivery =
-            crate::issue_monitor_settlement::fetched_issue_owner_delivery(env.repo_path(), number);
-        let confirmed = delivery.as_ref().is_ok_and(|changes| !changes.is_empty());
-        let warning = crate::issue_monitor_settlement::render_issue_delivery_warning(
-            number,
-            "直接 close 前検査",
-            delivery,
-        );
-        if let Some(warning) = warning.as_deref().filter(|_| confirmed) {
-            if !current
-                .comments
-                .iter()
-                .any(|comment| comment.body == warning)
-            {
-                env.client().create_comment(issue, warning)?;
-            }
-        }
-        warning
+        crate::issue_monitor_settlement::post_delivery_warning(
+            env.client(),
+            env.repo_path(),
+            &current,
+        )?
     } else {
         None
     };
@@ -7711,8 +7764,9 @@ fn run_issue_set_state<E: CliEnv>(
         Some(body) => Some(env.client().create_comment(issue, body)?.id.0),
         None => None,
     };
+    let completed = matches!(settlement, IssueSettlement::Completed(_));
     crate::issue_monitor_settlement::settle_issue(env.client(), issue, settlement)?;
-    crate::issue_monitor_settlement::retire_certification(&project_root, number);
+    crate::issue_monitor_settlement::retire_certification(&project_root, number, completed);
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
         match target {
@@ -7867,7 +7921,16 @@ fn run_issue_settle<E: CliEnv>(
     }
     let judged = criteria.len();
     settlement::keep_earlier_judgments(&project_root, number, &acceptance, &mut criteria);
-    let (missing_evidence, proven) = prove_deliveries(env, &project_root, number, &mut criteria);
+    // The Issue that took a criterion over may have been given up since.
+    let lapsed_hand_overs =
+        settlement::lapsed_hand_overs(env.client(), &project_root, number, &criteria[judged..])?;
+    criteria.retain(|criterion| !lapsed_hand_overs.contains_key(&criterion.id));
+    let (missing_evidence, proven) = settlement::prove_deliveries(
+        &project_root,
+        number,
+        &mut criteria,
+        |pr_number, reviewed_sha| env.merged_required_ci_passed(pr_number, reviewed_sha),
+    );
     // Also show an earlier judgment that only now has its evidence.
     let recorded = criteria
         .iter()
@@ -7875,7 +7938,7 @@ fn run_issue_settle<E: CliEnv>(
         .filter(|(index, criterion)| *index < judged || proven.contains(&criterion.id))
         .map(|(_, criterion)| criterion.clone())
         .collect::<Vec<_>>();
-    let comment = render_certification_comment(&recorded);
+    let comment = settlement::render_certification_comment(&recorded);
     settlement::save_certification(
         &project_root,
         &settlement::IssueCertification {
@@ -7884,6 +7947,7 @@ fn run_issue_settle<E: CliEnv>(
             certified_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             criteria,
             settled: false,
+            completed: None,
         },
     )
     .map_err(io_as_api_error)?;
@@ -7898,7 +7962,12 @@ fn run_issue_settle<E: CliEnv>(
         return run_issue_set_state(env, number, IssueState::Open, None, None, out);
     }
 
-    let outstanding = settlement::outstanding_criteria(&project_root, number, &acceptance);
+    let outstanding = settlement::outstanding_criteria(
+        &project_root,
+        number,
+        &acceptance,
+        gwt_github::body::is_spec_body(&current.body),
+    );
     let undelivered = if outstanding.is_empty() && !confirm_delivered {
         settlement::render_issue_delivery_warning(
             number,
@@ -7925,8 +7994,11 @@ fn run_issue_settle<E: CliEnv>(
             "changed": false,
             "outstanding": outstanding,
             "missing_evidence": missing_evidence,
+            "lapsed_hand_overs": lapsed_hand_overs,
             "undelivered": undelivered,
-            "next_action": if !missing_evidence.is_empty() {
+            "next_action": if !lapsed_hand_overs.is_empty() {
+                "The certification is saved without the criteria in lapsed_hand_overs: the Issue that carried each one no longer does. Hand each over again with handed_to, or certify it as met."
+            } else if !missing_evidence.is_empty() {
                 "The certification is saved, but the criteria in missing_evidence have no passed required CI and independent review of merged source. For each delivering PR ask for the review with issue.monitor.review_merged_evidence {issue_number, pr_number, reviewed_sha, evidence_revision}, then repeat issue.settle. Tag a criterion that no source review can judge (measurement), (visual) or (owner)."
             } else if undelivered.is_some() {
                 "The certification is saved. Issues closes the Issue at its next scan if the work already merged, or once it merges. If the work landed another way, or the Issue was closed and reopened before, repeat with confirm_delivered: true."
@@ -7940,72 +8012,6 @@ fn run_issue_settle<E: CliEnv>(
     Ok(0)
 }
 
-/// issue-completion-settlement FR-011: give each certified ordinary criterion
-/// the delivery that proves it: an independent review that passed the criterion
-/// as it reads now, on a PR head that merged with every required check passed.
-/// Returns what is still missing, and the criteria proven by this call.
-fn prove_deliveries<E: CliEnv>(
-    env: &mut E,
-    project_root: &Path,
-    number: u64,
-    criteria: &mut [crate::issue_monitor_settlement::CertifiedCriterion],
-) -> (BTreeMap<String, String>, Vec<String>) {
-    use crate::issue_monitor_settlement as settlement;
-
-    let mut missing = BTreeMap::new();
-    let mut proven = Vec::new();
-    if criteria
-        .iter()
-        .all(|criterion| !criterion.met || criterion.completes())
-    {
-        return (missing, proven);
-    }
-    let (reviews, unread) = match settlement::passed_reviews(project_root, number) {
-        Ok(reviews) => (reviews, None),
-        Err(error) => (
-            Vec::new(),
-            Some(format!("the independent reviews are unreadable: {error}")),
-        ),
-    };
-    let mut checked: HashMap<(u64, String), Result<(), String>> = HashMap::new();
-    for criterion in criteria
-        .iter_mut()
-        .filter(|criterion| criterion.met && !criterion.completes())
-    {
-        let mut reason = unread
-            .clone()
-            .unwrap_or_else(|| "no independent review passed this criterion".to_string());
-        for review in reviews.iter().rev().filter(|review| {
-            review
-                .criteria
-                .iter()
-                .any(|(id, text)| *id == criterion.id && *text == criterion.text)
-        }) {
-            let ci = checked
-                .entry((review.pr_number, review.reviewed_sha.clone()))
-                .or_insert_with(|| {
-                    env.merged_required_ci_passed(review.pr_number, &review.reviewed_sha)
-                });
-            match ci {
-                Ok(()) => {
-                    criterion.delivery = Some(settlement::ProvenDelivery {
-                        pr_number: review.pr_number,
-                        reviewed_sha: review.reviewed_sha.clone(),
-                    });
-                    break;
-                }
-                Err(error) => reason.clone_from(error),
-            }
-        }
-        if criterion.delivery.is_some() {
-            proven.push(criterion.id.clone());
-        } else {
-            missing.insert(criterion.id.clone(), reason);
-        }
-    }
-    (missing, proven)
-}
-
 /// issue-completion-settlement FR-010 and FR-014: a specification Issue closes
 /// once each criterion has one Issue that carries it on. That Issue names the
 /// specification and the criterion, and is open or was itself completed.
@@ -8016,8 +8022,6 @@ fn check_hand_over<E: CliEnv>(
     judgment: &CriterionJudgment,
     target: u64,
 ) -> Result<(), String> {
-    use gwt_github::client::FetchResult;
-
     let number = specification.number.0;
     if !gwt_github::body::is_spec_body(&specification.body) {
         return Err("only a specification Issue hands its criteria over".into());
@@ -8028,41 +8032,17 @@ fn check_hand_over<E: CliEnv>(
     if target == number {
         return Err("handed_to must name another Issue".into());
     }
-    let issue = match env.client().fetch(IssueNumber(target), None) {
-        Ok(FetchResult::Updated(issue)) => issue,
-        Ok(_) => return Err(format!("Issue #{target} could not be read")),
-        Err(error) => return Err(format!("Issue #{target} could not be read: {error}")),
-    };
-    if !names_token(&issue.body, &format!("#{number}")) || !names_token(&issue.body, &judgment.id) {
-        return Err(format!(
-            "Issue #{target} must name #{number} and {} in its body as what it carries",
-            judgment.id
-        ));
+    match crate::issue_monitor_settlement::hand_over_refusal(
+        env.client(),
+        project_root,
+        number,
+        &judgment.id,
+        target,
+    ) {
+        Ok(None) => Ok(()),
+        Ok(Some(refusal)) => Err(refusal),
+        Err(error) => Err(format!("Issue #{target} could not be read: {error}")),
     }
-    let completed = || {
-        crate::issue_monitor_settlement::load_certification(project_root, target)
-            .ok()
-            .flatten()
-            .is_some_and(|certification| certification.settled)
-    };
-    if issue.state == IssueState::Closed && !completed() {
-        return Err(format!(
-            "Issue #{target} is closed without a certified completion, so nothing carries the criterion"
-        ));
-    }
-    Ok(())
-}
-
-/// Whether `text` holds `token` on its own: `#12` is not in `#123`.
-fn names_token(text: &str, token: &str) -> bool {
-    text.match_indices(token).any(|(start, _)| {
-        let joins = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        !text[..start].chars().next_back().is_some_and(joins)
-            && !text[start + token.len()..]
-                .chars()
-                .next()
-                .is_some_and(joins)
-    })
 }
 
 /// The owner's approval as the PM's own Session recorded it: the latest human
@@ -8085,37 +8065,6 @@ fn owner_approval(
         message_id,
         words: words.to_string(),
     })
-}
-
-/// The public record of a certification: which criteria, judged how, by what
-/// evidence. The saved file, not this comment, is what a settlement trusts.
-fn render_certification_comment(
-    criteria: &[crate::issue_monitor_settlement::CertifiedCriterion],
-) -> String {
-    let mut body = "<!-- gwt-issue-certification v1 -->\n\n## PM の認定\n".to_string();
-    for criterion in criteria {
-        body.push_str(&format!(
-            "\n- {}（{}）: {}\n  - 証拠: {}",
-            criterion.id,
-            if criterion.met { "達成" } else { "未達" },
-            criterion.text,
-            criterion.evidence.replace('\n', "\n    "),
-        ));
-        // The Issue can be public, so the owner's words are not copied there.
-        if criterion.owner_approval.is_some() {
-            body.push_str("\n  - 認定者: オーナー");
-        }
-        if let Some(delivery) = &criterion.delivery {
-            body.push_str(&format!(
-                "\n  - 必須CIと独立レビュー: PR #{}（`{}`）で合格",
-                delivery.pr_number, delivery.reviewed_sha
-            ));
-        }
-        if let Some(target) = criterion.handed_to {
-            body.push_str(&format!("\n  - 主担当: #{target}"));
-        }
-    }
-    body
 }
 
 /// Retire admission before label cleanup so a failed GitHub DELETE cannot
@@ -8155,8 +8104,7 @@ fn reconcile_issue_state<E: CliEnv>(
     }
 }
 
-/// Deliver the revision to the live daemon before its ACK. Only a definitely
-/// unsent control may fall back to the fenced, locked prefs writer.
+/// Tell the Monitor of this project about the Issue's written state.
 fn notify_monitor_of_issue_state<E: CliEnv>(
     env: &E,
     snapshot: &IssueSnapshot,
@@ -8165,51 +8113,8 @@ fn notify_monitor_of_issue_state<E: CliEnv>(
     let Ok(project_root) = issue_monitor_project_root(env, None) else {
         return Ok(());
     };
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
-    if !prefs_path.exists() {
-        return Ok(());
-    }
-    let payload = crate::runtime_daemon_events::issue_monitor_payload(
-        "control",
-        serde_json::json!({ "issue_state": {
-            "number": snapshot.number.0,
-            "state": match snapshot.state {
-                IssueState::Closed => "closed",
-                IssueState::Open => "open",
-            },
-            "updated_at": snapshot.updated_at.0,
-        }}),
-        std::process::id(),
-    );
-    // GitHub has already committed this revision. Allow scope resolution and
-    // durable acknowledgment beyond the GUI's 200ms hot-path budget.
-    match crate::daemon_publisher::publish_issue_monitor_control_with_timeout(
-        &project_root,
-        payload,
-        std::time::Duration::from_secs(5),
-    ) {
-        Ok(()) => return Ok(()),
-        Err(error) if error.allows_local_fallback() => {}
-        Err(error) => return Err(io_as_api_error(io::Error::other(error.to_string()))),
-    }
-    crate::try_mutate_issue_monitor_prefs_without_authority_fence(&prefs_path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
-        match snapshot.state {
-            IssueState::Closed => {
-                monitor.record_closed(snapshot.number.0, Some(snapshot.updated_at.0.clone()))
-            }
-            IssueState::Open => {
-                monitor.record_reopened(snapshot.number.0, Some(snapshot.updated_at.0.clone()));
-            }
-        }
-        *prefs = monitor.prefs();
-        Ok(())
-    })
-    .map_err(io_as_api_error)?;
-    Ok(())
+    crate::monitor_issue_state::notify_monitor_of_issue_state(&project_root, snapshot)
+        .map_err(io_as_api_error)
 }
 
 fn write_issue_state_result(
@@ -9943,6 +9848,41 @@ mod tests {
             }
             assert_eq!(fs::read(&prefs_path).unwrap(), prefs_before);
         }
+        // The last PR is open. On a merged one the policy follows the proof's:
+        // no protection requires nothing, and force pushes do not matter.
+        fs::write(
+            repo.join("pr.json"),
+            serde_json::json!({
+                "number":99,"headRefOid":"abc123","baseRefName":"develop",
+                "state":"MERGED","statusCheckRollup":[complete, pending]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ready = |merged_source| {
+            crate::issue_monitor_review::review_submission_ci_ready(
+                &repo,
+                "example/repo",
+                99,
+                "abc123",
+                merged_source,
+            )
+        };
+        let protected = fs::read(repo.join("protection.json")).unwrap();
+        for (required, waits) in [("build", false), ("test", true)] {
+            fs::write(
+                repo.join("protection.json"),
+                serde_json::json!({
+                    "required_status_checks":{"contexts":[required]},
+                    "allow_force_pushes":{"enabled":true}
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert!(ready(false).is_err());
+            assert_eq!(ready(true).is_err(), waits, "{required}");
+        }
+        fs::write(repo.join("protection.json"), protected).unwrap();
         for (file, contents) in [
             ("protection.json", Some("not JSON")),
             ("protection.json", Some("{}")),
@@ -10989,6 +10929,7 @@ mod tests {
             id: CommentId(9001),
             body: format!("<!-- artifact:spec BEGIN -->\n{spec}\n<!-- artifact:spec END -->"),
             updated_at: snapshot.updated_at.clone(),
+            origin: None,
         }];
         env.client.seed(snapshot);
         (tmp, env)
@@ -11586,9 +11527,62 @@ mod tests {
         for refused in [21, 22, 7] {
             assert_eq!(settle_as_pm(&mut env, &[("AC-2", Some(refused))]).0, 1);
         }
+        // The Issue that carried AC-1 is given up, though it was certified.
+        let root = settlement_project_root(&env);
+        crate::issue_monitor_settlement::save_certification(
+            &root,
+            &crate::issue_monitor_settlement::IssueCertification {
+                issue_number: 20,
+                certified_by: "pm".into(),
+                certified_at: "2026-12-25T00:00:00Z".into(),
+                criteria: vec![],
+                settled: false,
+                completed: None,
+            },
+        )
+        .unwrap();
+        let abandon = |env: &mut crate::cli::TestEnv, reason| {
+            run_issue_set_state(
+                env,
+                20,
+                IssueState::Closed,
+                Some(reason),
+                None,
+                &mut String::new(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            abandon(&mut env, gwt_github::client::IssueCloseReason::NotPlanned),
+            0
+        );
         let (_, result) = settle_as_pm(&mut env, &[("AC-2", Some(23))]);
+        assert_eq!(result["status"], "open", "{result}");
+        assert_eq!(result["outstanding"], serde_json::json!(["AC-1"]));
+        assert!(result["lapsed_hand_overs"]["AC-1"]
+            .as_str()
+            .unwrap()
+            .contains("without a certified completion"));
+
+        // Reopened and completed by its certification, it stands again.
+        crate::issue_monitor_settlement::retire_certification(&root, 20, true);
+        let (_, result) = settle_as_pm(&mut env, &[("AC-1", Some(20))]);
         assert_eq!(result["status"], "closed", "{result}");
-        assert_eq!(fetched(&env, 20).state, IssueState::Open);
+    }
+
+    /// FR-027: a hand-over and a certified measurement together settle a
+    /// specification, with no checkbox ticked.
+    #[test]
+    fn issue_settle_closes_a_specification_with_a_certified_criterion_unchecked() {
+        let (_tmp, _home, _pm, mut env) = settle_env(
+            "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\nspec=body\n-->\n\n<!-- artifact:spec BEGIN -->\n## Acceptance Criteria\n\n- [ ] AC-1: saves\n- [ ] AC-2: under 1 s (measurement)\n<!-- artifact:spec END -->\n",
+        );
+        let mut child = fetched(&env, 7);
+        child.number = IssueNumber(20);
+        child.body = "Parent: #7\n\nCarries AC-1.".into();
+        env.client.seed(child);
+        let (_, result) = settle_as_pm(&mut env, &[("AC-1", Some(20)), ("AC-2", None)]);
+        assert_eq!(result["status"], "closed", "{result}");
     }
 
     /// Issue #8528: the PM's certification is what completes an Issue with
@@ -14079,6 +14073,7 @@ mod tests {
                     id: CommentId(9100 + number),
                     body: gwt_github::issue_auto_claim::render_claim_comment(&claim),
                     updated_at: updated_at.clone(),
+                    origin: None,
                 }]
             })
             .unwrap_or_default();
@@ -14308,6 +14303,19 @@ mod tests {
         );
         assert_eq!(run(&mut env, push(&member), &mut String::new()).unwrap(), 0);
         let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        // An Issue that cannot be assigned now is refused before a claim too.
+        let mut running = saved.clone();
+        running
+            .launching_issues
+            .push(crate::IssueMonitorLaunchingIssue {
+                issue_number: 42,
+                claimed_at: None,
+            });
+        crate::save_issue_monitor_prefs(&path, &running).unwrap();
+        let calls = env.client.call_log();
+        assert!(run(&mut env, push(&member), &mut String::new()).is_err());
+        assert_eq!(env.client.call_log(), calls);
+        crate::save_issue_monitor_prefs(&path, &saved).unwrap();
         assert_eq!(
             saved
                 .agent_issue_schedule
@@ -19317,6 +19325,86 @@ command = "my-agent-cli"
         );
     }
 
+    /// The agent that parked a question, or any other one, does not settle it.
+    #[test]
+    fn a_parked_question_is_answered_by_the_user_or_the_registered_pm() {
+        use gwt_core::test_support::ScopedEnvOverride;
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        crate::pm_registry::try_register_pm(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(&repo),
+            crate::pm_registry::PmRegistration {
+                session_id: "pm-session".to_string(),
+                agent_id: "claude".to_string(),
+                worktree_path: repo.to_string_lossy().into_owned(),
+                created_at: None,
+                consecutive_crashes: 0,
+                next_not_before: None,
+            },
+            |_| false,
+        )
+        .expect("register PM");
+        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+
+        for (caller, accepted) in [
+            (Some("asking-session"), false),
+            (Some("pm-session"), true),
+            (None, true),
+        ] {
+            let question = crate::autonomous_handoff::AutonomousQuestionHandoff::new(
+                "handoff-1".to_string(),
+                &crate::autonomous_handoff::AutonomousExecutionContext {
+                    issue_number: 7,
+                    session_id: "asking-session".to_string(),
+                },
+                "codex",
+                "ask_user_question",
+                crate::autonomous_handoff::ExtractedQuestion {
+                    question: "Proceed?".to_string(),
+                    options: Vec::new(),
+                },
+                "2026-12-24T00:00:00Z",
+            );
+            crate::save_issue_monitor_prefs(
+                &prefs_path,
+                &crate::IssueMonitorPrefs {
+                    autonomous_handoffs: vec![question],
+                    ..crate::IssueMonitorPrefs::default()
+                },
+            )
+            .expect("park a question");
+            let _caller = match caller {
+                Some(session) => ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session),
+                None => ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            };
+
+            let result = run(
+                &mut env,
+                IssueCommand::MonitorQuestionAnswer {
+                    project_root: Some(repo.clone()),
+                    handoff_id: "handoff-1".to_string(),
+                    answer: "Proceed".to_string(),
+                },
+                &mut String::new(),
+            );
+
+            assert_eq!(result.is_ok(), accepted, "{caller:?}: {result:?}");
+            let saved = crate::load_issue_monitor_prefs(&prefs_path).expect("prefs");
+            assert_eq!(
+                saved.autonomous_handoffs[0].answer.is_some(),
+                accepted,
+                "{caller:?}"
+            );
+        }
+    }
+
     /// SPEC #4778 AC-1: the exemption is the registered PM and nobody else.
     ///
     /// An ambient session id that is not a registration for this repository is
@@ -21391,6 +21479,64 @@ command = "my-agent-cli"
     /// and never expires, so releasing the failure hold would answer
     /// `requeued` and let the next scan record the identical failure. The
     /// operation has to refuse now and name the release route instead.
+    /// Issue #8526: only a person resumes past the PM's limit. Any other agent
+    /// session is held to it like the PM.
+    #[test]
+    fn issue_8526_no_agent_session_resumes_past_the_limit() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let spend = |mut monitor: crate::IssueMonitorState| {
+            let spent = (0..20).any(|_| {
+                matches!(
+                    monitor.record_autonomous_failure(42, "still failing", "2026-12-24T00:00:00Z"),
+                    crate::issue_monitor::AutonomousFailureOutcome::NeedsHuman { .. }
+                )
+            });
+            assert!(spent);
+            crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        };
+        let requeue = |env: &mut crate::cli::TestEnv| {
+            run(
+                env,
+                IssueCommand::MonitorRequeue {
+                    project_root: Some(repo.clone()),
+                    number: 42,
+                    reason: "try again".to_string(),
+                    force: false,
+                },
+                &mut String::new(),
+            )
+        };
+        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        monitor.set_autonomous_mode(true);
+        spend(monitor);
+        {
+            let _worker = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "worker-session",
+            );
+            for _ in 0..2 {
+                requeue(&mut env).unwrap();
+                spend(crate::IssueMonitorState::with_prefs(
+                    crate::IssueMonitorConfig::default(),
+                    crate::load_issue_monitor_prefs(&path).unwrap(),
+                ));
+            }
+            let error = requeue(&mut env).unwrap_err().to_string();
+            assert!(error.contains("a person must resume it"), "{error}");
+        }
+        let _person =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        requeue(&mut env).unwrap();
+    }
+
     #[test]
     fn monitor_requeue_refuses_while_a_prepared_transaction_fences_the_generation() {
         let tmp = TempDir::new().expect("tempdir");
@@ -22082,6 +22228,7 @@ command = "my-agent-cli"
             id: CommentId(9001),
             body: "fresh remote comment".to_string(),
             updated_at: remote.updated_at.clone(),
+            origin: None,
         }];
         env.client.seed(remote);
 
@@ -22115,6 +22262,7 @@ command = "my-agent-cli"
             id: CommentId(9002),
             body: "comment omitted by bulk list snapshot".to_string(),
             updated_at: remote.updated_at.clone(),
+            origin: None,
         }];
         env.client.seed(remote);
 

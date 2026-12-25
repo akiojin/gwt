@@ -42,13 +42,13 @@ Agent workspace を materialize するために worktree を使いますが、�
   実行環境は、アカウントと、そのアカウントを使う経由ツールの組です。自分の
   アカウントでサインインするツール（Claude Code、Codex など）の実行環境は自動で
   作られます。Hermes Agent / OpenClaw / OpenCode 経由で使う組は追加で登録できます。
-  実行環境の編集ではモデルを設定できます。効くのは、Issues がその実行環境で始める起動と、
-  Launch Agent で Issue に担当を割り当てる起動だけで、実行中のセッションには影響しません。
-  実行先（ホストまたは Docker）と Windows shell も実行環境で設定できます。この 2 つが効くのは、Issues が始める
+  実行環境の編集では、実行先（ホストまたは Docker）と Windows shell を設定できます。実行中のセッションには影響しません。この 2 つが効くのは、Issues が始める
   起動だけで、Launch Agent の選択は変わりません。担当の Runtime は実行環境の実行先より優先します。Docker の設定が
   無いプロジェクトでは、ホストで動きます。Docker の設定があるプロジェクトでは、Available execution environments の
   行ごとに Docker の service と lifecycle を選べます。効くのは、Issues がそのプロジェクトで始める Docker の起動だけです。
-  Fast mode は、Agents 画面で各エージェントの Speed で設定します。未配送の Issue の作業を新しいセッションで
+  モデルと Fast mode は、Agents 画面で各エージェントの Model と Speed で設定します。以前に実行環境へ保存したモデルは、
+  解除するまで各エージェントの Model の代わりに使います。効くのは、Issues がその実行環境で始める起動と、
+  Launch Agent で Issue に担当を割り当てる起動だけです。実行環境の編集で解除できます。未配送の Issue の作業を新しいセッションで
   始めるときは、権限確認なしで動きます。権限確認の省略に対応しない
   ツール（OpenClaw や、省略用の引数を設定していないカスタムエージェント）では、この起動を拒否します。
   自分で配送済みの Issue を開くとき、セッションを再開・継続するとき、Issue なしで起動するときは拒否せず、
@@ -429,11 +429,22 @@ URL を stderr に出して exit 0 で終了します。
 
 ### モバイル接続（開発中）
 
-iOS Safari / Android Chrome から安全に操作する接続機能を
-[SPEC #6476](https://github.com/akiojin/gwt/issues/6476) で開発しています。
-稼働中の GUI で保存済みの端末情報をローカルに復元し、端末を失効できます。
-モバイルのペアリング、暗号化されたリモート通信、Direct / Relay の自動選択、
-実機での検証はまだ提供・完了していません。`--bind` は待受アドレスを変更するだけで、
+スマートフォンから、PC の gwt へ直接つなぎます。外出先からも使えます
+（[SPEC #6476](https://github.com/akiojin/gwt/issues/6476)）。サーバーは、利用者も
+gwt の開発元も持ちません。
+
+- お互いを見つけるために、利用者自身の GitHub にある空の非公開リポジトリを 1 つ
+  使います。そこを通るのは署名付きの接続の合図だけで、コード、会話、端末の文字は
+  通りません。
+- それ以外は、スマートフォンと PC の間で直接、暗号化して送ります（WebRTC）。中継は
+  しないため、つながらない回線があります。その時は理由を表示します。
+- 最初の 1 回は、PC に出した QR をスマートフォンで読み、PC で許可します。
+  スマートフォンで GitHub にサインインする必要はありません。2 回目からは、QR も
+  PC での操作も要りません。
+
+最初は無効で、Settings > Phone connection にあります。**まだ使えません**。gwt の
+GitHub App と、スマートフォンで開くページを公開しておらず、スマートフォンの実機と
+Windows での確認も済んでいません。`--bind` は待受アドレスを変更するだけで、
 これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
 ネットワーク内で利用してください。
 
@@ -474,23 +485,8 @@ GUI が端末ストアを復元済みで、失効を保存できた場合にだ�
 echo '{"schema_version":1,"operation":"mobile.revoke","params":{"device_id":"ab107a86-2d73-4247-b341-26786cd70623"}}' | gwtd
 ```
 
-計画中の自己ホスト接続には、次の前提があります。
-
-- クライアントの読込みと接続情報の交換には、スマートフォンから到達でき、ブラウザが
-  証明書を信頼する HTTPS origin が必要です。PC の loopback HTTP URL は外出先の
-  初期接続先にはなりません。LAN の private IP を HTTP で開くだけでは、計画中の
-  ブラウザ認証に必要な secure context を満たしません。
-- スマートフォンが紐づく Project を操作する前に、PC 側での明示承認が必要です。
-  CLI / Git / Agent の実行と認可は引き続き PC が担当します。
-- 直結できない場合は、到達可能な自己ホスト中継が必要です。NAT 越えによる直結は
-  すべてのネットワークで保証できません。中継が未配置・到達不能なら未接続とします。
-- Tailscale のアカウント・アプリや有料サービス契約を必須にしません。運用者が管理する
-  既存機器と回線を利用できますが、ホスト環境・帯域・適切なホスト名・証明書管理は
-  用意する必要があります。無料の公衆中継サービスは付属しません。
-
-構成、HTTPS での初期接続、ネットワーク条件、失敗時の挙動は上記 SPEC に記録しています。
-実行可能なモバイル設定手順は transport 統合と検証後に案内します。
-既存の LAN 向け bind の例は、その設定手順ではありません。
+以下の節は、以前の自己ホストの設計のものです。コマンドは動きますが、上の
+スマートフォンの接続では使いません。
 
 #### 停止中の Host 資格管理（Unix・ソースからビルド）
 
@@ -1037,10 +1033,8 @@ signal で停止できます。
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
   アプリ全体とプロジェクトごとの設定は区別して表示します。`Issues execution settings` では
-  Autonomous、Monitoring、キュー補充、許可ラベル、起動プロファイルと候補の
-  順序・優先条件を同じ欄で編集できます。
-  起動候補の変更は確定時に自動保存され、テキスト欄はフォーカスを外すと保存されます。
-  拒否された入力は保持され、該当欄の近くにエラーを表示します。
+  Autonomous、Monitoring、キュー補充、許可ラベルを編集できます。
+  新しい Issue の担当は PM が決めます。**Agent roster** の並び順は、PM に示す推奨候補の順に使います。
   Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
   `System > Auto-apply updates` は全プロジェクト共通で、開いて
   いるプロジェクトの少なくとも1つで Autonomous が有効なときに適用します。
@@ -1096,7 +1090,7 @@ Agents の同じ行に各プロジェクトの担当を表示し、別プロジ�
 新しい Issue では空いているメンバーを再利用し、SPEC の続きでは前回の担当が空いていれば優先します。
 新しいメンバー名は共有名簿内で重複せず、候補が尽きると言語に合う姓で候補を広げます。
 Agents の共有編集欄で、メンバーのツール・モデル・推論・実行先を編集できます。実行先はメンバーの指定を優先し、未指定なら各プロジェクトの既存設定を引き継ぎます。Docker service・shell・routing はプロジェクト固有です。ツール変更時は以前のツール固有の設定を消去します。Manage tools からインストール・更新を開けます。Open shell for sign-in でシェルを開き、ツールの通常のサインインを行えます。コマンドは自動実行しません。
-メンバーの保存設定は、保存済みプロファイル候補からの次の NEW 起動に適用します。Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
+メンバーの保存設定は、保存済みの起動プロファイルを使う次の NEW 起動に適用します。Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
 Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & assignee**（登録済みエージェントを選びます。推論・速度・性格を表示し、保存値は変わりません）、**Launch plan**（担当・実行環境・ブランチ・実行場所・権限）、**Confirm** の順です。セッションは選んだエージェントとして、プロジェクトの実行環境で始まります。再開、前回の設定での開始、既存ブランチを開く操作、**Open a shell** は最初の画面に残ります。Issue の無い起動と、登録済みエージェントがいないプロジェクトは、従来の設定フォームのままです。
 既存名簿は project runtime 起動時または Agents 読み取り時に移行され、旧バージョンから新形式の設定は編集できません。
 移行元で名前が同じ人物も別メンバーとして保持します。
@@ -1160,7 +1154,7 @@ Waiting（Full / Hold / Empty）、Stopped（停止）、Error の状態、Activ
 スイッチの On / Off はサーバーで確定した状態を示します。現在の障害だけを赤く表示し、
 エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → Issues execution settings** を開き、
 **Launch control（起動制御）**で Autonomous・Monitoring、**Refill（補充）**で Auto-refill と上限、
-**Target（対象）**で Allowed labels を設定します。その下に候補プロファイルが並びます。
+**Target（対象）**で Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 Issues と Settings は独立した面で、Split view で並べても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 メンバーは **Agent roster** で登録します。Project settings では名簿人数や機械上限を変更しません。
@@ -1333,7 +1327,7 @@ preferences を変更せず拒否するので、profiles を再読して変更�
 読み戻してください。token の対象は保存プールと継承元の先頭候補であり、他の設定、
 runtime 状態、ABA 履歴は対象外です。guard を省略した既存呼び出しは互換です。
 候補が 2 件以上あると、Monitor は各 Issue を最初の適格な候補
-で起動する（rate limit の hold と `prefer_for` routing が適格性を決め、provider は
+で起動する（rate limit の hold が適格性を決め、保存済みの `prefer_for` は使いません。provider は
 使用率の読み値による予測ではなく、起動を拒否した時点でプールから外れる。
 詳細な規則は SPEC [#3914](https://github.com/akiojin/gwt/issues/3914) に定義）
 ため、1 つの provider が rate limit に入ってもキューは止まりません。
@@ -1341,9 +1335,8 @@ runtime 状態、ABA 履歴は対象外です。guard を省略した既存呼�
 返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
 hold し、全候補が hold 中なら最も早い既知の reset 時刻に自動再開します。
 reset がすべて不明なら定期再試行せず、`needs_human_fleet` の
-`launch_candidates_exhausted` として通知します。GUI の Issues 設定フォーム
-（`⚙ Settings`）は同じプールを Agent Settings の組として並べ、`＋` で組を追加、
-`−` で削除、矢印で並べ替えができ、保存した並び順がそのまま起動候補の順序になります。
+`launch_candidates_exhausted` として通知します。GUI にはこのプールの編集欄が
+ありません。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 各 operation
 は省略可能な `project_root` を受け取り、省略時は現在の worktree を対象にします。
 Priority の変更と daemon 不在時の設定変更は、実行中 instance の next scan/rebase で
@@ -2051,22 +2044,21 @@ PM 自身は実装エージェントを起動しません。対象 Issue をキ�
   手動 close が許可され、その Work の稼働 agent がいないことを確認します。
   終了履歴を記録し、branch と worktree は保持します。
 
-PM に Board Discussion 共有の有効化や単独 Discussion の作成、`develop` / `main` の必須チェック変更、
+PM に Board Discussion 共有の有効化や単独 Discussion の作成、
 全プロジェクト共通の Auto-apply updates 変更を依頼できます。操作対象を明確にした
 指示の記録、または OS ネイティブの承認ダイアログで許可します。**Approve once** で
 今回だけ許可するか、同じリポジトリ・操作種別の許可を記憶できます。保存した許可の確認・
 取り消しは PM に `pm.approval.status` / `pm.approval.revoke` で依頼できます。
-必須チェックの変更には `repository.required_checks.update` を使い、ブランチの strict
-設定と、残すチェックの app との関連付けを維持します。`develop` / `main` の branch
-protection の切り替え（`allow_force_pushes`、`required_conversation_resolution`、
-`enforce_admins`、`strict`）には `repository.branch_protection.update` を使い、
-それ以外の保護設定は変更しません。
+
+リポジトリの設定、branch protection、必須チェックは、GitHub で自分で変更します。
+PM は変更の差分を用意して結果を確かめますが、`repository.settings.set`、
+`repository.branch_protection.update`、`repository.required_checks.update` は、指示が
+あっても拒否します。後で PM に任せられる範囲と、その条件は
+[PM の操作の仕様](specs/pm/pm-self-completion-operations.md)にあります。
 
 同じ範囲付き許可で、`pr.reopen` による指定 PR の再開、`pr.review.submit` による
-GitHub review、`release.metadata.set` による既存 release の名前・説明・prerelease の変更、
-`repository.settings.set` による対応済みの可逆な metadata・機能・merge 設定・archive 状態の
-変更も依頼できます。topics の置換は `topics` だけを指定します。既存の review・CI チェックは
-維持し、release の公開・asset・latest の選択には既存の gated workflow を使います。
+GitHub review、`release.metadata.set` による既存 release の名前・説明・prerelease の変更も
+依頼できます。既存の review・CI チェックは維持し、release の公開・asset・latest の選択には既存の gated workflow を使います。
 
 リポジトリの自動マージ対象から外れる外部 fork の PR は、レビュー済みの PR 番号と
 head SHA をオーナーが同じ範囲付き許可で PM に委任できます。`pr.auto_merge.enable` に `number` と
@@ -2425,6 +2417,32 @@ remote ID を持つ Board 返信になります。encoded 投稿は escalation �
 停止中の相手は後の同期で保存済み投稿を受信します。共有を停止するには
 `[github_discussion]` を削除してください。
 
+### Board 全体を GitHub Discussions に置く（プレビュー、既定は無効）
+
+上の共有は節目の投稿だけを話題ごとの Discussion に写します。これとは別に、
+リポジトリの Discussions を Board 全体の共有の置き場にする方式があります。
+このマシンの `~/.gwt/config.toml` で有効にするまで動かず、有効にすると、
+このマシンの全プロジェクトで上の共有に代わって動きます。
+
+```toml
+[board.discussions]
+enabled = true
+category = "General" # 省略時の既定値
+```
+
+- 送るのは、有効な間に書いた投稿だけです。それより前の投稿はこのマシンに残ります。
+- Issue ごとに Discussion を1つ使い、Issue の無い投稿は `gwt Board` という1つに
+  まとめます。返信は、返信先の投稿の下に付きます。
+- 開いている疑問はローカルに留まり、閉じた時に疑問・回答・結論をまとめて送ります。
+- Board の読み書きは GitHub を待ちません。送れない投稿はローカルで待ち、`board.sync` が
+  理由と次に試す時刻を返します。`"params":{"retry":true}` ですぐに試せます
+  （回数制限の間を除く）。
+- 認証情報と、メールアドレスやホームフォルダーなどの個人の値は、送る前に伏せます。
+  他のプロジェクトの名前は検出しません。公開リポジトリでは送った内容がすべて公開されます。
+- 投稿は `gh` でサインインしているアカウントの名前で載ります。送れるのは、
+  リポジトリに書き込めるアカウントだけです。
+- Slack / Teams を使うプロジェクトと、GitHub リポジトリの無いプロジェクトの Board は変わりません。
+
 ## Board プロバイダ (Local / Slack / Teams)
 
 調整用の **Board** は 3 つのプロバイダのいずれかをバックエンドにできます。
@@ -2645,10 +2663,10 @@ project 固有の規約を明示的に渡すには、
 - **Agent roster** でメンバーを登録し、表示名や特性を編集できます。プロジェクトのレールの **Agent history** で、そのプロジェクトの履歴や担当予定を確認できます。
 - **Switch to next issue** は現在の作業が静止するまで待ち、エージェントが区切りのよい状態を保存・push してから、同じメンバーで選択した Issue を開始します。静止や保存を確認できなければ現在のタスクを保持します。停止前は **Cancel switch** で取り消せ、次の起動に失敗した場合は **Continue saved work** から保存済みタスクの通常の継続操作へ進めます。Host の再起動では未実行の切替要求を破棄します。
 - **Register** は共有名簿にメンバーを1人追加します。端末の安全上限により実際の割当数が少なくなる場合があります。
-- ヘッダーの **Agent roster** はエージェント台帳を開きます。各メンバーの行にある **▲** / **▼** でメンバーの並び順を変えられ、待機中のメンバーは上にあるほど先に割り当てられます。**Delete** は確認のうえ、そのメンバーをこの端末の全プロジェクトから削除します。現在の Project Manager、作業を担当中のメンバー、起動候補に入っているメンバーは、その役割や作業を外すまで削除できません。**Settings → System → Open agent ledger** からも同じ台帳を開けます。Home では、ヘッダーの **Agent roster** が最初に開いているプロジェクトで台帳を開きます。プロジェクトが開いていないときは **Projects** を表示します。
+- ヘッダーの **Agent roster** はエージェント台帳を開きます。各メンバーの行にある **▲** / **▼** でメンバーの並び順を変えられ、待機中のメンバーは上にあるほど先に、PM へ推奨候補として示されます。**Delete** は確認のうえ、そのメンバーをこの端末の全プロジェクトから削除します。現在の Project Manager と作業を担当中のメンバーは、その役割や作業を外すまで削除できません。プロジェクトの保存済み起動プロファイルがそのメンバーを指しているときは、同じツールの別のメンバーが引き継ぎます。プロジェクトで作業を始められるメンバーがほかにいないときは、別のエージェントを追加するまで削除できません。**Settings → System → Open agent ledger** からも同じ台帳を開けます。Home では、ヘッダーの **Agent roster** が最初に開いているプロジェクトで台帳を開きます。プロジェクトが開いていないときは **Projects** を表示します。
 - 待機中のメンバーなら誰でも Project Manager にできます。メンバーを選び **Select as Project Manager** を押します。選んだメンバーは、プロジェクトページのフッターにすぐ表示されます。プロジェクトの Project Manager 設定にも **Project Manager for this project** として表示されます。台帳の並び順は Project Manager の選出に使いません。
 - 台帳の各メンバーの **Traits**（特性）は、どのツールで動くときもそのエージェントに固定です。**Proficiency**（熟練度）はモデルを決めます。Level 1 / 2 / 3 は、Claude Code では Sonnet / Opus / Fable、Codex では Codex が一覧に出す最新の Terra / Sol / Astra で始まります。実行環境に保存済みのモデルがあれば、そちらを使います。その段のモデルが一覧に無い実行環境は飛ばします（エージェント自身の並びで格下げを許した環境だけは、下の段で始まります）。ほかのツールは、ツール側の設定のモデルを使います。上の段ほどプランの枠を早く使うので、必要のないエージェントは段を下げると枠を抑えられます。要求したモデルの代わりに別のモデルが動いたときは、**Works** と **Agent history** に `opus (instead of fable)` のように両方を示します。従量のクレジットを使うかどうかの確認には gwt は答えず、端末で答えるまでそのエージェントは待ちます。**Reasoning level**（Low / Standard / High / Max）と **Speed**（Normal / Fast / Fastest）は全ツール共通の段階で、Issues がそのエージェントで始めるセッションは、選んだ段階以下でそのツールが持つ最も近い段階を使います。**Tool default** はツール自身の設定のままにします。Speed が効くのは Claude Code と Codex です。Project Manager を務めるエージェントにも同じ特性が効き、起動プロファイルの推論と速度より優先されます（次の新しい会話から）。モデルは、起動プロファイルに指定が無いときに Proficiency で決まります。**Personality** は 4,000 文字までの指示文で、Claude Code・Codex・Grok のセッション開始時にエージェントが読み込みます。**Save traits** で保存します。起動時にそのセッションだけ値を上書きできますが、保存した特性は変わりません。
-- サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。台帳にはどちらも表示しません。
+- サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。モデルと推論は、セッションの開始時に記録した値です。**Tool default** は、指定がなかったことを示します。**Execution environment** は、このプロジェクトが今そのツールに使う実行環境です。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。台帳にはどちらも表示しません。
 - 登録済みの PM は `pm.agent.add` JSON operation に `name` と `agent_id` を渡し、共有名簿にメンバーを1人追加して ID を取得できます。保存済みのメンバープロファイルを使うプロジェクトでは、`issue.monitor.profiles.set` でその ID を指定できます。
 - **Split view** では左右の面を独立して選び、**Close split** で選択中の面を残します。Shell は補助端末として開け、メンバー人数や稼働 Agent 数へ含めません。
 

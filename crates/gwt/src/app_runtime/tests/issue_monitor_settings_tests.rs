@@ -339,6 +339,34 @@ fn issue_5646_restart_preview_reports_twelve_agents_and_issues_without_applying(
     for number in 1..=12 {
         insert_test_pane_runtime(&mut runtime, &format!("tab-1::agent-{number}"));
     }
+    // Two agents have a Session, and only the first runs in a seat host.
+    for number in 1..=2 {
+        let window_id = format!("tab-1::agent-{number}");
+        runtime.active_agent_sessions.insert(
+            window_id.clone(),
+            ActiveAgentSession {
+                window_id,
+                session_id: format!("session-{number}"),
+                agent_id: "codex".into(),
+                branch_name: "work/hosted".into(),
+                display_name: "Codex".into(),
+                worktree_path: repo.clone(),
+                agent_project_root: repo.display().to_string(),
+                runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                tab_id: "tab-1".into(),
+            },
+        );
+    }
+    for session in ["session-1", "session-elsewhere"] {
+        let seat = gwt_core::paths::gwt_seats_dir().join(session);
+        fs::create_dir_all(&seat).unwrap();
+        let record = serde_json::json!({
+            "protocol": 1, "version": "1", "seat_id": session, "socket": seat.join("s"),
+            "token": "t", "host_pid": 1, "child_pid": 1, "started_at_ms": 1,
+            "labels": {"session_id": session},
+        });
+        fs::write(seat.join("seat.json"), record.to_string()).unwrap();
+    }
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     assert!(runtime
@@ -355,7 +383,7 @@ fn issue_5646_restart_preview_reports_twelve_agents_and_issues_without_applying(
         .expect("preview reply");
     assert!(
         matches!(&dispatch[0].event, BackendEvent::UpdateRestartImpact {
-        request_id, blocking, issue_numbers, error: None,
+        request_id, blocking, issue_numbers, continuing_agents: 1, error: None,
     } if request_id == "preview-1" && blocking.len() == 12 && issue_numbers == &(5601..=5612).collect::<Vec<_>>())
     );
     assert!(events

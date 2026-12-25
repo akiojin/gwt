@@ -522,9 +522,7 @@ impl IssueMonitorPrefs {
             .or_else(|| {
                 let tool = normalize_issue_monitor_provider(member.agent_id.as_deref()?)?;
                 pool.iter().find(|profile| {
-                    profile.prefer_for.is_empty()
-                        && normalize_issue_monitor_provider(&profile.agent_id).as_ref()
-                            == Some(&tool)
+                    normalize_issue_monitor_provider(&profile.agent_id).as_ref() == Some(&tool)
                 })
             })
     }
@@ -606,6 +604,64 @@ impl IssueMonitorPrefs {
             core.apply(&mut candidate);
         }
         candidate.on_tool(tool)
+    }
+
+    /// Issue #4777 AC-CAND6: a member leaving this project's launches hands
+    /// its candidate over. A member of the same tool takes its place, so the
+    /// tool the project starts does not change while one is left; otherwise
+    /// the other candidates stay, and only an empty pool moves to another
+    /// tool. Returns `false`, changing nothing, when nobody can take over.
+    pub(crate) fn release_launch_candidate(&mut self, member_id: &str) -> bool {
+        let mut pool = self.launch_profile_pool();
+        let names = |profile: &IssueMonitorLaunchProfile, id: &str| {
+            profile.agent_member_id.as_deref() == Some(id)
+        };
+        let Some(index) = pool.iter().position(|profile| names(profile, member_id)) else {
+            return true;
+        };
+        let released = pool.remove(index);
+        let tool = normalize_issue_monitor_provider(&released.agent_id);
+        let others: Vec<(String, String)> = self
+            .agent_roster
+            .iter()
+            .flat_map(|roster| &roster.members)
+            .filter(|member| {
+                member.agent_member_id != member_id && member.implementation_eligible()
+            })
+            .filter_map(|member| {
+                let tool = normalize_issue_monitor_provider(member.agent_id.as_deref()?)?;
+                Some((member.agent_member_id.clone(), tool))
+            })
+            .collect();
+        let same_tool = || {
+            others
+                .iter()
+                .filter(|(_, other)| Some(other) == tool.as_ref())
+        };
+        let listed = pool
+            .iter()
+            .position(|profile| same_tool().any(|(id, _)| names(profile, id)));
+        if let Some(listed) = listed {
+            let successor = pool.remove(listed);
+            pool.insert(index.min(listed), successor);
+        } else if let Some((id, tool)) = same_tool()
+            .next()
+            .or_else(|| others.first().filter(|_| pool.is_empty()))
+        {
+            let mut successor = released;
+            if let Some(core) = self.agent_registry_profiles.get(id) {
+                core.apply(&mut successor);
+            }
+            successor = successor.on_tool(tool);
+            successor.agent_member_id = Some(id.clone());
+            successor.prefer_for.clear();
+            pool.insert(index, successor);
+        }
+        if pool.is_empty() {
+            return false;
+        }
+        self.set_launch_profile_pool(pool);
+        true
     }
 
     /// Whether `tool` is one of the project's saved environments, which any
@@ -709,7 +765,6 @@ mod tests {
         let selection = select_launch_profile(
             &pool,
             &prefs.launch_admission_provider_quota_holds(),
-            &[],
             None,
             NOW,
         );
@@ -751,6 +806,104 @@ mod tests {
         // Saving the list a project already shows changes nothing.
         prefs.execution_environments = listed(&[("codex", "codex"), ("claude", "claude")]);
         assert_eq!(prefs.registered_launch_profiles_for_issue(42), before);
+    }
+
+    /// Issue #4777 AC-CAND2 and AC-CAND3: a saved "Prefer for" changes neither
+    /// the tools a project shows before it saves a list nor the ones it starts.
+    #[test]
+    fn a_saved_prefer_for_changes_no_launch_of_a_project_without_a_list() {
+        let prefer = |mut profile: IssueMonitorLaunchProfile| {
+            profile.prefer_for = vec!["kind:spec".into()];
+            profile
+        };
+        let mut prefs = IssueMonitorPrefs::default();
+        prefs.set_launch_profile_pool(vec![
+            candidate("codex", None),
+            prefer(candidate("claude", None)),
+        ]);
+        assert_eq!(prefs.current_launch_tools(), ["codex", "claude"]);
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("codex"));
+        // The list made from what the project starts today starts the same tool.
+        prefs.execution_environments = listed(&[("codex", "codex"), ("claude", "claude")]);
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("codex"));
+
+        // Another member of the same tool shares a candidate that has one.
+        let mut prefs = roster_prefs();
+        prefs.set_launch_profile_pool(vec![prefer(candidate("codex", Some("m-gone")))]);
+        assert_eq!(
+            prefs
+                .member_launch_candidate("m-codex")
+                .and_then(|profile| profile.agent_member_id)
+                .as_deref(),
+            Some("m-codex")
+        );
+    }
+
+    /// Issue #4777 AC-CAND6: a member leaving the project hands its candidate
+    /// over, so the tool the project starts stays the same while it can.
+    #[test]
+    fn a_released_candidate_goes_to_a_member_of_the_same_tool() {
+        let ids = |prefs: &IssueMonitorPrefs| -> Vec<(String, String)> {
+            prefs
+                .launch_profile_pool()
+                .into_iter()
+                .map(|profile| (profile.agent_member_id.unwrap(), profile.agent_id))
+                .collect()
+        };
+        let pair = |id: &str, tool: &str| (id.to_string(), tool.to_string());
+        let add = |prefs: &mut IssueMonitorPrefs, id: &str, tool: &str| {
+            let roster = prefs.agent_roster.as_mut().unwrap();
+            let mut member = roster.members[0].clone();
+            member.agent_member_id = id.into();
+            member.agent_id = Some(tool.into());
+            roster.members.push(member);
+        };
+
+        // A member outside the pool takes the place, with the project's choices.
+        let mut prefs = roster_prefs();
+        add(&mut prefs, "m-claude-2", "claude");
+        let mut pool = prefs.launch_profile_pool();
+        pool[0].docker_service = Some("dev".into());
+        prefs.set_launch_profile_pool(pool);
+        assert!(prefs.release_launch_candidate("m-claude"));
+        assert_eq!(
+            ids(&prefs),
+            [pair("m-claude-2", "claude"), pair("m-codex", "codex")]
+        );
+        assert_eq!(
+            prefs.launch_profile_pool()[0].docker_service.as_deref(),
+            Some("dev")
+        );
+
+        // One already in the pool moves up instead of being listed twice.
+        let mut prefs = roster_prefs();
+        add(&mut prefs, "m-claude-2", "claude");
+        let mut pool = prefs.launch_profile_pool();
+        pool.push(candidate("claude", Some("m-claude-2")));
+        prefs.set_launch_profile_pool(pool);
+        assert!(prefs.release_launch_candidate("m-claude"));
+        assert_eq!(
+            ids(&prefs),
+            [pair("m-claude-2", "claude"), pair("m-codex", "codex")]
+        );
+
+        // Nobody shares the tool: the other candidates remain.
+        let mut prefs = roster_prefs();
+        assert!(prefs.release_launch_candidate("m-claude"));
+        assert_eq!(ids(&prefs), [pair("m-codex", "codex")]);
+        // The last candidate goes to a member of another tool.
+        assert!(prefs.release_launch_candidate("m-codex"));
+        assert_eq!(ids(&prefs), [pair("m-claude", "claude")]);
+        // Nobody else is left to start work.
+        prefs
+            .agent_roster
+            .as_mut()
+            .unwrap()
+            .members
+            .retain(|member| member.agent_member_id == "m-claude");
+        let before = prefs.launch_profile_pool();
+        assert!(!prefs.release_launch_candidate("m-claude"));
+        assert_eq!(prefs.launch_profile_pool(), before);
     }
 
     #[test]
@@ -1302,7 +1455,7 @@ mod tests {
             let holds = prefs.launch_admission_provider_quota_holds();
             prefs
                 .select_auto_launch_profile(42, false, None, |pool| {
-                    select_launch_profile(pool, &holds, &[], None, NOW)
+                    select_launch_profile(pool, &holds, None, NOW)
                 })
                 .map(|selection| selection.profile.agent_id)
         };

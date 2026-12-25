@@ -1,0 +1,259 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { build } from "../build.mjs";
+import {
+  Connection,
+  LinkFailure,
+  checkCode,
+  connect,
+  createDeviceKey,
+  readPairingCode,
+  sdpFingerprint,
+  toBase64Url,
+} from "../link.js";
+
+const ORIGIN = "https://phone.example";
+const HOST_ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const PROJECT = "0123456789abcdef";
+const P256 = { name: "ECDSA", namedCurve: "P-256" };
+const SIGN = { name: "ECDSA", hash: "SHA-256" };
+const HOST_PRINT = "AB".repeat(32);
+const OWN_PRINT = "CD".repeat(32);
+const sdpWith = print => `v=0\r\na=fingerprint:sha-256 ${print.match(/../g).join(":")}\r\n`;
+const hex = async data =>
+  Buffer.from(await crypto.subtle.digest("SHA-256", typeof data === "string" ? Buffer.from(data) : data)).toString("hex");
+
+function pairingCode(change = {}) {
+  const fields = {
+    repository: "owner/gwt-mobile-link",
+    issue: 3,
+    comment: 9,
+    token: "ghu_example",
+    fingerprint: toBase64Url(new Uint8Array(32).fill(7)),
+    secret: toBase64Url(new Uint8Array(32).fill(8)),
+    hostId: HOST_ID,
+    project: PROJECT,
+    expiresAt: 2_000,
+    ...change,
+  };
+  return `gwt1:${JSON.stringify(Object.values(fields))}`;
+}
+
+const failsAs = kind => error => error instanceof LinkFailure && error.kind === kind;
+
+test("reads a code only in its form and its time", () => {
+  const read = readPairingCode(` ${pairingCode()}\n`, 1_999_000);
+  assert.deepEqual(read.mailbox, { repository: "owner/gwt-mobile-link", issue: 3, comment: 9, token: "ghu_example" });
+  assert.equal(read.hostFingerprint, "07".repeat(32));
+  assert.throws(() => readPairingCode(pairingCode(), 2_000_000), failsAs("expired"));
+  for (const text of [
+    "",
+    "https://example.com",
+    "gwt1:{}",
+    "gwt1:[1]",
+    // Only the repository made for this; the address is built from it.
+    pairingCode({ repository: "owner/other" }),
+    pairingCode({ repository: "owner/x/../gwt-mobile-link" }),
+    pairingCode({ issue: "3" }),
+    pairingCode({ issue: -1 }),
+    pairingCode({ token: "a\nb" }),
+    pairingCode({ secret: "AAAA" }),
+  ]) {
+    assert.throws(() => readPairingCode(text, 0), failsAs("invalid"), text);
+  }
+});
+
+test("shows the number gwt shows for the same request", async () => {
+  // The same vector as `handshake.rs`.
+  assert.equal(await checkCode('["gwt-mobile-pair-v1","example"]'), "033817");
+});
+
+test("takes one SHA-256 certificate from an SDP", () => {
+  assert.equal(sdpFingerprint(sdpWith(HOST_PRINT)), HOST_PRINT.toLowerCase());
+  for (const sdp of ["v=0\r\n", sdpWith(HOST_PRINT) + sdpWith(OWN_PRINT), "a=fingerprint:sha-1 AB:CD\r\n"]) {
+    assert.throws(() => sdpFingerprint(sdp), failsAs("invalid"));
+  }
+});
+
+/// A computer that answers through the mailbox and then over the channel.
+async function computer(change = {}) {
+  const host = await crypto.subtle.generateKey(P256, true, ["sign", "verify"]);
+  const hostKey = new Uint8Array(await crypto.subtle.exportKey("raw", host.publicKey));
+  const key = await createDeviceKey();
+  const seen = { offers: [], calls: [], frames: [], stages: [] };
+  let comment = "{}";
+  let peer;
+  const answerSdp = sdpWith(HOST_PRINT);
+  const answer = async offer => {
+    const signed = JSON.stringify([
+      "gwt-mobile-answer-v1", HOST_ID, ORIGIN, 3, offer.connection_id, await hex(offer.sdp), await hex(answerSdp),
+    ]);
+    const sig = toBase64Url(await crypto.subtle.sign(SIGN, host.privateKey, Buffer.from(signed)));
+    const body = { v: 1, type: "answer", connection_id: offer.connection_id, host_key: toBase64Url(hostKey), sdp: answerSdp, sig };
+    comment = JSON.stringify({ ...body, ...change.answer });
+  };
+  const fetch = async (url, init) => {
+    seen.calls.push([init.method, url, init.headers.authorization]);
+    if (change.status) return new Response("{}", { status: change.status });
+    if (init.method === "PATCH") {
+      const offer = JSON.parse(JSON.parse(init.body).body);
+      seen.offers.push(offer);
+      await answer(offer);
+      return new Response("{}");
+    }
+    return new Response(JSON.stringify({ body: comment }), { headers: { etag: `"${seen.offers.length}"` } });
+  };
+  class PeerConnection extends EventTarget {
+    constructor() {
+      super();
+      peer = this;
+      this.iceGatheringState = "complete";
+      this.connectionState = "new";
+      this.localDescription = { sdp: sdpWith(OWN_PRINT) };
+    }
+    createDataChannel() {
+      this.channel = {
+        readyState: "connecting",
+        send: text => {
+          seen.frames.push(JSON.parse(text));
+          change.onFrame?.(JSON.parse(text), this.channel);
+        },
+        close: () => this.close(),
+      };
+      return this.channel;
+    }
+    async createOffer() {}
+    async setLocalDescription() {}
+    async setRemoteDescription() {
+      setTimeout(async () => {
+        this.channel.readyState = "open";
+        this.channel.onopen?.();
+        const payload = JSON.stringify([
+          "gwt-mobile-auth-v2", "pc-host", "mobile-client", { host_id: HOST_ID, coordinator_origin: ORIGIN },
+          "epoch", "device-1", await hex(key.publicKey), change.project ?? PROJECT, seen.offers.at(-1).connection_id,
+          (change.hostPrint ?? HOST_PRINT).toLowerCase(), OWN_PRINT.toLowerCase(), "ef".repeat(32), "challenge-1", 100, 160,
+        ]);
+        this.channel.onmessage({ data: JSON.stringify({ type: "auth_challenge", challenge_id: "challenge-1", signing_payload: payload }) });
+        this.challenge = payload;
+      });
+    }
+    close() {
+      this.connectionState = "closed";
+      this.channel.onclose?.();
+    }
+  }
+  const stored = {
+    mailbox: { repository: "owner/gwt-mobile-link", issue: 3, comment: 9, token: "ghu_example" },
+    hostFingerprint: change.pinned ?? (await hex(hostKey)),
+    hostId: HOST_ID,
+    project: PROJECT,
+    deviceId: "device-1",
+    expiresAt: 5_000,
+    key,
+  };
+  const start = () => connect(stored, { fetch, PeerConnection, origin: ORIGIN, stun: [], onStage: stage => seen.stages.push(stage) });
+  return { start, seen, key, peer: () => peer };
+}
+
+test("reconnects with its key, only to GitHub's API, and signs for this connection", async () => {
+  const { start, seen, key, peer } = await computer();
+  const { connection } = await start();
+  assert.deepEqual(seen.stages, ["finding", "answered"]);
+  for (const [, url, authorization] of seen.calls) {
+    assert.ok(url.startsWith("https://api.github.com/repos/owner/gwt-mobile-link/issues/"));
+    assert.equal(authorization, "Bearer ghu_example");
+  }
+  const [offer] = seen.offers;
+  const verifyKey = await crypto.subtle.importKey("raw", key.publicKey, P256, false, ["verify"]);
+  const signed = JSON.stringify([
+    "gwt-mobile-offer-v1", HOST_ID, ORIGIN, 3, "device-1", offer.connection_id, offer.at, await hex(offer.sdp),
+  ]);
+  assert.ok(await crypto.subtle.verify(SIGN, verifyKey, Buffer.from(offer.sig, "base64url"), Buffer.from(signed)));
+  const [proof] = seen.frames;
+  assert.equal(proof.type, "auth_proof");
+  assert.ok(await crypto.subtle.verify(SIGN, verifyKey, Buffer.from(proof.signature, "base64url"), Buffer.from(peer().challenge)));
+
+  // Typing keeps its order in several frames and never splits a character.
+  connection.start();
+  connection.input("pane", "😀".repeat(2_001));
+  const typed = seen.frames.slice(1);
+  assert.deepEqual(typed.map(frame => frame.sequence), ["0", "1"]);
+  assert.equal(typed.map(frame => frame.data).join(""), "😀".repeat(2_001));
+});
+
+test("trusts no answer but the paired computer's", async () => {
+  for (const change of [
+    { pinned: "00".repeat(32) },
+    { answer: { sdp: sdpWith(OWN_PRINT) } },
+    { answer: { type: "offer" } },
+  ]) {
+    const { start, seen } = await computer(change);
+    await assert.rejects(start(), failsAs("invalid"));
+    assert.deepEqual(seen.frames, [], "nothing was said to it");
+  }
+});
+
+test("signs no challenge that names something else", async () => {
+  for (const change of [{ project: "fedcba9876543210" }, { hostPrint: OWN_PRINT }]) {
+    const { start, seen } = await computer(change);
+    await assert.rejects(start(), failsAs("invalid"));
+    assert.deepEqual(seen.frames, []);
+  }
+});
+
+test("says when its access has ended or GitHub is away", async () => {
+  await assert.rejects((await computer({ status: 401 })).start(), failsAs("ended"));
+  await assert.rejects((await computer({ status: 404 })).start(), failsAs("ended"));
+  await assert.rejects((await computer({ status: 503 })).start(), failsAs("github"));
+});
+
+test("puts snapshots together only from their own chunks in order", () => {
+  const peer = Object.assign(new EventTarget(), { close() {} });
+  const events = [];
+  const open = () => {
+    const connection = new Connection(peer, { readyState: "open", send() {} }, { follow() {} }, async () => {});
+    connection.onEvent = event => events.push(event);
+    return connection;
+  };
+  const whole = Buffer.from(JSON.stringify({ kind: "terminal_snapshot", id: "é" }));
+  const chunk = (index, id = "a") =>
+    JSON.stringify({ type: "snapshot_chunk", snapshot_id: id, index, count: 2, data_base64: whole.subarray(index * 20, index ? undefined : 20).toString("base64") });
+  const connection = open();
+  connection.receive(chunk(0));
+  connection.receive(chunk(1));
+  assert.deepEqual(events, [{ kind: "terminal_snapshot", id: "é" }]);
+  for (const frames of [[chunk(1)], [chunk(0), chunk(1, "b")], [chunk(0), chunk(0), chunk(0, "b"), chunk(1)]]) {
+    const other = open();
+    for (const frame of frames) other.receive(frame);
+    assert.equal(other.ended, true);
+  }
+  assert.equal(events.length, 1);
+});
+
+test("the page is plain files of one folder that may only talk to GitHub", async () => {
+  const target = await mkdtemp(path.join(tmpdir(), "gwt-mobile-page-"));
+  try {
+    await build(target);
+    const html = await readFile(path.join(target, "index.html"), "utf8");
+    const policy = /Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
+    assert.match(policy, /default-src 'none'/);
+    assert.match(policy, /connect-src https:\/\/api\.github\.com;/);
+    assert.match(policy, /script-src 'self';/);
+    const files = await readdir(target, { recursive: true });
+    const references = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(found => found[1]);
+    for (const name of files.filter(name => name.endsWith(".js"))) {
+      const source = await readFile(path.join(target, name), "utf8");
+      for (const [, reference] of source.matchAll(/(?:from |import\(|import )"(\.[^"]+)"/g)) {
+        references.push(path.join(path.dirname(name), reference));
+      }
+    }
+    for (const reference of references) assert.ok(files.includes(path.normalize(reference)), reference);
+    await writeFile(path.join(target, "other.html"), "");
+    await assert.rejects(build(target), /not empty/);
+  } finally {
+    await rm(target, { recursive: true });
+  }
+});

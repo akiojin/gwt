@@ -1013,6 +1013,14 @@ pub enum FrontendEvent {
         number: u64,
         change: crate::knowledge_bridge::IssueSubtaskChange,
     },
+    /// Issue #7007: change the title of an Issue, comment on it or close it.
+    /// Answered with the detail read back, or a knowledge error.
+    EditIssue {
+        id: String,
+        request_id: u64,
+        number: u64,
+        change: crate::issue_edit::IssueEdit,
+    },
     RunBranchCleanup {
         id: String,
         branches: Vec<String>,
@@ -1086,6 +1094,14 @@ pub enum FrontendEvent {
         /// regardless of `target_workspace` or the active workspace.
         #[serde(default)]
         broadcast: bool,
+        /// Closes a question, or opens, feeds or settles a disagreement.
+        #[serde(default)]
+        discussion: Option<gwt_core::coordination::BoardDiscussionAct>,
+    },
+    /// Try GitHub again right away, after the user fixed what stopped the
+    /// Board. The result arrives as [`BackendEvent::BoardDiscussionState`].
+    RetryBoardSharing {
+        id: String,
     },
     OpenBoardOriginAgent {
         id: String,
@@ -1634,6 +1650,15 @@ pub enum FrontendEvent {
     UpdateBoardOauthPort {
         port: u16,
     },
+    /// Turn the canonical Board on GitHub Discussions on or off, or change its
+    /// category. `None` leaves a field unchanged. Replies like
+    /// [`Self::UpdateBoardOauthPort`] and takes effect with the next post.
+    UpdateBoardDiscussions {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        category: Option<String>,
+    },
     /// SPEC-2963 FR-030: read the per-project Board config + resolved routing for
     /// `project_root` (the Settings Board tab's per-project section). Backend
     /// replies with [`BackendEvent::ProjectBoardConfig`].
@@ -2101,6 +2126,9 @@ pub struct OrphanDaemonView {
 pub struct HubStateView {
     pub orphan_daemons: Vec<OrphanDaemonView>,
     pub app_version: String,
+    /// The machine this gwt runs on, so pages of several machines open in one
+    /// browser can be told apart.
+    pub device_name: String,
     pub projects: Vec<HubProjectView>,
     pub recent_projects: Vec<RecentProjectView>,
 }
@@ -2645,6 +2673,9 @@ pub enum UpdateAutoApplyPhase {
 pub struct ProjectAgentAggregate {
     pub running_count: usize,
     pub block_count: usize,
+    /// The part of `block_count` that waits for the operator's input.
+    #[serde(default)]
+    pub waiting_count: usize,
     #[serde(default)]
     pub idle_count: usize,
     pub error_count: usize,
@@ -2777,9 +2808,6 @@ pub struct AgentAssignmentHistoryView {
     /// no registered environment stays unknown.
     #[serde(default)]
     pub environment: Option<String>,
-    /// That environment's own model, shown when the Session recorded none.
-    #[serde(default)]
-    pub environment_model: Option<String>,
     pub issue_number: Option<u64>,
     pub title: Option<String>,
     pub result: Option<String>,
@@ -2960,8 +2988,6 @@ pub struct PmExecutionEnvironmentsView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionEnvironmentsView {
-    pub model_choices:
-        std::collections::BTreeMap<String, Vec<crate::launch_wizard::LaunchWizardOptionView>>,
     pub accounts: Vec<ExecutionAccountView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
@@ -3512,6 +3538,13 @@ pub enum BackendEvent {
         #[serde(default)]
         has_more_before: bool,
     },
+    /// Follows [`Self::BoardEntries`] when the Board has open questions or
+    /// disagreements, or is shared on GitHub Discussions.
+    BoardDiscussionState {
+        id: String,
+        #[serde(flatten)]
+        state: crate::board_discussion_view::BoardDiscussionState,
+    },
     BoardHistoryPage {
         id: String,
         #[serde(serialize_with = "serialize_board_entries")]
@@ -3957,6 +3990,9 @@ pub enum BackendEvent {
         request_id: String,
         blocking: Vec<crate::update_drain::UpdateBlocker>,
         issue_numbers: Vec<u64>,
+        /// How many of the running agents have a seat host, and so go on
+        /// while gwt restarts (SPEC core/seat-host FR-024).
+        continuing_agents: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4011,6 +4047,8 @@ pub enum BackendEvent {
         /// redirect URL `http://127.0.0.1:<port>/oauth/callback` to register.
         #[serde(default)]
         oauth_redirect_port: u16,
+        /// Canonical Board on GitHub Discussions, for every project.
+        discussions: gwt_config::BoardDiscussionsConfig,
     },
     /// SPEC-2963 FR-030: a repo's per-project Board config (the raw
     /// `board.toml` override) plus its resolved effective routing, for the
@@ -5007,6 +5045,7 @@ impl BackendEvent {
             BackendEvent::BranchEntries { .. } => "branch_entries",
             BackendEvent::RemoteStartWorkBranches { .. } => "remote_start_work_branches",
             BackendEvent::BoardEntries { .. } => "board_entries",
+            BackendEvent::BoardDiscussionState { .. } => "board_discussion_state",
             BackendEvent::BoardHistoryPage { .. } => "board_history_page",
             BackendEvent::ProfileSnapshot { .. } => "profile_snapshot",
             BackendEvent::ProjectEnvironmentSet { .. } => "project_environment_set",
@@ -8380,6 +8419,7 @@ mod tests {
             teams_tenant_id: None,
             teams_default_channel: None,
             oauth_redirect_port: 8765,
+            discussions: Default::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");
         assert_eq!(value["kind"], "board_auth_status");
@@ -8387,6 +8427,7 @@ mod tests {
         assert_eq!(value["slack_client_id"], "C-id");
         assert_eq!(value["slack_has_secret"], true);
         assert_eq!(value["oauth_redirect_port"], 8765);
+        assert_eq!(value["discussions"]["enabled"], false);
         // The secret value itself is never part of the wire payload.
         assert!(value.get("slack_client_secret").is_none());
         assert!(value.get("client_secret").is_none());

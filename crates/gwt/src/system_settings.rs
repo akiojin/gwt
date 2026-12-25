@@ -31,7 +31,7 @@ pub enum SystemSettingsError {
     /// SPEC #1921 Phase 86 (#3813): agent resource policy failed validation.
     #[error("invalid agent resource policy: {0}")]
     InvalidAgentResource(String),
-    #[error("invalid Works preview line count `{0}`: expected an integer from 3 to 10")]
+    #[error("invalid Monitor preview line count `{0}`: expected an integer from 3 to 10")]
     InvalidWorksPreviewLines(u32),
     #[error("config storage error: {0}")]
     Storage(String),
@@ -197,6 +197,7 @@ pub struct BoardProviderConfigSnapshot {
     /// Fixed loopback port for the OAuth callback. The redirect URL the user
     /// must register is `http://127.0.0.1:<port>/oauth/callback`.
     pub oauth_redirect_port: u16,
+    pub discussions: gwt_config::BoardDiscussionsConfig,
 }
 
 impl Default for BoardProviderConfigSnapshot {
@@ -209,6 +210,7 @@ impl Default for BoardProviderConfigSnapshot {
             teams_tenant_id: None,
             teams_default_channel: None,
             oauth_redirect_port: gwt_config::DEFAULT_OAUTH_REDIRECT_PORT,
+            discussions: Default::default(),
         }
     }
 }
@@ -219,6 +221,19 @@ fn load_settings_or_default(path: &Path) -> Result<Settings, SystemSettingsError
     } else {
         Ok(Settings::default())
     }
+}
+
+/// Read, change and save under one lock. Saving what was read earlier would
+/// undo a setting another save wrote in between.
+fn update_settings(
+    path: &Path,
+    change: impl FnOnce(&mut Settings),
+) -> Result<(), SystemSettingsError> {
+    Settings::update_at_path(path, |settings| {
+        change(settings);
+        Ok(())
+    })
+    .map_err(|error| SystemSettingsError::Storage(error.to_string()))
 }
 
 fn normalize_field(value: &Option<String>) -> Option<String> {
@@ -247,6 +262,7 @@ pub fn read_board_provider_config_in(
         teams_tenant_id: settings.board.teams.tenant_id.clone(),
         teams_default_channel: settings.board.teams.default_channel.clone(),
         oauth_redirect_port: settings.board.oauth_redirect_port,
+        discussions: settings.board.discussions.clone(),
     })
 }
 
@@ -260,12 +276,29 @@ pub fn write_oauth_redirect_port(path: &Path, port: u16) -> Result<u16, SystemSe
     } else {
         port
     };
-    let mut settings = load_settings_or_default(path)?;
-    settings.board.oauth_redirect_port = canonical;
-    settings
-        .save(path)
-        .map_err(|err| SystemSettingsError::Storage(err.to_string()))?;
+    update_settings(path, |settings| {
+        settings.board.oauth_redirect_port = canonical;
+    })?;
     Ok(canonical)
+}
+
+/// Persist the switch and category of the canonical Board on GitHub
+/// Discussions. A blank category resets to the default.
+pub fn write_board_discussions(
+    path: &Path,
+    enabled: Option<bool>,
+    category: Option<String>,
+) -> Result<(), SystemSettingsError> {
+    update_settings(path, |settings| {
+        let discussions = &mut settings.board.discussions;
+        if let Some(enabled) = enabled {
+            discussions.enabled = enabled;
+        }
+        if category.is_some() {
+            discussions.category = normalize_field(&category)
+                .unwrap_or_else(|| gwt_config::BoardDiscussionsConfig::default().category);
+        }
+    })
 }
 
 /// Read the current provider config using the default credentials directory.
@@ -300,8 +333,7 @@ pub fn write_board_provider_config_in(
         }
     };
 
-    let mut settings = load_settings_or_default(path)?;
-    match kind {
+    update_settings(path, |settings| match kind {
         BoardProviderKind::Slack => {
             if let Some(v) = &client_id {
                 settings.board.slack.client_id = normalize_field(&Some(v.clone()));
@@ -322,10 +354,7 @@ pub fn write_board_provider_config_in(
             }
         }
         BoardProviderKind::Local => unreachable!(),
-    }
-    settings
-        .save(path)
-        .map_err(|err| SystemSettingsError::Storage(err.to_string()))?;
+    })?;
 
     if let Some(secret) = client_secret {
         let trimmed = secret.trim();
@@ -380,6 +409,7 @@ pub fn board_auth_status_event(message: Option<String>) -> BackendEvent {
         teams_tenant_id: config.teams_tenant_id,
         teams_default_channel: config.teams_default_channel,
         oauth_redirect_port: config.oauth_redirect_port,
+        discussions: config.discussions,
     }
 }
 
@@ -821,6 +851,31 @@ mod tests {
     }
 
     #[test]
+    fn board_discussions_switch_roundtrips_and_leaves_the_rest_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let read = || {
+            read_board_provider_config_in(&path, dir.path())
+                .unwrap()
+                .discussions
+        };
+        assert!(!read().enabled);
+        write_oauth_redirect_port(&path, 9123).unwrap();
+        write_board_discussions(&path, Some(true), Some(" Ideas ".into())).unwrap();
+        assert!(read().enabled);
+        assert_eq!(read().category, "Ideas");
+        write_board_discussions(&path, None, Some(" ".into())).unwrap();
+        assert!(read().enabled);
+        assert_eq!(read().category, "General");
+        assert_eq!(
+            read_board_provider_config_in(&path, dir.path())
+                .unwrap()
+                .oauth_redirect_port,
+            9123
+        );
+    }
+
+    #[test]
     fn oauth_redirect_port_defaults_and_roundtrips() {
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("config.toml");
@@ -1024,5 +1079,76 @@ mod tests {
         assert_eq!(json["agent_resource"]["priority"], "below-normal");
         assert!(json["agent_resource"]["cpu_limit_percent"].is_null());
         assert!(json["agent_resource"]["build_jobs"].is_null());
+    }
+
+    /// Two saves at once: the later one must not write back what it read before
+    /// the earlier one finished.
+    #[test]
+    fn board_settings_are_saved_on_top_of_a_save_that_was_under_way() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "debug = false\n").unwrap();
+        let credentials = dir.path().join("credentials");
+        let saves: [&(dyn Fn(&Path) + Sync); 3] = [
+            &|path| {
+                write_oauth_redirect_port(path, 9001).unwrap();
+            },
+            &|path| write_board_discussions(path, Some(true), None).unwrap(),
+            &|path| {
+                write_board_provider_config_in(
+                    path,
+                    &credentials,
+                    "slack",
+                    Some("client".into()),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            },
+        ];
+
+        for (index, save) in saves.into_iter().enumerate() {
+            let language = ["en", "ja", "auto"][index];
+            let (loaded_tx, loaded_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            std::thread::scope(|scope| {
+                let path = path.as_path();
+                scope.spawn(move || {
+                    Settings::update_at_path(path, |settings| {
+                        loaded_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        settings.ai.language = Some(language.into());
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+                loaded_rx.recv().unwrap();
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    started_tx.send(()).unwrap();
+                    save(path);
+                });
+                started_rx.recv().unwrap();
+                // Gives a save that reads outside the lock time to do so. The
+                // assertions hold for the locked one however long this takes.
+                // test-hygiene: allow-short-duration Only widens the window an unlocked save would use; the locked one passes at any length.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                release_tx.send(()).unwrap();
+            });
+            assert_eq!(
+                Settings::load_from_path(&path)
+                    .unwrap()
+                    .ai
+                    .language
+                    .as_deref(),
+                Some(language)
+            );
+        }
+
+        let settings = Settings::load_from_path(&path).unwrap();
+        assert_eq!(settings.board.oauth_redirect_port, 9001);
+        assert!(settings.board.discussions.enabled);
+        assert_eq!(settings.board.slack.client_id.as_deref(), Some("client"));
     }
 }

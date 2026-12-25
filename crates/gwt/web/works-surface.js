@@ -93,9 +93,9 @@ function drawFleet(document, svg, data) {
 }
 
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
-  summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, getTelemetry = () => null }) {
+  summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, onStop, onResume, onOpenIssues, autonomyControl = null, issueReason = () => "", getTelemetry = () => null }) {
   const element = document.createElement("section");
-  element.className = "works-surface"; element.setAttribute("aria-label", "Works");
+  element.className = "works-surface"; element.setAttribute("aria-label", "Monitor");
   element.innerHTML = `<div class="works-overview"><header class="works-heading"></header>
     <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b> · Landed PRs <b data-metric="today-landed">—</b>
       <small class="works-availability" data-availability="today"></small></div>
@@ -103,6 +103,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     <div class="works-list" role="list" aria-label="Current agent works"></div><div class="works-empty-host"></div></div>
     <section class="works-full" aria-label="Work terminal" hidden><header class="works-full-header"></header><div class="works-terminal-host"></div></section>`;
   const overview = element.querySelector(".works-overview"), list = element.querySelector(".works-list"), full = element.querySelector(".works-full");
+  // Issue #7728's one stop/start, shown where the agents it stops are listed.
+  if (autonomyControl) {
+    const controls = document.createElement("div"); controls.className = "works-controls";
+    const label = document.createElement("span"); label.textContent = "Issue assignment and Project Manager";
+    controls.append(label, autonomyControl);
+    overview.querySelector(".works-heading").after(controls);
+  }
   const emptyHost = overview.querySelector(".works-empty-host");
   const heading = overview.querySelector(".works-heading");
   let fleetSpark;
@@ -147,6 +154,27 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       } : null,
     };
   }
+  // Why an agent is not moving: what its own runtime reported, otherwise what
+  // its issue waits for. A working agent needs no reason.
+  const reasonFor = work => {
+    if (!["waiting", "stopped", "error", "interrupted"].includes(work.state)) return "";
+    const { waitingDetails, haltDetails } = windowCatalogModel.read().catalog;
+    const detail = (work.state === "waiting" ? waitingDetails : haltDetails)?.[work.data.id];
+    return String(detail || (work.assignment.issue_number && issueReason(work.assignment.issue_number)) || "").trim();
+  };
+  function sessionControl(work) {
+    if (!work.ready || !work.data.session_id) return null;
+    const target = targetFor(work), name = nameFor(work);
+    const key = `${work.data.id}:${work.assignment.session_id}`;
+    if (["stopped", "error"].includes(work.state)) {
+      if (!onResume || work.assignment.is_pm) return null;
+      return { key: `${key}:resume`, kind: "resume", name, onRun: () => { if (exactWork(target)) onResume(work.data.id); } };
+    }
+    if (!onStop || work.state === "unknown") return null;
+    return { key: `${key}:stop`, kind: "stop", name,
+      disabledReason: work.assignment.is_pm ? "The Project Manager runs while the project runs. Restart it from the Agent roster." : "",
+      onRun: () => { if (exactWork(target)) onStop(work.data.id); } };
+  }
   const targetFor = work => ({ ...work.assignment, projectKey: work.projectKey, hostId: work.hostId });
   function park(entry, rehost = false) {
     const moved = entry.terminal.parentElement !== entry.cache;
@@ -154,6 +182,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (exactWork(targetFor(entry.work)) && isPresented() && (moved || rehost)) mountTerminal(entry.work.data.id, entry.terminal, { readOnly: true, identity: targetFor(entry.work) });
   }
   function back(restore = true) {
+    awaited = null;
     const previous = selected; selected = null; full.hidden = true; overview.hidden = false;
     for (const entry of entries.values()) park(entry);
     if (restore) entries.get(previous?.window_id)?.row.focus({ preventScroll: true });
@@ -186,15 +215,21 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
       context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
     };
+    headerProps.reason = reasonFor(work);
+    headerProps.session = sessionControl(work);
     fullHeader.update({ ...headerProps, previewHost: previewHeading });
     // Attachment progress may remain after another surface moves the native xterm.
     if ((rehost || !entry.terminal.querySelector(".xterm")) && work.ready && isPresented()) { mountTerminal(work.data.id, entry.terminal, { readOnly: work.retained === true, identity: targetFor(work) }); entry.revoked = false; }
   }
-  function openWork(target) {
+  // A link can name a window before its live activity arrives; with `wait` the
+  // work opens as soon as it can, unless the list is asked for first.
+  let awaited = null;
+  function openWork(target, { wait = false } = {}) {
     if (disposed) return false;
+    awaited = null;
     render(false);
     const work = exactWork(target);
-    if (!work) return false;
+    if (!work) { if (wait) awaited = target; return false; }
     showFull(work); syncPreview(); onLayout(); onFocus(work.data.id); return true;
   }
   function boardWork(work) {
@@ -234,7 +269,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function updateEntry(entry, work, max) {
     entry.work = work;
     const t = telemetryFor(work);
-    const label = `${nameFor(work)} · ${purposeFor(work)} · ${labelFor(work.state)}. Open terminal`;
+    const reason = reasonFor(work);
+    const label = `${nameFor(work)} · ${purposeFor(work)} · ${labelFor(work.state)}${reason ? `: ${reason}` : ""}. Open terminal`;
     const report = work.ready && !work.retained && !work.catalogConflict && work.assignment.next_trigger
       ? work.assignment : null;
     entry.spark = sparkData(entry.spark, t.tokens_per_minute, max);
@@ -243,7 +279,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       id: work.data.id, rowKey: entry.rowKey, rowRef: entry.rowRef,
       nameProps: nameProps(work), purpose: purposeFor(work), title: windowDisplayTitle(work.data),
       identity: `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`,
-      ready: work.ready, hasBoard: Boolean(boardWork(work)),
+      reason, ready: work.ready, hasBoard: Boolean(boardWork(work)),
       onOpen: () => openWork(targetFor(work)),
       onBoard: () => openBoard(exactWork(targetFor(work))),
       state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
@@ -312,7 +348,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     setPreviewContent(null, null);
     if (!host || disposed) return;
     previewElement = document.createElement("section"); previewElement.className = "works-surface works-surface--preview";
-    previewElement.setAttribute("aria-label", "Works read-only preview"); host.append(previewElement); syncPreview();
+    previewElement.setAttribute("aria-label", "Monitor read-only preview"); host.append(previewElement); syncPreview();
   }
   function sameIdentity(left, right) {
     return left.assignment.window_id === right.assignment.window_id
@@ -389,7 +425,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     updateOverview(renderedActivity);
   }
   function updateOverview(activity) {
-    overviewIsland.update({ summaryModel, rows, list, emptyHost, ...previewContent, unavailable: activity.count === null });
+    overviewIsland.update({ summaryModel, onOpenIssues, rows, list, emptyHost, ...previewContent, unavailable: activity.count === null });
   }
   function render(rehost) {
     if (disposed) return;
@@ -450,6 +486,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     renderedCatalog = catalog; renderedActivity = activity; renderedRoster = roster; syncPreview();
     // A model update can wrap the header while hidden ResizeObservers pause.
     if (changed || rehost || (header && header.textContent !== previousHeader)) onLayout();
+    if (awaited && isPresented() && exactWork(awaited)) openWork(awaited);
   }
   function stepWork(delta) {
     if (!exactWork(selected)) return;

@@ -30,6 +30,9 @@ const snapshot = { roster_revision: 3, members: [
   { agent_member_id: "m2", issues: [{ issue_number: 7016, reason: "same_spec_continuation" }] },
 ] };
 
+// A reader in Kyoto sees their own clock, not UTC.
+process.env.TZ = "Asia/Tokyo";
+
 async function mount(state, props = {}) {
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
@@ -47,16 +50,20 @@ async function mount(state, props = {}) {
 test("AC-1: every agent's sessions are listed newest first with issue, environment, model, reasoning and result", async () => {
   const { document, cells } = await mount({ members, pmMemberIds: ["pm"], rosterRevision: 3, schedule: { snapshot } });
   assert.deepEqual([...document.querySelectorAll('table[aria-label="Agent history"] thead th')].map(cell => cell.textContent),
-    ["Agent", "Issue", "Execution environment", "Model", "Reasoning", "Result", "Started (UTC)"]);
+    ["Agent", "Issue", "Execution environment", "Model", "Reasoning", "Result", "Started"]);
   assert.deepEqual(cells(), [
-    ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 10:00"],
-    // The Project Manager's row is part of the history, and its model is the
-    // environment's own when the session recorded none.
-    ["HikariPM", "Project Manager", "Claude pool", "claude-opus", "Tool default", "Running", "2026-11-20 09:00"],
+    ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 19:00"],
+    // The Project Manager's row is part of the history. Issue #4777 AC-HIST1:
+    // a model saved on the environment is never shown as the session's own.
+    ["HikariPM", "Project Manager", "Claude pool", "Tool default", "Tool default", "Running", "2026-11-20 18:00"],
     // Missing facts are named, never left blank.
-    ["Oda", "#7047", "codex (not registered as an execution environment)", "Tool default", "Tool default", "Stopped", "2026-11-19 10:00"],
+    ["Oda", "#7047", "codex (not registered as an execution environment)", "Tool default", "Tool default", "Stopped", "2026-11-19 19:00"],
   ]);
   assert.equal(document.querySelector("tbody tr:nth-child(2)").dataset.role, "pm");
+  // Issue #4777 AC-HIST2: what was recorded, and what is only today's setting.
+  assert.equal(document.querySelector(".agent-history .roster-description").textContent.trim(),
+    "Every session in this project, newest first, with the model and reasoning recorded when it started. "
+    + "Execution environment is the one this project uses for the session's tool now.");
 });
 
 test("AC-1: a project with no recorded session says so", async () => {
@@ -94,6 +101,16 @@ test("AC-2: an unread, failed or outdated plan is never shown as the current one
   assert.deepEqual(plans(), []);
 });
 
+test("mock v4: an issue in the history or the plan opens that issue", async () => {
+  const opened = [];
+  const { document } = await mount({ members, pmMemberIds: ["pm"], rosterRevision: 3, schedule: { snapshot } },
+    { onOpenIssue: number => opened.push(number) });
+  document.querySelector('.agent-history [data-open-issue="7048"]').click();
+  document.querySelector('.agent-plans [data-open-issue="5561"]').click();
+  assert.deepEqual(opened, [7048, 5561]);
+  assert.equal(document.querySelector('.agent-history tr[data-role="pm"] [data-open-issue]'), null);
+});
+
 test("Issue #8526: queued issues without a member show why they wait and can be assigned", async () => {
   const assigned = [];
   const unassigned = [
@@ -104,7 +121,7 @@ test("Issue #8526: queued issues without a member show why they wait and can be 
     schedule: { snapshot: { ...snapshot, unassigned } } }, { onAssign: (...args) => assigned.push(args) });
   const rows = () => [...document.querySelectorAll('[aria-label="Waiting for an assignment"] li')];
   assert.match(document.querySelector(".agent-plans").textContent, /Waiting for an assignment \(2\)/);
-  assert.match(rows()[0].textContent, /#7101.*Nobody is assigned yet · waiting since 2026-12-24 01:02 UTC · Suggested: Himeno/);
+  assert.match(rows()[0].textContent, /#7101.*Nobody is assigned yet · waiting since 2026-12-24 10:02 · Suggested: Himeno/);
   assert.match(rows()[1].textContent, /The last attempt failed.*the review rejected the change/);
   const select = rows()[0].querySelector("select"), button = rows()[0].querySelector("button");
   assert.deepEqual([...select.querySelectorAll("option")].map(option => option.value), ["", "m1", "m2"], "the Project Manager takes no issue");
@@ -113,7 +130,12 @@ test("Issue #8526: queued issues without a member show why they wait and can be 
   await act(async () => select.dispatchEvent(new window.Event("change", { bubbles: true })));
   assert.equal(button.disabled, false);
   await act(async () => button.click());
-  assert.deepEqual(assigned, [[7101, "m2"]]);
+  assert.equal(assigned.length, 1);
+  assert.deepEqual(assigned[0].slice(0, 2), [7101, "m2"]);
+  assert.deepEqual(assigned[0][2].unassigned, unassigned, "the assignment names the plans it was chosen on");
+  await update(state => ({ ...state, members: state.members.filter(member => member.member_id !== "m2") }));
+  assert.equal(rows()[0].querySelector("button").disabled, true, "a removed member is no choice any more");
+  await update(state => ({ ...state, members }));
   await update(state => ({ ...state, assignBlockedReason: "Updating plans. Wait before assigning." }));
   assert.equal(rows()[0].querySelector("button").disabled, true);
   await update(state => ({ ...state, schedule: { snapshot } }));

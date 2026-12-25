@@ -210,6 +210,10 @@ pub struct PmCurrentSnapshot {
     pub observed_at: UtcTimestamp,
     pub status: Option<gwt_core::pm_status::PmCurrentStatus>,
     pub stale_minutes: Option<i64>,
+    /// The line of a status update that was cut short, so `status` is the one
+    /// before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished_status_line: Option<usize>,
     pub facts: PmMonitorFacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_tasks: Option<PmTaskOverview>,
@@ -342,6 +346,8 @@ fn current_from_facts(
 ) -> Result<PmCurrentSnapshot, String> {
     let status = latest_status(repo)
         .map_err(|error| format!("PM current status could not be loaded: {error}"))?;
+    let unfinished_status_line = gwt_core::pm_status::unfinished_line_from_path(&status_path(repo))
+        .map_err(|error| format!("PM current status could not be loaded: {error}"))?;
     let stale_minutes = status
         .as_ref()
         .and_then(|status| status.stale_minutes(gwt_core::timestamp::UtcTimestamp::now()));
@@ -370,6 +376,7 @@ fn current_from_facts(
         observed_at,
         status,
         stale_minutes,
+        unfinished_status_line,
         facts,
         request_tasks: Some(tasks::load(repo)),
         standing_instructions,
@@ -611,7 +618,7 @@ mod tests {
             "unchanged Task data is acknowledged"
         );
         // PM status and request tracking are independent durable sources.
-        std::fs::write(status_path(&repo), "broken PM status").unwrap();
+        std::fs::write(status_path(&repo), "broken PM status\n").unwrap();
         let (unrelated_error, data) = reader.poll(&repo, None, Some(&updated)).unwrap();
         assert!(data.error.is_none() && data.current_error.is_some());
         assert_eq!(
@@ -711,6 +718,7 @@ mod tests {
             observed_at: now,
             status: None,
             stale_minutes: None,
+            unfinished_status_line: None,
             facts: PmMonitorFacts::default(),
             request_tasks: Some(PmTaskOverview::Error {
                 message: "temporarily unreadable tasks".into(),

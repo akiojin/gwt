@@ -22,17 +22,25 @@ test("close project React dialog traps focus and reconciles the saved choice", a
   const dialog = page.getByRole("dialog", { name: "Close Project?" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  // The chosen answer comes first; from it, going back wraps to the last button.
+  const keepWorking = dialog.getByRole("radio", { name: /Let the agents keep working/ });
   await page.keyboard.press("Shift+Tab");
-  await expect(dialog.getByRole("button", { name: "Stop" })).toBeFocused();
+  await expect(keepWorking).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(dialog.getByRole("button", { name: "Close project" })).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(keepWorking).toBeFocused();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await page.screenshot({ path: info.outputPath("focus-trap.png") });
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(origin).toBeFocused();
   await origin.click();
-  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(keepWorking).toBeChecked();
+  await dialog.getByRole("radio", { name: /Stop the work too/ }).check();
+  await expect(dialog.getByRole("button", { name: "Stop and close" })).toBeVisible();
+  await keepWorking.check();
+  await dialog.getByRole("button", { name: "Close project" }).click();
   await page.evaluate(() => {
     const intent = (window as any).sent.find((event: any) => event.kind === "confirm_close_project");
     (window as any).controller.receive({ kind: "close_project_error", project_key: "project", operation_id: intent.operation_id, retry_same_intent: true, message: "Not saved" });

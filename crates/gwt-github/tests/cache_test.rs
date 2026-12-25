@@ -527,6 +527,7 @@ t\n\
         id: CommentId(100),
         body: "<!-- artifact:plan BEGIN -->\nplan body\n<!-- artifact:plan END -->".to_string(),
         updated_at: UpdatedAt::new("t2"),
+        origin: None,
     });
 
     cache.write_snapshot(&snapshot).unwrap();
@@ -655,6 +656,7 @@ fn write_snapshot_prunes_stale_comment_files() {
                 id: CommentId(*id),
                 body: format!("comment {id}"),
                 updated_at: UpdatedAt::new("t1"),
+                origin: None,
             })
             .collect(),
     };

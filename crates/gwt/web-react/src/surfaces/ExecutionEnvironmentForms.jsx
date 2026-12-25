@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { DeletionImpact } from "./AccountPool.jsx";
 
 // Issue #7741 (SPEC #7007 items 77-82): registering, editing and deleting an
@@ -168,9 +168,9 @@ function ToolSettings({ environment }) {
   );
 }
 
-const RUNS_ON = [["", "Each launch candidate's own setting"], ["Host", "Host"], ["Docker", "Docker"]];
+const RUNS_ON = [["", "Not set"], ["Host", "Host"], ["Docker", "Docker"]];
 const WINDOWS_SHELLS = [
-  ["", "Each launch candidate's own setting"], ["command_prompt", "Command Prompt"],
+  ["", "Not set"], ["command_prompt", "Command Prompt"],
   ["windows_power_shell", "Windows PowerShell"], ["power_shell_7", "PowerShell 7"],
 ];
 
@@ -193,6 +193,7 @@ function WhereItRuns({ runtime, shellSupported, onSave }) {
       {select("Runs on", "runtime_target", RUNS_ON, false)}
       <p className="exec-env__hint">
         An agent&apos;s own Runtime overrides Runs on. A project without a Docker setup runs on the host.
+        Not set keeps what each project saved earlier; without a saved choice, the agent runs on the host in the default shell.
       </p>
       {select("Windows shell", "windows_shell", WINDOWS_SHELLS, !shellSupported)}
       <p className="exec-env__hint">
@@ -204,11 +205,8 @@ function WhereItRuns({ runtime, shellSupported, onSave }) {
 
 export function EditEnvironment({ model, environment, headingRef, onNavigate, onUpdate }) {
   const [name, setName] = useState(environment?.name || "");
-  const modelListId = useId();
-  const [modelName, setModelName] = useState(environment?.runtime?.model || "");
   // Another window may have saved; follow the saved values when they change.
   useEffect(() => { setName(environment?.name || ""); }, [environment?.id, environment?.name]);
-  useEffect(() => { setModelName(environment?.runtime?.model || ""); }, [environment?.id, environment?.runtime?.model]);
   if (!environment) {
     return (
       <div className="exec-env__header">
@@ -220,21 +218,15 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
   }
   const readOnly = Boolean(environment.readOnlyReason);
   const runtime = environment.runtime || {};
-  // The wizard's empty Default row is represented by clearing this editable field.
-  const choices = (model.definitions?.model_choices?.[environment.viaTool] || []).filter(row => row.value);
   const saveRuntime = change => onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
   const saveName = () => {
     const next = name.trim();
     if (next && next !== environment.name) onUpdate(environment.id, { name: next });
     else setName(environment.name);
   };
-  const saveModel = () => {
-    const next = modelName.trim();
-    if (next !== (runtime.model || "")) saveRuntime({ model: next || null });
-  };
   const onEnter = save => event => { if (event.key === "Enter") save(); };
-  // Issue #4777: these moved to the agent. One saved here earlier can be cleared.
-  const savedEarlier = [runtime.skip_permissions && "Skip permissions", runtime.fast_mode && "Fast mode"].filter(Boolean);
+  // Issue #4777: these are not set here. One saved here earlier can be cleared.
+  const savedEarlier = [runtime.model && `Model ${runtime.model}`, runtime.skip_permissions && "Skip permissions", runtime.fast_mode && "Fast mode"].filter(Boolean);
   return (
     <>
       <div className="exec-env__header">
@@ -257,43 +249,23 @@ export function EditEnvironment({ model, environment, headingRef, onNavigate, on
         <section className="exec-env__detail" aria-label="Runtime options">
           <h2>Runtime options</h2>
           <p className="exec-env__hint">
-            Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.
-          </p>
-          <label className="exec-env__field">
-            <span>Model</span>
-            <input
-              type="text"
-              list={choices.length ? modelListId : undefined}
-              value={modelName}
-              placeholder="Tool default"
-              onChange={event => setModelName(event.target.value)}
-              onBlur={saveModel}
-              onKeyDown={onEnter(saveModel)}
-            />
-          </label>
-          {choices.length > 0 && (
-            <datalist id={modelListId}>
-              {choices.map(row => <option key={row.value} value={row.value} label={row.label} />)}
-            </datalist>
-          )}
-          <p className="exec-env__hint">
-            {environment.viaTool === "claude" && "Choose a family. Claude Code resolves its current version. "}
-            {environment.viaTool === "codex" && "Choose a specific model version. "}
-            Leave empty to use the tool&apos;s default model. Automatic tiers choose their own model.
-          </p>
-          <p className="exec-env__hint">
-            Fast mode is set on each agent. Open Agents and choose Speed.
+            Model and Fast mode are set on each agent. Open Agents and choose Model and Speed.
+            Automatic tiers choose their own model.
           </p>
           {savedEarlier.length > 0 && (
             <>
               <p className="exec-env__hint">
+                Saved options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.
+              </p>
+              <p className="exec-env__hint">
                 {[
                   `Saved here earlier: ${savedEarlier.join(", ")}.`,
+                  runtime.model && "The saved model is used instead of an agent's own Model.",
                   runtime.skip_permissions && "Skip permissions counts only when Issues starts an agent here.",
                   runtime.fast_mode && "An agent's own Speed overrides Fast mode.",
                 ].filter(Boolean).join(" ")}
               </p>
-              <button type="button" disabled={model.saving} onClick={() => saveRuntime({ skip_permissions: false, fast_mode: false })}>
+              <button type="button" disabled={model.saving} onClick={() => saveRuntime({ model: null, skip_permissions: false, fast_mode: false })}>
                 Clear saved options
               </button>
             </>

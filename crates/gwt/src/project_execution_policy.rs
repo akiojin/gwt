@@ -321,8 +321,9 @@ pub fn session_lineage(repo: &Path, session: &gwt_agent::Session) -> Vec<String>
                 .ok()
             });
     }
-    if let Ok(Some(works)) = gwt_core::workspace_projection::load_workspace_work_items(repo) {
-        for work in works.work_items {
+    if let Ok(Some(works)) = gwt_core::workspace_projection::load_shared_workspace_work_items(repo)
+    {
+        for work in &works.work_items {
             if work
                 .agents
                 .iter()
@@ -651,7 +652,8 @@ pub fn record_derived_owner(
 }
 
 fn work_has_continued_lineage(repo: &Path, work_id: &str, policy: &store::Policy) -> bool {
-    let Ok(Some(works)) = gwt_core::workspace_projection::load_workspace_work_items(repo) else {
+    let Ok(Some(works)) = gwt_core::workspace_projection::load_shared_workspace_work_items(repo)
+    else {
         return false;
     };
     let mut pending = vec![work_id];

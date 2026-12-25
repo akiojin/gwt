@@ -434,57 +434,43 @@ test("registering through a tool offers every tool and explains the ones that ca
   assert.deepEqual(calls.added, [{ account_id: "claude", via_tool: "openclaw", name: "Claude Code 1 (via OpenClaw)" }]);
 });
 
-// AC-3: the account's own tool has editable runtime options.
-test("a saved Claude version stays editable without becoming a family suggestion (#8925)", async () => {
-  const saved = definition("claude", { runtime: { model: "claude-opus-4-8" } });
-  const { document, calls } = await mount({ accounts: [claude()] }, {
-    definitions: { ...definitionsOf(saved), model_choices: { claude: [
-      { label: "Default", value: "" }, { label: "Opus", value: "opus" },
-    ] } },
-    view: { name: "edit", key: "claude" },
-  });
-  const input = document.querySelector('input[placeholder="Tool default"]');
-  assert.equal(input.value, "claude-opus-4-8");
-  const list = document.getElementById(input.getAttribute("list"));
-  assert.deepEqual([...list.querySelectorAll("option")].map(option => option.value), ["opus"]);
-  assert.deepEqual(calls.updated, []);
-});
-
-// Issue #4777, agent-registry AC-027: Skip permissions and Fast mode are set on
-// the agent. A value saved here earlier is named and can only be cleared.
+// Issue #4777, agent-registry AC-027: Model, Skip permissions and Fast mode are
+// not set on an environment. One saved here earlier is named and only cleared.
 test("an environment offers no agent setting and only clears one saved earlier", async () => {
   const edit = async runtime => mount({ accounts: [claude()] }, {
     definitions: definitionsOf(definition("claude", { runtime })), view: { name: "edit", key: "claude" },
   });
   const clearButton = document => [...document.querySelectorAll("button")].find(item => item.textContent === "Clear saved options");
-  const plain = await edit({ model: "opus", skip_permissions: false, fast_mode: false });
-  assert.equal(plain.document.querySelectorAll("input[type=checkbox]").length, 0);
-  assert.match(plain.document.body.textContent, /set on each agent/);
+  const fields = document => [...document.querySelectorAll("label > span")].map(item => item.textContent);
+  const hints = document => [...document.querySelectorAll('[aria-label="Runtime options"] .exec-env__hint')].map(item => item.textContent);
+  const onAgents = "Model and Fast mode are set on each agent. Open Agents and choose Model and Speed. Automatic tiers choose their own model.";
+  // AC-PERM5: the whole sentences, so the form cannot promise other launches.
+  const scope = "Saved options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.";
+
+  const plain = await edit({ skip_permissions: false, fast_mode: false });
+  assert.deepEqual(fields(plain.document), ["Name", "Runs on", "Windows shell"]);
+  assert.deepEqual(hints(plain.document), [onAgents]);
   assert.equal(clearButton(plain.document), undefined);
 
-  const { document, click, calls } = await edit({ model: "opus", skip_permissions: true, fast_mode: true });
-  assert.equal(document.querySelectorAll("input[type=checkbox]").length, 0);
-  const hints = [...document.querySelectorAll(".exec-env__hint")].map(item => item.textContent);
-  // AC-PERM5: the whole sentences, so the form cannot promise other launches.
-  assert.ok(hints.includes("Runtime options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent."), hints.join("\n"));
-  assert.ok(hints.includes("Saved here earlier: Skip permissions, Fast mode. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode."), hints.join("\n"));
-  const fastOnly = await edit({ model: "opus", skip_permissions: false, fast_mode: true });
-  assert.match(fastOnly.document.body.textContent, /Saved here earlier: Fast mode\. An agent's own Speed overrides Fast mode\./);
+  const { document, click, calls } = await edit({ model: "claude-opus-4-8", skip_permissions: true, fast_mode: true, runtime_target: "Docker" });
+  assert.deepEqual(fields(document), ["Name", "Runs on", "Windows shell"]);
+  assert.deepEqual(hints(document), [onAgents, scope,
+    "Saved here earlier: Model claude-opus-4-8, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode."]);
+  const modelOnly = await edit({ model: "opus", skip_permissions: false, fast_mode: false });
+  assert.deepEqual(hints(modelOnly.document), [onAgents, scope,
+    "Saved here earlier: Model opus. The saved model is used instead of an agent's own Model."]);
   await click(clearButton(document));
   assert.deepEqual(calls.updated, [
-    ["claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } }],
+    ["claude", { runtime: { model: null, skip_permissions: false, fast_mode: false, runtime_target: "Docker" } }],
   ]);
 });
 
-test("an account's own environment edits its model and cannot be deleted here", async () => {
-  const saved = definition("claude", { runtime: { model: "opus", skip_permissions: false, fast_mode: false } });
+test("an account's own environment cannot be deleted here", async () => {
   const { document } = await mount({ accounts: [claude()] }, {
-    definitions: definitionsOf(saved), view: { name: "edit", key: "claude" },
+    definitions: definitionsOf(definition("claude")), view: { name: "edit", key: "claude" },
   });
   assert.equal(document.querySelector("h1").textContent, "Edit Claude Code 1");
   assert.equal(document.querySelector(".exec-env__lead").textContent, "Changes are saved as you make them. Running sessions are not affected.");
-  const model = document.querySelector('input[placeholder="Tool default"]');
-  assert.equal(model.value, "opus");
   const remove = [...document.querySelectorAll("button")].find(item => item.textContent === "Delete");
   assert.equal(remove.disabled, true);
 });
@@ -496,7 +482,6 @@ test("an environment through a tool that reads its own settings shows them read-
   });
   assert.equal(document.querySelector("h1").textContent, "Claude Code 1 (via Hermes Agent)");
   assert.equal(document.querySelectorAll("input[type=checkbox]").length, 0, "no runtime option can be changed here");
-  assert.equal(document.querySelector('input[placeholder="Tool default"]'), null);
   const facts = [...document.querySelectorAll('[aria-label="Current settings"] dl > div')].map(row => row.textContent);
   assert.deepEqual(facts, ["Providerzai", "Modelglm-4.6"]);
   assert.match(document.body.textContent, /reads these from its own settings file/);
@@ -530,7 +515,8 @@ test("an environment sets where it runs and its Windows shell without losing its
   const hints = document => [...document.querySelectorAll('[aria-label="Where it runs"] .exec-env__hint')].map(item => item.textContent);
   // AC-RUN5: the whole sentences, so the form cannot promise other launches.
   const scope = "These apply only when Issues starts an agent here. Launch Agent keeps its own choices.";
-  const runsOn = "An agent's own Runtime overrides Runs on. A project without a Docker setup runs on the host.";
+  const runsOn = "An agent's own Runtime overrides Runs on. A project without a Docker setup runs on the host. "
+    + "Not set keeps what each project saved earlier; without a saved choice, the agent runs on the host in the default shell.";
   assert.deepEqual(hints(own.document), [scope, runsOn, "Windows shell is used when the agent runs on the host."]);
   assert.deepEqual(hints(via.document), [scope, runsOn, "Windows shell can be changed only on Windows."]);
   await via.change(field(via.document, "Runs on"), "");

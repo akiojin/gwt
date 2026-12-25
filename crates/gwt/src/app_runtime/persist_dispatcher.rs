@@ -438,9 +438,9 @@ fn worker_loop(inner: Arc<DispatcherInner>) {
             state.last_successful_snapshot = None;
             state.last_error = None;
         } else if let Err(error) = &outcome {
-            if durable_completion.is_some() {
-                state.last_successful_snapshot = None;
-            }
+            // Part of it may have been written, so the last whole snapshot no
+            // longer says what is on disk.
+            state.last_successful_snapshot = None;
             tracing::warn!(error = %error, "persist dispatcher failed to write snapshot");
             state.last_error = Some(error.clone());
         }
@@ -459,6 +459,9 @@ fn worker_loop(inner: Arc<DispatcherInner>) {
 
 fn write_snapshot(snap: &PersistSnapshot, _inner: &DispatcherInner) -> std::io::Result<()> {
     save_session_state(&snap.session_path, &snap.session)?;
+    // One project whose owner is down must not cost the others their layout.
+    // The error is still the outcome: an unsaved snapshot is not a saved one.
+    let mut first_error = None;
     for workspace in &snap.workspaces {
         #[cfg(test)]
         if let Some(hook) = _inner
@@ -469,9 +472,16 @@ fn write_snapshot(snap: &PersistSnapshot, _inner: &DispatcherInner) -> std::io::
         {
             hook();
         }
-        write_project_layout(&workspace.project_root, &workspace.layout)?;
+        if let Err(error) = write_project_layout(&workspace.project_root, &workspace.layout) {
+            tracing::warn!(
+                project_root = %workspace.project_root.display(),
+                %error,
+                "project layout was not saved"
+            );
+            first_error.get_or_insert(error);
+        }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 fn write_project_layout(
@@ -902,6 +912,54 @@ mod tests {
 
         assert!(session_path.exists(), "session file should be written");
         assert!(workspace_path.exists(), "workspace file should be written");
+    }
+
+    /// A project whose owner is down fails alone: the ones after it keep their
+    /// window layout, and the snapshot still counts as unsaved.
+    #[test]
+    fn a_failed_project_does_not_keep_the_next_one_from_being_saved() {
+        let temp = tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let down = temp.path().join("down");
+        let up = temp.path().join("up");
+        for root in [&down, &up] {
+            std::fs::create_dir_all(root).expect("project");
+        }
+        let _owner = layout_owner(&up);
+        let dispatcher = PersistDispatcher::new(&BlockingTaskSpawner::thread());
+        let layout = |root: &std::path::Path| ProjectLayoutSnapshot {
+            project_root: root.into(),
+            layout: empty_workspace_state(),
+        };
+
+        dispatcher.enqueue(PersistSnapshot {
+            session_path: temp.path().join("session-state.json"),
+            session: sample_empty_session(),
+            workspaces: vec![layout(&down), layout(&up)],
+        });
+        assert!(dispatcher.wait_idle());
+
+        let saved = gwt::persistence::workspace_state_path(&up);
+        assert!(saved.exists());
+        assert!(dispatcher.last_error().is_some());
+
+        // A snapshot that failed in part is not what is on disk, so the one
+        // saved before it is written again when it comes back.
+        let whole = PersistSnapshot {
+            session_path: temp.path().join("session-state.json"),
+            session: sample_empty_session(),
+            workspaces: vec![layout(&up)],
+        };
+        let partial = PersistSnapshot {
+            workspaces: vec![layout(&down), layout(&up)],
+            ..whole.clone()
+        };
+        for snapshot in [&whole, &partial, &whole] {
+            dispatcher.enqueue(snapshot.clone());
+            assert!(dispatcher.wait_idle());
+        }
+        assert_eq!(dispatcher.completed_count(), 4);
+        assert!(dispatcher.last_error().is_none());
     }
 
     #[test]
