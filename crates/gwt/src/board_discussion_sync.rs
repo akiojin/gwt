@@ -8,7 +8,7 @@ use std::{
 };
 
 use fs2::FileExt;
-use gwt_config::{board_config::GitHubDiscussionConfig, BoardProviderKind, ProjectBoardConfig};
+use gwt_config::{board_config::GitHubDiscussionConfig, ProjectBoardConfig};
 use gwt_core::coordination::{self, BoardEntry};
 use gwt_github::{
     client::http::{
@@ -176,14 +176,8 @@ impl SyncReport {
 }
 
 fn binding_for(root: &Path) -> Option<GitHubDiscussionConfig> {
-    let config =
-        ProjectBoardConfig::load_from_work_dir(&gwt_core::paths::gwt_repo_local_work_dir(root));
-    let binding = config.github_discussion?;
-    (config
-        .provider
-        .unwrap_or_else(crate::board_provider::current_kind)
-        == BoardProviderKind::Local)
-        .then_some(binding)
+    ProjectBoardConfig::load_from_work_dir(&gwt_core::paths::gwt_repo_local_work_dir(root))
+        .github_discussion
 }
 
 /// What the Board screen shows about the copy. Never asks GitHub.
