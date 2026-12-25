@@ -2400,6 +2400,36 @@ fn log_swap<T>(target_exe: &Path, swap: impl FnOnce() -> Result<T, String>) -> R
     Ok(value)
 }
 
+/// Ask the new gwt and gwtd for their version before they replace the old ones:
+/// one that cannot start (a missing library, a broken signature, another
+/// architecture) would leave the device without gwt, and nothing would bring
+/// the old one back. Only a definite failure counts. A slow answer does not,
+/// or a busy device could never update.
+fn new_version_starts(new_exe: &Path, executor: &dyn ProcessExecutor) -> Result<(), String> {
+    const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+
+    for exe in [new_exe.to_path_buf(), companion_binary_path(new_exe)?] {
+        let refused = |reason: String| {
+            format!(
+                "The new version does not start ({}: {reason}); the installed one is kept.",
+                exe.display()
+            )
+        };
+        let answer = executor
+            .run(
+                ProcessRequest::new(&exe)
+                    .arg("--version")
+                    .mode(ExecutionMode::StatusWithin(ANSWER_LIMIT))
+                    .hide_window(true),
+            )
+            .map_err(refused)?;
+        if !answer.success && !answer.timed_out {
+            return Err(refused(answer.status_display));
+        }
+    }
+    Ok(())
+}
+
 /// The old gwt has exited to be replaced. When the replacement fails, bring it
 /// back: an unattended device would otherwise stay without gwt. The version it
 /// reports at startup settles the attempt as failed, so the same update is not
@@ -2438,6 +2468,7 @@ fn internal_apply_update_stages(
     let args = UpdateManager::read_restart_args_file(args_file)?;
     let cli_marker = owned_cli_update_marker(&args)?;
     log_swap(target_exe, || {
+        new_version_starts(source_exe, executor)?;
         replace_bundle_executables(target_exe, source_exe)
     })?;
     finish_cli_update_apply(cli_marker)?;
@@ -3364,6 +3395,9 @@ fn run_macos_dmg_installer_with_privileges(
         let target_app = app_bundle_from_executable(target_exe)
             .unwrap_or_else(|| PathBuf::from("/Applications").join(source_name));
         let (temp_app, backup_app) = macos_swap_bundle_paths(&target_app)?;
+        let new_exe = app_bundle_executable_path(&source_app, target_exe)
+            .ok_or_else(|| "Mounted app bundle has no gwt executable".to_string())?;
+        new_version_starts(&new_exe, executor)?;
 
         let shell_cmd =
             build_macos_dmg_install_shell_cmd(&source_app, &target_app, &temp_app, &backup_app);
@@ -3572,13 +3606,17 @@ fn stage_replacement(target_exe: &Path, source_exe: &Path) -> Result<PlannedRepl
     }
 
     let backup_path = target_dir.join(format!("{file_name}.old"));
-    let _ = fs::remove_file(&backup_path);
+    let had_target = target_exe.exists();
+    // Without a target, the backup of an earlier attempt is the only copy.
+    if had_target {
+        let _ = fs::remove_file(&backup_path);
+    }
 
     Ok(PlannedReplacement {
         target: target_exe.to_path_buf(),
         backup: backup_path,
         tmp: tmp_path,
-        had_target: target_exe.exists(),
+        had_target,
     })
 }
 
@@ -4916,6 +4954,13 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].args_lossy()[0], "-c");
         assert!(requests[0].args_lossy()[1].contains("/usr/bin/ditto"));
+
+        // The mounted version answers before the installed one is touched.
+        for name in ["gwt", "gwtd"] {
+            let asked = executor.mock.requests_for(name);
+            assert_eq!(asked.len(), 1, "{name}");
+            assert_eq!(asked[0].args_lossy(), ["--version"]);
+        }
     }
 
     #[cfg(unix)]
@@ -5182,6 +5227,9 @@ mod tests {
         // PID probe: report "already exited" for either platform's probe.
         mock.push_program_response("kill", ProcessOutput::failed(1));
         mock.push_program_response("powershell", ProcessOutput::failed(1));
+        for new_exe in [&source_exe, &source_daemon] {
+            mock.push_program_response(new_exe.to_string_lossy(), ProcessOutput::succeeded());
+        }
         // Restart spawn of the replaced executable.
         mock.push_program_response(target_exe.to_string_lossy(), ProcessOutput::spawned());
 
@@ -5251,6 +5299,76 @@ mod tests {
             ["apply_start", "swap_start", "reopened_previous", "fail"]
         );
         assert_eq!(entries[3]["reason"], err.as_str());
+    }
+
+    #[test]
+    fn a_new_version_that_does_not_start_never_replaces_the_old_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(temp.path());
+        let target_exe = temp.path().join("install").join("gwt");
+        let source_exe = temp.path().join("payload").join("gwt");
+        let args_file = temp.path().join("restart-args.json");
+        for (exe, version) in [(&target_exe, "old"), (&source_exe, "new")] {
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(exe, version).unwrap();
+            fs::write(exe.with_file_name("gwtd"), version).unwrap();
+        }
+        let source_daemon = source_exe.with_file_name("gwtd");
+        let apply = |gwt: Result<ProcessOutput, String>, gwtd: ProcessOutput| {
+            write_json_atomic(
+                &args_file,
+                &RestartArgsFile {
+                    args: vec!["--no-tray".to_string()],
+                    cwd: String::new(),
+                    allow_elevation: false,
+                },
+            )
+            .unwrap();
+            let mock = MockProcessExecutor::new();
+            // The probe finds no process.
+            mock.set_default_response(ProcessOutput::failed(1));
+            match gwt {
+                Ok(output) => mock.push_program_response(source_exe.to_string_lossy(), output),
+                Err(error) => mock.push_program_error(source_exe.to_string_lossy(), error),
+            }
+            mock.push_program_response(source_daemon.to_string_lossy(), gwtd);
+            mock.push_program_response(target_exe.to_string_lossy(), ProcessOutput::spawned());
+            let result =
+                internal_apply_update_with_executor(4242, &target_exe, &source_exe, &args_file, &mock);
+            (result, mock.requests_for(&target_exe.to_string_lossy()).len())
+        };
+
+        for (gwt, gwtd) in [
+            (Err("Exec format error".into()), ProcessOutput::succeeded()),
+            (Ok(ProcessOutput::failed(1)), ProcessOutput::succeeded()),
+            (Ok(ProcessOutput::succeeded()), ProcessOutput::failed(1)),
+        ] {
+            let (result, reopened) = apply(gwt, gwtd);
+            let error = result.expect_err("a broken version must be refused");
+            assert!(error.contains("does not start"), "{error}");
+            assert_eq!(fs::read(&target_exe).unwrap(), b"old");
+            assert_eq!(fs::read(target_exe.with_file_name("gwtd")).unwrap(), b"old");
+            assert_eq!(reopened, 1, "the old gwt comes back");
+        }
+
+        // Slow is not broken: a busy device must still get its update.
+        let slow = ProcessOutput {
+            timed_out: true,
+            ..ProcessOutput::failed(1)
+        };
+        apply(Ok(slow), ProcessOutput::succeeded()).0.unwrap();
+        assert_eq!(fs::read(&target_exe).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_retry_keeps_the_backup_when_it_is_the_only_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("gwt");
+        let source = temp.path().join("new-gwt");
+        fs::write(&source, b"new").unwrap();
+        fs::write(temp.path().join("gwt.old"), b"old").unwrap();
+        stage_replacement(&target, &source).unwrap();
+        assert_eq!(fs::read(temp.path().join("gwt.old")).unwrap(), b"old");
     }
 
     #[test]
