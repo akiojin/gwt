@@ -430,9 +430,9 @@ pub fn canonical_names() -> impl Iterator<Item = &'static str> {
     OPERATIONS.iter().map(|operation| operation.name)
 }
 
-/// The scheduler was called the Issue monitor, and its operations carried that
-/// name. Every one of them still resolves: a running Session, a saved prompt or
-/// another version's guidance may name it.
+/// The scheduler's operations had this prefix before. Every one of those names
+/// still resolves: a running Session, a saved prompt or another version's
+/// guidance may use it.
 const EARLIER_SCHEDULER_PREFIX: &str = "issue.monitor.";
 
 /// The present spelling of an operation that was renamed.
