@@ -75,7 +75,7 @@ test("the page at / never carries the Project workspace, and its Projects view i
   assert.equal(document.querySelector("[data-hub-projects]").hidden, true, "the picker is not part of Home");
   app.showView("projects");
   assert.equal(document.querySelector("[data-hub-projects]").hidden, false);
-  assert.equal(document.querySelector("[data-hub] > .react-island").hidden, true);
+  assert.equal(document.querySelector(".gwt-home").closest("[data-hub] > *").hidden, true);
   for (const selector of ["#app", "#project-tabs", ".project-tab", "#workspace", "#project-switcher-button"]) {
     assert.equal(document.querySelector(selector), null, `${selector} must not exist on the Hub`);
   }
@@ -123,15 +123,15 @@ test("Projects are found by name, and closed ones by their path without showing 
   const search = document.querySelector("[data-hub-search]");
   assert.equal(search.hidden, false, "many projects bring the search");
   search.value = "project 2";
-  search.dispatchEvent(new document.defaultView.Event("input"));
+  search.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
   assert.deepEqual(open(), ["Project 2", "Project 20"]);
   assert.equal(document.querySelector('[data-hub-list="recent"]').textContent, "No project matches.");
   search.value = "keiba";
-  search.dispatchEvent(new document.defaultView.Event("input"));
+  search.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
   assert.deepEqual(open(), []);
   assert.equal(document.querySelector('[data-hub-list="recent"] a').textContent, "KeibaDB");
   search.value = "me/kei";
-  search.dispatchEvent(new document.defaultView.Event("input"));
+  search.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
   assert.equal(document.querySelector('[data-hub-list="recent"] a').textContent, "KeibaDB");
   assert.doesNotMatch(document.body.innerHTML, /\/Users\/me/);
 });
@@ -201,6 +201,25 @@ test("a project row says what waits, what runs and the last words, without rebui
   assert.equal(sockets[0].sent.length, reads, "the list asks for nothing of its own");
   assert.deepEqual([...before.querySelectorAll(".gwt-hub__screens a")].map(link => link.getAttribute("href")),
     [`/p/${projectA.project_key}?view=issues`, `/p/${projectA.project_key}?view=settings`]);
+});
+
+test("news of the projects keeps the rows, the focus, the search and a path half typed", async () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  const many = Array.from({ length: 9 }, (_, index) => ({ project_key: index.toString(16).padStart(16, "0"), title: `Project ${index + 1}`, kind: "git" }));
+  sockets[0].deliver(hubState(many));
+  const input = new document.defaultView.Event("input", { bubbles: true });
+  const type = (selector, value) => { const field = document.querySelector(selector); field.value = value; field.dispatchEvent(input); return field; };
+  const search = type("[data-hub-search]", "project 2"), path = type("[data-open-project-path]", "/work/half");
+  await new Promise(resolve => setImmediate(resolve));
+  const row = document.querySelector(`[data-project-row="${many[1].project_key}"]`), stop = row.querySelector("[data-close-project]");
+  sockets[0].deliver(hubState([{ ...many[1], autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 1 } }, ...many.filter((_, index) => index !== 1)]));
+  assert.ok(document.querySelector(`[data-project-row="${many[1].project_key}"]`) === row);
+  assert.ok(row.querySelector("[data-close-project]") === stop);
+  assert.match(row.textContent, /1 working/);
+  assert.deepEqual([search.value, path.value, document.querySelectorAll('[data-hub-list="open"] li').length], ["project 2", "/work/half", 1]);
+  assert.ok(document.querySelector("[data-hub-search]") === search && document.querySelector("[data-open-project-path]") === path);
 });
 
 // Issue #8079 AC-2: no internal state strings, no project listed twice, and
@@ -531,13 +550,14 @@ test("busy refusal after a timeout clears the unaccepted retry", () => {
   assert.equal(sockets[0].sent.filter((event) => event.kind === 'open_project_dialog').length, 3);
 });
 
-test("manual open and clone destination work without a native picker", () => {
+test("manual open and clone destination work without a native picker", async () => {
   const { document, sockets } = fixture();
   sockets[0].open();
   const path = document.querySelector('[data-open-project-path]');
   assert.ok(path);
   path.value = 'E:\\repos\\alpha';
   path.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
+  await new Promise(resolve => setImmediate(resolve));
   document.querySelector('[data-open-project-submit]').click();
   assert.deepEqual(sockets[0].sent.at(-1), { kind: 'reopen_recent_project', path: 'E:\\repos\\alpha' });
   document.querySelector('[data-hub-action="clone"]').click();
@@ -739,7 +759,7 @@ test("the decisions list is part of Home, and Home leads back", async () => {
 // without a project, and reads the definitions the screen draws.
 test("the Hub opens the execution environments screen and asks for its definitions", () => {
   const { app, document, sockets } = fixture("?view=environments");
-  const screen = document.querySelector("[data-hub] > .gwt-hub__environments");
+  const screen = document.querySelector("[data-hub] .exec-env")?.closest("[data-hub] > *");
   assert.ok(screen, "the screen is part of the Hub");
   assert.equal(document.querySelector("[data-hub]").dataset.hubView, "environments");
   assert.equal(screen.hidden, false);

@@ -40,10 +40,14 @@ fn window_runtime_state_js() -> &'static str {
     root_js_module_source("/window-runtime-state.js")
 }
 
+fn status_strip_jsx() -> &'static str {
+    include_str!("../web-react/src/surfaces/StatusStrip.jsx")
+}
+
 #[test]
 fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     for source in [
-        index_html(),
+        status_strip_jsx(),
         styles_components_css(),
         root_js_module_source("/operator-shell.js"),
     ] {
@@ -53,7 +57,7 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     }
     assert!(!app_js().contains("counts.done"));
     assert!(!app_js().contains("counts?.done"));
-    assert!(index_html().contains("id=\"op-strip-branches\""));
+    assert!(status_strip_jsx().contains("id=\"op-strip-branches\""));
     assert!(static_asset_text("/styles/tokens.css").contains("--color-state-done"));
 }
 
@@ -62,19 +66,14 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
 /// abbreviations and the encoded `Q9 A3/6` monitor value must not come back.
 #[test]
 fn embedded_web_status_strip_and_tab_title_use_plain_words() {
-    let html = index_html();
-    let strip_start = html
-        .find("id=\"op-status-strip\"")
-        .expect("status strip markup");
-    let strip_end = strip_start + html[strip_start..].find("</footer>").expect("strip end");
-    let strip = &html[strip_start..strip_end];
-    assert!(strip.contains("data-role=\"connection-label\">Connected</span>"));
+    let strip = status_strip_jsx();
+    assert!(strip.contains("connected ? \"Connected\" : \"Disconnected\""));
     for label in [
         "Project", "Running", "Idle", "Blocked", "Work", "Auto-run", "Load",
     ] {
         assert!(
             strip.contains(&format!(
-                "<span class=\"op-status-strip__label\">{label}</span>"
+                "<span className=\"op-status-strip__label\">{label}</span>"
             )),
             "status strip must label `{label}` in plain words"
         );
@@ -1593,7 +1592,7 @@ fn embedded_web_window_role_badges_identify_every_window_surface() {
     );
     assert!(
         js.contains("function shouldShowRuntimeStatus(windowData)")
-            && js.contains("runtimeChip.hidden = !shouldShowRuntimeStatus(windowData)"),
+            && js.contains("shown: shouldShowRuntimeStatus(windowData)"),
         "expected non-terminal panels to hide runtime status chips",
     );
 }
@@ -1627,8 +1626,8 @@ fn embedded_web_window_worktree_form_module_is_registered_and_wired() {
         "worktree form adapter must translate the legacy wire fixture to semantic values"
     );
     assert!(
-        js.contains("applyWindowWorktreeData(element, windowData)")
-            && js.contains("renderWindowWorktreeBadge"),
+        js.contains("Object.assign(element.dataset, windowWorktreeData(windowData))")
+            && js.contains("windowWorktreeBadgeView(windowData)"),
         "app.js must put data-worktree-form and the titlebar worktree badge on workspace windows"
     );
     assert!(
@@ -1670,7 +1669,7 @@ fn embedded_web_apply_status_keeps_catalog_and_badges_in_sync() {
         .next()
         .expect("applyStatus body");
     let apply_status = regex::Regex::new(
-            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?label\.textContent = windowRuntimeLabel\(runtimeState\);"#,
+            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?const label = windowRuntimeLabel\(runtimeState\);.*?windowHeaders\.get\(windowId\)\?\.set\("#,
         )
         .expect("valid regex");
 
@@ -2597,8 +2596,7 @@ fn embedded_web_shared_bundle_keeps_user_facing_copy_english_only() {
     let japanese_scripts = regex::Regex::new(r"[ぁ-んァ-ン一-龯]").expect("valid regex");
 
     assert!(
-            html.contains("Open a project")
-                && html.contains("Restore previous work or choose a new folder.")
+            include_str!("../web-react/src/surfaces/ProjectEntry.jsx").contains("Restore previous work or choose a new folder.")
                 && html.contains("Launch Agent")
                 && html.contains("Connected")
                 && include_str!("../web-react/src/surfaces/ConnectionOverlay.jsx").contains("Reconnecting"),
@@ -2889,18 +2887,11 @@ fn embedded_web_profile_root_is_constrained_to_window_body() {
 /// shared toolbar.
 #[test]
 fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
-    // SPEC-3064 Phase 3 (E6): window mounts moved into per-window surface
-    // modules, so the layout-primitive adoption contract checks the full
-    // shipped JS bundle instead of app.js alone.
-    let js = frontend_bundle_source();
-
-    let split_adopters = ["knowledge-split workspace-split"];
-    for needle in split_adopters {
-        assert!(
-                js.contains(needle),
-                "expected window-mount output to compose `{needle}` so split layouts share the primitive",
-            );
-    }
+    let window = include_str!("../web-react/src/surfaces/IssueWindow.jsx");
+    assert!(
+        window.contains(r#"className="knowledge-split workspace-split "#),
+        "expected the Tasks window to compose the split primitive so split layouts share it",
+    );
 
     let scroll_adopters = [(
         include_str!("../web-react/src/surfaces/IssueDetail.jsx"),
@@ -3064,13 +3055,14 @@ fn embedded_web_existing_modals_compose_with_modal_shell_primitive() {
 #[test]
 fn embedded_web_project_picker_exposes_github_clone_action_and_modal() {
     let html = index_html();
+    let entry = include_str!("../web-react/src/surfaces/ProjectEntry.jsx");
 
     assert!(
-        html.contains("id=\"picker-open-project\"") && html.contains("Open Folder…"),
+        entry.contains("id=\"picker-open-project\"") && entry.contains("Open Folder…"),
         "Project Picker must expose the Open Folder action"
     );
     assert!(
-        html.contains("id=\"picker-clone-project\"") && html.contains("Clone from GitHub…"),
+        entry.contains("id=\"picker-clone-project\"") && entry.contains("Clone from GitHub…"),
         "Project Picker must expose the GitHub clone action next to Open Folder"
     );
     assert!(

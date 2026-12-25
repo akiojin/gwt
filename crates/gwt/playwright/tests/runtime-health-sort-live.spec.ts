@@ -138,7 +138,7 @@ test.describe("Runtime health sort controls", () => {
       const before = value.textContent;
       let renders = 0;
       const observer = new MutationObserver(records => { renders += records.length; });
-      observer.observe(value, { childList: true });
+      observer.observe(value, { childList: true, characterData: true, subtree: true });
       try {
         // Exercise synchronous post-dispatch model updates from the served
         // checkout so transport coalescing cannot hide repeated rendering.

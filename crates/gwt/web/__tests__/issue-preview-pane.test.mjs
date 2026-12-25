@@ -38,13 +38,6 @@ function knowledgeEntry(number) {
   };
 }
 
-function createNode(document, tagName, className, text) {
-  const node = document.createElement(tagName);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
-
 function previewWindow(id, issueNumber, overrides = {}) {
   return {
     id,
@@ -74,6 +67,7 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
   const issueWindow = { id: "win-1", preset: "issue" };
   const sent = [];
   const terminalMounts = [];
+  const screens = new Map();
   const windowized = [];
   const stateSince = new Map();
   let windows = [issueWindow, ...workspaceWindows];
@@ -89,8 +83,6 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
       sent.push(message);
       return true;
     },
-    createNode: (...args) => createNode(document, ...args),
-    createKnowledgeMarkdownBody: () => document.createElement("div"),
     windowMap: new Map([[issueWindow.id, body]]),
     workspaceWindowById: (id) => windows.find((entry) => entry.id === id) || null,
     getWorkspaceWindows: () => windows,
@@ -103,6 +95,8 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
     launchPending: {},
     createTerminalRuntime: (id, root, options) => {
       terminalMounts.push({ id, root, options });
+      if (!screens.has(id)) screens.set(id, document.createElement("div"));
+      root.appendChild(screens.get(id));
       return { id };
     },
     windowDisplayTitle: (windowData) => windowData?.title || windowData?.id,

@@ -290,13 +290,6 @@ function agentWindow(id, issueNumber, overrides = {}) {
   };
 }
 
-function createNode(document, tagName, className, text) {
-  const node = document.createElement(tagName);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
-
 async function makeFixture({ workspaceWindows = [], otherProjectWindows = [], projection = null, kind = "issue", runtimeStates = {}, localAgents = workspaceWindows } = {}) {
   const mod = await importSurfaceModule();
   const { document, window } = parseHTML("<!doctype html><html><head></head><body></body></html>");
@@ -335,8 +328,6 @@ async function makeFixture({ workspaceWindows = [], otherProjectWindows = [], pr
       sent.push(message);
       return true;
     },
-    createNode: (...args) => createNode(document, ...args),
-    createKnowledgeMarkdownBody: () => document.createElement("div"),
     windowMap: new Map([[issueWindow.id, body]]),
     workspaceWindowById: (id) => windows.find((entry) => entry.id === id) || null,
     getWorkspaceWindows: () => [...windows, ...otherProjectWindows],

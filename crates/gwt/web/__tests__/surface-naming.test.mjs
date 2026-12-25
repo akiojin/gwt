@@ -17,14 +17,14 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { operatorPage } from "./operator-page.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
 test("the status strip uses the Issues label and navigation name", () => {
-  const html = readFileSync(resolve(here, "../index.html"), "utf8");
-  assert.match(html, /aria-label="Open Issues: Off"/);
-  assert.match(html, /op-status-strip__label">Auto-run<\/span>/);
+  const { document } = operatorPage();
+  assert.equal(document.querySelector('[aria-label="Open Issues: Off"] .op-status-strip__label').textContent, "Auto-run");
 });
 
 function presetRoleLabels() {

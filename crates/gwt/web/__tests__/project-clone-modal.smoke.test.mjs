@@ -79,36 +79,36 @@ test("manual open retains its path on failure and closes only after open success
   const document = modalEl.ownerDocument;
   const sent = [];
   const dialog = createOpenProjectPathDialog(document, { onChoose: noop, onOpen: (path, request_id) => sent.push({ path, request_id }) });
-  document.body.append(dialog.modal);
+  document.body.append(dialog.element);
   dialog.open();
-  const input = dialog.modal.querySelector('[data-open-project-path]');
+  const input = dialog.element.querySelector('[data-open-project-path]');
   input.value = '/missing/project';
   input.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  dialog.modal.querySelector('[data-open-project-submit]').click();
+  dialog.element.querySelector('[data-open-project-submit]').click();
   assert.equal(sent[0].path, '/missing/project');
   assert.ok(sent[0].request_id, 'each submission must carry a correlation ID');
-  assert.equal(dialog.modal.classList.contains('open'), true, 'submission must keep feedback visible');
+  assert.equal(dialog.isOpen(), true, 'submission must keep feedback visible');
   dialog.receive({ kind: 'project_opened', request_id: 'another-client', title: 'Other project' });
   dialog.receive({ kind: 'project_open_error', message: 'Another client failed' });
-  assert.equal(dialog.modal.classList.contains('open'), true);
-  assert.equal(dialog.modal.querySelector('[role="status"]').textContent, 'Opening project…');
+  assert.equal(dialog.isOpen(), true);
+  assert.equal(dialog.element.querySelector('[role="status"]').textContent, 'Opening project…');
   dialog.receive({ kind: 'project_open_error', request_id: sent[0].request_id, message: 'Folder does not exist' });
   assert.equal(input.value, '/missing/project');
-  assert.equal(dialog.modal.querySelector('[role="status"]').textContent, 'Folder does not exist');
+  assert.equal(dialog.element.querySelector('[role="status"]').textContent, 'Folder does not exist');
   input.value = '/valid/project';
   input.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  dialog.modal.querySelector('[data-open-project-submit]').click();
+  dialog.element.querySelector('[data-open-project-submit]').click();
   assert.notEqual(sent[1].request_id, sent[0].request_id);
   dialog.receive({ kind: 'project_opened', request_id: sent[0].request_id, title: 'Superseded' });
-  assert.equal(dialog.modal.classList.contains('open'), true);
+  assert.equal(dialog.isOpen(), true);
   dialog.receive({ kind: 'project_opened', request_id: sent[1].request_id, project_key: '0123456789abcdef', title: 'Project' });
-  assert.equal(dialog.modal.classList.contains('open'), false);
+  assert.equal(dialog.isOpen(), false);
   dialog.receive({ kind: 'project_open_error', message: 'Another client failed' });
-  assert.equal(dialog.modal.classList.contains('open'), false, 'unrelated results must not reopen the dialog');
+  assert.equal(dialog.isOpen(), false, 'unrelated results must not reopen the dialog');
   dialog.waitForOpen('/native/project', 'picker:42');
   dialog.hide();
   dialog.receive({ kind: 'project_open_error', request_id: 'picker:42', message: 'Late result after dismissal' });
-  assert.equal(dialog.modal.classList.contains('open'), false, 'dismissal clears the pending request');
+  assert.equal(dialog.isOpen(), false, 'dismissal clears the pending request');
 });
 
 test("url mode renders URL and destination controls", () => {
@@ -234,7 +234,7 @@ test("clone progress batches frames while drafts and modal actions stay synchron
       }
       sent.push(message);
     },
-    createNode, windowCatalogModel: { subscribeFrame: () => () => {} },
+    getProjectError: () => '', getAppState: () => null, activeProjectTab: () => null,
     cloneProjectModal: modalEl, cloneProjectDialog: dialogEl,
     scheduleFrame: callback => { frames.add(callback); return () => frames.delete(callback); },
   });

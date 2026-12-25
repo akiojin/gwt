@@ -150,9 +150,9 @@ async function installClockCounter(page: Page): Promise<void> {
       return raf(timestamp => { if (clock) counts.raf += 1; callback(timestamp); });
     };
     window.setTimeout = ((callback, delay, ...args) => {
-      // The other function named tick (ui-trace-profiler.js) uses RAF, not
-      // setTimeout. The clock is the frontend's only timeout tick callback.
-      const clock = typeof callback === "function" && callback.name === "tick";
+      // Only the clock aligns its next call to the second, and the bundle
+      // keeps no function names.
+      const clock = typeof callback === "function" && String(callback).includes("getMilliseconds");
       return timeout(typeof callback === "function" ? (...values) => {
         if (clock) counts.timeout += 1;
         callback(...values);

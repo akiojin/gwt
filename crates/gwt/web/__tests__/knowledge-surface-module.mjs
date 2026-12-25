@@ -9,7 +9,6 @@ let loads = 0;
 export function importKnowledgeSurface(module, { operationId = "test-operation", edit = source => source } = {}) {
   const stub = code => `from "data:text/javascript,${encodeURIComponent(code)}"`;
   const source = edit(readFileSync(module, "utf8"))
-    .replace('from "/focus-trap.js"', stub("export function createFocusTrap(){return()=>{}}"))
     .replace('from "./launch-pending-controller.js"', stub(`export function createLaunchOperationId(){return ${JSON.stringify(operationId)}}`))
     .replace(/from "\.\/([^"]+)"/g, (_, name) => `from "${new URL(`../${name}`, import.meta.url).href}"`);
   // Each load is a module of its own, as each page has.

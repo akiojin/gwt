@@ -147,16 +147,6 @@ test("Workspace Overview List + Detail panes own their scroll boundaries", () =>
 test("Kanban card click uses targeted Issue/SPEC selection", () => {
   assert.match(
     appSource,
-    /knowledge-detail-pane/,
-    "expected Knowledge Bridge to retain the right-side detail pane",
-  );
-  assert.match(
-    appSource,
-    /addEventListener\("click"[\s\S]{0,500}?requestKnowledgeDetail/,
-    "expected card click to request detail inside the split-pane Kanban surface",
-  );
-  assert.match(
-    appSource,
     /function renderKnowledgeSelection[\s\S]{0,1600}?renderKnowledgeDetailOnly/,
     "expected Issue/SPEC selection to update row/card identity and the right pane through a targeted renderer",
   );

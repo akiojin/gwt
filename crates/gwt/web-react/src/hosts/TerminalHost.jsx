@@ -19,3 +19,18 @@ export const TerminalHost = memo(function TerminalHost({ id, sessionId, open, on
   }, [id, sessionId]);
   return <div ref={root} className="terminal-root" onMouseDown={onPress} onClick={onSelect} />;
 });
+
+// A place that shows an agent's terminal while nothing else does. Another screen
+// moves the terminal away for as long as it shows it, so a place left empty takes
+// it back when it is next drawn on a page that is shown.
+export function BorrowedTerminal({ id, open }) {
+  const root = useRef(null);
+  const taken = useRef(false);
+  useLayoutEffect(() => {
+    if (root.current.firstChild || (taken.current && root.current.closest("[hidden]"))) return;
+    taken.current = true;
+    open(id, root.current);
+  });
+  // A stray press must not start a drag of the window around it.
+  return <div ref={root} className="terminal-root" onMouseDown={event => event.stopPropagation()} />;
+}

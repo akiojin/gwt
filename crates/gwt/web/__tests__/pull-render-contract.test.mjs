@@ -34,10 +34,8 @@ test("Hub open results commit shared state and reject bypass rendering", () => {
   assert.deepEqual(clean.filter(finding => /receive>(showNotice|showError)(>|$)/.test(finding.path)), []);
   const existing = new Set(keys(clean));
   for (const [kind, bypass] of [
-    ['project_opened', 'notice.hidden = false;'],
-    ['project_opened', 'showNotice(event);'],
-    ['project_open_error', 'error.textContent = event.message;'],
-    ['project_open_error', 'showError(event.message);'],
+    ['project_opened', 'doc.body.hidden = false;'],
+    ['project_open_error', 'doc.body.textContent = event.message;'],
   ]) {
     const marker = `if (event.kind === "${kind}") {`;
     const mutated = hub.replace(marker, `${marker} ${bypass}`);
@@ -710,11 +708,10 @@ test("migrated Issues and Usage receiver roots contain no DOM sinks", () => {
   assert.deepEqual(committed, [status]);
 });
 
-test("Issues renderer remains a DOM sink when reached from a receiver", () => {
-  const file = 'operator-shell.js';
-  const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
-  const bypass = source + '\nfunction receive(event) { renderIssueMonitorStatus(document, event); }';
-  assert.ok(scanModule(bypass, file).some(finding =>
+test("a renderer remains a DOM sink when reached from a receiver", () => {
+  const source = `export function renderStatus(doc, { value }) { doc.getElementById("status").textContent = value; }
+    function receive(event) { renderStatus(document, event); }`;
+  assert.ok(scanModule(source, 'status.js').some(finding =>
     finding.root === 'receive' && finding.kind.startsWith('dom-')));
 });
 
@@ -1069,7 +1066,7 @@ test("Knowledge list completions retain shared rendering and reject receiver byp
     assert.deepEqual(findings, []);
   }
   for (const bypass of ['document.body.textContent = event.kind;',
-    'renderIssueSplitPair(event.id, knowledgeBridgeStateMap.get(event.id), event.entries[0]);']) {
+    'windowMap.get(event.id).replaceChildren();']) {
     const mutated = source.replace('case "knowledge_entries": {', `case "knowledge_entries": { ${bypass}`);
     assert.notEqual(mutated, source);
     assert.ok(local(mutated).some(finding => finding.kind.startsWith('dom-')));

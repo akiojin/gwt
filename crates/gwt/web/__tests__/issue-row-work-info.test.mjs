@@ -95,8 +95,6 @@ async function makeFixture({ projection = null, renderOtherWork } = {}) {
       sent.push(message);
       return true;
     },
-    createNode: (...args) => createNode(document, ...args),
-    createKnowledgeMarkdownBody: () => document.createElement("div"),
     windowMap: new Map([[issueWindow.id, body]]),
     workspaceWindowById: (id) => (id === issueWindow.id ? issueWindow : null),
     getWorkspaceWindows: () => [issueWindow],
@@ -147,8 +145,8 @@ test("Issue board replaces redundant Work lane filter and keeps Other after the 
     workRow({ id: "running" }),
     workRow({ id: "paused", lifecycle_state: "paused", status_category: "idle", active_agents: 0 }),
   ] };
-  const fixture = await makeFixture({ projection, renderOtherWork: (parent, id, options) => {
-    otherCalls.push({ parent, id, options });
+  const fixture = await makeFixture({ projection, renderOtherWork: (parent, id) => {
+    otherCalls.push(id);
     parent.appendChild(createNode(parent.ownerDocument, "details", "issue-other-group", "Other"));
   } });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
@@ -159,8 +157,8 @@ test("Issue board replaces redundant Work lane filter and keeps Other after the 
   const filter = fixture.body.querySelector("[data-issue-lane-filter]");
   assert.equal(filter, null, "queue columns replace the lane filter");
   assert.equal(fixture.body.querySelectorAll(".knowledge-row").length, 2);
-  assert.equal(otherCalls.at(-1).options.laneFilter, "all");
-  assert.equal(fixture.body.querySelector(".knowledge-list").lastElementChild.className, "issue-other-group");
+  assert.equal(otherCalls.at(-1), "win-1");
+  assert.equal(fixture.body.querySelector(".knowledge-list > :last-child").lastElementChild.className, "issue-other-group");
 });
 
 test("issueWorkRowForEntry joins the Issue row to the active Work projection", async () => {
