@@ -5002,7 +5002,10 @@ fn agent_roster_view_from_snapshot(
     let other_repository = |session: &gwt_agent::Session| {
         session.repo_hash.as_deref().is_some_and(|recorded| {
             recorded != project_key
-                && repo_hash.as_ref().map(gwt_core::repo_hash::RepoHash::as_str) != Some(recorded)
+                && repo_hash
+                    .as_ref()
+                    .map(gwt_core::repo_hash::RepoHash::as_str)
+                    != Some(recorded)
         })
     };
     let sessions_by_id: HashMap<_, _> = sessions
@@ -8275,7 +8278,12 @@ mod bounded_cache_merge_tests {
 
         for args in [
             vec!["init", "-q"],
-            vec!["remote", "add", "origin", "https://github.com/acme/alpha.git"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/alpha.git",
+            ],
         ] {
             assert!(gwt_core::process::hidden_command("git")
                 .args(args)
