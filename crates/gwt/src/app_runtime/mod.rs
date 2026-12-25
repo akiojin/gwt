@@ -16842,6 +16842,7 @@ impl AppRuntime {
                     }
                 }
                 self.active_agent_sessions.remove(&id);
+                self.schedule_sign_in_removal();
                 let mut events = Vec::new();
                 if let Some(snapshot) = final_snapshot {
                     self.pending_runtime_outputs.remove(&id);
