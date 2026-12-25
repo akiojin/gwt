@@ -26,6 +26,33 @@ fn machine(answers: &[(&str, Answer)]) -> Arc<Probe> {
     })
 }
 
+/// What gwt knows without asking a tool.
+#[derive(Default)]
+struct Saved {
+    installed: Vec<&'static str>,
+    signed_in: Vec<&'static str>,
+    /// `(tool, id, name, signed in)`.
+    added: Vec<(&'static str, &'static str, &'static str, bool)>,
+}
+
+impl Known for Saved {
+    fn installed(&self, tool: &str) -> bool {
+        self.installed.contains(&tool)
+    }
+    fn sign_in(&self, tool: &str) -> Option<SignIn> {
+        self.signed_in.contains(&tool).then(|| SignIn {
+            identity: Some("octo".into()),
+        })
+    }
+    fn added_accounts(&self, tool: &str) -> Vec<(String, String, bool)> {
+        self.added
+            .iter()
+            .filter(|added| added.0 == tool)
+            .map(|added| (added.1.to_owned(), added.2.to_owned(), added.3))
+            .collect()
+    }
+}
+
 const SIGNED_IN: &str =
     "HTTP/2.0 200 OK\r\nX-Oauth-Scopes: gist, repo, workflow\r\n\r\n{\"login\":\"octo\"}";
 const GH_TOKEN: &str = "gh auth token --hostname github.com";
@@ -57,7 +84,11 @@ fn with(changes: &[(&'static str, Answer)]) -> Vec<SetupCheck> {
         answers.retain(|(known, _)| known != line);
         answers.push((*line, *answer));
     }
-    run(&["claude", "codex"], machine(&answers))
+    run(
+        &["claude", "codex"],
+        machine(&answers),
+        Arc::new(Saved::default()),
+    )
 }
 
 fn result(checks: &[SetupCheck], id: &str) -> (CheckState, Option<CheckReason>) {
@@ -246,7 +277,7 @@ fn a_check_that_panics_leaves_the_others_alone() {
         assert_ne!(program, "codex", "broken check");
         answers(program, args)
     });
-    let checks = run(&["claude", "codex"], probe);
+    let checks = run(&["claude", "codex"], probe, Arc::new(Saved::default()));
     assert_eq!(
         result(&checks, "codex"),
         (CheckState::Unknown, Some(CheckReason::CheckFailed))
@@ -289,7 +320,7 @@ fn a_git_identity_is_checked_before_it_is_saved() {
 fn a_missing_tool_comes_with_the_command_that_installs_it() {
     assert_eq!(
         install_command("codex", "linux").as_deref(),
-        Some("npm install -g @openai/codex")
+        Some("npm install -g @openai/codex@latest")
     );
     assert_eq!(
         install_command("github", "macos").as_deref(),
@@ -298,12 +329,13 @@ fn a_missing_tool_comes_with_the_command_that_installs_it() {
     // No one command fits every Linux, so none is claimed.
     assert_eq!(install_command("git", "linux"), None);
     let missing = SetupCheck::missing("claude", CheckReason::NotInstalled);
-    assert!(missing
-        .install_command
-        .unwrap()
-        .starts_with("npm install -g "));
+    // What a person runs by hand is what gwt runs.
+    let plan = missing.tool.unwrap().install.unwrap();
+    assert_eq!(missing.install_command.as_ref(), Some(&plan.command));
+    assert_eq!(plan.source, "claude.ai");
     let signed_out = SetupCheck::missing("claude", CheckReason::NotSignedIn);
     assert_eq!(signed_out.install_command, None);
+    assert_eq!(signed_out.tool.unwrap().install, None);
 }
 
 // setup-prerequisites-discoverability AC-002.
@@ -329,4 +361,196 @@ fn a_tool_npm_installs_names_node_while_it_is_missing() {
         assert_eq!(checks[1].needs_first, None);
         assert!(checks[1].install_command.is_some());
     }
+}
+
+// tools-and-accounts AC-004: on an empty machine every supported tool is
+// there, with a way to install it or the page that explains why not.
+#[test]
+fn an_empty_machine_lists_every_supported_tool() {
+    let nothing: Arc<Probe> =
+        Arc::new(|_: &str, _: &[&str]| Err(io::Error::from(io::ErrorKind::NotFound)));
+    let checks = run(&setup_tools(), nothing, Arc::new(Saved::default()));
+    let tools: Vec<_> = checks.iter().filter(|check| check.tool.is_some()).collect();
+    assert_eq!(tools.len(), gwt_agent::builtin_agent_descriptors().len());
+    for check in tools {
+        assert_eq!(
+            check.reason,
+            Some(CheckReason::NotInstalled),
+            "{}",
+            check.id
+        );
+        let tool = check.tool.as_ref().unwrap();
+        assert!(!tool.name.is_empty());
+        assert!(
+            tool.install.is_some() != tool.install_page.is_some(),
+            "{}",
+            check.id
+        );
+        // What npm installs waits for Node.js.
+        let npm = tool
+            .install
+            .as_ref()
+            .is_some_and(|plan| plan.source == "npm");
+        assert_eq!(check.needs_first.is_some(), npm, "{}", check.id);
+    }
+    assert!(!can_continue(&checks));
+}
+
+// tools-and-accounts AC-005: the checks run nothing but version and status
+// commands, and a tool that cannot answer is never called signed out.
+#[test]
+fn each_tool_is_asked_only_in_the_way_its_vendor_documents() {
+    use CheckReason::*;
+    use CheckState::*;
+    let one = |tool: &'static str, answers: &[(&str, Answer)], signed_in: bool| {
+        let known = Saved {
+            installed: vec!["zcode"],
+            signed_in: if signed_in { vec![tool] } else { vec![] },
+        };
+        let checks = run(&[tool], machine(answers), Arc::new(known));
+        let check = checks.into_iter().find(|check| check.id == tool).unwrap();
+        (check.state, check.reason)
+    };
+    let version = Ok((0, "1.0.0"));
+    let status = "agy login --status";
+    for (code, expected) in [
+        (0, (Ready, None)),
+        (1, (Missing, Some(NotSignedIn))),
+        (2, (Unknown, Some(CheckFailed))),
+    ] {
+        let answers = [("agy --version", version), (status, Ok((code, "")))];
+        assert_eq!(one("agy", &answers, false), expected, "agy exits {code}");
+    }
+    for (code, expected) in [
+        (0, (Ready, None)),
+        (1, (Missing, Some(NotSignedIn))),
+        // About to expire still works.
+        (2, (Ready, None)),
+    ] {
+        let answers = [
+            ("openclaw --version", version),
+            ("openclaw models status --check", Ok((code, ""))),
+        ];
+        assert_eq!(one("openclaw", &answers, false), expected, "{code}");
+    }
+    for (tool, line) in [
+        ("grok", "grok --version"),
+        ("hermes", "hermes --version"),
+        ("opencode", "opencode --version"),
+    ] {
+        assert_eq!(one(tool, &[(line, version)], true), (Ready, None));
+        assert_eq!(
+            one(tool, &[(line, version)], false),
+            (Missing, Some(NotSignedIn))
+        );
+    }
+    let copilot = [("copilot --version", version)];
+    assert_eq!(one("gh", &copilot, true), (Ready, None));
+    assert_eq!(one("gh", &copilot, false), (Unknown, Some(CheckFailed)));
+    for (tool, line) in [("muse", "muse --version"), ("qwen", "qwen --version")] {
+        assert_eq!(
+            one(tool, &[(line, version)], false),
+            (Unknown, Some(NoAnswer))
+        );
+    }
+    // Its command can be the desktop app's, so nothing runs at all.
+    assert_eq!(one("zcode", &[], false), (Unknown, Some(NoAnswer)));
+}
+
+#[test]
+fn a_tool_that_cannot_do_the_work_is_not_enough_to_start() {
+    let mut answers = ready_machine();
+    answers.retain(|(line, _)| !line.starts_with("claude") && !line.starts_with("codex"));
+    answers.push(("agy --version", Ok((0, "1.0.0"))));
+    answers.push(("agy login --status", Ok((0, ""))));
+    let checks = run(&["agy"], machine(&answers), Arc::new(Saved::default()));
+    assert!(checks.iter().all(SetupCheck::is_ready), "{checks:?}");
+    assert!(!can_continue(&checks));
+}
+
+#[test]
+fn every_tool_with_a_sign_in_from_gwt_has_its_command() {
+    for tool in setup_tools() {
+        let way = SetupTool::read(tool, true).unwrap().sign_in;
+        let command = tool_sign_in(tool);
+        assert_eq!(command.is_ok(), way != SignInWay::Elsewhere, "{tool}");
+        if way == SignInWay::InTool {
+            assert!(command.unwrap().args.is_empty(), "{tool}");
+        }
+    }
+    assert!(tool_sign_in("rm").is_err());
+}
+
+// tools-and-accounts FR-009: a usable tool names its accounts and takes more.
+#[test]
+fn a_tool_lists_every_account_signed_in_to_it() {
+    let saved = Saved {
+        added: vec![
+            ("claude", "claude-2", "second@example.com", true),
+            ("claude", "claude-3", "Claude Code 3", false),
+            ("codex", "codex-2", "Codex 2", true),
+        ],
+        ..Saved::default()
+    };
+    let mut answers = ready_machine();
+    answers.retain(|(line, _)| *line != "codex login status");
+    answers.push(("codex login status", Ok((1, "Not logged in"))));
+    answers.push(("agy --version", Ok((0, "1.0.0"))));
+    answers.push(("agy login --status", Ok((0, ""))));
+    let checks = run(
+        &["claude", "codex", "agy"],
+        machine(&answers),
+        Arc::new(saved),
+    );
+    let tool = |id: &str| {
+        let check = checks.iter().find(|check| check.id == id).expect(id);
+        check.tool.clone().expect(id)
+    };
+    assert_eq!(
+        tool("claude").accounts,
+        ["me@example.com", "second@example.com"]
+    );
+    assert_eq!(
+        tool("claude").add_account,
+        Some(AddAccount::Unfinished("claude-3".into())),
+        "an account left half way is finished before another is made"
+    );
+    assert_eq!(
+        result(&checks, "codex"),
+        (CheckState::Ready, None),
+        "an account added in gwt is enough"
+    );
+    assert_eq!(tool("codex").accounts, ["Codex 2"]);
+    assert_eq!(tool("codex").add_account, Some(AddAccount::New));
+    assert_eq!(tool("agy").add_account, None, "it takes one account only");
+}
+
+#[test]
+fn a_tool_that_is_not_usable_offers_no_other_account() {
+    let checks = with(&[
+        ("claude --version", Err(io::ErrorKind::NotFound)),
+        ("codex login status", Ok((1, "Not logged in"))),
+    ]);
+    for id in ["claude", "codex"] {
+        let check = checks.iter().find(|check| check.id == id).expect(id);
+        let tool = check.tool.as_ref().expect(id);
+        assert_eq!((tool.accounts.len(), &tool.add_account), (0, &None));
+    }
+}
+
+#[test]
+fn a_sign_in_without_a_name_goes_by_its_tool_beside_others() {
+    let accounts = |added| {
+        let saved = Saved {
+            added,
+            ..Saved::default()
+        };
+        let checks = run(&["codex"], machine(&ready_machine()), Arc::new(saved));
+        checks[0].tool.clone().expect("tool").accounts
+    };
+    assert!(accounts(Vec::new()).is_empty());
+    assert_eq!(
+        accounts(vec![("codex", "codex-2", "Codex 2", true)]),
+        ["Codex", "Codex 2"]
+    );
 }

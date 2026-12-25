@@ -624,15 +624,64 @@ fn install_command(descriptor: &BuiltinAgentDescriptor) -> Option<(String, Vec<S
             "gh".into(),
             vec!["extension".into(), "install".into(), repository.into()],
         )),
-        distribution => distribution.install_shell_command().map(shell_command),
+        distribution => {
+            let command = distribution.install_shell_command()?;
+            // A plain npm command needs no shell around it.
+            Some(match command.strip_prefix("npm ") {
+                Some(args) => (
+                    "npm".into(),
+                    args.split_whitespace().map(str::to_owned).collect(),
+                ),
+                None => shell_command(command),
+            })
+        }
     }
+}
+
+/// What installing a tool from gwt does, for the person to read first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstallPlan {
+    /// The command gwt runs, whole.
+    pub command: String,
+    /// Where it comes from: the vendor's server, or `npm`.
+    pub source: String,
+    /// Large things the vendor's installer adds beside the tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also_installs: Option<String>,
+    /// A line may be added to the shell's startup file so that the tool runs
+    /// by name in new terminals.
+    pub may_edit_shell_startup: bool,
+}
+
+/// The plan of [`MaintenanceAction::Install`]. `None` when gwt has no way to
+/// install `tool`. Both read [`install_command`], so what is shown is what runs.
+pub fn install_plan(tool: &str) -> Option<InstallPlan> {
+    let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool)?;
+    let (program, args) = install_command(descriptor)?;
+    let npm = program == "npm";
+    let command = if npm {
+        format!("npm {}", args.join(" "))
+    } else {
+        args.last()?.clone()
+    };
+    let source = if npm {
+        "npm".to_owned()
+    } else {
+        let (_, address) = command.split_once("https://")?;
+        address.split('/').next()?.to_owned()
+    };
+    Some(InstallPlan {
+        also_installs: (descriptor.id == AgentId::Hermes)
+            .then(|| "Python, Node.js, FFmpeg and a Chromium browser".to_owned()),
+        may_edit_shell_startup: !cfg!(windows),
+        command,
+        source,
+    })
 }
 
 /// Whether installing `tool` from here runs npm.
 pub(crate) fn installs_with_npm(tool: &str) -> bool {
-    gwt_agent::builtin_agent_descriptor_for_command(tool)
-        .and_then(install_command)
-        .is_some_and(|(program, _)| program == "npm")
+    install_plan(tool).is_some_and(|plan| plan.source == "npm")
 }
 
 fn shell_command(command: String) -> (String, Vec<String>) {
@@ -876,11 +925,11 @@ mod tests {
         assert_eq!(
             install_command(copilot),
             Some((
-                "gh".into(),
+                "npm".into(),
                 vec![
-                    "extension".into(),
                     "install".into(),
-                    "github/gh-copilot".into()
+                    "-g".into(),
+                    "@github/copilot@latest".into()
                 ],
             ))
         );
@@ -899,6 +948,28 @@ mod tests {
         let (_, args) = install_command(claude).unwrap();
         assert!(args.last().unwrap().contains("https://claude.ai/install."));
         assert!(!args.last().unwrap().contains("npm"));
+    }
+
+    #[test]
+    fn the_plan_shown_is_the_command_that_runs() {
+        for descriptor in gwt_agent::builtin_agent_descriptors() {
+            let Some(plan) = install_plan(descriptor.command) else {
+                assert_eq!(descriptor.id, AgentId::ZCode);
+                continue;
+            };
+            let (program, args) = install_command(descriptor).unwrap();
+            if program == "npm" {
+                assert_eq!(plan.command, format!("npm {}", args.join(" ")));
+                assert_eq!(plan.source, "npm");
+            } else {
+                assert_eq!(Some(&plan.command), args.last());
+                assert!(plan.command.contains(&format!("https://{}/", plan.source)));
+            }
+            assert!(!plan.command.contains("sudo"), "{}", plan.command);
+        }
+        assert_eq!(install_plan("agy").unwrap().source, "antigravity.google");
+        assert!(install_plan("hermes").unwrap().also_installs.is_some());
+        assert_eq!(install_plan("someone-elses"), None);
     }
 
     #[test]
