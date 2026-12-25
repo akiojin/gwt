@@ -1002,6 +1002,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::SaveCopilotAccount { .. }
         | FrontendEvent::MovePoolAccount { .. }
         | FrontendEvent::UsePoolAccount { .. }
+        | FrontendEvent::SetAccountOrder { .. }
         | FrontendEvent::RenamePoolAccount { .. }
         | FrontendEvent::DeletePoolAccount { .. }
         | FrontendEvent::ResumeNextPoolAccount { .. }

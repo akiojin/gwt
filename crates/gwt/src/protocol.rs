@@ -1418,6 +1418,11 @@ pub enum FrontendEvent {
     UsePoolAccount {
         account_id: String,
     },
+    /// Save the order this computer's accounts are used in: every id, first to
+    /// last (tools-and-accounts FR-020).
+    SetAccountOrder {
+        account_ids: Vec<String>,
+    },
     /// Rename one sign-in of a tool.
     RenamePoolAccount {
         account_id: String,
@@ -3173,6 +3178,9 @@ pub struct PmExecutionEnvironmentsView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionEnvironmentsView {
     pub accounts: Vec<ExecutionAccountView>,
+    /// Every account's id in the order of use, the saved model servers among
+    /// them.
+    pub account_order: Vec<String>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,

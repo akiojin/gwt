@@ -12813,6 +12813,7 @@ impl AppRuntime {
             | FrontendEvent::SaveCopilotAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
+            | FrontendEvent::SetAccountOrder { .. }
             | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }
@@ -14383,6 +14384,7 @@ impl AppRuntime {
             | FrontendEvent::SaveCopilotAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
+            | FrontendEvent::SetAccountOrder { .. }
             | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }
