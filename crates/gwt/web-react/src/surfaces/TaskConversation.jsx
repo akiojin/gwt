@@ -265,8 +265,24 @@ function Conversation({ view, actions }) {
   );
 }
 
+// Keys a phone's keyboard does not have. They keep the terminal focused, so
+// the keyboard stays up.
+const KEYS = [["Esc", "\u001b"], ["Tab", "\t"], ["↑", "\u001b[A", "Up"], ["↓", "\u001b[B", "Down"], ["Ctrl+C", "\u0003"]];
+const keepFocus = event => event.preventDefault();
+
+function TerminalTools({ id, tools }) {
+  return (
+    <div className="task-talk__tools">
+      <div className="task-talk__keys" role="group" aria-label="Terminal keys">{KEYS.map(([label, data, name = label]) => (
+        <button key={label} type="button" aria-label={name} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => tools.press(id, data)}>{label}</button>))}</div>
+      <button type="button" className="text-button" data-action="copy-output" title="Copy the selected text, or the lines on screen" onClick={() => tools.copy(id)}>Copy</button>
+      <button type="button" className="text-button" data-action="attach-files" title="Give files to this agent. You can also drop them on the terminal" onClick={() => tools.attach(id)}>Attach files</button>
+    </div>
+  );
+}
+
 // A running agent's own terminal, or what an ended one showed last.
-function Terminal({ view, openTerminal }) {
+function Terminal({ view, openTerminal, tools }) {
   const { selected, output } = view;
   const live = output.state === "live";
   return (
@@ -278,11 +294,12 @@ function Terminal({ view, openTerminal }) {
           open={(id, root) => openTerminal?.({ id, root, session: selected, output: live ? null : output.base64 })} />
         : <p className={output.state === "error" ? "task-talk__error" : "task-talk__quiet"} role="status">{output.state === "loading" ? "Reading the last output…"
           : output.state === "error" ? output.message : "This agent left no output."}</p>}
+      {live && tools && selected.windowId ? <TerminalTools id={selected.windowId} tools={tools} /> : null}
     </div>
   );
 }
 
-export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack }) {
+export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, terminalTools, onBack }) {
   const view = useStoreSelector(store, selectView);
   const [facts, setFacts] = useState(false);
   const [stopping, setStopping] = useState(null);
@@ -308,8 +325,8 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
           <Status session={session} /></button>))}</div> : null}
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
-        {view.tab === "terminal" ? <Terminal view={view} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} />}
-        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} /></aside> : null}
+        {view.tab === "terminal" ? <Terminal view={view} openTerminal={openTerminal} tools={terminalTools} /> : <Conversation key={view.key} view={view} actions={actions} />}
+        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} /></aside> : null}
       </div>
       {view.composer && view.tab === "conversation" ? <Composer composer={view.composer} actions={actions} /> : null}
     </section>

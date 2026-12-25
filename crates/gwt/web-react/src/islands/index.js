@@ -1,6 +1,5 @@
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
-import { WorkTerminalHeader, WorksOverview } from "../surfaces/WorksOverview.jsx";
 import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
@@ -19,7 +18,7 @@ import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
 import { ProjectExecutionStatus } from "../surfaces/ProjectExecutionStatus.jsx";
 import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
-import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
+import { AttachmentProgress, TerminalContextMenu } from "../surfaces/TerminalParts.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
@@ -55,7 +54,6 @@ import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
-import { MonitorView } from "../surfaces/MonitorViews.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { CrewSettings } from "../surfaces/CrewSettings.jsx";
 import { InitialSetup } from "../surfaces/InitialSetup.jsx";
@@ -92,7 +90,6 @@ const islands = Object.freeze({
   "issue-detail": IssueDetail,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
-  "terminal-text-preview": TerminalTextPreview,
   "terminal-host": TerminalHost,
   "project-execution-status": ProjectExecutionStatus,
   "route-not-found": RouteNotFound,
@@ -102,9 +99,6 @@ const islands = Object.freeze({
   "message-storage": MessageStorage,
   "logs-window": LogsWindow,
   "agent-kanban": AgentKanban,
-  "works-overview": WorksOverview,
-  "work-terminal-header": WorkTerminalHeader,
-  "monitor-view": MonitorView,
   "theme-toggle": ThemeToggle,
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,

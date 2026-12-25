@@ -658,19 +658,13 @@ test("Agents batches shared updates, keeps stable member selection, and releases
 
 
 test("legacy roster entries are waiting once work ends and retain their identity across readback", async () => {
-  let workSurface;
-  const f = await fixture({ onOpenWork: assignment => workSurface.openWork(assignment) });
+  const f = await fixture();
   f.surface.selectMember("m2");
   f.rosterModel.update(state => ({ ...state, capacity: 1, members: [
     ...state.members.map(member => member.member_id === "m1" ? { ...member, enabled: false } : member),
     { member_id: "rested-idle", name: "Rested idle", enabled: false, assignment: null, history: [] },
   ] })); f.flush();
-  const { createWorksSurface } = await import("../works-surface.js");
-  workSurface = createWorksSurface({ document: f.document, windowCatalogModel: f.windowCatalogModel, activityModel: f.activityModel, rosterModel: f.rosterModel,
-    windowDisplayTitle: data => data.dynamic_title || data.title || "Agent", mountTerminal() {}, mountPreview() { return () => {}; },
-    onSelectMember: id => f.surface.selectMember(id) });
-  f.document.querySelector("main").append(workSurface.element); workSurface.sync();
-  workSurface.element.querySelector(".work-member").click();
+  f.surface.selectMember("m1");
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"]')?.getAttribute("aria-selected"), "true");
   assert.equal(f.surface.element.querySelector(".roster-count").textContent, "3");
   assert.equal(f.surface.element.querySelector(".roster-capacity-value").textContent, "1");
@@ -683,7 +677,7 @@ test("legacy roster entries are waiting once work ends and retain their identity
   assert.deepEqual([...f.surface.element.querySelectorAll(".roster-row")].map(row => row.dataset.memberId), ["m1", "m2", "rested-idle"]);
   assert.equal(f.surface.element.querySelector('[data-action="rest"], [data-action="activate"]'), null);
   f.surface.element.querySelector(".roster-now button").click();
-  assert.deepEqual(f.opened, [current]); assert.equal(workSurface.isVisible("one"), true);
+  assert.deepEqual(f.opened, [current]);
   f.activityModel.update(() => ({ agents: [], count: 0 })); f.flush();
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"] .roster-state').textContent, "Waiting");
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').getAttribute("aria-selected"), "true");
@@ -698,7 +692,7 @@ test("legacy roster entries are waiting once work ends and retain their identity
   assert.equal(f.surface.element.querySelector(".roster-count").textContent, "3");
   assert.match(f.surface.element.querySelector(".roster-capacity-note").textContent, /Busy —/);
   assert.deepEqual(f.added, []);
-  workSurface.dispose(); f.surface.dispose();
+  f.surface.dispose();
 });
 
 
@@ -894,8 +888,8 @@ test("Agents announces switch stages, cancels before stop, and offers saved Work
   assert.match(f.surface.element.querySelector(".roster-switch-status").textContent, /Launching next/);
   progress({ ...intent, stage: "failed", reason: "Launch failed; saved work is retained" });
   const recovery = f.surface.element.querySelector('[data-action="open-saved-work"]');
-  assert.equal(recovery?.textContent, "Open saved work in Monitor"); recovery.click();
-  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Monitor");
+  assert.equal(recovery?.textContent, "Open Tasks"); recovery.click();
+  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source");
   assert.deepEqual(f.saved, []);
   f.activityModel.update(state => ({ ...state, snapshot: { host_id: "next" } }));
   recovery.click();

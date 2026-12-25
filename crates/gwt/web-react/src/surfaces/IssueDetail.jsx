@@ -93,13 +93,12 @@ function Tabs({ tab, actions }) {
   </div>;
 }
 
-// The terminal belongs to its runtime, which moves it into the empty root, and
-// moves it here again once the Monitor, which borrows it, is closed.
+// The terminal belongs to its runtime, which moves it into the empty root.
 function AgentPreview({ preview, actions }) {
   const root = useRef(null);
   useLayoutEffect(() => {
-    if (!preview.elsewhere) actions.mountTerminal(preview.windowId, root.current);
-  }, [actions, preview.windowId, preview.elsewhere]);
+    actions.mountTerminal(preview.windowId, root.current);
+  }, [actions, preview.windowId]);
   return <section className="issue-preview" data-window-id={preview.windowId} data-issue-number={preview.number}>
     <div className="issue-preview-header">
       <span className="issue-preview-mode">Read-only preview</span>

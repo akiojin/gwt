@@ -1,5 +1,5 @@
 import { agentAvatar } from "./agent-avatar.js";
-import { clockTime } from "./monitor-issues.js";
+import { clockTime, issueRecord } from "./monitor-issues.js";
 
 // One task as its screen needs it, from what the page already holds: the
 // windows and agents of the project, the roster's records and the issue's own
@@ -7,6 +7,7 @@ import { clockTime } from "./monitor-issues.js";
 const TOOLS = { claude: "Claude Code", "claude-code": "Claude Code", codex: "Codex" };
 const STATES = { starting: "Starting", running: "Running", waiting: "Waiting", idle: "Idle", ready: "Idle", stopped: "Stopped", exited: "Stopped",
   error: "Error", interrupted: "Interrupted" };
+const KINDS = { implementation: "Implementation", bug_fix: "Bug fix", design: "Design", verification: "Verification" };
 const RUNNING = new Set(["starting", "running", "waiting", "idle", "ready"]);
 const LEVELS = { level_1: "Level 1", level_2: "Level 2", level_3: "Level 3" };
 // The states an issue stays in until someone puts it back into the queue.
@@ -15,15 +16,50 @@ const FAILED = new Set(["launch_failed", "agent_failed"]);
 const text = value => typeof value === "string" ? value.trim() : "";
 const starting = value => value ? value.charAt(0).toUpperCase() + value.slice(1) : "";
 
+const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+
+// When it last used tokens, from its measured minutes.
+function activeOf(minutes) {
+  if (!minutes?.some(Number.isFinite)) return "";
+  const last = minutes.findLastIndex(value => value > 0), ago = minutes.length - 1 - last;
+  return last < 0 ? `No activity in the last ${minutes.length} minutes` : ago <= 1 ? "Active now" : `Active ${ago} minutes ago`;
+}
+
 function factsOf({ measured = {}, record, member, branch, sessionId, startedAt }) {
-  return [["Level", LEVELS[measured.level]], ["Reasoning", starting(measured.reasoning ?? record?.reasoning)],
+  const tokens = [["in", measured.input_tokens], ["cached", measured.cache_tokens], ["out", measured.output_tokens]].filter(([, value]) => Number.isFinite(value))
+    .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
+  const at = [measured.branch ?? branch, measured.ahead_of_develop > 0 && `${measured.ahead_of_develop} ahead of develop`].filter(Boolean).join(" · ");
+  return [["Kind", KINDS[measured.kind]], ["Level", LEVELS[measured.level]], ["Reasoning", starting(measured.reasoning ?? record?.reasoning)],
     ["Model", measured.model ?? record?.model ?? member?.model], ["Execution environment", measured.environment ?? record?.environment],
     ["Context left", Number.isFinite(measured.context_remaining_percent) ? `${measured.context_remaining_percent}%` : ""],
-    ["Branch", measured.branch ?? branch], ["Verification", measured.verification], ["Started", clockTime(measured.started_at ?? startedAt)],
+    ["Branch", at], ["Verification", measured.verification], ["Activity", activeOf(measured.tokens_per_minute)],
+    ["Tokens", tokens], ["Last action", measured.last_action], ["Started", clockTime(measured.started_at ?? startedAt)],
     ["Session", sessionId]].filter(([, value]) => value);
 }
 
-export function taskOf(number, { projectKey, title = "", catalog, activity, roster, telemetry, inbox }) {
+// Verification and hook states that need nobody's attention.
+const QUIET_CHECKS = new Set(["", "fresh", "fresh_with_quarantine", "missing_record", "running", "not_evaluated"]);
+const QUIET_HOOKS = new Set(["", "ready", "self_healed", "waiting_for_first_hook_event"]);
+const plain = value => starting(String(value || "").replaceAll("_", " ").trim());
+
+// What an agent's record still lacks: why its work is not finished.
+function openOf(sessionId, works, automatic) {
+  const owns = work => work.agents?.some(agent => agent.session_id === sessionId);
+  const row = works.find(work => owns(work) || work.works?.some(owns)), child = row?.works?.find(owns);
+  const diagnosis = child?.execution_diagnosis || {}, hooks = row?.managed_hook_health;
+  const broken = ["stale", "host_unreachable", "corrupt"].includes(diagnosis.binding_state);
+  return [["Blocked by", diagnosis.blocked_reason], ["Missing check", diagnosis.missing_verification],
+    ["Verification state", !QUIET_CHECKS.has(String(diagnosis.verification_state || "")) && plain(diagnosis.verification_state)],
+    ["Work record", broken && [plain(diagnosis.binding_state), plain(diagnosis.binding_cause)].filter(Boolean).join(": ")],
+    ["Merge waits for", automatic?.gate], ["Review", automatic?.review],
+    ["Repair", diagnosis.repair?.outcome && plain(diagnosis.repair.outcome)],
+    ["Still open", (diagnosis.open_obligations || []).map(plain).join(", ")],
+    ["Hooks", !QUIET_HOOKS.has(String(hooks?.status || "")) && [plain(hooks.status), ...(hooks.issues || [])].filter(Boolean).join(": ")],
+    ["Tries", automatic?.attempts > 1 && `${automatic.attempts} automatic tries`]].filter(([, value]) => value);
+}
+
+export function taskOf(number, { projectKey, title = "", catalog, activity, roster, telemetry, inbox, works = [], status }) {
+  const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
   const members = roster?.members || [];
@@ -49,6 +85,7 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
       reason: text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId }),
+      open: openOf(sessionId, works, review ? null : automatic),
     } }];
   });
   let sessions = open.map(item => item.session).filter(Boolean);

@@ -187,6 +187,24 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__terminal > p { flex: none; padding: var(--space-2) var(--space-4); }
 /* In a window the terminal lies over the whole body; here it is one row. */
 .task-talk__terminal .terminal-root { position: relative; inset: auto; flex: 1; min-height: 0; }
+.task-talk__tools { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1) var(--space-3); padding: var(--space-1) var(--space-4); border-top: 1px solid var(--color-border); }
+/* Only a touch screen lacks these keys. */
+.task-talk__keys { display: none; }
+@media (pointer: coarse) {
+  .task-talk__keys { display: flex; flex: 1 1 260px; gap: var(--space-1); }
+  .task-talk__keys button {
+    flex: 1 1 0;
+    min-width: 44px;
+    min-height: 44px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    color: var(--color-text);
+    background: var(--color-surface);
+    font: inherit;
+    font-size: var(--type-sm);
+  }
+  .task-talk__tools > .text-button { min-height: 44px; }
+}
 
 .task-talk__composer {
   display: grid;

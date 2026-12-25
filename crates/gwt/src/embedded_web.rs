@@ -298,12 +298,10 @@ root_js_modules! {
     // be registered or the ES module load 404s and the splash hangs.
     "agent-avatar.js" => "agentAvatar",
     "agents-surface.js" => "createAgentsSurface",
-    "works-surface.js" => "createWorksSurface",
-    // Imported by app.js and works-surface.js at module top level.
-    "monitor-issues.js" => "monitorIssuePanels",
+    // Imported by task-sessions.js at module top level.
+    "monitor-issues.js" => "issueRecord",
     "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-widths.js" => "installServerWidths",
-    "terminal-text-preview.js" => "createTerminalTextPreview",
 }
 
 /// Embedded payload of a [`StaticAsset`].

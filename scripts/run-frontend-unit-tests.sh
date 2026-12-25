@@ -53,7 +53,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/surface-rail.test.mjs \
   crates/gwt/web/__tests__/split-surfaces.test.mjs \
   crates/gwt/web/__tests__/surface-layout-only.test.mjs \
-  crates/gwt/web/__tests__/works-surface.test.mjs \
   crates/gwt/web/__tests__/monitor-issues.test.mjs \
   crates/gwt/web/__tests__/terminal-links.test.mjs \
   crates/gwt/web/__tests__/terminal-widths.test.mjs \
@@ -62,7 +61,6 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/task-screen.test.mjs \
   crates/gwt/web/__tests__/task-sessions.test.mjs \
   crates/gwt/web/__tests__/agents-surface.test.mjs \
-  crates/gwt/web/__tests__/terminal-text-preview.test.mjs \
   crates/gwt/web/__tests__/pm-launcher.test.mjs \
   crates/gwt/web/__tests__/pm-chat.test.mjs \
   crates/gwt/web/__tests__/window-command-error.test.mjs \

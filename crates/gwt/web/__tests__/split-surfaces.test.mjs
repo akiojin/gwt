@@ -156,7 +156,7 @@ test("Agents hosts its dedicated grid and releases it when switching surfaces", 
   controller.show("settings");
   assert.equal(agents.parentElement, null);
   assert.equal(agentHosts.at(-1), null);
-  controller.show("works");
+  controller.show("specs");
   assert.deepEqual(opened, [], "hosted surfaces never ask for a window");
 });
 
@@ -272,8 +272,8 @@ test("showWindow selects any classified view by id without geometry or tab-group
   assert.equal(controller.showWindow(consoleView.id), true);
   assert.equal(controller.containsWindow(consoleView.id), true, "console keeps its own live view");
   assert.equal(controller.showWindow("a"), true);
-  assert.equal(controller.activeSurface(), "works");
-  assert.equal(controller.containsWindow("a"), false);
+  assert.equal(controller.activeSurface(), "agent");
+  assert.equal(controller.containsWindow("a"), true, "an agent without a task shows its own window");
   assert.equal(controller.showWindow("missing"), false);
 });
 

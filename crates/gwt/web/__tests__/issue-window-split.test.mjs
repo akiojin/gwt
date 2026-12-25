@@ -306,7 +306,7 @@ test("US-4 / FR-003a: a Windowized agent's pair shows the canvas face, not a sec
   );
   click(fx.body.querySelector('[data-issue-detail-view="output"]'));
   const detail = fx.body.querySelector(".knowledge-detail-pane");
-  assert.match(detail.querySelector(".issue-preview-empty")?.textContent || "", /Shown in Monitor/);
+  assert.match(detail.querySelector(".issue-preview-empty")?.textContent || "", /Shown in its own window/);
   assert.ok(detail.querySelector('[data-action="focus-surface-window"]'));
   assert.equal(detail.querySelectorAll(".terminal-root").length, 0);
   fx.terminalMounts.length = 0;
@@ -317,7 +317,7 @@ test("US-4 / FR-003a: a Windowized agent's pair shows the canvas face, not a sec
   assert.deepEqual(list.map((pair) => pair.dataset.issueNumber), ["3671", "3672"]);
   const inAgents = list[0];
   assert.ok(inAgents.classList.contains("is-in-agents"));
-  assert.match(inAgents.querySelector(".issue-split-placeholder").textContent, /Shown in Monitor/);
+  assert.match(inAgents.querySelector(".issue-split-placeholder").textContent, /Shown in its own window/);
   assert.equal(Boolean(inAgents.querySelector(".terminal-root")), false, "no second input face");
   assert.ok(Boolean(inAgents.querySelector('[data-action="focus-surface-window"]')));
   assert.equal(Boolean(inAgents.querySelector('[data-action="windowize-issue-preview"]')), false);

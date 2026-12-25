@@ -855,7 +855,6 @@ export function createKnowledgeKanbanSurface({
   // runtime factory is the shared one from app.js; `readOnly` keeps every input
   // path unattached. `windowizeIssuePreviewWindow` performs the Agents handoff.
   createTerminalRuntime,
-  isAgentsSurfaceMounted = () => false,
   windowDisplayTitle,
   windowRoleBadgeLabel,
   windowizeIssuePreviewWindow,
@@ -2965,14 +2964,14 @@ export function createKnowledgeKanbanSurface({
         pair.appendChild(output);
 
         if (!faces.inlineWindow) {
-          // FR-003a / US-4: the agent is in Agents, so this face is a status
+          // FR-003a / US-4: the agent has its own window, so this face is a status
           // face only — a second terminal would double the input path.
           pair.classList.add("is-in-agents");
           pair.appendChild(
             createNode(
               "div",
               "issue-split-placeholder",
-              "Shown in Monitor. Input goes to the Monitor terminal.",
+              "Shown in its own window. Input goes there.",
             ),
           );
           return pair;
@@ -3308,8 +3307,6 @@ export function createKnowledgeKanbanSurface({
           const status = issuePreviewStatusView(target);
           return { tiers, preview: {
             windowId: target.id, number: state.selectedNumber,
-            // The Monitor may hold the terminal while it is open.
-            elsewhere: Boolean(isAgentsSurfaceMounted()),
             title: windowDisplayTitle?.(target) || target.title || target.id,
             meta: windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             status: status.status,
@@ -3320,7 +3317,7 @@ export function createKnowledgeKanbanSurface({
               : { id: "windowize-issue-preview", label: "Windowize", aria: "Windowize agent preview" },
           } };
         }
-        if (known && surfaceWindow) return { tiers, reason: "Shown in Monitor. Use Focus window to view the agent output.",
+        if (known && surfaceWindow) return { tiers, reason: "Shown in its own window. Use Focus window to view the agent output.",
           focus: issueRowActionView("focus-surface-window", context) };
         const column = known ? issueQueueColumnForEntry(entry, windowId) : null;
         return { tiers, reason: column === "queued" ? "Waiting in queue. No agent has started."
@@ -3568,11 +3565,11 @@ export function createKnowledgeKanbanSurface({
         "launch-agent": Object.freeze({ label: "Launch agent", aria: "Launch an agent for" }),
         "windowize-issue-preview": Object.freeze({
           label: "Windowize",
-          aria: "Open the agent terminal in a Monitor terminal for",
+          aria: "Open the agent terminal in its own window for",
         }),
         "focus-surface-window": Object.freeze({
           label: "Focus window",
-          aria: "Focus the Monitor terminal for",
+          aria: "Focus the agent window for",
         }),
         // SPEC #3885 FR-015: the only place an agent can be stopped from.
         "stop-agent": Object.freeze({

@@ -5899,15 +5899,6 @@ button.workspace-board-ref:focus-visible {
     overflow-y: auto;
   }
 }
-.terminal-text-preview { margin: 0; padding: var(--space-2); overflow: auto; height: 100%; white-space: pre; font-family: var(--font-mono); color: var(--color-text); background: var(--color-surface); }
-
-.issue-split-terminal .terminal-text-preview::before {
-  content: "Read-only preview";
-  display: block;
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-}
 
 /* Themes on Home */
 .task-progress { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-3); }

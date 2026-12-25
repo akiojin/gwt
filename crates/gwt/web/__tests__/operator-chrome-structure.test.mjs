@@ -2643,10 +2643,6 @@ test("terminal transcript host paints every xterm layer as an opaque dark body (
 
 test("agent-state telemetry never makes readable workspace windows translucent (SPEC-2356 FR-033)", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  const worksCss = readFileSync(resolve(here, "../styles/works-agents.css"), "utf8");
-  for (const [state, token] of [["stopped", "--color-state-idle"], ["interrupted", "--color-state-blocked"]]) {
-    assert.ok(cssBlockContaining(worksCss, `.work-row[data-state="${state}"] .work-state`).includes(`var(${token})`));
-  }
   assert.doesNotMatch(css, /\[data-agent-state="done"\]/);
   assert.match(cssBlockContaining(css, '.workspace-overview-lifecycle[data-lifecycle="done"]'), /var\(--color-state-done\)/);
   for (const state of ["idle", "not_started", "stopped", "interrupted"]) {
@@ -3763,15 +3759,15 @@ test("Terminal output decode is deferred out of the receive path", () => {
   );
 });
 
-test("Hidden window output is gated while PM and Agents retain their VT buffers", () => {
+test("Hidden window output is gated while the PM retains its VT buffer", () => {
   const batcherConfig = appSource.match(
     /const\s+terminalOutputBatcher\s*=\s*createTerminalOutputBatcher\(\{([\s\S]*?)\n\s{6}\}\);/,
   );
   assert.ok(batcherConfig, "app.js must configure the terminal output batcher");
   assert.match(
     batcherConfig[1],
-    /canWrite:\s*\(windowId\)\s*=>\s*\{\s*const runtime = terminalMap\.get\(windowId\);\s*return runtime\?\.isReady === true\s*&& runtime\.snapshotWriteCoordinator\?\.shouldDeferOutput\(\) !== true\s*&& \(workspaceWindowById\(windowId\)\?\.is_pm\s*\|\|\s*worksSurface\?\.contains\(windowId\)\s*\|\|\s*canRefreshTerminalViewport\(windowId\)\)/,
-    "ready PM and retained Works must consume output without a visible host while missing/unfit/barrier and other hidden windows retain output gating",
+    /canWrite:\s*\(windowId\)\s*=>\s*\{\s*const runtime = terminalMap\.get\(windowId\);\s*return runtime\?\.isReady === true\s*&& runtime\.snapshotWriteCoordinator\?\.shouldDeferOutput\(\) !== true\s*&& \(workspaceWindowById\(windowId\)\?\.is_pm\s*\|\|\s*canRefreshTerminalViewport\(windowId\)\)/,
+    "the ready PM must consume output without a visible host while missing/unfit/barrier and other hidden windows retain output gating",
   );
 
   const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");

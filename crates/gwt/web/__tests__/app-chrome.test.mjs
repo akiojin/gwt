@@ -28,7 +28,7 @@ const FRAME = {
   "#app-side-bug": ["bug"],
   ".app-tabs": ["tab-home", "tab-projects", "tab-tasks", "tab-notifications", "tab-more"],
   ".project-screens__tab": ["chat", "needs", "issues"],
-  "#project-more": ["works", "history", "specs", "index", "branches", "logs", "profile", "project-settings"],
+  "#project-more": ["history", "specs", "index", "branches", "logs", "profile", "project-settings"],
 };
 const drawn = (document, part) => [...document.querySelectorAll(`${part} [data-destination], ${part}[data-destination]`)].map(node => node.dataset.destination);
 
@@ -66,7 +66,7 @@ test("AC-1: the header lists its destinations in one fixed order and opens each 
   const { document, calls, item } = projectPage();
   assert.equal(document.querySelector(".app-head .app-head__brand").textContent, "gwt");
   for (const [part, ids] of Object.entries(FRAME)) assert.deepEqual(drawn(document, part), ids, part);
-  const own = ["pm", "notifications", "projects", "open", "agents", "environments", "updates", "bug", "chat", "needs", "issues", "works"];
+  const own = ["pm", "notifications", "projects", "open", "agents", "environments", "updates", "bug", "chat", "needs", "issues"];
   for (const id of own) item(id).click();
   assert.deepEqual(calls, own);
   for (const id of ["home", "tab-home", "tab-projects", "tab-notifications", "project-settings"]) item(id).click();

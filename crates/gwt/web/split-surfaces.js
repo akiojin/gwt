@@ -1,9 +1,9 @@
 import { surfaceForWindow } from "./surface-rail.js";
 
-const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", task: "Task", issues: "Issues", works: "Monitor", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
+const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", task: "Task", issues: "Issues", agent: "Agent", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
 const PRESETS = { issues: "issue", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
-const HOSTED = ["chat", "needs", "task", "agents", "works", "environments", "themes", "specs", "branches", "updates", "notifications"];
+const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "specs", "branches", "updates", "notifications"];
 
 // A client-local layout: one pane shows one surface (#7007 dropped the second
 // pane). It moves live views, never clones terminals or persists geometry;
@@ -11,11 +11,11 @@ const HOSTED = ["chat", "needs", "task", "agents", "works", "environments", "the
 // checks keep their state alive.
 export function createSplitSurfaces({
   document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout,
-  onAgentsHost = () => {}, onWorksHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
+  onAgentsHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
   onBranchesHost = () => {}, onNotificationsHost = () => {}, onChatHost = () => {}, onTaskHost = () => {},
 }) {
   const host = document.getElementById("split-surfaces");
-  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), task: onTaskHost, agents: onAgentsHost, works: onWorksHost, environments: onEnvironmentsHost, themes: onThemesHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
+  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), task: onTaskHost, agents: onAgentsHost, environments: onEnvironmentsHost, themes: onThemesHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
   let active = null;
   let activeWindowId = null;
   let renderedCatalog = null;

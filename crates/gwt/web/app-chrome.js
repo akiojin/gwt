@@ -46,7 +46,6 @@ const COPY = {
     chat: { label: "PM", title: "Talk with this project's Project Manager" },
     needs: { label: "Needs you", title: "Decisions waiting in this project" },
     issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘G)" },
-    works: { label: "Monitor", title: "Monitor: the agents at work now, their output, and why one is waiting" },
     history: { label: "Agent history", title: "Agent history: assignments and plans for this project" },
     specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },
     index: { label: "Search", title: "Search: find tasks, specs, conversations and files in this project" },
@@ -89,7 +88,6 @@ const DESTINATIONS = Object.freeze([
   { id: "chat", surface: "chat", place: "project" },
   { id: "needs", kind: "needs", surface: "needs", place: "project" },
   { id: "issues", surface: "issues", place: "project" },
-  { id: "works", surface: "works", place: "project-more" },
   { id: "history", surface: "project-agents", rail: "agents", place: "project-more" },
   { id: "specs", surface: "specs", place: "project-more" },
   { id: "index", surface: "index", place: "project-more" },
@@ -113,7 +111,7 @@ function countOf(value) {
 // decided here, from the definition, the page's handlers and the live state.
 function chromeView(shown, handlers) {
   // One theme and one task are pages of the Tasks tab.
-  const state = ["themes", "task"].includes(shown.surface) ? { ...shown, surface: "issues" } : shown;
+  const state = ["themes", "task", "agent"].includes(shown.surface) ? { ...shown, surface: "issues" } : shown;
   const entry = destination => {
     const copy = COPY.destinations[destination.copy || destination.id];
     const reason = destination.kind === "sheet" || typeof handlers[destination.opens || destination.id] === "function"
