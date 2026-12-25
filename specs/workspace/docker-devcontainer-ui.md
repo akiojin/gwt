@@ -2,7 +2,7 @@
 id: docker-devcontainer-ui
 title: Docker/DevContainer UI — 検出・進捗・サービス選択・ポート競合解決
 area: workspace
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -107,7 +107,7 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - **FR-005**: DevContainer 検出: .devcontainer/devcontainer.json を解析し、DevContainer 起動ワークフローを提供する。
 - **FR-006**: Launch Agent Wizard は Compose / DevContainer ファイルを検出したとき runtime target (`host` | `docker`) を表示し、選択した service を launch config・session metadata・実行コマンドへ引き渡す。Wizard 初期表示の検出はファイル存在確認と設定ファイル読み取りに限定し、Docker CLI / daemon / service status probe を実行しない。
 - **FR-007**: Docker runtime を選択した launch は session/tab 作成前に `docker` CLI、`docker compose`、Docker daemon、compose file、selected service を preflight し、失敗時は Error overlay に actionable なエラーを表示する。
-- **FR-008**: Docker runtime を選択した launch は selected service が stopped の場合に `docker compose up -d <service>` を実行し、running を確認してから `docker compose exec` へ進む。
+- **FR-008**: Docker runtime を選択した launch は selected service が stopped の場合に `docker compose up -d <service>` を実行し、running を確認してから `docker compose exec` へ進む。シェルの起動は、running の service を作り直さず、gwt の上書きファイル（`docker-compose.gwt.override.yml`）も書かない。上書きファイルを書いてコンテナを作り直すのは、次のエージェントの起動とする（作り直しを明示した起動と、running でない service の起動では、シェルも上書きファイルを書く）。
 - **FR-009**: Docker / DevContainer が検出された agent launch flow は `RuntimeTarget` を `VersionSelect` より前に配置し、複数 Compose service がある場合は `DockerServiceSelect` を `VersionSelect` より前に配置する。
 - **FR-010**: VersionSelect は `Installed` を direct-command mode として常時表示し、npm package を持つ agent は `latest` を既定選択にしつつ cached versions を選択できる。Wizard は installed detection の有無に依存して option を出し分けない。
 - **FR-011**: Launch Agent Wizard / quick start restore は `tool_version` が欠落した既存 session を backward compatibility のため `Installed` direct-command mode として復元する。
@@ -194,3 +194,4 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目197 を統合し、FR-027・FR-028・AC-026・AC-027 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：原典（Issue #1936 のコメント 4223944154）と箇条単位で照合し、仕様に無かった Issue #4236 節・Issue #3920 節の成功基準 2 件を AC-028・AC-029 として足し、対象外から落ちていた 3 項目（heal_loop descriptor race、profraw 破損、既存 runtime-kind fixture の独立 ready flake）を補った。差し替え 0 件。
 - v3 r1（2026-12-25、#8149）：意味変更。ポートの付け替えを、画面での選択から起動のときの自動の割り当てへ改めた（FR-029・AC-030。冒頭の差異注記の「production から呼ばれていない」は当時の記録で、いまは Issue #3032 の修正で使われている）。FR-004・FR-021 に旧い端末画面の読み替えを、FR-028・AC-027 に担当ごとの指定の廃止を明記した。
+- v4 r1（2026-12-25、#1936）：意味変更。シェルの起動が、running のコンテナに届かない上書きファイルを書かないことを FR-008 に加えた。以前は、先にシェルを開くと上書きファイルだけができ、次のエージェントの起動が「変わっていない」と見て、gwtd の無いコンテナで始まっていた。

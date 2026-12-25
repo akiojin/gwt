@@ -1892,14 +1892,19 @@ fn settle_hook_config(
         return Err(error);
     }
     tracing::warn!(worktree = %worktree.display(), %error, "another tool's hooks were not refreshed");
-    gwt_core::error_ledger::record_fail_open(
+    let record = gwt_core::error_ledger::ErrorRecord::new(
         gwt_core::error_ledger::ErrorKind::HookFailure,
         error.to_string(),
         gwt_core::error_ledger::ErrorTarget {
             project_root: Some(worktree.display().to_string()),
             ..Default::default()
         },
-    );
+    )
+    // The launch went on, so its health is not that of a failed hook.
+    .with_context([("fail_open".to_string(), "true".to_string())].into());
+    if let Err(error) = gwt_core::error_ledger::record(record) {
+        tracing::warn!(%error, "error ledger append failed");
+    }
     Ok(())
 }
 
@@ -2189,6 +2194,9 @@ mod tests {
             "{\"hooks\": ",
             "a file nobody could read is left as it is"
         );
+        let recorded = gwt_core::error_ledger::list_since(None).unwrap();
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!(recorded[0].context["fail_open"], "true");
         launch(gwt_agent::AgentId::Codex).expect_err("Codex needs these hooks itself");
     }
 

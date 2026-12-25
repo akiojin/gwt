@@ -229,6 +229,9 @@ fn ensure_project_index_runtime_with(
     let _ = std::fs::remove_file(&probe_cache);
 
     if let Err(first_probe_error) = provisioner.probe_chromadb(&venv_python) {
+        if probe_ran_out_of_time(&first_probe_error) {
+            return Err(first_probe_error);
+        }
         if venv_dir.exists() {
             remove_runtime_dir_for_rebuild(&venv_dir)?;
         }
@@ -244,6 +247,9 @@ fn ensure_project_index_runtime_with(
     }
 
     if let Err(first_probe_error) = provisioner.probe_runner(&venv_python, &runner_path) {
+        if probe_ran_out_of_time(&first_probe_error) {
+            return Err(first_probe_error);
+        }
         if venv_dir.exists() {
             remove_runtime_dir_for_rebuild(&venv_dir)?;
         }
@@ -267,6 +273,12 @@ fn ensure_project_index_runtime_with(
     write_probe_cache(&probe_cache, &report, &venv_python);
 
     Ok(report)
+}
+
+/// An expired caller deadline says nothing about the venv, which other
+/// processes may be using, so it must never trigger a rebuild.
+fn probe_ran_out_of_time(error: &GwtError) -> bool {
+    matches!(error, GwtError::Io(error) if crate::operation_deadline::is_deadline_expired(error))
 }
 
 const PROBE_CACHE_FILE: &str = "probe_cache.json";
@@ -836,6 +848,7 @@ mod tests {
         create_venv_prefix_args: RefCell<Vec<&'static str>>,
         fail_probe_once: Cell<bool>,
         fail_runner_probe_once: Cell<bool>,
+        time_out_probe: Cell<Option<&'static str>>,
         python: BootstrapPython,
     }
 
@@ -848,6 +861,7 @@ mod tests {
                 create_venv_prefix_args: RefCell::new(Vec::new()),
                 fail_probe_once: Cell::new(false),
                 fail_runner_probe_once: Cell::new(false),
+                time_out_probe: Cell::new(None),
                 python: BootstrapPython {
                     program: python,
                     prefix_args: &[],
@@ -857,6 +871,16 @@ mod tests {
 
         fn calls(&self) -> Vec<&'static str> {
             self.calls.borrow().clone()
+        }
+
+        fn time_out(&self, probe: &'static str) -> Result<()> {
+            if self.time_out_probe.get() == Some(probe) {
+                return Err(GwtError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "process deadline expired",
+                )));
+            }
+            Ok(())
         }
     }
 
@@ -883,6 +907,7 @@ mod tests {
 
         fn probe_chromadb(&self, _venv_python: &Path) -> Result<()> {
             self.calls.borrow_mut().push("probe_chromadb");
+            self.time_out("probe_chromadb")?;
             if self.fail_probe_once.replace(false) {
                 return Err(GwtError::Other("probe failed".into()));
             }
@@ -891,6 +916,7 @@ mod tests {
 
         fn probe_runner(&self, _venv_python: &Path, runner_script: &Path) -> Result<()> {
             self.calls.borrow_mut().push("probe_runner");
+            self.time_out("probe_runner")?;
             assert!(runner_script.exists());
             if self.fail_runner_probe_once.replace(false) {
                 return Err(GwtError::Other("runner probe failed".into()));
@@ -1119,6 +1145,36 @@ mod tests {
                 "probe_runner"
             ]
         );
+    }
+
+    #[test]
+    fn a_probe_that_runs_out_of_time_keeps_the_venv() {
+        for (probe, expected_calls) in [
+            ("probe_chromadb", vec!["probe_chromadb"]),
+            ("probe_runner", vec!["probe_chromadb", "probe_runner"]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let gwt_home = root.path().join(".gwt");
+            let provisioner = FakeProvisioner::new(root.path());
+
+            let _ = ensure_project_index_runtime_with(&gwt_home, &provisioner).unwrap();
+            provisioner.calls.borrow_mut().clear();
+            provisioner.time_out_probe.set(Some(probe));
+            fs::remove_file(gwt_home.join("runtime").join(PROBE_CACHE_FILE)).unwrap();
+
+            let error = ensure_project_index_runtime_with(&gwt_home, &provisioner)
+                .expect_err("an expired probe is not a verified runtime");
+
+            assert!(probe_ran_out_of_time(&error), "{error}");
+            assert_eq!(provisioner.calls(), expected_calls);
+            assert!(project_index_python_path_from(&gwt_home).exists());
+
+            // The next caller with enough time verifies the same venv.
+            provisioner.time_out_probe.set(None);
+            let report = ensure_project_index_runtime_with(&gwt_home, &provisioner).unwrap();
+            assert!(!report.venv_rebuilt);
+            assert!(report.runner_smoke_tested);
+        }
     }
 
     #[test]

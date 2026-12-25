@@ -735,7 +735,8 @@ pub(crate) enum OwnerMessage {
     AgentSwitchSourceExited(Box<super::agent_switch::AgentSwitchSourceExited>),
     LegacyFocusPublished(Box<LegacyFocusPublication>),
     BoardNotificationFinished {
-        result: Result<(), String>,
+        /// Why the Session did not get the notification, if it did not.
+        result: Result<Option<String>, String>,
         reply: oneshot::Sender<OwnerReply>,
     },
     NamedAssignmentFinished(Result<(), String>),
@@ -1859,7 +1860,10 @@ impl OwnerState {
                 OwnerMessage::AgentSwitchSourceExited(exited) => self.retire_switch_source(exited),
                 OwnerMessage::BoardNotificationFinished { result, reply } => {
                     self.input_jobs -= 1;
-                    let _ = reply.send(result.map(|_| json!({"ok":true})));
+                    let _ = reply.send(result.map(|undelivered| match undelivered {
+                        None => json!({"ok":true}),
+                        Some(reason) => json!({"ok":false,"reason":reason}),
+                    }));
                 }
                 OwnerMessage::NamedAssignmentFinished(result) => {
                     self.input_jobs -= 1;

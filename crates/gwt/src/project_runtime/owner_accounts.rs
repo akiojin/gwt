@@ -2,6 +2,7 @@
 
 use super::{CloseCause, OwnerCommand, OwnerEvent, OwnerState, WindowProcessStatus, WindowRuntime};
 use crate::account_switch::PoolSwitchAttempt;
+use crate::execution_environments::Account;
 use gwt_agent::{AccountSwitchReason, Session, SessionLaunchOrigin};
 use gwt_core::timestamp::UtcTimestamp;
 use std::time::Instant;
@@ -491,7 +492,9 @@ impl OwnerState {
             .request
             .as_mut()
             .expect("queued switch request");
-        let list_other_tools = request.reason == AccountSwitchReason::Manual;
+        let reason = request.reason;
+        let current = request.account_id.clone();
+        let list_other_tools = reason == AccountSwitchReason::Manual;
         request.probing = true;
         let id = id.to_owned();
         let incarnation = request.incarnation;
@@ -504,15 +507,14 @@ impl OwnerState {
                 } else {
                     Vec::new()
                 },
-                signed_in: store
-                    .accounts
-                    .iter()
-                    .filter(|account| {
-                        account.tool == tool
-                            && crate::account_homes::pool_sign_in(account).is_some()
-                    })
-                    .map(|account| account.id.clone())
-                    .collect(),
+                signed_in: switch_candidates(
+                    &store.accounts,
+                    &tool,
+                    &current,
+                    reason,
+                    |account| crate::account_homes::pool_sign_in(account).is_some(),
+                    crate::account_homes::is_billed_by_api_key,
+                ),
             });
             let _ = sender.send(super::OwnerMessage::AccountPoolProbed {
                 id,
@@ -814,6 +816,29 @@ impl OwnerState {
     }
 }
 
+/// The signed-in accounts a switch may choose from. A quota refusal switches
+/// unasked, so it never leaves a plan for an account billed per request.
+fn switch_candidates(
+    accounts: &[Account],
+    tool: &str,
+    current: &str,
+    reason: AccountSwitchReason,
+    signed_in: impl Fn(&Account) -> bool,
+    billed_by_key: impl Fn(&Account) -> bool,
+) -> Vec<String> {
+    let may_bill = reason != AccountSwitchReason::RateLimit
+        || accounts
+            .iter()
+            .any(|account| account.id == current && billed_by_key(account));
+    accounts
+        .iter()
+        .filter(|account| {
+            account.tool == tool && (may_bill || !billed_by_key(account)) && signed_in(account)
+        })
+        .map(|account| account.id.clone())
+        .collect()
+}
+
 fn other_environment_names(
     store: &crate::execution_environments::Store,
     root: &std::path::Path,
@@ -920,6 +945,46 @@ mod tests {
             Codex,
             Some(id)
         )));
+    }
+
+    #[test]
+    fn a_quota_refusal_never_moves_from_a_plan_to_an_api_key() {
+        use gwt_agent::AccountSwitchReason::{Manual, RateLimit};
+        let accounts = ["plan-1", "key", "plan-2"].map(|id| super::Account {
+            id: id.into(),
+            tool: "codex".into(),
+            name: id.into(),
+            credential_home: None,
+            added_at: None,
+            origin: None,
+            sign_in_identity: None,
+        });
+        let candidates = |accounts: &[super::Account], current: &str, reason| {
+            super::switch_candidates(
+                accounts,
+                "codex",
+                current,
+                reason,
+                |_| true,
+                |account| account.id == "key",
+            )
+        };
+        let now = "2026-12-25T00:00:00Z".parse().unwrap();
+        let next = |accounts: &[super::Account], current: &str| {
+            let mut attempt = super::PoolSwitchAttempt::default();
+            attempt.record_limit(current, None);
+            let pool = candidates(accounts, current, RateLimit);
+            attempt
+                .next_account(pool.iter().map(String::as_str), current, now)
+                .map(str::to_owned)
+        };
+        assert_eq!(next(&accounts, "plan-1").as_deref(), Some("plan-2"));
+        // Only the key is left: wait for the plan instead.
+        assert_eq!(next(&accounts[..2], "plan-1"), None);
+        // Someone who already pays by key, or who asks to switch, may use it.
+        assert_eq!(next(&accounts, "key").as_deref(), Some("plan-2"));
+        assert_eq!(candidates(&accounts, "key", RateLimit).len(), 3);
+        assert_eq!(candidates(&accounts, "plan-1", Manual).len(), 3);
     }
 
     #[test]

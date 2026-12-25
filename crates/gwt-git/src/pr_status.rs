@@ -3113,9 +3113,12 @@ impl PrCheckCounts {
 }
 
 /// Count the individual states of a `statusCheckRollup` array. `None` when the
-/// rollup is absent or empty: unknown is not the same as all green.
+/// rollup is absent or empty: unknown is not the same as all green. A cancelled
+/// run that a newer run of the same check replaced is not counted.
 pub fn check_counts_from_rollup(rollup: Option<&serde_json::Value>) -> Option<PrCheckCounts> {
-    let checks = rollup?.as_array()?;
+    let mut rollup = rollup?.clone();
+    remove_superseded_cancellations(&mut rollup);
+    let checks = rollup.as_array()?;
     if checks.is_empty() {
         return None;
     }
@@ -3855,14 +3858,18 @@ pub fn parse_pr_head_sha(json: &str) -> Option<String> {
 /// Extract the `statusCheckRollup` array (as a JSON string) from a
 /// `gh pr view <n> --json statusCheckRollup` body, ready to hand to
 /// `classify_ci_rollup`. A missing/null rollup becomes `"[]"` (which the
-/// classifier treats as no checks → vacuous → fail-closed).
+/// classifier treats as no checks → vacuous → fail-closed). Superseded
+/// cancelled runs are left out, as in [`check_counts_from_rollup`].
 pub fn extract_status_check_rollup(json: &str) -> String {
-    let parsed: Option<serde_json::Value> = serde_json::from_str(json).ok();
+    let mut parsed: Option<serde_json::Value> = serde_json::from_str(json).ok();
     match parsed
-        .as_ref()
-        .and_then(|value| value.get("statusCheckRollup"))
+        .as_mut()
+        .and_then(|value| value.get_mut("statusCheckRollup"))
     {
-        Some(rollup) if rollup.is_array() => rollup.to_string(),
+        Some(rollup) if rollup.is_array() => {
+            remove_superseded_cancellations(rollup);
+            rollup.to_string()
+        }
         _ => "[]".to_string(),
     }
 }
@@ -5676,6 +5683,47 @@ mod tests {
             .push(serde_json::json!({"state":"FAILURE"}));
         assert_ci(&checks, "FAILURE", CiStatus::Failing);
         assert_ci(&serde_json::json!([]), "UNKNOWN", CiStatus::Unknown);
+    }
+
+    /// The list, the detail view and the merge gate must agree with the
+    /// completion check about a cancelled run that a newer run replaced.
+    #[test]
+    fn a_superseded_cancelled_check_does_not_make_ci_red() {
+        let check = |workflow, started_at, conclusion| {
+            serde_json::json!({
+                "__typename": "CheckRun", "name": "verify", "workflowName": workflow,
+                "startedAt": started_at, "status": "COMPLETED", "conclusion": conclusion
+            })
+        };
+        let old = check("CI", "2026-10-09T00:01:00Z", "CANCELLED");
+        let new = check("CI", "2026-10-09T00:02:00Z", "SUCCESS");
+        let read = |checks: Vec<serde_json::Value>| {
+            let json = serde_json::json!({"statusCheckRollup": checks}).to_string();
+            let gate: Vec<serde_json::Value> =
+                serde_json::from_str(&extract_status_check_rollup(&json)).unwrap();
+            (parse_pr_status_json(&json).unwrap().ci_status, gate.len())
+        };
+        assert_eq!(
+            read(vec![old.clone(), new.clone()]),
+            ("SUCCESS".to_string(), 1)
+        );
+        assert_eq!(
+            read(vec![new.clone(), old.clone()]),
+            ("SUCCESS".to_string(), 1)
+        );
+        // The newest run, or a run of another workflow, still counts.
+        let failure = "FAILURE".to_string();
+        assert_eq!(
+            read(vec![new, check("CI", "2026-10-09T00:03:00Z", "CANCELLED")]),
+            (failure.clone(), 2)
+        );
+        assert_eq!(
+            read(vec![
+                old,
+                check("Other CI", "2026-10-09T00:02:00Z", "SUCCESS")
+            ]),
+            (failure, 2)
+        );
     }
 
     #[test]
