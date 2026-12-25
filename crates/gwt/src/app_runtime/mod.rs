@@ -2201,7 +2201,7 @@ pub(crate) struct PreparedProjectSwitch {
 pub(crate) struct PreparedMigrationSnapshot {
     pub(crate) branch: Option<String>,
     pub(crate) has_dirty: bool,
-    pub(crate) has_locked: bool,
+    pub(crate) locked_worktrees: Vec<String>,
     pub(crate) has_submodules: bool,
     pub(crate) has_backup: bool,
 }

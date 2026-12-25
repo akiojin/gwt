@@ -7,12 +7,12 @@ use gwt_core::{
 const ORIGINAL: &str = "the words that were said";
 
 /// Two machines with their own home and the same project.
-struct Fixture {
-    directory: tempfile::TempDir,
+pub(super) struct Fixture {
+    pub(super) directory: tempfile::TempDir,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let git = |path: &Path, args: &[&str]| {
             std::fs::create_dir_all(path).unwrap();
@@ -38,16 +38,16 @@ impl Fixture {
         Self { directory }
     }
 
-    fn project(&self) -> PathBuf {
+    pub(super) fn project(&self) -> PathBuf {
         self.directory.path().join("project")
     }
 
-    fn remote(&self) -> String {
+    pub(super) fn remote(&self) -> String {
         let remote = self.directory.path().join("remote.git");
         remote.to_string_lossy().into_owned()
     }
 
-    fn on<T>(&self, machine: &str, work: impl FnOnce(&Path) -> T) -> T {
+    pub(super) fn on<T>(&self, machine: &str, work: impl FnOnce(&Path) -> T) -> T {
         let home = self.directory.path().join(machine);
         let _home = ScopedGwtHome::set(&home);
         std::fs::create_dir_all(home.join(".gwt")).unwrap();
@@ -66,7 +66,7 @@ impl Fixture {
         work(&self.project())
     }
 
-    fn sync(&self, machine: &str) -> View {
+    pub(super) fn sync(&self, machine: &str) -> View {
         self.on(machine, |project| sync_now(project).unwrap())
     }
 
@@ -288,7 +288,11 @@ fn nothing_happens_without_a_remote() {
     std::fs::create_dir_all(&home).unwrap();
     let _home = ScopedGwtHome::set(&home);
     let project = fixture.project();
-    maybe_spawn(&project, &gwt_config::TaskSharingConfig::default());
+    maybe_spawn(
+        &project,
+        &gwt_config::TaskSharingConfig::default(),
+        &crate::IssueMonitorState::new(crate::IssueMonitorConfig::default()),
+    );
     assert_eq!(view(&project).unwrap(), View::default());
     assert!(matches!(sync_now(&project), Err(SharingError::Off)));
     assert!(!root().exists());

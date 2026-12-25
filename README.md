@@ -913,12 +913,14 @@ hosts are excluded before repository identity resolution. Its shared candidate
 cache never replaces fresh endpoint and process checks.
 
 `workspace.project_prune` inspects abandoned stores under `~/.gwt/projects`
-without changing them by default. Review its candidate hashes and `manifest_hash`,
-then pass `dry_run:false` with that hash to move eligible stores to
-`~/.gwt/project-quarantine/<id>/`. No files are deleted. Open projects, active
-Sessions, PM stores, recent writes, unknown data and malformed state are retained.
-A dry run reports `protection_changed:true` if the fleet changes during inspection;
-applying always reloads protection and refuses further changes. A changed plan
+without changing them by default. It lists stores that nothing has written to for
+more than 180 days. Review its candidate hashes and `manifest_hash`, then pass
+`dry_run:false` with that hash to move the listed stores to
+`~/.gwt/project-quarantine/<id>/`, or add `ids` to move only some of them. No files
+are deleted. Open projects, active Sessions, PM stores, recent writes, unknown data
+and malformed state are retained. A dry run reports `protection_changed:true` if the
+fleet changes during inspection; applying reloads protection whenever the fleet
+changes and keeps every store that became protected. A changed plan
 requires another dry run. Each quarantine includes a recovery
 manifest; after closing gwt, a store can be moved back to its original hash only
 if that destination is absent.
@@ -1315,6 +1317,9 @@ Issue rows. Operators can stop a failed launch with `issue.monitor.stop`,
 `params.number`, and `params.reason`, even after its live claim/window identity
 was lost. The saved failed window is used only while it still belongs to that
 Issue; stopping records a persistent hold and returns any pane to close.
+To keep the work of a running agent, set `params.wait_for_save` to `true`: the
+agent is asked to commit and hand over first, and ends only after that was
+verified. Turning autonomous mode off asks every running agent the same, once.
 The hold appears with its reason and removes the Issue from this host's launch
 queue by default. Set `params.remove_from_queue` to `false` to keep queue
 membership while holding the Issue. Launch failures show their category and
@@ -1719,8 +1724,9 @@ run `node scripts/audit-closed-acceptance.mjs OWNER/REPOSITORY` from this checko
 The read-only audit uses `gh` to fetch all closed-Issue pages and prints a JSON
 list with each Issue's number, URL, and unchecked criteria. It excludes pull
 requests and Issues closed as not planned. For comment-resident SPECs it reads
-the referenced `spec` comments, including split sections, and reports unreadable
-sections as errors rather than silently skipping them.
+the referenced `spec` comments, including split sections, and reports an
+unreadable section as that Issue's `error` instead of silently skipping it. The
+audit still covers the remaining Issues, then exits with a failure.
 
 Unattended lifecycle events (merge completed, retry scheduled, gate passed,
 needs-human escalations) surface as toasts and accumulate in a persistent,
@@ -1937,6 +1943,14 @@ private. The PM reads the others with `selector:{kind:"shared"}` and asks for a
 change with `pm.request_tasks.request_change`; the machine that holds the Task
 applies it once, or refuses it if the Task has changed since it was read.
 `pm.request_tasks.sync` exchanges immediately.
+
+The same setting also shows what each machine is doing on which Issue: its
+state, tool, branch and pull request, under `work` in the same reply. The
+claim on the Issue still decides which machine may work. To continue stopped
+work elsewhere, push its branch, offer it with `pm.shared_work.change`
+(`{"issue":123,"action":{"kind":"hand_over","to":"<machine id>"}}`), and answer
+it on the other machine with `accept` or `decline`. The other machine becomes
+the holder when it starts the Issue and takes the claim.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a

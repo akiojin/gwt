@@ -613,29 +613,24 @@ fn collect_worktree_roots(
             }
             true
         } else {
-            let marker = if grace_marker_path.exists() {
-                let bytes = fs::read(&grace_marker_path)?;
-                let marker: WorktreeGcGraceMarker =
-                    serde_json::from_slice(&bytes).map_err(|error| {
-                        GwtError::Other(format!(
-                            "invalid file-index worktree grace marker {}: {error}",
-                            grace_marker_path.display()
-                        ))
-                    })?;
-                if marker.schema_version != 1 {
-                    return Err(GwtError::Other(format!(
-                        "unsupported file-index worktree grace marker {}",
-                        grace_marker_path.display()
-                    )));
+            let recorded = match fs::read(&grace_marker_path) {
+                Ok(bytes) => serde_json::from_slice::<WorktreeGcGraceMarker>(&bytes)
+                    .ok()
+                    .filter(|marker| marker.schema_version == 1),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            let marker = match recorded {
+                Some(marker) => marker,
+                // An unreadable marker proves no absence, so the grace restarts.
+                None => {
+                    let marker = WorktreeGcGraceMarker {
+                        schema_version: 1,
+                        first_absent_unix_nanos: options.now_unix_nanos,
+                    };
+                    write_json_atomic(&grace_marker_path, &marker)?;
+                    marker
                 }
-                marker
-            } else {
-                let marker = WorktreeGcGraceMarker {
-                    schema_version: 1,
-                    first_absent_unix_nanos: options.now_unix_nanos,
-                };
-                write_json_atomic(&grace_marker_path, &marker)?;
-                marker
             };
             let elapsed = options
                 .now_unix_nanos
@@ -649,20 +644,23 @@ fn collect_worktree_roots(
         };
 
         if retain_head_closure {
-            collect_head_file_closure(
-                v2_root,
-                options.repo_hash.as_str(),
-                &worktree_hash,
-                &worktree_root.join("head.json"),
-                protected,
-            )?;
-            collect_head_file_closure(
-                v2_root,
-                options.repo_hash.as_str(),
-                &worktree_hash,
-                &worktree_root.join("head.previous.json"),
-                protected,
-            )?;
+            for head in ["head.json", "head.previous.json"] {
+                let Err(error) = collect_head_file_closure(
+                    v2_root,
+                    options.repo_hash.as_str(),
+                    &worktree_hash,
+                    &worktree_root.join(head),
+                    protected,
+                ) else {
+                    continue;
+                };
+                crate::operation_deadline::ensure_remaining("file-index GC head scan")?;
+                // What a damaged closure reaches is unknown: its own worktree
+                // and any shared base. Everything else is still decidable.
+                tracing::warn!(%error, "file-index GC keeps a damaged worktree and every base");
+                protected.insert(worktree_root.clone());
+                protected.insert(v2_root.join("bases"));
+            }
         }
     }
     Ok(())

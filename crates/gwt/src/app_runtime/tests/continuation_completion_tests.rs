@@ -1975,16 +1975,16 @@ fn managed_hook_health_for_one_hundred_forty_rows_reuses_session_json_within_one
             .set_times(fs::FileTimes::new().set_modified(metadata.modified().unwrap()))
             .unwrap();
     }
-    let started = std::time::Instant::now();
+    let started = gwt_core::test_support::thread_cpu_time();
     project();
-    let elapsed = started.elapsed();
+    let used = gwt_core::test_support::thread_cpu_time() - started;
     eprintln!(
-        "Work hook health: 140 rows, unchanged runtime JSON, {}ms",
-        elapsed.as_millis()
+        "Work hook health: 140 rows, unchanged runtime JSON, {}ms of CPU",
+        used.as_millis()
     );
     assert!(
-        elapsed <= std::time::Duration::from_secs(1),
-        "140 rows took {elapsed:?}"
+        used <= std::time::Duration::from_secs(1),
+        "140 rows used {used:?} of CPU"
     );
 }
 

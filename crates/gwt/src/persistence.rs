@@ -513,17 +513,33 @@ pub fn load_startup_session_state(path: &Path) -> std::io::Result<PersistedSessi
     load_or_set_aside(path, load_session_state, default_session_state)
 }
 
+/// Tries for a file that could not be opened or read, 100 ms apart.
+const PASSING_READ_ERROR_RETRIES: u32 = 10;
+
 /// Load `path`, or move a file whose content cannot be read next to itself and
 /// go on with `fallback`. The next save then cannot overwrite the only copy,
 /// so a file that cannot be moved stays an error.
+///
+/// Only the content says that a file is broken. Any other error (no free
+/// descriptor, a scanner holding the file) can pass, and would cost a project
+/// its windows for a file that is fine, so it is tried again first.
 fn load_or_set_aside<T>(
     path: &Path,
-    load: impl FnOnce(&Path) -> std::io::Result<T>,
+    load: impl Fn(&Path) -> std::io::Result<T>,
     fallback: impl FnOnce() -> T,
 ) -> std::io::Result<T> {
-    let error = match load(path) {
-        Ok(state) => return Ok(state),
-        Err(error) => error,
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+
+    let mut retries = PASSING_READ_ERROR_RETRIES;
+    let error = loop {
+        match load(path) {
+            Ok(state) => return Ok(state),
+            Err(error) if retries == 0 || matches!(error.kind(), InvalidData | UnexpectedEof) => {
+                break error
+            }
+            Err(_) => retries -= 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     };
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".unreadable-{}", uuid::Uuid::new_v4().simple()));
@@ -1949,6 +1965,28 @@ mod tests {
         let session = load_startup_session_state(&session_path).unwrap();
         assert!(session.tabs.is_empty());
         assert_eq!(set_aside(&session_path), ["not json"]);
+    }
+
+    #[test]
+    fn a_passing_read_error_does_not_cost_the_saved_state() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        std::fs::write(&path, "saved").unwrap();
+        let tries = std::cell::Cell::new(0);
+        let loaded = load_or_set_aside(
+            &path,
+            |path| {
+                tries.set(tries.get() + 1);
+                if tries.get() < 3 {
+                    return Err(std::io::Error::other("too many open files"));
+                }
+                std::fs::read_to_string(path)
+            },
+            String::new,
+        )
+        .unwrap();
+        assert_eq!(loaded, "saved");
+        assert!(path.exists(), "a file that is fine stays where it is");
     }
 
     #[test]

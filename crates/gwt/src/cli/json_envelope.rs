@@ -804,12 +804,13 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "workspace.project_prune" => {
             reject_unknown_params(
                 params,
-                &["dry_run", "manifest_hash"],
+                &["dry_run", "manifest_hash", "ids"],
                 "workspace.project_prune",
             )?;
             CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
                 dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
                 manifest_hash: optional_string(params, "manifest_hash")?,
+                ids: optional_string_vec(params, "ids")?,
             })
         }
         "workspace.work_repair" => {
@@ -990,7 +991,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "issue.edit" => CliCommand::Issue(IssueCommand::Edit {
             number: required_u64(params, "number")?,
             title: optional_string(params, "title")?,
-            body: optional_string(params, "body")?,
+            body: issue_body_edit(params)?,
+            expected_body_version: optional_string(params, "expected_body_version")?,
             // Absent or `null` means "leave labels alone"; only an explicit
             // empty array clears them.
             labels: lookup(params, "labels")
@@ -1180,18 +1182,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .transpose()?,
             })
         }
-        "issue.monitor.stop" => CliCommand::Issue(IssueCommand::MonitorStop {
-            project_root: optional_path(params, "project_root")?,
-            number: required_u64(params, "number")?,
-            // FR-031: an unexplained stop is not auditable.
-            reason: required_string(params, "reason")?,
-            remove_from_queue: optional_bool(params, "remove_from_queue")?.unwrap_or(true),
-            // Which identity components are required is a property of the live
-            // launch, not of the request shape, so the state layer decides.
-            claim_id: optional_string(params, "claim_id")?,
-            delivery_id: optional_string(params, "delivery_id")?,
-            window_id: optional_string(params, "window_id")?,
-        }),
+        "issue.monitor.stop" => CliCommand::Issue(parse_monitor_stop(params)?),
         "issue.monitor.failover" => CliCommand::Issue(IssueCommand::MonitorFailover {
             project_root: optional_path(params, "project_root")?,
             number: required_u64(params, "number")?,
@@ -2471,6 +2462,17 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 request: Box::new(request),
             })
         }
+        "pm.shared_work.change" => {
+            reject_unknown_params(params, &["issue", "action"], "pm.shared_work.change")?;
+            let action = lookup(params, "action")
+                .cloned()
+                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::SharedWorkChange {
+                issue: required_u64(params, "issue")?,
+                action: serde_json::from_value(action)
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+            })
+        }
         "pm.request_tasks.capture" => {
             reject_unknown_params(
                 params,
@@ -2852,6 +2854,28 @@ fn forward_targets(
 
 fn overall_pm(command: OverallPmCommand) -> CliCommand {
     CliCommand::Pm(crate::cli::pm::PmCommand::Overall(command))
+}
+
+fn issue_body_edit(
+    params: &Map<String, Value>,
+) -> Result<Option<super::IssueBodyEdit>, CliParseError> {
+    let whole = optional_string(params, "body")?.map(super::IssueBodyEdit::Whole);
+    let Some(passage) = lookup(params, "body_replace").filter(|value| !value.is_null()) else {
+        return Ok(whole);
+    };
+    let text = |key| passage.get(key).and_then(Value::as_str);
+    match (text("old"), text("new")) {
+        (Some(old), Some(new)) if whole.is_none() && !old.is_empty() => {
+            Ok(Some(super::IssueBodyEdit::Passage {
+                old: old.to_string(),
+                new: new.to_string(),
+            }))
+        }
+        _ => Err(CliParseError::InvalidValue {
+            flag: "body_replace",
+            reason: "pass {\"old\": \"<text now in the body>\", \"new\": \"<text instead>\"}, without body",
+        }),
+    }
 }
 
 fn issue_label(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
@@ -3889,6 +3913,41 @@ fn optional_update_drain_control(
             )
         }),
     }
+}
+
+fn parse_monitor_stop(params: &Map<String, Value>) -> Result<IssueCommand, CliParseError> {
+    let project_root = optional_path(params, "project_root")?;
+    let number = required_u64(params, "number")?;
+    // FR-031: an unexplained stop is not auditable.
+    let reason = required_string(params, "reason")?;
+    if optional_bool(params, "wait_for_save")?.unwrap_or(false) {
+        // The seat is found and proven by its Issue, and keeps its slot until
+        // its work is saved, so what an immediate stop names has no meaning.
+        for key in ["claim_id", "delivery_id", "window_id", "remove_from_queue"] {
+            if lookup(params, key).is_some_and(|value| !value.is_null()) {
+                return Err(CliParseError::InvalidValue {
+                    flag: "wait_for_save",
+                    reason: "pass number and reason only; the launch identity and remove_from_queue belong to an immediate stop",
+                });
+            }
+        }
+        return Ok(IssueCommand::MonitorStopAfterSave {
+            project_root,
+            number,
+            reason,
+        });
+    }
+    Ok(IssueCommand::MonitorStop {
+        project_root,
+        number,
+        reason,
+        remove_from_queue: optional_bool(params, "remove_from_queue")?.unwrap_or(true),
+        // Which identity components are required is a property of the live
+        // launch, not of the request shape, so the state layer decides.
+        claim_id: optional_string(params, "claim_id")?,
+        delivery_id: optional_string(params, "delivery_id")?,
+        window_id: optional_string(params, "window_id")?,
+    })
 }
 
 fn optional_bool(
@@ -6594,18 +6653,22 @@ mod tests {
             ok("workspace.project_prune", json!({})),
             CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
                 dry_run: true,
-                manifest_hash: None
+                manifest_hash: None,
+                ..
             })
         ));
         assert!(matches!(
             ok("workspace.project_scan", json!({})),
             CliCommand::Workspace(WorkspaceCommand::ProjectScan)
         ));
-        assert!(
-            err("workspace.project_prune", json!({"ids": ["unexpected"]}))
-                .to_string()
-                .contains("ids")
-        );
+        assert!(err("workspace.project_prune", json!({"older_than": 1}))
+            .to_string()
+            .contains("older_than"));
+        assert!(matches!(
+            ok("workspace.project_prune", json!({"ids": ["0123456789abcdef"]})),
+            CliCommand::Workspace(WorkspaceCommand::ProjectPrune { ids, .. })
+                if ids == ["0123456789abcdef"]
+        ));
     }
 
     /// Issue #4465 AC-8: `workspace.work_prune` mutates durable Work state, so
@@ -7629,6 +7692,35 @@ mod tests {
     /// Which of them must be present is decided against the live state, not by
     /// the parser — the parser cannot know, and guessing here would either
     /// reject valid stops or let an under-specified one through.
+    #[test]
+    fn issue_monitor_stop_can_wait_for_the_save() {
+        assert!(matches!(
+            ok(
+                "issue.monitor.stop",
+                json!({"number": 42, "reason": "wrong plan", "wait_for_save": true}),
+            ),
+            CliCommand::Issue(IssueCommand::MonitorStopAfterSave { number: 42, ref reason, .. })
+                if reason == "wrong plan"
+        ));
+        assert!(matches!(
+            ok(
+                "issue.monitor.stop",
+                json!({"number": 42, "reason": "now", "wait_for_save": false}),
+            ),
+            CliCommand::Issue(IssueCommand::MonitorStop { .. })
+        ));
+        assert!(matches!(
+            err(
+                "issue.monitor.stop",
+                json!({"number": 42, "reason": "x", "wait_for_save": true, "window_id": "tab-1::agent-1"}),
+            ),
+            CliParseError::InvalidValue {
+                flag: "wait_for_save",
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn issue_monitor_stop_parses() {
         assert_eq!(
@@ -8842,6 +8934,45 @@ mod tests {
     }
 
     #[test]
+    fn issue_edit_takes_a_body_version_and_one_passage() {
+        let command = ok(
+            "issue.edit",
+            json!({"number": 7, "expected_body_version": "v1",
+                "body_replace": {"old": "drop this", "new": ""}}),
+        );
+        let CliCommand::Issue(IssueCommand::Edit {
+            body,
+            expected_body_version,
+            ..
+        }) = command
+        else {
+            panic!("issue.edit");
+        };
+        assert_eq!(expected_body_version.as_deref(), Some("v1"));
+        assert_eq!(
+            body,
+            Some(crate::cli::IssueBodyEdit::Passage {
+                old: "drop this".into(),
+                new: String::new(),
+            })
+        );
+        for refused in [
+            json!({"number": 7, "body": "b", "body_replace": {"old": "a", "new": "b"}}),
+            json!({"number": 7, "body_replace": {"old": "a"}}),
+            json!({"number": 7, "body_replace": {"old": "", "new": "b"}}),
+            json!({"number": 7, "body_replace": "a"}),
+        ] {
+            assert!(matches!(
+                err("issue.edit", refused),
+                CliParseError::InvalidValue {
+                    flag: "body_replace",
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
     fn board_post_intent_id_selects_recovery_and_normal_shape_stays_normal() {
         let normal = ok("board.post", json!({"kind": "status", "body": "normal"}));
         assert!(matches!(normal, CliCommand::Board(BoardCommand::Post(_))));
@@ -9840,6 +9971,21 @@ mod tests {
         ] {
             assert!(matches!(
                 err(operation, params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        ok(
+            "pm.shared_work.change",
+            json!({"issue":7,"action":{"kind":"hand_over","to":"laptop"}}),
+        );
+        for params in [
+            json!({"issue":7}),
+            json!({"issue":7,"action":{"kind":"hand_over"}}),
+            json!({"issue":7,"action":{"kind":"accept","to":"laptop"}}),
+            json!({"issue":7,"action":{"kind":"accept"},"actor":"forged"}),
+        ] {
+            assert!(matches!(
+                err("pm.shared_work.change", params),
                 CliParseError::InvalidJson(_)
             ));
         }

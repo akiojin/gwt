@@ -3478,3 +3478,14 @@ fn owner_shell_prepares_only_the_resolved_git_target_before_process_setup() {
     prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap();
     assert!(!outside.exists() && !repo.join(shim).exists());
 }
+
+#[test]
+fn launch_errors_hide_every_secret_shaped_variable() {
+    let sanitized = super::sanitize_launch_log_error(
+        "spawn failed: COPILOT_GITHUB_TOKEN=one XAI_API_KEY=two 'MY_SECRET=three' OPENAI_API_KEY=four MODEL=five",
+    );
+    for value in ["one", "two", "three", "four"] {
+        assert!(!sanitized.contains(value), "{sanitized}");
+    }
+    assert!(sanitized.contains("MODEL=five"), "{sanitized}");
+}
