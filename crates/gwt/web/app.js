@@ -2793,7 +2793,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         counts.running_inline = Math.min(counts.running_inline, counts.running);
         const activeWorks = activeWorkItemsFromProjection();
-        if (activeWorks.length > 0) counts.branches = activeWorks.length;
+        // Zero is a count too; only an unread list leaves the cell as it is.
+        if (activeWorkProjection) counts.branches = activeWorks.length;
         applyOperatorTelemetryCounts(counts);
       }
 

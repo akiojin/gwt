@@ -3511,9 +3511,12 @@ export function createKnowledgeKanbanSurface({
                 button.title = projectedWork.close_blocked_reason;
                 button.setAttribute("aria-label", `${label} unavailable: ${projectedWork.close_blocked_reason}`);
               } else {
-                button.addEventListener("click", () =>
-                  send({ kind: "close_work", work_id: projectedWork.id, close_kind: closeKind }),
-                );
+                button.addEventListener("click", () => {
+                  // Discarded work cannot be continued, so a stray press must not decide it.
+                  if (closeKind === "discarded"
+                    && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+                  send({ kind: "close_work", work_id: projectedWork.id, close_kind: closeKind });
+                });
               }
               actions.appendChild(button);
             }
