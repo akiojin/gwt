@@ -204,58 +204,19 @@ fn gui_front_door_launch_surface(server_url: &str) -> GuiFrontDoorLaunchSurface<
 /// process still starts in that case (the OS may fall back to a
 /// default placeholder, or `gwt open` provides a CLI fallback when the
 /// tray itself fails to surface).
+#[cfg(any(not(target_os = "macos"), test))]
 fn load_tray_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
+    decode_tray_png(include_bytes!("../../../assets/icons/icon.png"))
+}
+
+fn decode_tray_png(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     use std::io::Cursor;
-    const ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/icon.png");
-    let reader = image::ImageReader::new(Cursor::new(ICON_PNG))
+    let reader = image::ImageReader::new(Cursor::new(png))
         .with_guessed_format()
         .ok()?;
     let img = reader.decode().ok()?.to_rgba8();
     let (w, h) = (img.width(), img.height());
     Some((img.into_raw(), w, h))
-}
-
-/// One pixel of the round error badge in the lower right corner.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TrayBadgePixel {
-    /// Just outside the badge, within the requested gap.
-    Gap,
-    Disc,
-    /// The exclamation mark inside the disc.
-    Mark,
-}
-
-/// Visit every badge pixel with its RGBA slice.
-fn paint_tray_error_badge(
-    rgba: &mut [u8],
-    width: u32,
-    height: u32,
-    gap: i64,
-    paint: impl Fn(TrayBadgePixel, &mut [u8]),
-) {
-    let radius = (width.min(height) / 4).max(1) as i64;
-    let cx = i64::from(width) - radius;
-    let cy = i64::from(height) - radius;
-    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let dx = index as i64 % i64::from(width) - cx;
-        let dy = index as i64 / i64::from(width) - cy;
-        let distance = dx * dx + dy * dy;
-        if distance <= radius * radius {
-            let mark = dx.abs() <= (radius / 6).max(1)
-                && ((dy >= -radius / 2 && dy <= radius / 6)
-                    || (dy >= radius / 3 && dy <= radius / 2));
-            paint(
-                if mark {
-                    TrayBadgePixel::Mark
-                } else {
-                    TrayBadgePixel::Disc
-                },
-                pixel,
-            );
-        } else if distance <= (radius + gap) * (radius + gap) {
-            paint(TrayBadgePixel::Gap, pixel);
-        }
-    }
 }
 
 /// Derive the error badge from the existing icon; recovery uses its original
@@ -264,69 +225,53 @@ fn paint_tray_error_badge(
 fn load_tray_icon_rgba_for_state(has_error: bool) -> Option<(Vec<u8>, u32, u32)> {
     let (mut rgba, width, height) = load_tray_icon_rgba()?;
     if has_error {
-        paint_tray_error_badge(&mut rgba, width, height, 0, |part, pixel| match part {
-            TrayBadgePixel::Mark => pixel.copy_from_slice(&[255, 255, 255, 255]),
-            TrayBadgePixel::Disc => pixel.copy_from_slice(&[208, 32, 40, 255]),
-            TrayBadgePixel::Gap => {}
-        });
+        let radius = (width.min(height) / 4).max(1) as i64;
+        let cx = i64::from(width) - radius;
+        let cy = i64::from(height) - radius;
+        for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let dx = index as i64 % i64::from(width) - cx;
+            let dy = index as i64 / i64::from(width) - cy;
+            if dx * dx + dy * dy <= radius * radius {
+                let mark = dx.abs() <= (radius / 6).max(1)
+                    && ((dy >= -radius / 2 && dy <= radius / 6)
+                        || (dy >= radius / 3 && dy <= radius / 2));
+                pixel.copy_from_slice(if mark {
+                    &[255, 255, 255, 255]
+                } else {
+                    &[208, 32, 40, 255]
+                });
+            }
+        }
     }
     Some((rgba, width, height))
 }
 
+/// Pixels per point of the macOS menu bar images: 36 px drawn at 18 pt.
+#[cfg(any(target_os = "macos", test))]
+const TRAY_TEMPLATE_SCALE: f64 = 2.0;
+
 /// Issue #8132: the macOS menu bar draws a template image from its alpha alone
-/// and picks the color itself. Keep only the bright logo strokes, without the
-/// dark app-icon plate, and cut the error badge out so its shape is readable.
+/// and picks the color itself. The images are drawn for that size, with the
+/// margin the neighboring menu bar icons have, because the app icon's strokes
+/// are far too heavy there.
 #[cfg(any(target_os = "macos", test))]
 fn load_tray_template_rgba_for_state(has_error: bool) -> Option<(Vec<u8>, u32, u32)> {
-    // The strokes are far brighter than the plate and its shadow.
-    const PLATE_LUMA: u32 = 100;
-    const STROKE_LUMA: u32 = 160;
-    let (source, width, height) = load_tray_icon_rgba()?;
-    let coverage = |x: u32, y: u32| {
-        let offset = ((y * width + x) * 4) as usize;
-        let [r, g, b, a] = [0, 1, 2, 3].map(|channel| u32::from(source[offset + channel]));
-        let luma = (r * 299 + g * 587 + b * 114) / 1000;
-        let stroke = luma.clamp(PLATE_LUMA, STROKE_LUMA) - PLATE_LUMA;
-        (stroke * a / (STROKE_LUMA - PLATE_LUMA)) as u8
-    };
-    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
-    for y in 0..height {
-        for x in 0..width {
-            if coverage(x, y) > 0 {
-                (left, top) = (left.min(x), top.min(y));
-                (right, bottom) = (right.max(x), bottom.max(y));
-            }
-        }
-    }
-    if left > right {
-        return None;
-    }
-    // A square around the logo: the menu bar scales the image to a fixed height.
-    let (logo_width, logo_height) = (right - left + 1, bottom - top + 1);
-    let side = logo_width.max(logo_height);
-    let (pad_x, pad_y) = ((side - logo_width) / 2, (side - logo_height) / 2);
-    let mut rgba = vec![0; (side * side * 4) as usize];
-    for y in 0..logo_height {
-        for x in 0..logo_width {
-            let offset = (((y + pad_y) * side + x + pad_x) * 4) as usize;
-            rgba[offset + 3] = coverage(left + x, top + y);
-        }
-    }
-    if has_error {
-        let gap = i64::from(side / 16);
-        paint_tray_error_badge(&mut rgba, side, side, gap, |part, pixel| {
-            pixel[3] = if part == TrayBadgePixel::Disc { 255 } else { 0 };
-        });
-    }
-    Some((rgba, side, side))
+    decode_tray_png(if has_error {
+        include_bytes!("../../../assets/tray/menubar-template-error.png")
+    } else {
+        include_bytes!("../../../assets/tray/menubar-template.png")
+    })
 }
 
+#[cfg(target_os = "macos")]
 fn load_tray_icon_for_state(has_error: bool) -> Option<tray_icon::Icon> {
-    #[cfg(target_os = "macos")]
-    let pixels = load_tray_template_rgba_for_state(has_error);
-    #[cfg(not(target_os = "macos"))]
-    let pixels = load_tray_icon_rgba_for_state(has_error);
-    let (rgba, width, height) = pixels?;
+    let (rgba, width, height) = load_tray_template_rgba_for_state(has_error)?;
+    tray_icon::Icon::from_rgba_with_scale(rgba, width, height, TRAY_TEMPLATE_SCALE).ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn load_tray_icon_for_state(has_error: bool) -> Option<tray_icon::Icon> {
+    let (rgba, width, height) = load_tray_icon_rgba_for_state(has_error)?;
     tray_icon::Icon::from_rgba(rgba, width, height).ok()
 }
 
@@ -3381,13 +3326,15 @@ mod tests {
     }
 
     #[test]
-    fn macos_tray_template_is_a_mask_whose_error_state_differs_by_shape() {
+    fn macos_tray_template_is_a_small_mask_whose_error_state_differs_by_shape() {
         let (normal, width, height) =
             super::load_tray_template_rgba_for_state(false).expect("template icon");
         let (error, error_width, error_height) =
             super::load_tray_template_rgba_for_state(true).expect("template error icon");
         assert_eq!((width, height), (error_width, error_height));
-        assert_eq!(width, height, "the menu bar scales the icon by its height");
+        // tray-icon shrinks anything above 22 pt to fill the whole menu bar.
+        assert_eq!(f64::from(width) / super::TRAY_TEMPLATE_SCALE, 18.0);
+        assert_eq!(width, height);
         let alpha = |rgba: &[u8], x: u32, y: u32| rgba[((y * width + x) * 4 + 3) as usize];
         for rgba in [&normal, &error] {
             assert!(
@@ -3397,19 +3344,21 @@ mod tests {
                     .all(|pixel| pixel[..3] == [0, 0, 0]),
                 "a template image carries no color"
             );
-            assert_eq!(alpha(rgba, 0, 0), 0, "the app-icon plate must be gone");
-            assert!(rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 255));
         }
+        // A 14 pt frame with a 2 pt margin, as wide as a round system icon.
+        let drawn_row = |line: u32| (0..width).any(|i| alpha(&normal, i, line) > 0);
+        let drawn_column = |line: u32| (0..height).any(|i| alpha(&normal, line, i) > 0);
+        for line in 0..width {
+            let inside = (4..32).contains(&line);
+            assert_eq!(drawn_row(line), inside, "row {line}");
+            assert_eq!(drawn_column(line), inside, "column {line}");
+        }
+        assert_eq!(alpha(&normal, 12, 10), 0, "the app-icon plate is not filled");
         // The badge is a disc with the mark and a surrounding gap cut out.
-        let center = width - width / 4;
-        let radius = width / 4;
-        assert_eq!(alpha(&error, center, center), 0, "exclamation mark");
-        assert_eq!(alpha(&error, center + radius / 2, center), 255, "disc");
-        assert_eq!(alpha(&error, center, center - radius - 2), 0, "gap");
-        assert_eq!(
-            super::load_tray_template_rgba_for_state(false).unwrap().0,
-            normal
-        );
+        assert_eq!(alpha(&error, 26, 24), 0, "exclamation mark");
+        assert_eq!(alpha(&error, 23, 27), 255, "disc");
+        assert_eq!(alpha(&error, 31, 20), 0, "gap in the frame");
+        assert_eq!(alpha(&normal, 31, 20), 255, "frame");
     }
 
     #[test]
@@ -4222,9 +4171,6 @@ mod tests {
             autonomous_mode: false,
             automatic_start_notice: false,
             autonomous_issues: Vec::new(),
-            tier_facts: Vec::new(),
-            tier_config_token: String::new(),
-            launch_tiers: Vec::new(),
             agent_blackout: None,
             quota_hold: None,
             github_budget: None,
