@@ -2,10 +2,10 @@
 
 use std::{
     collections::HashMap,
-    fs::{File, Metadata},
+    fs::{DirEntry, File, Metadata},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 pub(crate) struct JsonlCache<T> {
@@ -41,6 +41,68 @@ impl ListedFile {
             modified: metadata.modified().ok()?,
             len: metadata.len(),
         })
+    }
+
+    pub(crate) fn of(path: PathBuf, entry: &DirEntry) -> Option<Self> {
+        Self::new(path, &entry.metadata().ok()?)
+    }
+}
+
+/// What earlier listings of one home said about its transcripts. A host keeps
+/// thousands that ended long ago, and a stat of each on every poll costs more
+/// than reading the few that grew (Issue #8121).
+#[derive(Default)]
+pub(crate) struct ListingMemory {
+    known: HashMap<PathBuf, (SystemTime, u64)>,
+    stated_all_at: Option<Instant>,
+}
+
+/// A transcript that nobody wrote for this long belongs to a conversation that
+/// ended, unless its Session is still open.
+const SETTLED_TRANSCRIPT_AGE: Duration = Duration::from_secs(10 * 60);
+/// Look at every transcript again after this long, for a conversation that
+/// went on outside gwt.
+const LISTING_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+impl ListingMemory {
+    /// List with `list`, which gets the answer for each file. A file that
+    /// `may_grow`, that is new or that was written lately is always stat'ed.
+    pub(crate) fn list(
+        &mut self,
+        now: (SystemTime, Instant),
+        may_grow: impl Fn(&Path) -> bool,
+        list: impl FnOnce(&mut dyn FnMut(PathBuf, &DirEntry) -> Option<ListedFile>) -> Vec<ListedFile>,
+    ) -> Vec<ListedFile> {
+        let (now, instant) = now;
+        let stat_all = self
+            .stated_all_at
+            .is_none_or(|at| instant.saturating_duration_since(at) >= LISTING_INTERVAL);
+        if stat_all {
+            self.stated_all_at = Some(instant);
+        }
+        let known = std::mem::take(&mut self.known);
+        let files = list(&mut |path, entry| {
+            let settled = known.get(&path).filter(|(modified, _)| {
+                !stat_all
+                    && now
+                        .duration_since(*modified)
+                        .is_ok_and(|age| age >= SETTLED_TRANSCRIPT_AGE)
+                    && !may_grow(&path)
+            });
+            match settled {
+                Some(&(modified, len)) => Some(ListedFile {
+                    path,
+                    modified,
+                    len,
+                }),
+                None => ListedFile::of(path, entry),
+            }
+        });
+        self.known = files
+            .iter()
+            .map(|file| (file.path.clone(), (file.modified, file.len)))
+            .collect();
+        files
     }
 }
 
@@ -261,7 +323,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use super::JsonlCache;
+    use super::*;
 
     fn append(path: &Path, text: impl AsRef<[u8]>) {
         OpenOptions::new()
@@ -280,6 +342,62 @@ mod tests {
                 }
             })
             .cloned()
+    }
+
+    /// Issue #8121: a listing asks the filesystem only about transcripts that
+    /// can have changed.
+    #[test]
+    fn a_transcript_of_an_ended_conversation_is_not_looked_at_on_every_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str, age: Duration| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+        };
+        let old = SETTLED_TRANSCRIPT_AGE * 2;
+        for name in ["ended", "open", "gone"] {
+            write(name, "1", old);
+        }
+        write("recent", "1", Duration::ZERO);
+        let mut memory = ListingMemory::default();
+        let start = Instant::now();
+        let mut lengths = |after: Duration| {
+            let now = (SystemTime::now(), start + after);
+            let files = memory.list(
+                now,
+                |path| path.ends_with("open"),
+                |list| {
+                    std::fs::read_dir(dir.path())
+                        .unwrap()
+                        .flatten()
+                        .filter_map(|entry| list(entry.path(), &entry))
+                        .collect()
+                },
+            );
+            files
+                .into_iter()
+                .map(|file| (file.path.file_name().unwrap().to_owned(), file.len))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let expected = |rows: &[(&str, u64)]| {
+            rows.iter()
+                .map(|(name, len)| (std::ffi::OsString::from(name), *len))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let first = expected(&[("ended", 1), ("open", 1), ("gone", 1), ("recent", 1)]);
+        assert_eq!(lengths(Duration::ZERO), first);
+
+        for name in ["ended", "open", "recent"] {
+            write(name, "22", old);
+        }
+        write("new", "22", old);
+        std::fs::remove_file(dir.path().join("gone")).unwrap();
+        let soon = expected(&[("ended", 1), ("open", 2), ("recent", 2), ("new", 2)]);
+        assert_eq!(lengths(Duration::from_secs(15)), soon);
+
+        let later = expected(&[("ended", 2), ("open", 2), ("recent", 2), ("new", 2)]);
+        assert_eq!(lengths(LISTING_INTERVAL), later);
     }
 
     #[test]
