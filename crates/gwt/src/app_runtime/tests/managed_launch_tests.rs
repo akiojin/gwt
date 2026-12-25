@@ -2769,6 +2769,36 @@ fn app_runtime_open_active_work_launch_wizard_adds_another_agent_for_branch() {
     assert!(runtime.active_agent_sessions.contains_key(&window_id));
 }
 
+// repository-browser-window.md FR-080: "Start here" and "Continue" on the
+// Branches screen, which has no backend window to name.
+#[test]
+fn the_branches_screen_opens_the_launch_wizard_for_the_branch_it_names() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let scope = ClientScope::Project(runtime.test_context().project_key.clone());
+    let open = |runtime: &mut AppRuntime, id: &str| {
+        let event: FrontendEvent = serde_json::from_value(serde_json::json!({
+            "kind": "open_launch_wizard", "id": id, "branch_name": "work/test"
+        }))
+        .unwrap();
+        runtime.handle_frontend_event_in_scope("client-1".into(), event, &scope);
+        runtime
+            .project_state(&runtime.test_context())
+            .expect("test project state")
+            .launch_wizard
+            .is_some()
+    };
+    assert!(!open(&mut runtime, "no-such-window"));
+    assert!(open(
+        &mut runtime,
+        gwt::repository_screen::REPOSITORY_SCREEN_ID
+    ));
+}
+
 #[test]
 fn app_runtime_live_work_agent_lookup_ignores_stopped_or_error_windows() {
     for status in [WindowProcessStatus::Stopped, WindowProcessStatus::Error] {

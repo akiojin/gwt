@@ -38,9 +38,14 @@ const ROOT_MODULES = new Set([
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
+  "agent-editor-model.js",
+  "crew-settings.js",
+  "initial-setup.js",
+  "open-project.js",
   "project-execution-environments.js",
   "project-specs.js",
   "project-themes.js",
+  "repository-screen.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.
   "window-command-error.js",
   // Issue #4538 — route bootstrap, route helpers, and the Hub picker.
@@ -58,6 +63,7 @@ const ROOT_MODULES = new Set([
   // SPEC #3206 v2 — notification center (bell + unread badge + drawer).
   "notification-center.js",
   "notification-settings.js",
+  "project-agents.js",
   "notification-storage.js",
   // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface.
   "board-logs-surface.js",
@@ -160,6 +166,12 @@ const ROOT_MODULES = new Set([
 export async function installEmbeddedRoutes(page: any): Promise<void> {
   await page.route(`${ORIGIN_URL}**`, async (route: any) => {
     const url = new URL(route.request().url());
+    // Settings > System asks for the phone connection when it opens. This
+    // stands in for a build that has none; a test of its own registers more.
+    if (url.pathname === "/internal/mobile/panel") {
+      await route.fulfill({ json: { available: false, pairing: { stage: "none" } } });
+      return;
+    }
     const assetPath = resolveAssetPath(url.pathname);
     if (!assetPath) {
       await route.fulfill({
