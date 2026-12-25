@@ -3,7 +3,7 @@ id: mobile-remote-access
 title: モバイルから安全に gwt を操作する — サーバー不要・GitHub で合図を渡す直接接続
 area: gui
 version: 4
-revision: 1
+revision: 2
 status: current
 depends_on:
   - pm-agent
@@ -161,6 +161,7 @@ Edge cases: 同名端末、鍵／資格の期限切れ・失効・再送、古�
   - 接続の流れ: Mobile Client が候補を集め終えた SDP に署名して Issue の本文へ書く。PC Host は署名、時刻（前後 2 分）、接続の識別子が初めてであることを確かめ、候補を集め終えた返事に Host Key で署名してコメントへ書く。双方が DTLS の指紋を署名済みの SDP と照合し、その通信の上で端末鍵の確認（既存の challenge）を行う。
   - 許可の範囲: Paired Device の Project への結び付きは v2 のまま変えない。複数の Project を 1 台で扱う形は、全体の PM とプロジェクトごとの PM の仕様に合わせて別に決める。
   - Link Token: gwt の GitHub App に device flow で許可を与えて得る。権限は Issues の読み書きだけ、範囲は `repository_id` で Link Repository に限る。更新の窓口はブラウザから呼べる保証が無いため、期限なしで発行し、失効は PC から行う。PC 自身の読み書きは、gwt が既に使っている GitHub の認証で行う。失効のため、PC は端末ごとの Link Token を private 保存する。
+  - GitHub App: `gwt-mobile-link`（組織 `gwt-app`）。Device Flow を使うため、gwt に入れるのは client ID、App の名前、Client Page の origin だけで、いずれも公開の値である。client secret は使わない。App を利用者のアカウントへ入れられるようにするには、GitHub の決まりで App の秘密鍵を 1 つ作る必要があるが、gwt はこれを使わず、受け取らず、配布物にも入れない。秘密鍵があれば、App を入れた全員のリポジトリを読み書きできるので、作った後のファイルは残さない。
   - PC の再起動: v2 の B4 のとおり、gwt を起動し直すと無効に戻る。許可した端末の一覧は残り、有効にし直せば QR 無しでつながる。起動し直した後も有効のままにするかは、オーナーの判断を待つ。
   - 対応する PC: 鍵と台帳の private 保存がある macOS と Linux。Windows は、保存の守りができるまで有効にできない。
   - 保存: Host の識別子、Host Key、端末ごとの Mailbox と Link Token は、既存の端末台帳と同じ private 保存（所有者だけが読める）に置く。ログ、Board、URL、診断には出さない。
@@ -189,3 +190,4 @@ Edge cases: 同名端末、鍵／資格の期限切れ・失効・再送、古�
 - v3 r1（2026-12-25）：オーナーの決定「GitHub だけでつなぐ」「利用者ごと、または開発元のサーバーは現実的でない」「PC に QR を出してスマートフォンで読む」により、自己ホストの Connection Coordinator と Relay を前提から外した。FR-014〜FR-027、AC-022〜AC-027、B9・B10 を足し、FR-005〜FR-007、US-3、AC-005〜AC-007、AC-018、AC-021 を変更した。
 - v3 r2（2026-12-25）：実装に合わせ、確認の間隔（FR-023）を定め、認証の延長（FR-028）、PC の画面だけの操作（FR-029）、端末の大きさ（FR-030）、AC-028 を足した。PC の再起動後の扱いと、対応する PC を設計に書いた。
 - v4 r1（2026-12-25、#7007、全体のモックの反映）：FR-012・AC-015 の、2段のヘッダーと上部の横スクロールタブを、1段のヘッダーと画面の下の5つのタブに改めた。
+- v4 r2（2026-12-25）：GitHub App の登録に合わせ、gwt に入れる公開の値と、App の秘密鍵を使わないことを設計に書いた。
