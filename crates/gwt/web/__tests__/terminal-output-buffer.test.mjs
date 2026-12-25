@@ -123,6 +123,93 @@ test("RAW project capacity includes issued writes until their own callback compl
   assert.equal(batcher.enqueue("one", "X"), false, "disposed write callbacks cannot free a new account");
 });
 
+function staleHarness(options = {}) {
+  const scheduler = manualScheduler(), shown = new Set(), writes = [], failures = [], dropped = [], refreshes = [];
+  const batcher = createTerminalOutputBatcher({
+    schedule: scheduler.schedule,
+    maxPendingBytesPerWindow: 6,
+    maxPendingBytesPerProject: 10,
+    projectForWindow: () => "project",
+    isShown: id => shown.has(id),
+    canWrite: id => shown.has(id),
+    write: (id, text, done) => { writes.push([id, text]); done(); },
+    onError: (error, id) => failures.push(id),
+    onStale: id => dropped.push(id),
+    onNeedsSnapshot: id => refreshes.push(id),
+    ...options,
+  });
+  return { scheduler, shown, writes, failures, dropped, refreshes, batcher };
+}
+
+test("a terminal nobody looks at drops its backlog and asks for one snapshot when shown", () => {
+  const { scheduler, shown, writes, failures, dropped, refreshes, batcher } = staleHarness();
+  batcher.enqueue("hidden", "abcdef");
+  assert.equal(batcher.enqueue("hidden", "g"), false);
+  assert.equal(batcher.enqueue("hidden", "more"), false);
+  scheduler.runAll();
+  assert.deepEqual([failures, dropped, refreshes], [[], ["hidden"], []]);
+  assert.equal(batcher.pendingCount("hidden"), 0);
+  shown.add("hidden");
+  batcher.schedulePending("hidden");
+  batcher.schedulePending("hidden");
+  assert.equal(batcher.enqueue("hidden", "torn"), false, "output before the snapshot has a gap in front of it");
+  scheduler.runAll();
+  assert.deepEqual([writes, refreshes], [[], ["hidden"]]);
+  batcher.beginSnapshot("hidden");
+  batcher.enqueue("hidden", "next");
+  batcher.finishSnapshot("hidden");
+  scheduler.runAll();
+  assert.deepEqual([writes, refreshes, failures], [[["hidden", "next"]], ["hidden"], []]);
+});
+
+test("a hidden terminal whose snapshot still waits drops that snapshot with its backlog", () => {
+  const { shown, failures, dropped, refreshes, batcher } = staleHarness();
+  batcher.beginSnapshot("hidden");
+  batcher.enqueue("hidden", "abcdef");
+  batcher.enqueue("hidden", "g");
+  assert.deepEqual([failures, dropped], [[], ["hidden"]]);
+  batcher.finishSnapshot("hidden"); // The old snapshot must not bridge the gap.
+  assert.equal(batcher.enqueue("hidden", "h"), false);
+  shown.add("hidden");
+  assert.equal(batcher.enqueue("hidden", "i"), false);
+  assert.deepEqual(refreshes, ["hidden"], "output reaching a shown terminal also asks");
+});
+
+test("a full project drops the largest hidden backlog before it fails a shown terminal", () => {
+  const { scheduler, shown, writes, failures, dropped, batcher } = staleHarness();
+  shown.add("shown");
+  batcher.enqueue("small", "ab");
+  batcher.enqueue("large", "abcdef");
+  assert.equal(batcher.enqueue("shown", "wxyz"), true);
+  scheduler.runAll();
+  assert.deepEqual([writes, failures, dropped], [[["shown", "wxyz"]], [], ["large"]]);
+  assert.equal(batcher.pendingCount("small"), 1);
+});
+
+test("a shown terminal still fails when it exceeds its own limit", () => {
+  const { shown, failures, dropped, batcher } = staleHarness();
+  shown.add("shown");
+  batcher.enqueue("hidden", "ab");
+  batcher.enqueue("shown", "abcdef");
+  assert.equal(batcher.enqueue("shown", "g"), false);
+  assert.deepEqual([failures, dropped], [["shown"], []]);
+  assert.equal(batcher.pendingCount("hidden"), 1);
+});
+
+test("a closed terminal leaves nothing stale behind for a new one with its id", () => {
+  const { shown, refreshes, batcher } = staleHarness();
+  for (const forget of [() => batcher.clear("pane"), () => batcher.prune(new Set())]) {
+    batcher.enqueue("pane", "abcdef");
+    batcher.enqueue("pane", "g");
+    forget();
+    shown.add("pane");
+    assert.equal(batcher.enqueue("pane", "new"), true);
+    shown.clear();
+    batcher.clear("pane");
+  }
+  assert.deepEqual(refreshes, []);
+});
+
 test("catalog pruning reclaims unmounted output without touching retained panes", () => {
   const scheduler = manualScheduler();
   const batcher = createTerminalOutputBatcher({
