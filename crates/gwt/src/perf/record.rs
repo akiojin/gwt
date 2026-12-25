@@ -160,7 +160,13 @@ impl PerfRecord {
         }
     }
 
-    pub fn dispatch(event: &str, summary: super::dispatch::DispatchSummary) -> Self {
+    /// `developer_mode` is the detail the window ran under, not the one in
+    /// force when the worker writes it.
+    pub fn dispatch(
+        event: &str,
+        summary: super::dispatch::DispatchSummary,
+        developer_mode: Option<super::developer::Stage>,
+    ) -> Self {
         let mut record = Self::sample(
             summary.window_ended_at,
             PerfStream::Ui,
@@ -173,6 +179,7 @@ impl PerfRecord {
             PerfUnit::Milliseconds,
         );
         record.record_type = PerfRecordType::GuiDispatchSummary;
+        record.developer_mode = developer_mode;
         record.dispatch = Some(summary);
         record
     }
