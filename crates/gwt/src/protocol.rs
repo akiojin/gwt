@@ -2856,6 +2856,12 @@ pub struct AgentRosterView {
     #[serde(default, skip_deserializing)]
     pub tuning_choices: Option<Vec<crate::launch_wizard::IssueMonitorAgentChoices>>,
     pub project_key: String,
+    /// The project this history belongs to (Issue #4777).
+    #[serde(default)]
+    pub project_name: String,
+    /// Its GitHub repository as `owner/repo`; absent when it cannot be read.
+    #[serde(default)]
+    pub repository: Option<String>,
     pub revision: u64,
     #[serde(default)]
     pub revision_decimal: String,
@@ -2950,6 +2956,10 @@ pub struct AgentAssignmentHistoryView {
     #[serde(default)]
     pub environment: Option<String>,
     pub issue_number: Option<u64>,
+    /// The Session recorded a repository other than the project's, so its
+    /// issue number is not one of the project's issues.
+    #[serde(default)]
+    pub other_repository: bool,
     pub title: Option<String>,
     pub result: Option<String>,
     pub started_at: String,
@@ -2962,6 +2972,9 @@ pub struct AgentPastContributorView {
     pub name: String,
     pub kind: String,
     pub issue_numbers: Vec<u64>,
+    /// Issues of Sessions recorded in another repository.
+    #[serde(default)]
+    pub other_repository_issue_numbers: Vec<u64>,
     pub first_posted_at: Option<String>,
     pub last_posted_at: Option<String>,
     pub post_count: Option<usize>,

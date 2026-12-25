@@ -4020,6 +4020,8 @@ mod tests {
                     roster: crate::AgentRosterView {
                         tuning_choices: None,
                         project_key: project_a().to_string(),
+                        project_name: "project".into(),
+                        repository: None,
                         revision,
                         revision_decimal: revision.to_string(),
                         members: Vec::new(),
@@ -4032,6 +4034,7 @@ mod tests {
                             name: "日本語🫧".repeat(64),
                             kind: "implementation".into(),
                             issue_numbers: vec![42],
+                            other_repository_issue_numbers: Vec::new(),
                             first_posted_at: None,
                             last_posted_at: None,
                             post_count: Some(0),
