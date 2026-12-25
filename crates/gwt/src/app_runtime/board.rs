@@ -779,8 +779,7 @@ impl AppRuntime {
                 let window_id = combined_window_id(&tab.id, &window.id);
                 windows.push(BoardRefreshWindow {
                     logs,
-                    all_view: logs
-                        || self.board_all_view_windows.contains(&window_id),
+                    all_view: logs || self.board_all_view_windows.contains(&window_id),
                     window_id,
                     tab_project_root: tab.project_root.clone(),
                 });
