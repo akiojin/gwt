@@ -22,6 +22,7 @@ export const DEFAULT_MAX_TOTAL_CHARS_PER_FLUSH = DEFAULT_MAX_CHARS_PER_FLUSH;
 export const DEFAULT_CATCH_UP_THRESHOLD_BYTES = 256 * 1024;
 export const DEFAULT_CATCH_UP_BUDGET_MS = 8;
 const DEFAULT_MAX_PENDING_BYTES_PER_WINDOW = 512 * 1024;
+const DEFAULT_SNAPSHOT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_PENDING_BYTES_PER_PROJECT = 4 * 1024 * 1024;
 
 // A document can become hidden after work is queued. Promote pending work to
@@ -144,6 +145,8 @@ export function createTerminalOutputBatcher({
   isShown,
   onStale,
   onNeedsSnapshot,
+  snapshotTimeoutMs = DEFAULT_SNAPSHOT_TIMEOUT_MS,
+  setTimer = (callback, delay) => setTimeout(callback, delay),
   maxCharsPerFlush = DEFAULT_MAX_CHARS_PER_FLUSH,
   maxWindowsPerFlush = DEFAULT_MAX_WINDOWS_PER_FLUSH,
   maxTotalCharsPerFlush = DEFAULT_MAX_TOTAL_CHARS_PER_FLUSH,
@@ -176,8 +179,8 @@ export function createTerminalOutputBatcher({
   const quiescedWindows = new Set();
   const failedWindows = new Set();
   const snapshotWindows = new Set();
-  // Windows whose unseen backlog was dropped. The value says whether their
-  // snapshot has been asked for; only a new snapshot makes them current again.
+  // Windows whose unseen backlog was dropped. The value is the request for
+  // their snapshot, once made; only a new snapshot makes them current again.
   const staleWindows = new Map();
   const retainedByWindow = new Map();
   const retainedByProject = new Map();
@@ -232,14 +235,21 @@ export function createTerminalOutputBatcher({
   function markStale(windowId) {
     discardPending(windowId);
     snapshotWindows.delete(windowId);
-    staleWindows.set(windowId, false);
+    staleWindows.set(windowId, null);
     onStale?.(windowId);
   }
 
   function refreshStale(windowId) {
-    if (staleWindows.get(windowId) !== false || !isShownImpl(windowId)) return;
-    staleWindows.set(windowId, true);
+    if (staleWindows.get(windowId) !== null || !isShownImpl(windowId)) return;
+    const request = {};
+    staleWindows.set(windowId, request);
     onNeedsSnapshot?.(windowId);
+    // The answer can be missing without an error, and until it comes the
+    // terminal shows an old screen. Recover the way a failed one does.
+    setTimer(() => {
+      if (staleWindows.get(windowId) !== request) return;
+      failWindow(windowId, new Error("Terminal snapshot did not arrive"));
+    }, snapshotTimeoutMs);
   }
 
   function dropHiddenBacklogs(project, bytes) {
