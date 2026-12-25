@@ -498,6 +498,10 @@ impl Poller {
             let Some(provider) = provider_for_tool(&account.tool) else {
                 continue;
             };
+            if account.uses_api_key() {
+                // Billed by use: no limit of a plan to read.
+                continue;
+            }
             let home = account.credential_home.as_deref().map(PathBuf::from);
             let mut row = match (provider, home) {
                 (_, None) => continue,
@@ -1883,6 +1887,7 @@ mod tests {
             added_at: None,
             origin: None,
             sign_in_identity: None,
+            api_key_end: None,
         });
         let state = || AccountState {
             codex_auth_observed: true,
@@ -1941,6 +1946,7 @@ mod tests {
                 added_at: None,
                 origin: None,
                 sign_in_identity: None,
+                api_key_end: None,
             });
         }
         let config = UsageConfig {

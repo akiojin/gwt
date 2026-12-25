@@ -9,6 +9,7 @@
 //! ([`crate::issue_monitor::ProjectExecutionEnvironment`]). Agent priorities
 //! are machine-wide and are saved with the definitions they reference.
 
+pub mod api_key_accounts;
 pub mod model_servers;
 
 use std::{
@@ -65,9 +66,18 @@ pub struct Account {
     /// The login reported by Copilot itself. This is public account metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_identity: Option<String>,
+    /// The last characters of the API key the person added this account with
+    /// ([`api_key_accounts`]). `None` for an account with a sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_end: Option<String>,
 }
 
 impl Account {
+    /// Whether the person added it with an API key instead of a sign-in.
+    pub fn uses_api_key(&self) -> bool {
+        self.api_key_end.is_some()
+    }
+
     /// Whether the person named it, instead of gwt: the tool's name, with a
     /// number from the second account on.
     pub fn has_given_name(&self) -> bool {
@@ -364,6 +374,7 @@ impl Store {
             added_at: Some(gwt_core::timestamp::UtcTimestamp::now()),
             origin: Some(AccountOrigin::Added),
             sign_in_identity: None,
+            api_key_end: None,
         };
         if self.environment_for_tool(&account.tool).is_none() {
             self.environments.push(ExecutionEnvironment {
@@ -374,8 +385,52 @@ impl Store {
                 runtime: RuntimeOptions::default(),
             });
         }
-        self.accounts.push(account.clone());
+        let slot = self.plan_slot(&account.tool);
+        self.accounts.insert(slot, account.clone());
+        self.add_to_order(&account.id);
         Ok(account)
+    }
+
+    /// Where a new account of `tool` goes: last, but before the API keys at
+    /// the end of its order, so that a plan is used up before anything is
+    /// billed. An API key the person moved ahead of a plan stays there.
+    fn plan_slot(&self, tool: &str) -> usize {
+        let keys_at_the_end = self
+            .accounts
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, account)| account.tool == tool)
+            .take_while(|(_, account)| account.uses_api_key());
+        keys_at_the_end
+            .last()
+            .map_or(self.accounts.len(), |(index, _)| index)
+    }
+
+    /// The same place for a new account in the one order across the tools.
+    fn add_to_order(&mut self, account_id: &str) {
+        if self.account_order.is_empty() {
+            return;
+        }
+        let keys_at_the_end = self.account_order.iter().rev().take_while(|id| {
+            self.account(id)
+                .is_some_and(|account| account.uses_api_key())
+        });
+        let place = self.account_order.len() - keys_at_the_end.count();
+        self.account_order.insert(place, account_id.to_owned());
+        self.sort_accounts();
+    }
+
+    /// A new API key is used after everything else.
+    fn use_last(&mut self, account_id: &str) {
+        if let Some(index) = self.accounts.iter().position(|a| a.id == account_id) {
+            let account = self.accounts.remove(index);
+            self.accounts.push(account);
+        }
+        if !self.account_order.is_empty() {
+            self.account_order.retain(|id| id != account_id);
+            self.account_order.push(account_id.to_owned());
+        }
     }
 
     fn pool_account_index(&self, account_id: &str) -> Result<usize, Refusal> {
@@ -601,7 +656,8 @@ impl Store {
 
     fn insert_default_account(&mut self, tool: &str) -> &mut Account {
         let name = format!("{} 1", tool_name(tool));
-        self.accounts.push(Account {
+        let slot = self.plan_slot(tool);
+        let account = Account {
             id: tool.to_owned(),
             tool: tool.to_owned(),
             name: name.clone(),
@@ -609,7 +665,10 @@ impl Store {
             added_at: None,
             origin: None,
             sign_in_identity: None,
-        });
+            api_key_end: None,
+        };
+        self.accounts.insert(slot, account);
+        self.add_to_order(tool);
         if self.environment_for_tool(tool).is_none() {
             self.environments.push(ExecutionEnvironment {
                 id: tool.to_owned(),
@@ -619,7 +678,7 @@ impl Store {
                 runtime: RuntimeOptions::default(),
             });
         }
-        self.accounts.last_mut().expect("just inserted account")
+        &mut self.accounts[slot]
     }
 
     fn adopt_defaults(&mut self, mut probe: impl FnMut(&str) -> Option<Option<String>>) {
@@ -665,11 +724,15 @@ impl Store {
             .find_map(|&account| usable(account).map(|launch| (account, launch)))
     }
 
-    /// The contracts of `tool` gwt may choose by itself, in their order. One
-    /// that is billed per request is among them only when the user put it
+    /// The accounts of `tool` gwt may choose by itself, in their order. An API
+    /// key the person added in gwt is one of them: adding it was the consent
+    /// (runtime-environment-model FR-031). A sign-in of the tool that turns out
+    /// to be billed per request is among them only when the person put it
     /// first: running out of a plan is no permission to pay more.
     pub(crate) fn accounts_without_extra_charge(&self, tool: &str) -> Vec<&str> {
-        let billed = crate::account_homes::is_billed_by_api_key;
+        let billed = |account: &Account| {
+            !account.uses_api_key() && crate::account_homes::is_billed_by_api_key(account)
+        };
         let pool = self.accounts.iter().filter(|account| account.tool == tool);
         let may_bill = pool.clone().next().is_some_and(billed);
         pool.filter(|account| may_bill || !billed(account))
@@ -1236,7 +1299,8 @@ fn save_verified_copilot_account(
         created = Some((account.id.clone(), true));
         store
             .accounts
-            .last_mut()
+            .iter_mut()
+            .find(|added| added.id == account.id)
             .expect("just added account")
             .sign_in_identity = Some(identity.to_owned());
         Ok(())
@@ -1890,6 +1954,7 @@ mod tests {
                 added_at: None,
                 origin: None,
                 sign_in_identity: None,
+                api_key_end: None,
             });
         }
     }

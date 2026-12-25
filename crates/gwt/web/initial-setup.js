@@ -27,13 +27,18 @@ const COPY = {
     again: "Check again",
     next: "Next",
     copy: "Copy",
+    apiKey: {
+      label: service => `${service} API key`,
+      note: service => `${service} bills you for what gwt uses with this key.`,
+      save: "Add", saving: "Checking the key…",
+    },
     identity: { name: "Name", email: "Email", save: "Save", saving: "Saving…" },
     needs: list => `You can go on once ${list} ready.`,
   },
   crew: {
     title: "Your Project Manager and agents",
     lead: "You can start as it is and change everything later.",
-    notice: "The Project Manager and the agents change files and run commands without asking each time. What they use comes from the plans you signed in to.",
+    notice: "The Project Manager and the agents change files and run commands without asking each time. What they use comes from the accounts you added.",
     pm: "Overall Project Manager",
     pmNote: "gwt picks the model. The Project Manager always runs on the strongest level.",
     agents: "Agents",
@@ -83,6 +88,15 @@ function rowOf(state, check) {
     act("cancelSignIn", "Cancel", false);
     return row;
   }
+  if (state.key?.target === id && tool?.api_key) {
+    const { service, refusal } = tool.api_key;
+    const { saving } = state.key;
+    const copy = COPY.connect.apiKey;
+    row.key = refusal ? null : { label: copy.label(service), note: copy.note(service), save: saving ? copy.saving : copy.save, saving: saving || !state.connected };
+    row.help = refusal || "";
+    if (!saving) act("cancelKey", refusal ? "Close" : "Cancel", false);
+    return row;
+  }
   if (state.installing[id]) {
     row.busy = "Installing";
     row.detail = "Installing on this computer.";
@@ -94,6 +108,7 @@ function rowOf(state, check) {
         : check.account ? `Signed in as ${check.account}` : "Signed in";
     if (tool?.runs_work === false) row.detail += ". gwt does not start work with it by itself.";
     if (tool?.add_account) act("addAccount", "Add account", false);
+    if (tool?.api_key) act("apiKey", "Add API key", false);
     return row;
   }
   // A tool that is not installed is its name and one button; what stands in
@@ -132,6 +147,7 @@ function rowOf(state, check) {
   } else if (reason === "not_signed_in") {
     row.detail = id === "github" ? "Used for issues and for merging changes" : "";
     act("signIn", "Sign in");
+    if (tool?.api_key) act("apiKey", "Use an API key", false);
   } else if (reason === "no_answer") {
     row.detail = tool?.sign_in === "elsewhere" ? "Installed. Sign in to it from its own app or command line."
       : "Installed. It has no way to tell gwt whether it is signed in.";
@@ -149,6 +165,7 @@ function rowOf(state, check) {
         : "Could not check.";
     if (id === "git" || tool?.sign_in === "elsewhere") return row;
     if (reason === "check_failed") act("signIn", "Sign in", false);
+    if (tool?.api_key) act("apiKey", "Use an API key", false);
   }
   return row;
 }
@@ -226,7 +243,7 @@ function setupView(state) {
 
 const EMPTY = Object.freeze({
   connected: false, active: false, step: 1, checks: null, canContinue: false, checking: false,
-  installing: {}, plan: null, errors: {}, signingIn: null, adding: false, login: null, gitName: "", gitEmail: "", savingIdentity: false,
+  installing: {}, plan: null, errors: {}, signingIn: null, adding: false, key: null, login: null, gitName: "", gitEmail: "", savingIdentity: false,
   view: null, crew: null, created: false, starting: false, error: "", editor: null,
 });
 
@@ -280,11 +297,22 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
       } else if (kind === "addAccount") {
         const unfinished = state.read().checks?.find(check => check.id === id)?.tool?.add_account?.unfinished;
         startSignIn(id, unfinished ? { kind: "sign_in_pool_account", account_id: unfinished } : { kind: "add_pool_account", tool: id }, true);
+      } else if (kind === "apiKey") {
+        closeLogin();
+        set(current => ({ key: { target: id, saving: false }, errors: { ...current.errors, [id]: "" } }));
+      } else if (kind === "cancelKey") {
+        set({ key: null });
       } else if (kind === "addPermission") {
         startSignIn(id, { kind: "start_github_sign_in", add_permission: true });
       } else if (kind === "cancelSignIn") {
         closeLogin();
       }
+    },
+    // The key goes to the backend and never enters the state.
+    saveKey: (tool, key) => {
+      if (!key.trim() || state.read().key?.saving) return;
+      if (send({ kind: "save_api_key_account", tool, key: key.trim() }) === "unavailable") return;
+      set(current => ({ key: { target: tool, saving: true }, errors: { ...current.errors, [tool]: "" } }));
     },
     copy: text => copyText(text),
     identity: patch => set(patch),
@@ -393,7 +421,15 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         login = { id: event.login_id, chunks: [], terminal: null };
         set(current => ({ signingIn: null, adding: false, login: { id: event.login_id, target: current.signingIn } }));
         break;
+      case "execution_environments":
+        set({ key: null });
+        check();
+        break;
       case "execution_environment_error":
+        if (state.read().key?.saving) {
+          set(({ key, errors }) => ({ key: { ...key, saving: false }, errors: { ...errors, [key.target]: event.message || "The key could not be added." } }));
+          break;
+        }
         set(current => ({ signingIn: null, adding: false, errors: { ...current.errors, [current.signingIn]: event.message || "The account could not be added." } }));
         break;
       case "pool_account_login_output":
@@ -414,7 +450,8 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         return Boolean(current.starting || current.checking || current.savingIdentity || current.signingIn);
       case "supported_agent_maintenance": return Boolean(current.installing[event.agent_id]) && !event.pending;
       case "pool_account_login_started": return Boolean(current.signingIn) && (current.adding || current.signingIn === event.account_id);
-      case "execution_environment_error": return Boolean(current.adding && current.signingIn);
+      case "execution_environments": return Boolean(current.key?.saving);
+      case "execution_environment_error": return Boolean(current.key?.saving || (current.adding && current.signingIn));
       case "pool_account_login_output":
       case "pool_account_login_finished": return current.login?.id === event.login_id;
       default: return false;
@@ -423,7 +460,7 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
   // Answers to requests in flight do not come after a lost connection.
   function connectionLost() {
     login = null;
-    set({ connected: false, checking: false, savingIdentity: false, starting: false, login: null, signingIn: null, installing: {} });
+    set({ connected: false, checking: false, savingIdentity: false, starting: false, login: null, signingIn: null, key: null, installing: {} });
   }
 
   function connected() {

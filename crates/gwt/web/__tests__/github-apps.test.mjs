@@ -213,6 +213,64 @@ test("an App is made only under the person's own account", async () => {
   at.restore();
 });
 
+test("gwt offers no App here before it knows whose account the person has", async () => {
+  const elsewhere = { account: "acme", repository: "acme/site" };
+  const unknown = view("not_created", elsewhere, { mine: mine("not_created", { account: "", repository: "" }) });
+  const at = page();
+  at.apps.mountIdentity(at.main);
+  await settled(at, unknown);
+  assert.equal(at.main.querySelector("button"), null);
+  assert.doesNotMatch(at.main.textContent, /belongs to/);
+  at.restore();
+
+  // A dialog that is open when it turns out goes away.
+  const open = await opened();
+  assert.ok(open.find("[data-github-app-go]"));
+  await open.answer(view("not_created", elsewhere));
+  assert.equal(open.find("[role=dialog]"), null);
+  assert.deepEqual(open.actions(), []);
+  open.restore();
+});
+
+test("a key on its way keeps the App from being changed, and its outcome stays with its App", async () => {
+  let done;
+  const at = page({ post: () => new Promise(resolve => { done = resolve; }) });
+  at.apps.mountApps(at.main);
+  const other = app("ready", { record_id: "r9", account: "acme", repository: "acme/site", name: "gwt-acme", bot_login: "gwt-acme[bot]" });
+  const found = own("key_missing", { ...MADE, settings_url: "https://github.com/settings/apps/gwt-octo/" }, { others: [other] });
+  await settled(at, found);
+  at.find('[data-github-app="mine"] button').click();
+  await at.settle();
+  await at.answer(found);
+  at.find("[data-github-app-make-key]").click();
+  await at.settle();
+  const input = at.find("[data-github-app-file]");
+  Object.defineProperty(input, "files", { value: [{ size: 1700, text: async () => "PEM" }], configurable: true });
+  input.dispatchEvent(new at.document.defaultView.Event("change", { bubbles: true }));
+  await at.settle();
+  await at.answer(found, { open: "/github-app/key?ticket=t1" });
+
+  // Coming back to the window reads again; the answer does not end the upload.
+  at.actions();
+  at.focus();
+  await at.answer(found);
+  at.apps.connectionLost();
+  await at.settle();
+  assert.doesNotMatch(at.text(), /connection to gwt was lost/i);
+  assert.ok(at.find("[data-github-app-remove]").disabled);
+
+  // Another App's dialog stays when the upload ends.
+  await at.press("Close");
+  at.find('[data-github-app="r9"] button').click();
+  await at.settle();
+  done({ error: "GitHub does not accept this key." });
+  await at.settle();
+  assert.match(at.find("[role=dialog]").textContent, /gwt-acme/);
+  assert.doesNotMatch(at.find("[role=dialog]").textContent, /does not accept this key/);
+  assert.ok(!at.find("[data-github-app-remove]").disabled);
+  at.restore();
+});
+
 test("setting up opens GitHub in the tab the press reserved, and follows it", async () => {
   const at = await opened();
   await at.answer();
