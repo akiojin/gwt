@@ -2081,6 +2081,7 @@ fn sample_runtime_with_events(
         active_tab_id: active_tab_id.map(str::to_owned),
         project_states: super::initial_project_states(&project_tab_incarnations),
         project_aggregates: HashMap::new(),
+        sent_side_list: None,
         next_project_aggregate_revision: 0,
         notification_coordinator: Default::default(),
         project_tab_incarnations,
