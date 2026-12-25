@@ -151,7 +151,7 @@ pub struct ResolvedRunner {
     pub base_args: Vec<String>,
 }
 
-fn command_basename(command: &str) -> &str {
+pub(crate) fn command_basename(command: &str) -> &str {
     Path::new(command)
         .file_name()
         .and_then(|name| name.to_str())
@@ -160,7 +160,7 @@ fn command_basename(command: &str) -> &str {
 
 // Legacy Session migration still accepts historical Codex package argv.
 // New built-in launches always use the installed command.
-fn codex_runner_prefix_len(command: &str, args: &[String]) -> Option<usize> {
+pub(crate) fn codex_runner_prefix_len(command: &str, args: &[String]) -> Option<usize> {
     let command = command_basename(command);
     if ["codex", "codex.exe", "codex.cmd"]
         .iter()

@@ -1614,10 +1614,13 @@ pub fn close_stopped_session(
 
 pub fn launch_error_terminal_bytes(detail: &str) -> Vec<u8> {
     let mut message = String::from("\r\n[gwt] Launch failed before PTY started.\r\n");
-    let detail = detail.trim();
-    if !detail.is_empty() {
-        message.push_str("[gwt] ");
-        message.push_str(detail);
+    // A terminal goes down a row on a line feed and keeps its column, so each
+    // line of the reason has to end the way a program's output does.
+    for (index, line) in detail.trim().lines().enumerate() {
+        if index == 0 {
+            message.push_str("[gwt] ");
+        }
+        message.push_str(line);
         message.push_str("\r\n");
     }
     message.into_bytes()
@@ -3909,6 +3912,27 @@ pub fn qualify_window_projection(window: &mut crate::PersistedWindowState, tab_i
             issue_window_id, ..
         } => *issue_window_id = format!("{tab_id}::{issue_window_id}"),
         crate::WindowPlacement::Surface => {}
+    }
+}
+
+#[cfg(test)]
+mod launch_error_terminal_tests {
+    #[test]
+    fn every_line_of_the_reason_starts_at_the_left_edge() {
+        let mut parser = vt100::Parser::new(6, 60, 0);
+        parser.process(&super::launch_error_terminal_bytes(
+            "docker is not running\nstart it and try again\r\nthen launch\n",
+        ));
+        let rows: Vec<String> = parser.screen().rows(0, 60).collect();
+        assert_eq!(
+            rows[1..5],
+            [
+                "[gwt] Launch failed before PTY started.",
+                "[gwt] docker is not running",
+                "start it and try again",
+                "then launch",
+            ]
+        );
     }
 }
 

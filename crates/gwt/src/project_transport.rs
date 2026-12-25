@@ -807,6 +807,7 @@ pub struct ClientQueue {
     input_close_requested: std::sync::atomic::AtomicBool,
     native_input_permits:
         Mutex<Vec<std::sync::Weak<crate::mobile_input_permit::NativeInputPermit>>>,
+    sent: crate::perf::developer::SentLedger,
 }
 
 impl Default for ClientQueue {
@@ -817,6 +818,7 @@ impl Default for ClientQueue {
             input_liveness: std::sync::RwLock::new(true),
             input_close_requested: std::sync::atomic::AtomicBool::new(false),
             native_input_permits: Mutex::default(),
+            sent: Default::default(),
         }
     }
 }
@@ -1068,8 +1070,15 @@ impl ClientQueue {
         // Materialization can encode a large patch or wait for another
         // client's shared encoding. Never hold the producer's queue mutex.
         drop(state);
+        let payload = Arc::clone(entry.payload.serialized());
+        crate::perf::developer::record_sent(
+            &self.sent,
+            entry.kind,
+            entry.coalesce_key.as_deref(),
+            &payload,
+        );
         Some(DrainStep::Message {
-            payload: Arc::clone(entry.payload.serialized()),
+            payload,
             source_project: entry.source_project,
             kind: entry.kind,
             repair_panes,
@@ -5232,6 +5241,28 @@ mod tests {
         }
     }
 
+    // SPEC developer-mode AC-002: recording what was sent changes nothing in it.
+    #[test]
+    fn a_client_receives_the_same_messages_with_and_without_developer_mode() {
+        let events: Vec<_> = (0..(LOSSY_HIGH_WATER + 5))
+            .map(|index| prepare_outbound(&log_appended(&format!("entry-{}", index % 3))))
+            .collect();
+        let received = || {
+            let queue = ClientQueue::default();
+            for event in &events {
+                queue.enqueue(event);
+            }
+            drain_all(&queue)
+        };
+
+        let plain = received();
+        crate::perf::developer::start_capture(crate::perf::developer::CaptureScope::Sent, 60)
+            .unwrap();
+        assert_eq!(received(), plain);
+        let recorded = crate::perf::developer::stop_and_count();
+        assert_eq!(recorded, plain.0.len());
+    }
+
     // Issue #5016 AC-14: a live Logs append dropped under queue pressure is a
     // hole the receiver cannot see. The queue must hand the client exactly one
     // gap notice, after every append that survived, so it re-reads the slice.
@@ -5300,7 +5331,7 @@ mod tests {
     // Issue #5016 AC-14 (T-TRES): a reply that ends a pending UI state or
     // mutates a model the UI never re-reads must survive a lossy flood.
     // Dropping one left the surface waiting until the next reconnect.
-    const REQUEST_TERMINAL_RESPONSES: [&str; 15] = [
+    const REQUEST_TERMINAL_RESPONSES: [&str; 16] = [
         "branch_cleanup_result",
         "clone_project_done",
         "clone_project_parent_selected",
@@ -5314,6 +5345,7 @@ mod tests {
         "ui_trace_saved",
         "hook_doctor",
         "bug_report",
+        "developer_mode",
         "orphan_daemon_result",
         "project_closed",
     ];

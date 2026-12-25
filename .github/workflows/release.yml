@@ -224,6 +224,21 @@ jobs:
         timeout-minutes: 18
       - name: Build gwt bundle binaries
         run: cargo build --release -p gwt --target ${{ matrix.target }} --bin gwt --bin gwtd
+      # Nothing else runs the files that ship. The Intel macOS build has no
+      # runner of its own architecture here; on Windows gwt has no console.
+      - name: Check the version the binaries report
+        if: matrix.platform != 'macos-x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in ${{ runner.os == 'Windows' && 'gwtd' || 'gwt gwtd' }}; do
+            reported="$("target/${{ matrix.target }}/release/$name" --version)"
+            echo "$name: $reported"
+            case " $reported " in
+              *" $RELEASE_VERSION "*) ;;
+              *) echo "::error::$name reports \"$reported\", not $RELEASE_VERSION"; exit 1 ;;
+            esac
+          done
       - name: Prepare macOS signing keychain
         if: runner.os == 'macOS'
         shell: bash
@@ -313,46 +328,35 @@ jobs:
 
   build-msi:
     name: Build MSI installer (Windows)
-    needs: create-tag
+    # Packages the binaries build-gwt built, as build-dmg does. It used to
+    # repeat the same 38-minute release build on a second Windows runner.
+    needs: [create-tag, build-gwt]
     if: needs.create-tag.outputs.tag_name != ''
     runs-on: windows-latest
     env:
       RELEASE_VERSION: ${{ needs.create-tag.outputs.version }}
       WIX_VERSION: "6.0.2"
     steps:
+      # The installer definition and its icon come from the repository.
       - uses: actions/checkout@v7
-      # Issue #8213: develop carries the version of the last formal release.
-      # A release candidate is built from that source with its own version, so
-      # the binary reports `X.Y.Z-rc.N` to the update check. The edit stays in
-      # this checkout; Cargo rewrites Cargo.lock for the workspace packages.
-      - name: Apply release candidate version
-        if: needs.create-tag.outputs.prerelease == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          perl -0pi -e 's/^version = "[^"]+"/version = "$ENV{RELEASE_VERSION}"/m' Cargo.toml
-          grep -m1 '^version = ' Cargo.toml
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/download-artifact@v8
         with:
-          targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: gwt-msi
-        continue-on-error: true
+          name: gwt-windows-x86_64.zip
+          path: build-gwt-artifact
+      - name: Unpack the release binaries
+        run: Expand-Archive -Path build-gwt-artifact/gwt-windows-x86_64.zip -DestinationPath bin
       - name: Install WiX Toolset
         run: |
           dotnet tool install --global wix --version $env:WIX_VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           wix extension add -g WixToolset.UI.wixext/$env:WIX_VERSION
-      - name: Build gwt bundle binaries
-        run: cargo build --release -p gwt --target x86_64-pc-windows-msvc --bin gwt --bin gwtd
       - name: Build MSI
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           # An MSI ProductVersion is numeric. Every candidate of X.Y.Z and its
           # formal release carry X.Y.Z; wix/main.wxs lets one replace another.
           $msiVersion = $env:RELEASE_VERSION -replace '-rc\..*$', ''
-          wix build -arch x64 -ext WixToolset.UI.wixext/$env:WIX_VERSION -out dist/gwt-windows-x86_64.msi -src wix/main.wxs -d Version=$msiVersion -bindpath gwt=target/x86_64-pc-windows-msvc/release
+          wix build -arch x64 -ext WixToolset.UI.wixext/$env:WIX_VERSION -out dist/gwt-windows-x86_64.msi -src wix/main.wxs -d Version=$msiVersion -bindpath gwt=bin
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -610,10 +614,13 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/test.yml
 
+  # Lint decides nothing below. Started with the rest, its macOS Clippy took a
+  # macOS runner while `Check (macOS)`, which upload-release waits for, stood
+  # in the queue for 25 minutes (v9.187.0-rc.369).
   verify-lint:
     name: Verify Lint
-    needs: create-tag
-    if: needs.create-tag.outputs.prerelease == 'true'
+    needs: [create-tag, verify-build]
+    if: ${{ !cancelled() && needs.create-tag.outputs.prerelease == 'true' }}
     permissions:
       actions: read
       contents: read
@@ -646,6 +653,28 @@ jobs:
           path: artifacts
       - name: Display artifacts
         run: find artifacts -type f | head -20
+      # Issue #9158 / #9159: which specs, at which version and with which test
+      # results, and which third-party parts this release holds. A list that
+      # cannot be made stops the release here, before anything is published.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: List the specs and the shipped parts
+        env:
+          TAG_NAME: ${{ needs.create-tag.outputs.tag_name }}
+          VERSION: ${{ needs.create-tag.outputs.version }}
+          VERIFY_TEST: ${{ needs.verify-test.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p lists
+          # The frontend tests ran on this commit in the verify job, if at all.
+          PASSED=()
+          if [ "$VERIFY_TEST" = "success" ]; then
+            PASSED+=(--passed-by scripts/run-frontend-unit-tests.sh)
+          fi
+          node scripts/release_spec_evidence.mjs --tag "$TAG_NAME" "${PASSED[@]}" \
+            --out lists/gwt-spec-evidence.json --notes spec-notes.txt
+          node scripts/release_sbom.mjs --version "$VERSION" --out lists/gwt-sbom.cdx.json
       # Issue #8213: the release is created in this one final step, with every
       # asset already downloaded and every build job succeeded. Creating a
       # draft first and uploading afterwards left drafts behind whenever a run
@@ -666,6 +695,7 @@ jobs:
             echo "No release assets were downloaded" >&2
             exit 1
           fi
+          ASSETS+=(lists/gwt-spec-evidence.json lists/gwt-sbom.cdx.json)
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             if [ "$(gh release view "$TAG_NAME" --json isDraft --jq .isDraft)" = "false" ]; then
@@ -689,6 +719,9 @@ jobs:
           else
             NOTES="Release $TAG_NAME"
           fi
+          NOTES="${NOTES}
+
+          $(cat spec-notes.txt)"
 
           # With assets, gh keeps the release unpublished until every upload
           # has finished, then publishes it.
