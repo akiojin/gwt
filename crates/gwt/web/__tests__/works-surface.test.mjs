@@ -782,7 +782,7 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     classifyProjectWindowVisibility, send: noop, applyVisibilityTransition: noop, activateTerminalOnReveal: noop,
     disposePmChat: noop, removePmWindowState: noop, cancelAnimationFrame: noop, terminalViewportRefreshScheduler: { clear: noop },
     agentAttentionToaster: { forgetWindow: noop }, alertsToasts: { dismiss: noop }, settingsNavigationModel: createUiStateStore({}),
-    terminalOutputBatcher: outputBatcher || { clear: id => events.push(`clear:${id}`) }, disposeProfileWindow: noop, disposeIndexSearchWindow: noop,
+    terminalOutputBatcher: outputBatcher || { clear: id => events.push(`clear:${id}`) }, disposeProfileWindow: noop, disposeIndexSearchWindow: noop, removeIssueWindowHeader: noop,
     clearKnowledgeBridgeState: noop, workspaceOverviewSurface: { deleteState: noop }, clearBranchCleanupForWindow: noop,
     agentKanbanSurface: { dispose: noop },
     pmSettingsPanel: { unmount: noop }, disposeSettingsBody: noop, disposeTerminalBody: noop, ensureWindow: noop, recomputeOperatorTelemetry: noop,

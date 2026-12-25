@@ -3097,18 +3097,11 @@ fn embedded_web_profile_root_is_constrained_to_window_body() {
 /// shared toolbar.
 #[test]
 fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
-    // SPEC-3064 Phase 3 (E6): window mounts moved into per-window surface
-    // modules, so the layout-primitive adoption contract checks the full
-    // shipped JS bundle instead of app.js alone.
-    let js = frontend_bundle_source();
-
-    let split_adopters = ["knowledge-split workspace-split"];
-    for needle in split_adopters {
-        assert!(
-                js.contains(needle),
-                "expected window-mount output to compose `{needle}` so split layouts share the primitive",
-            );
-    }
+    let window = include_str!("../web-react/src/surfaces/IssueWindow.jsx");
+    assert!(
+        window.contains(r#"className="knowledge-split workspace-split "#),
+        "expected the Tasks window to compose the split primitive so split layouts share it",
+    );
 
     let scroll_adopters = [
         (
