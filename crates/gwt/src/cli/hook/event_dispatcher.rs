@@ -801,6 +801,11 @@ fn handle_stop(
         crate::daemon_runtime::handle_coordination_event(event, input)
     })?;
 
+    // What the person asked in this turn waits for the PM by itself.
+    run_value(event, "pm-request-intake", || {
+        super::pm_request_intake::settle(IntentBoundaryEvent::Stop, worktree_root, current_session)
+    });
+
     let reminder = run_step(event, "board-reminder", || {
         board_reminder::handle_with_input(event, input)
     })?;
@@ -1083,10 +1088,15 @@ fn append_pm_standing_context(
     } else {
         output
     };
+    let session = crate::cli::pm::ambient_session_id();
+    super::pm_request_intake::settle(event, worktree_root, session.as_deref());
+    let current = session
+        .filter(|_| event == IntentBoundaryEvent::UserPromptSubmit)
+        .and_then(|session| super::pm_reporting::current_candidate_id(worktree_root, &session));
     append_additional_context(
         output,
         event,
-        super::pm_reporting::request_task_context(worktree_root),
+        super::pm_reporting::request_task_context(worktree_root, current),
     )
 }
 
@@ -2781,7 +2791,7 @@ mod tests {
             let end = started + USER_PROMPT_SUBMIT_HOOK_DEADLINE;
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(end);
             let _after_receipt = gwt_core::operation_deadline::ScopedOperationClock::set(end);
-            let context = super::super::pm_reporting::request_task_context(&pm).unwrap();
+            let context = super::super::pm_reporting::request_task_context(&pm, None).unwrap();
             assert!(
                 context.contains("revision 4, unfinished 1, review required 1"),
                 "{context}"
@@ -2790,7 +2800,7 @@ mod tests {
         {
             let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "second");
             let _spent = ScopedDeadlineBudget::pin(&REQUEST_TASK_READ_BUDGET, Duration::ZERO);
-            let context = super::super::pm_reporting::request_task_context(&pm).unwrap();
+            let context = super::super::pm_reporting::request_task_context(&pm, None).unwrap();
             assert!(
                 context.contains("Request tasks degraded (deadline)"),
                 "{context}"

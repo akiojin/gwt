@@ -1521,9 +1521,10 @@ fn native_request_tasks(
     capture: Option<&NativeCaptureRequest>,
 ) -> Result<serde_json::Value, gwt_core::pm_request_tasks::TaskError> {
     use crate::pm_conversation::{
-        native_request_source_id, PmConversationAvailability, PmConversationRole,
+        native_intake_source, native_request_source_id, PmConversationAvailability,
+        PmConversationRole,
     };
-    use gwt_core::pm_request_tasks::{Action, Actor, ActorKind, IntakeSource, Request, TaskError};
+    use gwt_core::pm_request_tasks::{Action, Actor, ActorKind, Request, TaskError};
     use serde_json::json;
 
     gwt_agent::validate_session_id_path_component(actor).map_err(|_| TaskError::Unauthorized)?;
@@ -1616,27 +1617,19 @@ fn native_request_tasks(
         }
         // Both source and intake actor survive replacement of the GWT Session.
         // Native provenance is tracking data, never instruction authority.
-        let native_session = serde_json::to_string(&(provider, conversation_id))
-            .map_err(|error| TaskError::Invalid(error.to_string()))?;
-        let source = IntakeSource {
-            id: native_request_source_id(provider, conversation_id, &message.id),
-            project_key: record
-                .project_dir
-                .file_name()
-                .and_then(|key| key.to_str())
-                .ok_or(TaskError::ForeignProject)?
-                .into(),
-            original: message.text.clone(),
-            authority: gwt_core::user_instruction::InstructionAuthority {
-                session_id: native_session.clone(),
-                turn_id: message.id.clone(),
-                prompt_sha256,
-            },
-        };
+        let source = native_intake_source(
+            &record.project_dir,
+            provider,
+            conversation_id,
+            &message.id,
+            &prompt_sha256,
+            &message.text,
+        )
+        .ok_or(TaskError::ForeignProject)?;
         let receipt = store.apply(
             &Actor {
                 kind: ActorKind::Intake,
-                id: native_session,
+                id: source.authority.session_id.clone(),
             },
             &Request {
                 operation_id: request.operation_id.clone(),

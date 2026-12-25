@@ -35,7 +35,7 @@ struct TurnReceipt {
     theme_reminder_sent: bool,
 }
 
-fn project_store(repo: &Path) -> PathBuf {
+pub(super) fn project_store(repo: &Path) -> PathBuf {
     repo.ancestors()
         .find_map(|ancestor| {
             crate::pm_registry::pm_worktree_store_dir(ancestor).or_else(|| {
@@ -199,19 +199,19 @@ pub(crate) fn candidate_inventory(project: &Path) -> io::Result<(bool, Vec<Strin
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct IntakeCandidate {
+pub(super) struct IntakeCandidate {
     schema_version: u32,
     state: String,
     project_key: String,
-    observation: IntakeObservation,
+    pub(super) observation: IntakeObservation,
     original: String,
-    prompt_sha256: String,
+    pub(super) prompt_sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct IntakeObservation {
-    session_id: String,
+pub(super) struct IntakeObservation {
+    pub(super) session_id: String,
     turn_id: String,
 }
 
@@ -251,6 +251,10 @@ fn read_candidate_record(reader: impl Read) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn read_intake_candidate(project: &Path, id: &str) -> io::Result<serde_json::Value> {
+    serde_json::to_value(load_intake_candidate(project, id)?).map_err(io::Error::other)
+}
+
+pub(super) fn load_intake_candidate(project: &Path, id: &str) -> io::Result<IntakeCandidate> {
     let file = open_intake_candidate(project, id)?;
     if file.metadata()?.len() > MAX_CANDIDATE_RECORD_BYTES {
         return Err(io::Error::from(io::ErrorKind::FileTooLarge));
@@ -272,7 +276,42 @@ pub(crate) fn read_intake_candidate(project: &Path, id: &str) -> io::Result<serd
             "PM candidate identity or content does not match",
         ));
     }
-    serde_json::to_value(candidate).map_err(io::Error::other)
+    Ok(candidate)
+}
+
+/// Every unprocessed input of the project, the latest first.
+pub(super) fn intake_candidates_newest_first(project: &Path) -> io::Result<Vec<String>> {
+    let mut ids: Vec<_> = candidate_inventory(project)?
+        .1
+        .into_iter()
+        .map(|id| {
+            let written = open_intake_candidate(project, &id)
+                .and_then(|file| file.metadata()?.modified())
+                .ok();
+            (written, id)
+        })
+        .collect();
+    ids.sort_by(|left, right| right.cmp(left));
+    Ok(ids.into_iter().map(|(_, id)| id).collect())
+}
+
+/// Called only after the saved request that stands for it was read back.
+pub(super) fn remove_intake_candidate(project: &Path, id: &str) -> io::Result<()> {
+    drop(open_intake_candidate(project, id)?);
+    let directory = candidate_directory(project)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "PM candidate not found"))?;
+    fs::remove_file(directory.join(format!("{id}.json")))
+}
+
+/// The input of the turn this session is in, as its receipt names it.
+pub(super) fn current_candidate_id(worktree: &Path, session: &str) -> Option<String> {
+    let turn = read_receipt(worktree, session)
+        .ok()??
+        .unverified_intake_candidate_id?;
+    Some(format!(
+        "{}/{turn}",
+        crate::pm_registry::pm_delivery_prompt_sha256(session)
+    ))
 }
 
 /// Recovery bytes only: no candidate schema/hash validation or snapshot claim.
@@ -344,7 +383,10 @@ pub(super) const REQUEST_TASK_READ_BUDGET: gwt_core::deadline_budget::DeadlineBu
 
 /// Only project aggregate counts enter the hook. The PM must read fresh
 /// details through the authorized adapter before deciding on a tracking change.
-pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
+///
+/// `current` is the input of the prompt that is being submitted: the tool has
+/// not recorded it yet, so it is not left behind.
+pub(crate) fn request_task_context(worktree: &Path, current: Option<String>) -> Option<String> {
     use gwt_core::operation_deadline::now;
 
     let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
@@ -359,10 +401,12 @@ pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
             return None;
         }
         let store = gwt_core::pm_request_tasks::TaskStore::for_repo(worktree);
+        let project = project_store(worktree);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(request_task_summary(store));
+                let unprocessed = unprocessed_input_note(&project, current.as_deref());
+                let _ = tx.send(format!("{}{unprocessed}", request_task_summary(store)));
             })
             .ok()?;
         rx.recv_timeout(deadline.saturating_duration_since(now()))
@@ -377,6 +421,20 @@ pub(crate) fn request_task_context(worktree: &Path) -> Option<String> {
             crate::pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE
         )
     })
+}
+
+/// Inputs that wait outside the request store. An unreadable place is said to
+/// be unknown, never none.
+fn unprocessed_input_note(project: &Path, current: Option<&str>) -> String {
+    match candidate_inventory(project) {
+        Ok((_, ids, _)) => {
+            match ids.iter().filter(|id| Some(id.as_str()) != current).count() {
+                0 => String::new(),
+                count => format!(" Unprocessed inputs: {count}. gwt could not save them as pending requests yet; read them with selector `candidates` and answer what is still open."),
+            }
+        }
+        Err(_) => " Unprocessed inputs: unknown (unreadable). Do not assume there are none.".into(),
+    }
 }
 
 fn request_task_summary(store: gwt_core::pm_request_tasks::TaskStore) -> String {
@@ -818,7 +876,7 @@ mod tests {
                 .apply(&actor, &serde_json::from_value(request).unwrap())
                 .unwrap();
         }
-        let summary = request_task_context(&pm).unwrap();
+        let summary = request_task_context(&pm, None).unwrap();
         assert!(
             summary.contains("unfinished 0, review required 0"),
             "{summary}"
