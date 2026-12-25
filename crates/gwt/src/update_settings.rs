@@ -19,6 +19,41 @@ pub struct Status {
     /// Issue #7248: the last settled apply, shown in Settings status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_apply_result: Option<gwt_core::update::UpdateApplyResult>,
+    /// SPEC release-notes-window FR-030: the downloaded release of this install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_update: Option<StagedUpdate>,
+}
+
+/// A downloaded release that waits to be applied by the running executable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedUpdate {
+    pub version: String,
+    /// The user put it off, so the next launch of this executable applies it.
+    /// An automatic, held or older release is staged but never promised.
+    pub applies_on_next_start: bool,
+}
+
+/// What the pending manifest says about this executable. A payload another
+/// executable staged belongs to that install and is not reported here.
+pub fn staged_update() -> Option<StagedUpdate> {
+    use gwt_core::update;
+    let manifest = update::load_pending_update_manifest()?;
+    let exe = std::env::current_exe().ok()?;
+    let target = manifest.target_for(&exe);
+    if target == update::PendingUpdateTarget::AnotherExecutable {
+        return None;
+    }
+    let applies_on_next_start = target == update::PendingUpdateTarget::ThisExecutable
+        && update::pending_version_is_newer(&manifest.version, &update::effective_current_version())
+        // Automatic releases follow another rule at startup, so ask only
+        // whether the user's own choice permits it.
+        && manifest.permits_startup_apply(false, false)
+        && update::load_update_resume_marker()
+            .is_none_or(|marker| marker.to_version != manifest.version);
+    Some(StagedUpdate {
+        version: manifest.version,
+        applies_on_next_start,
+    })
 }
 
 /// Read the global preference and this project's effective admission hold.
@@ -46,6 +81,7 @@ pub fn status(project_root: &Path) -> io::Result<Status> {
         auto_apply_updates_effective: auto_apply_updates.unwrap_or(false),
         update_drain,
         last_apply_result: gwt_core::update::load_update_apply_result(),
+        staged_update: staged_update(),
     })
 }
 
@@ -501,6 +537,51 @@ mod tests {
                     .update_drain,
                 prefs.update_drain
             );
+        }
+    }
+
+    // SPEC release-notes-window AC-037.
+    #[test]
+    fn staged_update_promises_the_next_start_only_for_a_release_the_user_put_off() {
+        use gwt_core::update::PendingUpdateOrigin::{Automatic, ManualLater};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        assert_eq!(super::staged_update(), None);
+        let payload = home.path().join("staged-gwt");
+        fs::write(&payload, b"staged payload").unwrap();
+        let this = std::env::current_exe().ok();
+        let other = Some(home.path().join("another-gwt"));
+        for (version, origin, deferred, target, expected) in [
+            ("999.0.0", ManualLater, false, &this, Some(true)),
+            ("999.0.0", Automatic, false, &this, Some(false)),
+            ("999.0.0", ManualLater, true, &this, Some(false)),
+            ("0.0.1", ManualLater, false, &this, Some(false)),
+            ("999.0.0", ManualLater, false, &None, Some(false)),
+            ("999.0.0", ManualLater, false, &other, None),
+        ] {
+            // Staging the same version again keeps its origin and hold.
+            gwt_core::update::clear_pending_update_manifest().unwrap();
+            gwt_core::update::persist_pending_update_manifest(
+                &gwt_core::update::PendingUpdateManifest {
+                    version: version.into(),
+                    asset_url: "https://example.invalid/update".into(),
+                    payload: gwt_core::update::PreparedPayload::PortableBinary {
+                        path: payload.clone(),
+                    },
+                    downloaded_at: "2026-12-25T00:00:00Z".into(),
+                    origin,
+                    auto_apply_deferred: deferred,
+                    target_exe: target.clone(),
+                },
+            )
+            .unwrap();
+            let staged = super::staged_update();
+            assert_eq!(
+                staged.as_ref().map(|staged| staged.applies_on_next_start),
+                expected,
+                "{version} {origin:?} deferred={deferred} target={target:?}"
+            );
+            assert!(staged.is_none_or(|staged| staged.version == version));
         }
     }
 

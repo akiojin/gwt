@@ -22,17 +22,20 @@ const ICONS = {
   issues: ["M3 4h5v16H3z", "M9.5 4h5v11h-5z", "M16 4h5v8h-5z"],
   works: ["M22 12h-4l-3 8L9 4l-3 8H2"],
   board: ["M4 5h16v11H9l-5 4z"],
+  specs: ["M8 5H5v16h14V5h-3", "M8 3h8v4H8z", "M9 12h6", "M9 16h6"],
   index: ["M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M20 20l-4-4"],
   projects: ["M3 6h6l2 2h10v11H3z"],
   environments: ["M4 4h16v7H4z", "M4 13h16v7H4z", "M8 7.5h.01", "M8 16.5h.01"],
   agents: ["M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M4 21c0-4 4-6 8-6s8 2 8 6"],
+  updates: ["M20 11a8 8 0 1 0-2.3 5.7", "M20 5v6h-6"],
+  bug: ["M8 9a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0z", "M9.5 5.5L8 3", "M14.5 5.5L16 3", "M8 12H4", "M20 12h-4", "M8 8L5 6.5", "M16 8l3-1.5", "M8 16l-3 1.5", "M16 16l3 1.5"],
   settings: ["M4 8h16", "M4 16h16", "M14 6v4", "M9 14v4"],
   more: ["M4 4h6v6H4z", "M14 4h6v6h-6z", "M4 14h6v6H4z", "M14 14h6v6h-6z"],
 };
 
 function Entry({ entry, onActivate }) {
   const expanded = entry.expanded;
-  const icon = entry.avatar || entry.place === "head" ? null : ICONS[entry.icon];
+  const icon = entry.avatar ? null : ICONS[entry.icon];
   return (
     <button
       type="button"

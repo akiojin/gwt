@@ -39,8 +39,8 @@ pub(crate) mod index;
 pub(crate) mod intake_inspection;
 pub(crate) mod intake_outcome;
 pub(crate) mod issue;
-pub use issue::force_stop_project_launch;
 pub use mobile::MobileCommand;
+pub use {feedback::user_report, issue::force_stop_project_launch};
 mod issue_spec;
 mod json_envelope;
 pub mod launch_packet;
@@ -77,7 +77,7 @@ pub mod verification_record;
 pub(crate) mod verify_derivation;
 mod work_event_reconcile;
 mod workflow;
-mod workspace;
+pub(crate) mod workspace;
 pub(crate) mod worktree_gc;
 
 use std::{io, path::PathBuf};

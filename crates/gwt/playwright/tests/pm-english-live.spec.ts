@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { startExactRelaunchFixture } from './_helpers/exact-relaunch';
 import { gotoLiveGwt } from './_helpers/live-gwt';
+import { clearNotifications } from './_helpers/notifications';
 
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
@@ -71,11 +72,10 @@ test.describe('English application UI', () => {
       await info.attach(`english-settings-${theme}`, { path: settingsScreenshot, contentType: 'image/png' });
 
       await page.locator('#op-notifications-button').click();
-      const notifications = page.getByRole('dialog', { name: 'Notifications', exact: true });
+      const notifications = page.getByRole('region', { name: 'Notifications', exact: true });
       await expect(notifications).toBeVisible();
-      await notifications.getByRole('button', { name: 'Clear all', exact: true }).click();
-      await expect(notifications.getByText('No notifications yet', { exact: true })).toBeVisible();
-      await expect(notifications.getByRole('button', { name: 'Close notifications', exact: true })).toBeVisible();
+      await clearNotifications(notifications);
+      await expect(notifications.getByText('No notifications', { exact: true })).toBeVisible();
       expect(await notifications.innerText()).not.toMatch(CJK);
       const notificationsScreenshot = info.outputPath(`english-notifications-${theme}.png`);
       await notifications.screenshot({ path: notificationsScreenshot });

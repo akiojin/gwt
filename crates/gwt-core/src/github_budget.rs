@@ -343,9 +343,13 @@ impl BudgetLedger {
         }
     }
 
-    /// The machine-wide ledger under `~/.gwt/github-budget/`.
+    /// The machine-wide ledger under `~/.gwt/github-budget/`. GitHub counts
+    /// each account alone, so an agent's own App has a ledger of its own
+    /// (github-identity-separation FR-025).
     pub fn global() -> Self {
-        Self::at(&crate::paths::gwt_home().join(BUDGET_DIR_NAME))
+        Self::at(&crate::github_identity::budget_dir(
+            &crate::paths::gwt_home().join(BUDGET_DIR_NAME),
+        ))
     }
 
     pub fn dir(&self) -> &Path {

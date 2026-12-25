@@ -2434,6 +2434,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSetupChecks
             | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::StartGithubSignIn { .. }
+            | FrontendEvent::GithubApps { .. }
             | FrontendEvent::FrontendReady
             | FrontendEvent::StartupFirstFrame { .. }
             | FrontendEvent::RefreshUsage
@@ -2454,6 +2455,8 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::SaveUiTrace { .. }
             | FrontendEvent::GetSystemSettings
             | FrontendEvent::UpdateSystemSettings { .. }
+            | FrontendEvent::GetNotificationSettings
+            | FrontendEvent::UpdateNotificationSettings { .. }
             | FrontendEvent::GetAutostartStatus
             | FrontendEvent::UpdateAutostart { .. }
             | FrontendEvent::GetBoardAuthStatus
@@ -3649,6 +3652,10 @@ mod tests {
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::GetSetupChecks));
+        assert!(hub_frontend_event_allowed(&FrontendEvent::GithubApps {
+            action: gwt::github_apps::GithubAppsAction::Read,
+            project_key: None,
+        }));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
                 new_conversation: false
@@ -12013,6 +12020,11 @@ fn main() -> std::io::Result<()> {
                     ready.set_agent_capability_issuer(server.agent_capability_issuer());
                     ready.set_server_url(browser_url.clone());
                     ready.set_usage_refresh(usage_refresh.clone());
+                    gwt::github_apps::identity::install_for_window();
+                    // A removal that the last run did not finish goes on.
+                    let _ = std::thread::Builder::new()
+                        .name("gwt-github-app-startup".into())
+                        .spawn(gwt::github_apps::follow_deleted_agents);
                     if let Ok(mut roots) = capacity_projects.write() {
                         *roots = ready.capacity_observation_contexts();
                     }
@@ -13402,13 +13414,11 @@ fn main() -> std::io::Result<()> {
                             }
                         });
                     });
-                    let live_clients = clients.clone();
-                    let can_deliver = Arc::new(move || pending.validity.load(std::sync::atomic::Ordering::Acquire)
-                        && !live_clients.has_project_browser_clients(&key));
+                    let can_deliver = Arc::new(move || pending.validity.load(std::sync::atomic::Ordering::Acquire));
                     runtime.spawn(async move {
                         if let Err(error) = gwt::native_notifications::deliver_native_notification(
                             pending.intent.transition_id, pending.intent.title, pending.intent.body,
-                            on_activate, can_deliver,
+                            on_activate, can_deliver, pending.consented, pending.silent,
                         ).await {
                             tracing::warn!(%error, "native notification delivery failed; no fallback retry");
                         }

@@ -1,5 +1,5 @@
 import { isContainedPlacement } from "./agent-kanban-surface.js";
-import { bindControlExplanations, setControlExplanation } from "./control-explanations.js";
+import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { renderUiContent, createRepositoryLabelChip } from "./ui-content.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
@@ -946,6 +946,7 @@ export function createKnowledgeKanbanSurface({
   send,
   parentThemeForIssue = () => undefined,
   loadIssueThemes = () => {},
+  specsForIssue = () => [],
   currentProjectRoot = () => undefined,
   // Semantic search must never use the reconnect queue. This dependency
   // performs one atomic OPEN check + socket.send and reports whether the
@@ -1003,6 +1004,7 @@ export function createKnowledgeKanbanSurface({
   openDecisions = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
+  openSpec = () => {},
   // The label of the agent in a window: its name and how its avatar is drawn.
   agentForWindow = () => null,
   // (iso) => { text, title }: a time as the other screens write it.
@@ -5249,6 +5251,22 @@ export function createKnowledgeKanbanSurface({
             scroll.appendChild(progress);
           }
         }
+        // SPEC specs-screen FR-015: the specs that name this issue as their source.
+        const specs = specsForIssue(number);
+        if (specs.length) {
+          const section = createNode("section", "knowledge-section issue-detail-specs");
+          section.appendChild(createNode("div", "knowledge-section-title", "Specs"));
+          for (const spec of specs) {
+            const open = createNode("button", "issue-detail-spec");
+            open.type = "button";
+            open.dataset.openSpec = spec.id;
+            open.append(createNode("span", null, spec.title),
+              createNode("span", "issue-detail-spec-meta", `${spec.id} · v${spec.version}${spec.retired ? " · Retired" : ""}`));
+            open.addEventListener("click", () => openSpec(spec.id, number));
+            section.appendChild(open);
+          }
+          scroll.appendChild(section);
+        }
         const items = detail.subtasks || [];
         const editable = !entry.is_spec && detail.state?.toLowerCase() !== "closed" && !state.detailLoading && !state.error;
         const changeSubtask = change => dispatchKnowledgeDetailRequest(windowId, "issue", number, { subtaskChange: change });
@@ -6302,7 +6320,7 @@ export function createKnowledgeKanbanSurface({
           if (knowledgeKind === "issue") {
             bindIssueControlExplanations(windowData.id, body.querySelector(".issue-bridge-root"));
             for (const [selector, text] of [
-              ['[data-action="monitor-autonomous"]', "Allow eligible issues to run without waiting for human approval."],
+              ['[data-action="monitor-autonomous"]', `Allow eligible issues to run without waiting for human approval. ${AUTOMATIC_REPORTS_NOTE}`],
               ['[data-role="monitor-state"]', "Whether Issues assigns queued issues. Stop or start the project in Settings > Issues or the project list."],
               ['[data-issue-view="list"]', "Show issues in one list, grouped by what they wait for."],
               ['[data-issue-view="split"]', "Pair issues with interactive terminal views."],

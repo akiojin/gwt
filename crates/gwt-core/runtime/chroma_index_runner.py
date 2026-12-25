@@ -6690,6 +6690,174 @@ def _read_cached_spec_documents(
     return specs, manifest_entries
 
 
+# ---------------------------------------------------------------------
+# SPEC files: `specs/**/*.md` is the canonical text of a specification. The
+# SPEC Issue it was written from keeps the older text, and only that text has
+# vectors. A search shows the file in place of its Issue and reads the files
+# themselves for exact words, so nothing is embedded again.
+# ---------------------------------------------------------------------
+
+_SPEC_FILE_CACHE: Dict[str, tuple] = {}
+
+
+def _parse_spec_front_matter(content: str) -> Optional[tuple[Dict[str, Any], str]]:
+    """The scalar and list fields of a spec's front matter, and its body."""
+    if not content.startswith("---\n"):
+        return None
+    head, separator, body = content[4:].partition("\n---")
+    if not separator:
+        return None
+    fields: Dict[str, Any] = {}
+    name = ""
+    for line in head.split("\n"):
+        item = re.match(r"\s*-\s+(.+?)\s*$", line)
+        if item and isinstance(fields.get(name), list):
+            fields[name].append(item.group(1).strip("\"'"))
+            continue
+        field = re.match(r"([A-Za-z_]+):\s*(.*?)\s*$", line)
+        if field:
+            name, value = field.groups()
+            if value.startswith("[") and value.endswith("]"):
+                fields[name] = [part.strip().strip("\"'") for part in value[1:-1].split(",") if part.strip()]
+            else:
+                fields[name] = value.strip("\"'") if value else []
+    return fields, body.lstrip("-").lstrip("\n")
+
+
+def _spec_file_chunks(body: str, limit: int = 1800) -> List[Dict[str, str]]:
+    """Section chunks; a list without blank lines is split between its lines."""
+    chunks: List[Dict[str, str]] = []
+    for chunk in _chunk_spec_content(body, limit):
+        if len(chunk["body"]) <= limit:
+            chunks.append(chunk)
+            continue
+        current = ""
+        for line in chunk["body"].split("\n"):
+            if current and len(current) + len(line) + 1 > limit:
+                chunks.append({"heading": chunk["heading"], "body": current})
+                current = line
+            else:
+                current = f"{current}\n{line}" if current else line
+        if current.strip():
+            chunks.append({"heading": chunk["heading"], "body": current})
+    return chunks
+
+
+def _load_spec_files(project_root: Optional[str]) -> List[Dict[str, Any]]:
+    """Every specification of the working tree, re-read only when it changed."""
+    root = Path(project_root) / "specs" if project_root else None
+    if root is None or not root.is_dir():
+        return []
+    paths, signature = [], []
+    for path in sorted(root.rglob("*.md")):
+        try:
+            stat = path.lstat()
+        except OSError:
+            continue
+        if not path.is_symlink() and path.is_file() and stat.st_size <= MAX_FILE_SIZE:
+            paths.append(path)
+            signature.append((str(path), stat.st_mtime_ns, stat.st_size))
+    cached = _SPEC_FILE_CACHE.get(str(root))
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    specs: List[Dict[str, Any]] = []
+    for path in paths:
+        try:
+            parsed = _parse_spec_front_matter(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        # READMEs and migration tables live beside the specs without an id.
+        if parsed is None or not isinstance(parsed[0].get("id"), str):
+            continue
+        fields, body = parsed
+
+        def numbers(name: str) -> List[int]:
+            values = fields.get(name)
+            return [int(value) for value in values if str(value).isdigit()] if isinstance(values, list) else []
+
+        rel_path = path.relative_to(root.parent).as_posix()
+        title = str(fields.get("title") or fields["id"])
+        records = []
+        for idx, chunk in enumerate(_spec_file_chunks(body)):
+            heading = re.sub(r"\s+\[\d+\]$", "", chunk["heading"])
+            document = f"{title}\n{heading}\n{chunk['body']}"
+            records.append({
+                "id": f"{rel_path}:chunk-{idx}",
+                "document": document,
+                "metadata": {
+                    "record_kind": "spec", "spec_id": fields["id"], "title": title,
+                    "status": str(fields.get("status") or ""), "dir_name": rel_path,
+                    "chunk_heading": heading,
+                },
+                "text": f"{rel_path}\n{document}".casefold(),
+            })
+        specs.append({
+            "path": rel_path, "records": records,
+            "issues": numbers("issues"), "supersedes": numbers("supersedes_issues"),
+        })
+    if len(_SPEC_FILE_CACHE) >= 4:
+        _SPEC_FILE_CACHE.pop(next(iter(_SPEC_FILE_CACHE)))
+    _SPEC_FILE_CACHE[str(root)] = (signature, specs)
+    return specs
+
+
+def _spec_file_items(
+    project_root: Optional[str],
+    items: List[Dict[str, Any]],
+    query: str,
+    match_mode: str,
+) -> List[Dict[str, Any]]:
+    """Put the SPEC files in place of the SPEC Issues they were written from.
+
+    An Issue's vector still says how near its specification is, so the file
+    takes over the distance. With `all_terms`, every section that holds all
+    the words is added from the files themselves; it has no distance.
+    """
+    specs = _load_spec_files(project_root)
+    if not specs:
+        return items
+    terms = list(dict.fromkeys(term.casefold() for term in _parse_required_terms(query)))
+
+    def hits(record: Dict[str, Any]) -> int:
+        return sum(term in record["text"] for term in terms)
+
+    def item(spec: Dict[str, Any], record: Dict[str, Any], issues: List[int], distance: Optional[float]):
+        return {"id": record["id"], "document": record["document"], "distance": distance,
+                "metadata": {**record["metadata"], "issue_numbers": issues}}
+
+    owners: Dict[int, Dict[str, Any]] = {}
+    for field in ("supersedes", "issues"):
+        for spec in specs:
+            for number in spec[field]:
+                owners.setdefault(number, spec)
+    best: Dict[str, Dict[str, Any]] = {}
+    out: List[Dict[str, Any]] = []
+    for found in items:
+        spec_id = str((found.get("metadata") or {}).get("spec_id", ""))
+        spec = owners.get(int(spec_id)) if spec_id.isdigit() else None
+        if spec is None or not spec["records"]:
+            out.append(found)
+            continue
+        # `max` keeps the first section, the purpose, when no word decides.
+        record = best.setdefault(spec["path"], max(spec["records"], key=hits))
+        out.append(item(spec, record, [int(spec_id)], found.get("distance")))
+    if match_mode == "all_terms" and terms:
+        near = {found["metadata"].get("dir_name") for found in out if found.get("distance") is not None}
+        exact = []
+        for spec in specs:
+            full = [record for record in spec["records"] if hits(record) == len(terms)]
+            if not full:
+                continue
+            title = spec["records"][0]["metadata"]["title"].casefold()
+            named = sum(term in title for term in terms)
+            # `best` already shows a section with every word for these.
+            if spec["path"] in near and hits(best.get(spec["path"], full[0])) == len(terms):
+                continue
+            exact.append((-named, -len(full), spec["path"], item(spec, full[0], spec["supersedes"], None)))
+        out += [entry[-1] for entry in sorted(exact, key=lambda entry: entry[:-1])]
+    return out
+
+
 _MEMORY_DATE_HEADING_RE = re.compile(
     r"^##\s+(?P<date>\d{4}-\d{2}-\d{2})\s+(?:—|--|-)\s+(?P<title>.+?)\s*$"
 )
@@ -8332,6 +8500,7 @@ def _format_memory_results(
                     "heading": meta.get("heading", ""),
                     "chunk_idx": int(meta.get("chunk_idx", 0)),
                     "distance": _wire_distance(it.get("distance")),
+                    "excerpt": _match_excerpt(it, FULL_NOTE_LIMIT),
                 },
                 it,
             )
@@ -8378,6 +8547,7 @@ def _format_discussion_results(
                     "heading": meta.get("heading", ""),
                     "chunk_idx": int(meta.get("chunk_idx", 0)),
                     "distance": _wire_distance(it.get("distance")),
+                    "excerpt": _match_excerpt(it, FULL_NOTE_LIMIT),
                 },
                 it,
             )
@@ -8666,13 +8836,18 @@ def _query_active_layers(
     query: str,
     fetch_n: int,
     query_embedding: Optional[List[float]] = None,
+    strict_n: int = 0,
 ) -> tuple[List[Dict[str, Any]], int]:
     """Query every active layer and merge by distance. Caller holds a lock.
+
+    With `strict_n`, records that hold every query term are added even when
+    they lie beyond the nearest `fetch_n`, until that many can be shown.
 
     Base records shadowed by the Issue delta are over-fetched and dropped so
     a changed or deleted Issue never surfaces with its stale base vector.
     """
     items: List[Dict[str, Any]] = []
+    extra: List[Dict[str, Any]] = []
     count = 0
     members = _active_issue_members(db_path) if scope in ("issues", "specs") else None
     if members is not None:
@@ -8694,6 +8869,11 @@ def _query_active_layers(
                     collection, query, fetch_n, query_embedding=query_embedding,
                     ids=list(eligible),
                 )
+                if strict_n:
+                    missed = _missed_strict_ids(scope, query, items, strict_n, lambda: (
+                        dict(record, id=record_id) for record_id, record in eligible.items()))
+                    items += _search_collection_v2(
+                        collection, query, fetch_n, query_embedding=query_embedding, ids=missed)
             logical_ids = {value: key for key, value in members.items()}
             for item in items:
                 item["id"] = logical_ids[item["id"]]
@@ -8709,12 +8889,23 @@ def _query_active_layers(
                 collection, query, fetch_n + len(hidden),
                 query_embedding=query_embedding, **_scope_record_filter(scope),
             )
+            if strict_n:
+                missed = _missed_strict_ids(
+                    scope, query, [item for item in found if item["id"] not in hidden], strict_n,
+                    lambda: _read_collection_records(collection, **_scope_record_filter(scope)))
+                extra += _search_collection_v2(
+                    collection, query, fetch_n, query_embedding=query_embedding,
+                    ids=[record_id for record_id in missed if record_id not in hidden])
         finally:
             _close_chroma_client(client)
         items.extend(item for item in found if item["id"] not in hidden)
     if len(layers) > 1:
         items.sort(key=lambda item: float("inf") if item.get("distance") is None else item["distance"])
         items = items[:fetch_n]
+    if extra:
+        known = {item["id"] for item in items}
+        items += [item for item in extra if item["id"] not in known]
+        items.sort(key=lambda item: float("inf") if item.get("distance") is None else item["distance"])
     return items, max(count, 0)
 
 
@@ -9419,6 +9610,33 @@ def _attach_match_fields(result: Dict[str, Any], item: Dict[str, Any]) -> Dict[s
     return result
 
 
+# Text the search window shows around a match. Memory and discussion notes have
+# no screen of their own, so a whole note (chunks are capped at 1,800) is sent.
+EXCERPT_LIMIT = 900
+FULL_NOTE_LIMIT = 4_000
+
+
+def _match_excerpt(item: Dict[str, Any], limit: int) -> str:
+    """The part of a record's text that holds its first matched term.
+
+    A record repeats its title or heading before the body; those lines are
+    already in the result, so the excerpt starts after them.
+    """
+    meta = item.get("metadata") or {}
+    shown = {str(meta.get(field) or "").lstrip("# ").strip() for field in ("title", "heading", "chunk_heading")}
+    lines = str(item.get("document") or "").strip().split("\n")
+    while lines and lines[0].lstrip("# ").strip() in shown | {""}:
+        lines.pop(0)
+    text = "\n".join(lines).strip()
+    if len(text) <= limit:
+        return text
+    lowered = text.lower()
+    found = [at for at in (lowered.find(term.lower()) for term in item.get("matched_terms") or []) if at >= 0]
+    start = min(max(0, min(found, default=0) - limit // 4), len(text) - limit)
+    end = start + limit
+    return f"{'…' if start else ''}{text[start:end].strip()}{'…' if end < len(text) else ''}"
+
+
 def _search_fetch_count(scope: str, n_results: int, match_mode: str) -> int:
     base = n_results * 5 if scope in ("specs", "memory", "discussions") else n_results
     if match_mode == "all_terms":
@@ -9489,6 +9707,58 @@ def _search_collection_v2(
     return items
 
 
+def _read_collection_records(
+    collection,
+    ids: Optional[Sequence[str]] = None,
+    where: Optional[Dict[str, Any]] = None,
+) -> Iterator[Dict[str, Any]]:
+    """Every stored record, or those of `ids`, read in bounded batches."""
+    start = 0
+    while True:
+        page = (
+            {"ids": list(ids[start:start + INDEX_RECORD_READ_BATCH])} if ids is not None
+            else {"limit": INDEX_RECORD_READ_BATCH, "offset": start, **({"where": where} if where else {})}
+        )
+        if page.get("ids") == []:
+            return
+        got = collection.get(include=["documents", "metadatas"], **page)
+        for record_id, document, metadata in zip(got["ids"], got["documents"], got["metadatas"]):
+            yield {"id": record_id, "document": document, "metadata": metadata}
+        start += INDEX_RECORD_READ_BATCH
+        if ids is None and len(got["ids"]) < INDEX_RECORD_READ_BATCH:
+            return
+
+
+def _missed_strict_ids(
+    scope: str,
+    query: str,
+    nearest: Sequence[Dict[str, Any]],
+    n_results: int,
+    records: Callable[[], Iterable[Dict[str, Any]]],
+) -> List[str]:
+    """Records that hold every term but lie beyond the nearest candidates.
+
+    Strict results are ordered by distance, so once the nearest candidates
+    fill the page nothing farther can enter it and `records` is not read.
+    """
+    terms = [term.casefold() for term in _parse_required_terms(query)]
+    if not terms:
+        return []
+    strict, _ = _apply_match_mode(list(nearest), query, "all_terms")
+    if len(_format_scope_results(scope, strict, n_results)) >= n_results:
+        return []
+    known = {item["id"] for item in nearest}
+    missed = []
+    for record in records():
+        if record["id"] in known:
+            continue
+        # A storage address is not text that someone can search for.
+        haystack = _item_match_text({**record, "id": ""})
+        if all(term in haystack for term in terms):
+            missed.append(record["id"])
+    return missed
+
+
 def _scope_record_filter(scope: str) -> Dict[str, Any]:
     return {"where": {"record_kind": "spec" if scope == "specs" else "issue"}} if scope in {"issues", "specs"} else {}
 
@@ -9523,13 +9793,16 @@ def _format_spec_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     occurrence of each spec_id is the best-scoring chunk for that SPEC.
     """
     formatted: List[Dict[str, Any]] = []
-    seen_spec_ids: set = set()
+    seen_spec_ids: Dict[str, Dict[str, Any]] = {}
     for it in items:
         meta = it["metadata"] or {}
         spec_id = meta.get("spec_id", it["id"])
         if spec_id in seen_spec_ids:
+            # One file can stand for several SPEC Issues: name each of them.
+            known = seen_spec_ids[spec_id].get("issue_numbers", [])
+            known += [number for number in meta.get("issue_numbers", []) if number not in known]
             continue
-        seen_spec_ids.add(spec_id)
+        source = {"issue_numbers": list(meta["issue_numbers"])} if "issue_numbers" in meta else {}
         formatted.append(
             _attach_match_fields(
                 {
@@ -9539,10 +9812,13 @@ def _format_spec_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "dir_name": meta.get("dir_name", ""),
                     "distance": _wire_distance(it.get("distance")),
                     "matched_section": meta.get("chunk_heading", ""),
+                    "excerpt": _match_excerpt(it, EXCERPT_LIMIT),
+                    **source,
                 },
                 it,
             )
         )
+        seen_spec_ids[spec_id] = formatted[-1]
     return formatted
 
 
@@ -9561,6 +9837,7 @@ def _format_issue_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "state": meta.get("state", ""),
                     "labels": labels,
                     "distance": _wire_distance(it.get("distance")),
+                    "excerpt": _match_excerpt(it, EXCERPT_LIMIT),
                 },
                 it,
             )
@@ -9874,7 +10151,12 @@ def action_search_v2(
 
     with acquire_lock(db_path, exclusive=False):
         fetch_n = _search_fetch_count(scope, n_results, match_mode)
-        items, collection_count = _query_active_layers(db_path, scope, query, fetch_n)
+        items, collection_count = _query_active_layers(
+            db_path, scope, query, fetch_n,
+            strict_n=n_results if match_mode == "all_terms" else 0,
+        )
+    if scope == "specs":
+        items = _spec_file_items(project_root, items, query, match_mode)
 
     # Issue #2979: an issues/specs search whose corpus is empty *because the
     # source issue cache was never populated for this repo-hash* must not
@@ -9890,6 +10172,7 @@ def action_search_v2(
         scope in ("issues", "specs")
         and not no_auto_build
         and collection_count == 0
+        and not items
         and not _issue_cache_is_populated(repo_hash)
     ):
         return _empty_corpus_diagnostic(scope, repo_hash)
@@ -10560,6 +10843,18 @@ def _search_file_index_v2_scope(
             if next_fetch <= base_fetch:
                 break
             base_fetch = next_fetch
+        if match_mode == "all_terms":
+            def missed(collection, members):
+                found = _missed_strict_ids(scope, query, ranked, n_results,
+                                           lambda: _read_collection_records(collection, members))
+                return _search_collection_v2(
+                    collection, query, target + len(shadowed_paths),
+                    query_embedding=query_embedding, ids=found)
+
+            missed_base = [item for item in missed(base_collection, base_members)
+                           if _file_index_v2_item_path(item) not in shadowed_paths]
+            missed_overlay = missed(overlay_collection, overlay_members)
+            ranked = _rank_file_index_v2_candidates(missed_base + ranked, missed_overlay)
     finally:
         if base_client is not None:
             _close_chroma_client(base_client)
@@ -10591,14 +10886,18 @@ def _search_scope_collection(
     match_mode: str,
     db_root: Optional[Path],
     query_embedding: Optional[List[float]],
+    project_root: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Query one verified scope store (no health gating, no auto-build)."""
     db_path = resolve_db_path(repo_hash, worktree_hash, scope, db_root=db_root)
     with acquire_lock(db_path, exclusive=False):
         fetch_n = _search_fetch_count(scope, n_results, match_mode)
         items, _ = _query_active_layers(
-            db_path, scope, query, fetch_n, query_embedding=query_embedding
+            db_path, scope, query, fetch_n, query_embedding=query_embedding,
+            strict_n=n_results if match_mode == "all_terms" else 0,
         )
+    if scope == "specs":
+        items = _spec_file_items(project_root, items, query, match_mode)
     strict_items, suggestion_items = _apply_match_mode(items, query, match_mode)
     payload = {
         _scope_result_key(scope): _format_scope_results(scope, strict_items, n_results),
@@ -10844,6 +11143,7 @@ def _action_search_multi_v2_pinned(
                         match_mode,
                         db_root,
                         query_embedding,
+                        **({"project_root": project_root} if scope == "specs" else {}),
                     ),
                 )
         except Exception as error:

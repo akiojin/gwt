@@ -1,38 +1,40 @@
-// SPEC #2780 — Release Notes window.
+// SPEC release-notes-window (#2780) — the "gwt updates" screen.
 //
-// Renders the bundled CHANGELOG payload returned by the backend as a
-// floating window: left sidebar lists every released version, right pane
-// renders the selected version's notes. Each section carries `body_tree`, the
-// host's typed Markdown node tree, which React maps to elements (SPEC #5016
-// AC-019); payloads without it retain a plain text list.
+// One screen in the surface area for this gwt: its version, the state of its
+// update and what changed in every release. React draws it
+// (`ReleaseNotesWindow` in crates/gwt/web-react); this host owns the change
+// list and which releases are open. The update state is not kept here: it is
+// the update CTA's own overview, and every update button calls the CTA's
+// handlers, so nothing is applied without the CTA's confirmation.
 //
-// Wired into app.js: `#app-version` click and the `#update-modal` "View
-// release notes" link both send `open_release_notes` over WebSocket. The
-// backend replies with `release_notes_payload` (or `release_notes_error`)
-// and `app.js` forwards it here.
+// `open_release_notes` answers with `release_notes_payload` (or
+// `release_notes_error`), which app.js forwards here. Each section carries
+// `body_tree`, the host's typed Markdown node tree, which React maps to
+// elements (SPEC #5016 AC-019).
 
-import {
-  focusWithoutScroll,
-  mountIsland,
-  createIslandContainer,
-  removeIslandContainer,
-} from "./react/islands.js";
+import { mountIsland, createDetachedIslandContainer } from "./react/islands.js";
+import { formatObservedTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 let releaseNotesRequestSequence = 0;
+
+const NO_UPDATE_STATE = createUiStateStore({ phase: "idle" });
 
 export function createReleaseNotesWindow({
   document,
   send = () => {},
   generateId = () =>
     `release-notes-${Date.now()}-${++releaseNotesRequestSequence}`,
-  // SPEC #2780 v2 Amendment (FR-014, Codex review on PR #2917): the update
-  // CTA modal must be in `downloading` state before `apply_update_to_version`
-  // fires, otherwise UpdateProgress / UpdateReady events arriving from the
-  // backend are dropped by update-cta.js (which gates on `status ===
-  // "applying"`). The host (app.js) wires this to
-  // `updateCtaController.beginDownloadingFor`.
+  // The update modal must be in `downloading` state before
+  // `apply_update_to_version` fires, otherwise UpdateProgress / UpdateReady
+  // are dropped by update-cta.js (FR-014).
   beginUpdateDownloading = () => {},
+  // Brings the screen to the front; the app hosts it as a surface.
+  show = () => {},
+  overviewModel = NO_UPDATE_STATE,
+  overviewActions = {},
+  // The running version as the page knows it before the notes arrive.
+  getVersions = () => ({ current: null, latest: null }),
   scheduleFrame,
 } = {}) {
   if (!document) {
@@ -42,115 +44,116 @@ export function createReleaseNotesWindow({
   const model = createUiStateStore(
     {
       entries: [],
-      selectedVersion: null,
+      open: [],
+      focus: null,
       currentVersion: null,
+      loading: false,
       error: null,
-      visible: false,
+      // A release whose notes were asked for once and could not be read.
+      missing: null,
     },
     { scheduleFrame },
   );
+  const element = createDetachedIslandContainer(document);
   const state = {
-    root: null,
-    island: null,
-    container: null,
-    focusReturn: null,
-    keydownHandler: null,
+    visible: false,
     pendingFocusVersion: null,
     lastRequestId: null,
     requestPending: false,
     requestQueued: false,
-    mode: "release_notes",
+  };
+  let focusSequence = 0;
+
+  const actions = {
+    ...overviewActions,
+    toggle,
+    apply(version) {
+      try {
+        beginUpdateDownloading(version);
+      } catch {
+        // A UI hint, not a hard dependency: the backend pipeline still runs.
+      }
+      send({ kind: "apply_update_to_version", version });
+    },
   };
 
-  function apply(version) {
-    sendApply(version);
-    close();
-  }
-
-  function sendApply(version) {
-    // Open the update modal in `downloading` state BEFORE notifying the
-    // backend so the subsequent UpdateProgress / UpdateReady events land
-    // on a modal that is ready to render them (update-cta.js drops them
-    // when `status !== "applying"`).
-    try {
-      beginUpdateDownloading(version);
-    } catch {
-      // beginUpdateDownloading is a UI hint, not a hard dependency. Apply
-      // proceeds even if it throws so the backend pipeline still runs.
-    }
-    send({ kind: "apply_update_to_version", version });
-  }
-
-  function props(snapshot) {
+  function props() {
+    const overview = overviewModel.read();
     return {
-      snapshot,
-      title: state.mode === "about" ? "About GWT" : "Release notes",
-      select,
-      close,
-      apply,
+      notes: model.read(),
+      overview,
+      currentVersion: getVersions().current || model.read().currentVersion,
+      checkedAt: overview.checkedAt ? formatObservedTime(overview.checkedAt) : null,
+      actions,
     };
   }
 
-  // Keep the shell synchronous, but coalesce incoming payloads until the frame.
-  model.subscribe(
-    (snapshot) => snapshot.visible,
-    (visible) => {
-      if (!visible || state.root) return;
-      state.container = createIslandContainer(document.body);
-      state.island = mountIsland("release-notes", state.container, props(null));
-      state.root = state.container.firstElementChild;
-      state.keydownHandler = (event) => {
-        if (event.key === "Escape") {
-          event.preventDefault?.();
-          close();
-        }
-      };
-      document.addEventListener("keydown", state.keydownHandler);
-      focusWithoutScroll(state.root);
-    },
-  );
-  model.subscribeFrame(
-    (snapshot) => snapshot,
-    (snapshot) => {
-      if (snapshot.visible) state.island.update(props(snapshot));
-    },
-  );
+  const island = mountIsland("release-notes", element, props());
+  const paint = () => { if (state.visible) island.update(props()); };
+  model.subscribeFrame((snapshot) => snapshot, paint);
+  // Only the asked release needed the network: the notes that ship with this
+  // gwt can still be read.
+  model.subscribe((snapshot) => snapshot.missing, (missing) => {
+    if (missing && !model.read().entries.length) request(null);
+  });
+  overviewModel.subscribeFrame((snapshot) => snapshot, () => {
+    paint();
+    readNewRelease();
+  });
 
-  function select(version) {
-    if (!version) {
-      return;
-    }
-    const snapshot = model.read();
-    const exists = snapshot.entries.some((e) => e.version === version);
-    const selectedVersion = exists
-      ? version
-      : snapshot.entries[0]
-        ? snapshot.entries[0].version
-        : null;
-    model.update((current) => ({ ...current, selectedVersion }));
+  function toggle(version) {
+    model.update((current) => ({
+      ...current,
+      open: current.open.includes(version)
+        ? current.open.filter((other) => other !== version)
+        : [...current.open, version],
+    }));
   }
 
+  // The version label, "View release notes" and About all open this screen.
   function open(focusVersion = null) {
-    state.mode = "release_notes";
-    requestReleaseNotes(focusVersion);
+    request(focusVersion);
+    show();
   }
 
-  function openAbout(focusVersion = null) {
-    state.mode = "about";
-    requestReleaseNotes(focusVersion);
+  // The app shows or hides the screen (rail, split view or `open`).
+  function setVisible(visible) {
+    if (state.visible === visible) return;
+    state.visible = visible;
+    if (!visible) return;
+    const { current, latest } = getVersions();
+    if (!state.requestPending && !model.read().entries.length) request(latest || current);
+    overviewActions.refresh?.();
+    paint();
+    readNewRelease();
   }
 
-  function requestReleaseNotes(focusVersion = null, retry = false) {
-    state.pendingFocusVersion = focusVersion;
-    if (!retry) state.focusReturn = document.activeElement;
+  // The backend staged, put off or discarded a release.
+  function refreshStaged() {
+    if (state.visible) overviewActions.refresh?.();
+  }
+
+  // A release found while the screen is open is newer than the bundled notes.
+  function readNewRelease() {
+    const { latest } = getVersions();
+    const { entries, missing } = model.read();
+    if (!state.visible || state.requestPending || !latest || !entries.length
+      || missing === latest
+      || entries.some((entry) => entry.version === latest)) return;
+    request(latest);
+  }
+
+  function request(focusVersion = null) {
+    state.pendingFocusVersion = focusVersion || null;
     const id = generateId();
     state.lastRequestId = id;
     state.requestPending = true;
+    model.update((current) => ({ ...current, loading: true }));
     state.requestQueued =
       send({
         kind: "open_release_notes",
         id,
-        focus_version: focusVersion || null,
+        focus_version: state.pendingFocusVersion,
       }) === "queued";
   }
 
@@ -162,108 +165,58 @@ export function createReleaseNotesWindow({
         state.requestQueued = false;
       return;
     }
-    requestReleaseNotes(state.pendingFocusVersion, true);
+    request(state.pendingFocusVersion);
+  }
+
+  function settles(id) {
+    if (id && state.lastRequestId && (!state.requestPending || id !== state.lastRequestId))
+      return false;
+    state.requestPending = false;
+    state.requestQueued = false;
+    return true;
   }
 
   function handlePayload(payload) {
-    if (!payload || !Array.isArray(payload.entries)) {
-      return;
-    }
-    if (
-      payload.id &&
-      state.lastRequestId &&
-      (!state.requestPending || payload.id !== state.lastRequestId)
-    )
-      return;
-    state.requestPending = false;
-    state.requestQueued = false;
-    // SPEC #2780 v2 Amendment (FR-013): payload now carries the running
-    // version so the Update action button can pick the right label.
-    const currentVersion =
-      typeof payload.current_version === "string"
-        ? payload.current_version
-        : null;
-    const requested =
-      payload.focus_version ||
-      state.pendingFocusVersion ||
-      (payload.entries[0] && payload.entries[0].version) ||
-      null;
-    model.update(() => ({
-      entries: payload.entries.map((entry) => ({
-        ...entry,
-        sections: (entry.sections || []).map((section) => ({
-          ...section,
-          // SPEC #5016 AC-019: the host sends a typed Markdown tree; HTML
-          // from an older host is never rendered.
-          content:
-            Array.isArray(section.body_tree) && section.body_tree.length
-              ? { type: "markdown_tree", nodes: section.body_tree }
-              : null,
-        })),
+    if (!payload || !Array.isArray(payload.entries) || !settles(payload.id)) return;
+    const entries = payload.entries.map((entry) => ({
+      ...entry,
+      sections: (entry.sections || []).map((section) => ({
+        ...section,
+        // SPEC #5016 AC-019: the host sends a typed Markdown tree; HTML
+        // from an older host is never rendered.
+        content:
+          Array.isArray(section.body_tree) && section.body_tree.length
+            ? { type: "markdown_tree", nodes: section.body_tree }
+            : null,
       })),
-      currentVersion,
-      selectedVersion: requested,
-      error: null,
-      visible: true,
     }));
+    const requested = payload.focus_version || state.pendingFocusVersion;
+    const focused = entries.find((entry) => entry.version === requested)?.version
+      ?? (model.read().missing ? null : entries[0]?.version ?? null);
     state.pendingFocusVersion = null;
+    model.update((current) => ({
+      missing: current.missing === focused ? null : current.missing,
+      entries,
+      currentVersion:
+        typeof payload.current_version === "string" ? payload.current_version : null,
+      open: [...new Set([...current.open, ...(focused ? [focused] : [])])],
+      focus: focused ? { version: focused, serial: ++focusSequence } : null,
+      loading: false,
+      // The error of the release that could not be read stays beside the rest.
+      error: current.missing && current.missing !== focused ? current.error : null,
+    }));
   }
 
   function handleError(message, id = null) {
-    if (
-      id &&
-      state.lastRequestId &&
-      (!state.requestPending || id !== state.lastRequestId)
-    )
-      return;
-    state.requestPending = false;
-    state.requestQueued = false;
+    if (!settles(id)) return;
+    const missing = state.pendingFocusVersion;
     model.update((current) => ({
       ...current,
-      entries: [],
-      selectedVersion: null,
+      loading: false,
       error: message || "Release notes could not be loaded.",
-      visible: true,
+      missing: missing || current.missing,
     }));
   }
 
-  function close() {
-    state.requestPending = false;
-    state.requestQueued = false;
-    model.update((current) => ({ ...current, visible: false }));
-    state.island?.unmount();
-    if (state.container) removeIslandContainer(state.container);
-    if (state.keydownHandler) {
-      document.removeEventListener("keydown", state.keydownHandler);
-    }
-    const focusReturn = state.focusReturn;
-    state.root = null;
-    state.container = null;
-    state.island = null;
-    state.keydownHandler = null;
-    state.focusReturn = null;
-    focusWithoutScroll(focusReturn);
-  }
-
-  function isOpen() {
-    return Boolean(state.root && state.root.parentElement);
-  }
-
-  function selectedVersion() {
-    return model.read().selectedVersion;
-  }
-
-  return {
-    open,
-    openAbout,
-    reconnect,
-    handlePayload,
-    handleError,
-    close,
-    isOpen,
-    selectedVersion,
-    // Exposed for tests; not part of the public WS contract.
-    _select: select,
-    _state: state,
-  };
+  return { element, open, openAbout: open, setVisible, refreshStaged, reconnect, handlePayload, handleError };
 }

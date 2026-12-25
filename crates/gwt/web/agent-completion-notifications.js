@@ -27,15 +27,14 @@ function projectLabel(projectTab) {
   return "Project";
 }
 
-// Issue #3922: Issues notices name their project so pages stay distinguishable.
-// A missing name keeps the plain title; long names are shortened.
+// Issue #3922: a notice names its project so pages stay distinguishable. The
+// name stands beside the issue number (notification-toast-center FR-025), not
+// in the title. Empty without a name; long names are shortened.
 const PROJECT_NOTICE_NAME_MAX = 24;
-export function projectNoticeTitle(title, projectTab) {
+export function projectNoticeName(projectTab) {
   const root = String(projectTab?.project_root || "").replace(/[\\/]+$/, "");
   const name = projectDisplayName(projectTab, "") || root.split(/[\\/]/).pop() || "";
-  if (!name) return title;
-  const shown = name.length > PROJECT_NOTICE_NAME_MAX ? `${name.slice(0, PROJECT_NOTICE_NAME_MAX - 1)}…` : name;
-  return `[${shown}] ${title}`;
+  return name.length > PROJECT_NOTICE_NAME_MAX ? `${name.slice(0, PROJECT_NOTICE_NAME_MAX - 1)}…` : name;
 }
 
 function defaultDesktopPermission(windowRef) {
@@ -46,6 +45,8 @@ function defaultDesktopNotification(windowRef, notice, onActivate) {
   const notification = new windowRef.Notification(notice.title, {
     body: notice.body,
     tag: `gwt-notification-${notice.transition_id}`,
+    // notification-toast-center FR-031: only a waiting question makes a sound.
+    silent: notice.silent === true,
   });
   notification.onclick = () => {
     try {

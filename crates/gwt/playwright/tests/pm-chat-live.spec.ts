@@ -44,7 +44,6 @@ test('typed model content selects the renderer across surfaces', async ({ page }
     #typed-content-host > section > h2 { margin: var(--space-2); }
     #typed-content-host [data-factory-root] { position: relative; contain: layout paint; height: 760px; }
     #typed-content-host .window-body { position: relative; inset: auto; height: 100%; }
-    #typed-content-host .release-notes-window { position: relative; inset: auto; transform: none; width: 100%; height: 760px; max-width: none; max-height: none; }
   ` });
   try {
     // Controlled factory acceptance against the checkout's hosted modules.
@@ -123,11 +122,11 @@ test('typed model content selects the renderer across surfaces', async ({ page }
 
       const releaseRoot = mount('release', 'Release Notes');
       const release = releaseModule.createReleaseNotesWindow({ document, send: noop });
-      cleanup.push(() => release.close());
       release.handlePayload({ entries: [{ version: '9.0.0', date: '2026-10-21', sections: [
         { ...markdown, heading: 'Markdown' }, { heading: 'Legacy items', items: [literal] },
       ] }] });
-      releaseRoot.append(release._state.root);
+      release.setVisible(true);
+      releaseRoot.append(release.element);
       return { literal,
         types: [board.boardStateMap.get(boardWindow.id).entries.map((row: any) => row.content.type),
           knowledge.knowledgeBridgeStateMap.get(knowledgeWindow.id).detail.sections.map((section: any) => section.content.type)] };
@@ -140,7 +139,7 @@ test('typed model content selects the renderer across surfaces', async ({ page }
       const panel = host.locator(`:scope > [data-surface="${surface}"]`);
       await expect(panel.locator('.knowledge-markdown-body strong')).toHaveCount(surface === 'board' ? 2 : 1);
       await expect(panel.locator('.knowledge-markdown-body strong').first()).toBeVisible();
-      const plaintext = surface === 'release' ? panel.locator('.release-notes-section li') : panel.locator('.knowledge-markdown-body.is-plaintext');
+      const plaintext = surface === 'release' ? panel.locator('.gwt-updates__detail > section > ul > li') : panel.locator('.knowledge-markdown-body.is-plaintext');
       await expect(plaintext).toHaveCount(surface === 'board' ? 2 : 1);
       for (const body of await plaintext.all()) await expect(body).toHaveText(evidence.literal);
       await expect(plaintext.first()).toBeVisible();

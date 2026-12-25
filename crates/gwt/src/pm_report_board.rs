@@ -20,7 +20,12 @@ const ID_PREFIX: &str = "pm-report-";
 
 /// Board identity of the post that records `report`.
 pub fn board_entry_id(report: &PmReport) -> String {
-    format!("{ID_PREFIX}{}", report.id)
+    board_entry_id_for(&report.id)
+}
+
+/// Board identity of the post that records the report with this id.
+pub(crate) fn board_entry_id_for(report_id: &str) -> String {
+    format!("{ID_PREFIX}{report_id}")
 }
 
 /// The Board post that records one PM report.

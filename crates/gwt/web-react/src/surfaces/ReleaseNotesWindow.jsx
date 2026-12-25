@@ -1,247 +1,333 @@
-import { flushSync } from "react-dom";
-import { useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
+import { revealBlock } from "../hosts/focus.js";
 
+// The "gwt updates" screen (SPEC release-notes-window FR-026..FR-034): the
+// running version and its update on top, every release below. The host passes
+// data and handlers; nothing here decides whether an update is applied.
 const CHANGELOG_URL = "https://github.com/akiojin/gwt/blob/main/CHANGELOG.md";
-// SPEC #2780 v2 Amendment (FR-015): minimal `major.minor.patch` comparison.
-// Returns -1 / 0 / 1; returns null when either value is unparseable so the
-// caller can fall back to a safe "disabled" state.
+
+// Every string this surface shows.
+const COPY = {
+  title: "gwt updates",
+  lead: "The version of gwt on this machine, its updates and what changed.",
+  phase: {
+    checking: "Checking…",
+    unchecked: "Not checked yet",
+    upToDate: "Up to date",
+    checkFailed: "Check failed",
+    available: version => `Update available (${version})`,
+    noAsset: version => `${version} is out`,
+    ready: version => `${version} is downloaded`,
+    draining: version => `${version} waits for agents to finish`,
+    scheduled: version => `${version} is about to be installed`,
+    applying: version => (version ? `Updating to ${version}…` : "Updating…"),
+    error: "Update failed",
+  },
+  nextStart: "Updates when gwt next opens",
+  checked: time => `Last checked: ${time}`,
+  auto: "Update automatically",
+  autoHelp: "While a project runs automatically, gwt updates by itself after its agents finish.",
+  check: "Check for updates",
+  update: version => `Update to ${version}`,
+  updateNow: "Update now",
+  tryAgain: "Try again",
+  updateNextStart: "Update when gwt next opens",
+  cancelNextStart: "Cancel",
+  countdown: seconds => `gwt updates automatically in ${seconds} s.`,
+  skip: "Skip this time",
+  skipping: "Cancelling…",
+  held: "New launches are held until then.",
+  stopWaiting: "Stop waiting",
+  noAssetWhy: "This release has no download for this machine.",
+  releasePage: "Open the release page",
+  restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
+  failedAt: (stage, reason) => (stage ? `${stage}: ${reason}` : reason),
+  openLog: "Open log",
+  retry: "Retry update",
+  install: "Manual install",
+  changes: "What changed",
+  changesLead: "Open a version to read the details.",
+  loading: "Loading release notes…",
+  changelog: "Open the full changelog",
+  current: "In use",
+  newer: "New",
+};
+
+// Minimal `major.minor.patch` comparison (FR-015). Returns -1 / 0 / 1, or
+// null when either value is unparseable so the action stays disabled.
 function compareVersions(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") {
-    return null;
-  }
-  const parse = (v) => {
-    const parts = v.trim().replace(/^v/, "").split(".");
-    if (parts.length < 3) {
-      return null;
-    }
-    const nums = parts.slice(0, 3).map((p) => Number.parseInt(p, 10));
-    return nums.some((n) => Number.isNaN(n)) ? null : nums;
+  const parse = value => {
+    const parts = String(value ?? "").trim().replace(/^v/, "").split(".").slice(0, 3)
+      .map(part => Number.parseInt(part, 10));
+    return parts.length < 3 || parts.some(Number.isNaN) ? null : parts;
   };
-  const pa = parse(a);
-  const pb = parse(b);
-  if (!pa || !pb) {
-    return null;
-  }
+  const left = parse(a);
+  const right = parse(b);
+  if (!left || !right) return null;
   for (let i = 0; i < 3; i++) {
-    if (pa[i] < pb[i]) {
-      return -1;
-    }
-    if (pa[i] > pb[i]) {
-      return 1;
-    }
+    if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
   }
   return 0;
 }
 
-function normalizeVersion(value) {
-  return typeof value === "string" ? value.trim().replace(/^v/, "") : "";
-}
+const ICONS = {
+  refresh: "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",
+  up: "M8 13V3.5M4 7l4-4 4 4",
+  clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 4.8V8l2.2 1.4",
+  alert: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 5v3.6M8 10.9v.1",
+  done: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM5.4 8.2l1.8 1.8 3.4-3.8",
+  right: "M6 3.5 10.5 8 6 12.5",
+};
 
-function isCurrentVersion(version, currentVersion) {
+function Icon({ name }) {
   return (
-    currentVersion &&
-    normalizeVersion(version) === normalizeVersion(currentVersion)
+    <svg className="gwt-updates__icon" data-icon={name} viewBox="0 0 16 16" aria-hidden="true">
+      <path d={ICONS[name]} />
+    </svg>
   );
 }
 
-function UpdateAction({ version, currentVersion, apply, confirm }) {
-  if (!currentVersion) return null;
-  const comparison = compareVersions(version, currentVersion);
-  const downgrade = comparison === -1;
-  const disabled = comparison === null || comparison === 0;
-  const action = downgrade ? "Downgrade" : "Update";
+// The one line that says where the update stands: words, a shape and a tone.
+function statusOf(overview) {
+  const { phase, version, check, checking, noAsset, checkedAt } = overview;
+  if (checking) return { icon: "refresh", text: COPY.phase.checking };
+  if (phase === "error") return { icon: "alert", tone: "error", text: COPY.phase.error };
+  if (phase !== "idle" && typeof COPY.phase[phase] === "function") {
+    return { icon: phase === "draining" || phase === "scheduled" ? "clock" : "up", tone: "accent", text: COPY.phase[phase](version) };
+  }
+  if (noAsset) return { icon: "up", tone: "accent", text: COPY.phase.noAsset(noAsset.version) };
+  if (check?.state === "failed") return { icon: "alert", tone: "error", text: COPY.phase.checkFailed };
+  if (check?.state === "up_to_date" || checkedAt) return { icon: "done", text: COPY.phase.upToDate };
+  return { icon: "clock", text: COPY.phase.unchecked };
+}
+
+function Actions({ overview, nextStart, actions }) {
+  const { phase, version, checking } = overview;
+  if (phase === "scheduled") return null;
+  if (phase === "idle" || !version) {
+    return (
+      <button type="button" className="gwt-updates__button" data-updates-check disabled={checking} onClick={actions.check}>
+        <Icon name="refresh" />{COPY.check}
+      </button>
+    );
+  }
+  const applying = phase === "applying";
   return (
-    <button
-      type="button"
-      className={`release-notes-update-action is-${disabled ? "current" : action.toLowerCase()}`}
-      disabled={disabled}
-      aria-disabled={disabled || undefined}
-      onClick={() => (downgrade ? confirm(version) : apply(version))}
-    >
-      {disabled
-        ? comparison === 0
-          ? "Current version"
-          : "Unavailable"
-        : `${action} to v${version}`}
-    </button>
+    <>
+      <button type="button" className="gwt-updates__button is-primary" data-updates-apply disabled={applying} onClick={actions.update}>
+        {phase === "error" ? COPY.tryAgain : nextStart || phase === "ready" || phase === "draining" ? COPY.updateNow : COPY.update(version)}
+      </button>
+      {phase === "draining" ? null : nextStart ? (
+        <button type="button" className="gwt-updates__button" data-updates-discard disabled={applying} onClick={actions.discardStaged}>{COPY.cancelNextStart}</button>
+      ) : (
+        <button type="button" className="gwt-updates__button" data-updates-next-start disabled={applying} onClick={actions.updateOnNextStart}>{COPY.updateNextStart}</button>
+      )}
+    </>
+  );
+}
+
+function Notice({ icon, tone, children }) {
+  return <div className="gwt-updates__notice" data-tone={tone}><Icon name={icon} />{children}</div>;
+}
+
+function Notices({ overview, actions }) {
+  const { phase, check, error, failure, noAsset, readyReason, waiting, remainingSeconds, cancelling, checking } = overview;
+  return (
+    <>
+      {phase === "scheduled" ? (
+        <Notice icon="clock">
+          <span data-updates-countdown>{cancelling || remainingSeconds == null ? COPY.skipping : COPY.countdown(remainingSeconds)}</span>
+          <button type="button" className="gwt-updates__button" data-updates-skip disabled={cancelling} onClick={actions.skipScheduled}>{COPY.skip}</button>
+        </Notice>
+      ) : null}
+      {phase === "draining" ? (
+        <Notice icon="clock">
+          <span>{waiting} {COPY.held}</span>
+          <button type="button" className="gwt-updates__button" data-updates-stop-waiting onClick={actions.stopWaiting}>{COPY.stopWaiting}</button>
+        </Notice>
+      ) : null}
+      {check?.state === "failed" ? <Notice icon="alert" tone="error"><span role="alert">{check.reason}</span></Notice> : null}
+      {error ? (
+        <Notice icon="alert" tone="error">
+          <span role="alert" data-updates-error>{COPY.failedAt(error.stage, error.reason)}</span>
+          <button type="button" className="gwt-updates__button" data-updates-open-log onClick={actions.openLog}>{COPY.openLog}</button>
+        </Notice>
+      ) : null}
+      {readyReason ? <Notice icon="alert"><span>{readyReason}</span></Notice> : null}
+      {noAsset && phase === "idle" ? (
+        <Notice icon="alert">
+          <span>{COPY.noAssetWhy}</span>
+          <a href={noAsset.url} target="_blank" rel="noreferrer noopener">{COPY.releasePage}</a>
+        </Notice>
+      ) : null}
+      {failure?.text ? (
+        <Notice icon="alert" tone="error">
+          <span data-updates-last-failure>{failure.text}</span>
+          {failure.canRetry ? <button type="button" className="gwt-updates__button" data-updates-retry disabled={checking} onClick={actions.update}>{COPY.retry}</button> : null}
+          <a href={failure.installUrl} target="_blank" rel="noreferrer noopener">{COPY.install}</a>
+        </Notice>
+      ) : null}
+      {["available", "ready", "draining", "error"].includes(phase) ? <Notice icon="refresh"><span>{COPY.restart}</span></Notice> : null}
+    </>
+  );
+}
+
+function VersionCard({ overview, currentVersion, checkedAt, actions }) {
+  const status = statusOf(overview);
+  const nextStart = Boolean(overview.staged?.applies_on_next_start)
+    && overview.staged.version === overview.version
+    && ["available", "ready"].includes(overview.phase);
+  return (
+    <section className="gwt-updates__card" aria-label="Version">
+      <div className="gwt-updates__summary">
+        <span className="gwt-updates__logo" aria-hidden="true">g</span>
+        <div className="gwt-updates__facts">
+          <p className="gwt-updates__line">
+            <strong>gwt</strong>
+            <span className="gwt-updates__version" data-updates-version>{currentVersion || "—"}</span>
+            <span className="gwt-updates__status" role="status" data-tone={status.tone} data-updates-status><Icon name={status.icon} />{status.text}</span>
+            {nextStart ? <span className="gwt-updates__tag" data-tone="accent" data-updates-reserved>{COPY.nextStart}</span> : null}
+          </p>
+          {checkedAt ? <p className="gwt-updates__meta" title={checkedAt.title}>{COPY.checked(checkedAt.text)}</p> : null}
+          <div className="gwt-updates__auto">
+            <button type="button" role="switch" className="gwt-updates__switch" aria-label={COPY.auto}
+              aria-checked={overview.autoUpdate === true} disabled={overview.autoUpdate == null}
+              onClick={() => actions.setAutoUpdate(!overview.autoUpdate)} />
+            <span>{COPY.auto}</span>
+          </div>
+          <p className="gwt-updates__meta">{COPY.autoHelp}</p>
+        </div>
+        <div className="gwt-updates__actions">
+          <Actions overview={overview} nextStart={nextStart} actions={actions} />
+        </div>
+      </div>
+      <Notices overview={overview} actions={actions} />
+    </section>
   );
 }
 
 function DowngradeConfirm({ version, cancel, apply }) {
   const ref = useFocusTrap(true);
   return (
-    <div
-      ref={ref}
-      className="release-notes-downgrade-confirm"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Confirm downgrade to v${version}`}
-    >
-      <div className="release-notes-downgrade-confirm__dialog">
-        <h2 className="release-notes-downgrade-confirm__title">
-          Downgrade to v{version}?
-        </h2>
-        <p className="release-notes-downgrade-confirm__body">
-          Downgrading installs an older build. Data formats are not guaranteed
-          to be backward-compatible across versions.
-        </p>
-        <div className="release-notes-downgrade-confirm__actions">
-          <button
-            type="button"
-            className="release-notes-downgrade-confirm__cancel"
-            onClick={cancel}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="release-notes-downgrade-confirm__confirm"
-            onClick={() => apply(version)}
-          >
-            Confirm downgrade
-          </button>
+    <div className="modal-backdrop open update-modal release-notes-downgrade-confirm">
+      <div ref={ref} className="update-modal__panel modal-shell" role="dialog" aria-modal="true"
+        aria-labelledby="release-notes-downgrade-title" tabIndex={-1}
+        onKeyDown={event => { if (event.key === "Escape") cancel(); }}>
+        <div className="modal-header"><h2 id="release-notes-downgrade-title">Downgrade to v{version}?</h2></div>
+        <div className="modal-body">
+          <p className="update-modal__hint">
+            Downgrading installs an older build. Data formats are not guaranteed
+            to be backward-compatible across versions.
+          </p>
+        </div>
+        <div className="update-modal__actions modal-footer">
+          <button type="button" className="update-modal__btn update-modal__btn--secondary release-notes-downgrade-confirm__cancel" onClick={cancel}>Cancel</button>
+          <button type="button" className="update-modal__btn update-modal__btn--primary release-notes-downgrade-confirm__confirm" onClick={() => apply(version)}>Confirm downgrade</button>
         </div>
       </div>
     </div>
   );
 }
 
-function Entry({ snapshot, apply, confirm }) {
-  const entry =
-    snapshot.entries.find(
-      (item) => item.version === snapshot.selectedVersion,
-    ) || snapshot.entries[0];
-  if (!entry)
-    return (
-      <div className="release-notes-empty" role="alert">
-        <p>{snapshot.error || "Release notes could not be loaded."}</p>
-        <p>
-          See the full changelog at{" "}
-          <a href={CHANGELOG_URL} target="_blank" rel="noreferrer noopener">
-            {CHANGELOG_URL}
-          </a>
-          .
-        </p>
-      </div>
-    );
+function ReleaseAction({ version, currentVersion, apply, confirm }) {
+  if (!currentVersion) return null;
+  const comparison = compareVersions(version, currentVersion);
+  const disabled = comparison === null || comparison === 0;
+  const action = comparison === -1 ? "Downgrade" : "Update";
   return (
-    <>
-      <header className="release-notes-version-header">
-        <div className="release-notes-version-title">
-          <h2>v{entry.version}</h2>
-          {entry.date && (
-            <span className="release-notes-date">{entry.date}</span>
-          )}
-        </div>
-        <UpdateAction
-          version={entry.version}
-          currentVersion={snapshot.currentVersion}
-          apply={apply}
-          confirm={confirm}
-        />
-      </header>
-      <div className="release-notes-sections">
-        {entry.sections.map((section, index) => (
-          <section key={index} className="release-notes-section">
-            {section.heading && <h3>{section.heading}</h3>}
-            {section.content ? (
-              <MarkdownTree nodes={section.content.nodes} />
-            ) : (
-              section.items?.length > 0 && (
-                <ul>
-                  {section.items.map((item, i) => (
-                    <li key={i}>{item}</li>
-                  ))}
-                </ul>
-              )
-            )}
-          </section>
-        ))}
-      </div>
-    </>
+    <button type="button" className={`release-notes-update-action is-${disabled ? "current" : action.toLowerCase()}`}
+      disabled={disabled} onClick={() => (comparison === -1 ? confirm(version) : apply(version))}>
+      {comparison === 0 ? "Current version" : disabled ? "Unavailable" : `${action} to v${version}`}
+    </button>
   );
 }
 
-export function ReleaseNotesWindow({ snapshot, title, select, close, apply }) {
-  const [pending, setPending] = useState(null);
-  // Confirmation must be visible before another action can be dispatched.
-  const confirm = (version) => flushSync(() => setPending(version));
+// What a closed row can say truthfully: how many changes of each kind it has.
+function countsOf(entry) {
+  return entry.sections.filter(section => section.items?.length)
+    .map(section => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
+}
+
+const Release = memo(function Release({ entry, open, focus, currentVersion, toggle, apply, confirm }) {
+  const row = useRef(null);
+  const comparison = compareVersions(entry.version, currentVersion);
+  const detailId = `release-${entry.version}`;
+  useEffect(() => { if (focus) revealBlock(row.current); }, [focus]);
   return (
-    <div
-      className="op-global-window release-notes-window"
-      id="release-notes-window"
-      data-surface="release-notes"
-      role="dialog"
-      aria-modal="false"
-      aria-label={title}
-      tabIndex={-1}
-    >
-      <header className="op-global-window__titlebar release-notes-window-header">
-        <h1 className="op-global-window__title">{title}</h1>
-        <div className="op-global-window__actions">
-          <button
-            type="button"
-            className="icon-button release-notes-close"
-            aria-label={`Close ${title}`}
-            onClick={close}
-          >
-            ×
-          </button>
+    <li ref={row} className="gwt-updates__release" data-version={entry.version}>
+      <button type="button" className="gwt-updates__release-head" aria-expanded={open}
+        aria-controls={open ? detailId : undefined} onClick={() => toggle(entry.version)}>
+        <Icon name="right" />
+        <span className="gwt-updates__release-version">{entry.version}</span>
+        {comparison === 0 ? <span className="gwt-updates__tag" data-tone="accent">{COPY.current}</span> : null}
+        {comparison === 1 ? <span className="gwt-updates__tag">{COPY.newer}</span> : null}
+        <span className="gwt-updates__release-counts">{countsOf(entry)}</span>
+        {entry.date ? <span className="gwt-updates__release-date">{entry.date}</span> : null}
+      </button>
+      {open ? (
+        <div className="gwt-updates__detail" id={detailId}>
+          {entry.sections.map((section, index) => (
+            <section key={index}>
+              {section.heading ? <h3>{section.heading}</h3> : null}
+              {section.content ? <MarkdownTree nodes={section.content.nodes} />
+                : section.items?.length ? <ul>{section.items.map((item, i) => <li key={i}>{item}</li>)}</ul> : null}
+            </section>
+          ))}
+          <ReleaseAction version={entry.version} currentVersion={currentVersion} apply={apply} confirm={confirm} />
         </div>
-      </header>
-      <div className="op-global-window__body release-notes-body">
-        <aside
-          className="release-notes-sidebar"
-          role="listbox"
-          aria-label="Versions"
-        >
-          {snapshot?.entries.map(({ version, date }) => {
-            const selected = version === snapshot.selectedVersion;
-            const current = isCurrentVersion(version, snapshot.currentVersion);
-            return (
-              <button
-                type="button"
-                key={version}
-                role="option"
-                data-version={version}
-                className={`release-notes-sidebar-item${selected ? " is-selected" : ""}${current ? " is-current-version" : ""}`}
-                aria-selected={selected}
-                aria-current={current || undefined}
-                onClick={() => select(version)}
-              >
-                <span className="release-notes-sidebar-version">
-                  v{version}
-                </span>
-                {current && (
-                  <span className="release-notes-sidebar-current">Current</span>
-                )}
-                {date && (
-                  <span className="release-notes-sidebar-date">{date}</span>
-                )}
-              </button>
-            );
-          })}
-        </aside>
-        <main className="release-notes-content" tabIndex={-1}>
-          {snapshot && (
-            <Entry
-              key={snapshot.selectedVersion}
-              snapshot={snapshot}
-              apply={apply}
-              confirm={confirm}
-            />
-          )}
-        </main>
+      ) : null}
+    </li>
+  );
+});
+
+// Releases do not change while the countdown ticks, so they are not redrawn.
+const Changes = memo(function Changes({ notes, currentVersion, toggle, apply, confirm }) {
+  return (
+    <section className="gwt-updates__changes" aria-labelledby="gwt-updates-changes">
+      <h2 id="gwt-updates-changes">{COPY.changes}</h2>
+      <p className="gwt-updates__meta">{COPY.changesLead}</p>
+      {notes.error ? (
+        <p className="gwt-updates__error" role="alert">
+          {notes.error} <a href={CHANGELOG_URL} target="_blank" rel="noreferrer noopener">{COPY.changelog}</a>
+        </p>
+      ) : null}
+      {notes.loading && !notes.entries.length ? <p className="gwt-updates__meta" role="status">{COPY.loading}</p> : null}
+      {notes.entries.length ? (
+        <ul className="gwt-updates__releases">
+          {notes.entries.map(entry => (
+            <Release key={entry.version} entry={entry} open={notes.open.includes(entry.version)}
+              focus={notes.focus?.version === entry.version ? notes.focus.serial : null}
+              currentVersion={currentVersion} toggle={toggle} apply={apply} confirm={confirm} />
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+});
+
+export function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt, actions }) {
+  const [downgrade, setDowngradeState] = useState(null);
+  // The confirmation must be visible before another action can be dispatched.
+  const setDowngrade = useCallback(version => flushSync(() => setDowngradeState(version)), []);
+  const root = useRef(null);
+  return (
+    <div className="gwt-updates" id="release-notes-window" data-surface="updates" ref={root}>
+      <div className="gwt-updates__page">
+        <header>
+          <h1 tabIndex={-1}>{COPY.title}</h1>
+          <p className="gwt-updates__meta">{COPY.lead}</p>
+        </header>
+        <VersionCard overview={overview} currentVersion={currentVersion} checkedAt={checkedAt} actions={actions} />
+        <Changes notes={notes} currentVersion={currentVersion} toggle={actions.toggle} apply={actions.apply} confirm={setDowngrade} />
       </div>
-      {pending && (
-        <DowngradeConfirm
-          version={pending}
-          cancel={() => confirm(null)}
-          apply={apply}
-        />
-      )}
+      {downgrade ? createPortal(
+        <DowngradeConfirm version={downgrade} cancel={() => setDowngrade(null)}
+          apply={version => { setDowngrade(null); actions.apply(version); }} />,
+        root.current.ownerDocument.body,
+      ) : null}
     </div>
   );
 }
