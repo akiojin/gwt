@@ -773,13 +773,36 @@ impl ThrottlePolicy {
     /// no settings file exists. Read on every call, so an edit takes effect
     /// on the next throttle decision — the next spawn — without a restart.
     pub fn current() -> Self {
+        Self::load().0
+    }
+
+    /// [`Self::current`], and why it is the default when the settings file
+    /// exists but cannot be read.
+    pub fn load() -> (Self, Option<String>) {
+        /// The last failure this process logged: the policy is read before
+        /// every call, and one failure is one warning.
+        static LOGGED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
         let path = crate::paths::gwt_home().join("config.toml");
         if !path.is_file() {
-            return Self::default();
+            return (Self::default(), None);
         }
-        gwt_config::Settings::load_from_path(&path)
-            .map(|settings| Self::from(&settings.github_budget))
-            .unwrap_or_default()
+        let error = match gwt_config::Settings::load_from_path(&path) {
+            Ok(settings) => return (Self::from(&settings.github_budget), None),
+            Err(error) => error.to_string(),
+        };
+        let mut logged = LOGGED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if logged.as_ref() != Some(&error) {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "GitHub budget settings could not be read; the default limits apply"
+            );
+            *logged = Some(error.clone());
+        }
+        (Self::default(), Some(error))
     }
 }
 
@@ -1125,5 +1148,21 @@ mod settings_tests {
         assert_eq!(clamped.reserve_fraction, 1.0);
         assert_eq!(clamped.burst_calls_per_minute, 1);
         assert_eq!(clamped.probe_max_age_secs, 0);
+    }
+
+    #[test]
+    fn unreadable_settings_fall_back_to_the_defaults_and_say_so() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        assert_eq!(ThrottlePolicy::load(), (ThrottlePolicy::default(), None));
+        let config = home.path().join(".gwt").join("config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "[github_budget]\nburst_calls_per_minute = 5\n").unwrap();
+        let (policy, error) = ThrottlePolicy::load();
+        assert_eq!((policy.burst_calls_per_minute, error), (5, None));
+        std::fs::write(&config, "[github_budget\n").unwrap();
+        let (policy, error) = ThrottlePolicy::load();
+        assert_eq!(policy, ThrottlePolicy::default());
+        assert!(error.is_some());
     }
 }

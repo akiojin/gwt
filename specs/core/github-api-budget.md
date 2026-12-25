@@ -2,7 +2,7 @@
 id: github-api-budget
 title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
 area: core
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on: []
@@ -59,8 +59,8 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **FR-003**: 差分取得と条件付きリクエスト: ETag / `If-None-Match` を `~/.gwt/github-budget/` 隣に永続化し 304 を無課金として扱う。merged PR は最後に見た merge 以降の差分取得（`since` / cursor 前進）に置き換え、`--limit 999` の全件再取得を廃止する（#3821 の恒久解）。 控えは `~/.gwt/cache/rest-conditional/` に置き、課題の一覧、起動待ちの課題の一覧、閉じた PR の一覧に使う。失敗は控えで隠さない。
 - **FR-004**: 全経路を単一ゲートへ収束: `gwt-github` の `HttpIssueClient`（`client/http.rs` の reqwest 直叩き）を `github_budget` に接続する（spawn 前 `suppressed_spawn_detail` 相当 / 成功時 `record_spawn` + cost / 失敗時 `record_block`）。agent pane が撃つ `gh` を hook 経由で少なくとも台帳に計上する（抑止は段階導入）。（2026-12-25 補足：単一ゲートの台帳は、FR-010 により gwtd が 1 つ持つ）
 - **FR-005**: N+1 の除去: completion probe を Issue ごとの timeline query から 1 回の bulk query（GraphQL alias 束ね、または merged PR 側 `closingIssuesReferences` の再利用）へ置き換え、候補数に対してクエリ数が線形に増えない契約をテストで固定する。
-- **FR-006**: backoff 解除と復帰の保証: `reset_at` 経過後の最初の tick で scan が自動再開する。backoff 中の `launch_now` は黙殺せず「backoff 中・再開予定時刻」を返す。復帰時に `last_error` をクリアする（#3737）。
-- **FR-007**: 予算の可観測性と可変性: cost / 呼び出し回数 / `sources_last_minute` の内訳を `issue.monitor.status` と GUI に出す。`ThrottlePolicy`（reserve_fraction / burst / probe_max_age）を settings で調整可能にする。Issue cache の full refresh 停滞（`last_full_refresh` / `stale_by_secs`）を status に出す（#4087 AC-1 と整合）。
+- **FR-006**: backoff 解除と復帰の保証: `reset_at` 経過後の最初の tick で scan が自動再開する。backoff 中の `launch_now` は黙殺せず「backoff 中・再開予定時刻」を返す。backoff 中は、積まれた課題の始まらない理由（specs/core/scheduler.md FR-072）にも、上限に達したことと再開予定時刻を出す。復帰時に `last_error` をクリアする（#3737）。
+- **FR-007**: 予算の可観測性と可変性: settings の値を読めないときは既定の値で動き、読めなかったことを `github.budget` と記録に出す。cost / 呼び出し回数 / `sources_last_minute` の内訳を `issue.monitor.status` と GUI に出す。`ThrottlePolicy`（reserve_fraction / burst / probe_max_age）を settings で調整可能にする。Issue cache の full refresh 停滞（`last_full_refresh` / `stale_by_secs`）を status に出す（#4087 AC-1 と整合）。
 - **FR-008**: 非本質読みの抑止: `pr.list` / `issue.view` の `refresh:true` にも reserve / backoff を効かせる（明示 override は理由付きで 1 段階のみ、open window 中は不可）。変化ゼロの PM 周回は park する（#3879）。`verify.run` が `GWT_ALLOW_REAL_GH` を child test に継承しない（#3850）。
 - **FR-009**: GitHub の予算は、「認証の主体 × API の種類」ごとに数える。認証の主体は、GitHub App の installation と、オーナーの認証とを別に数える。残りの量の正は、GitHub の応答の値とする。gwt の計算と食い違ったら、応答の値に合わせる。（設計者議論の結論の採用、2026-12-13、裁定30）
 - **FR-010**: 予算の台帳は、gwtd が 1 つだけ持つ。画面、担当のセッション、フックは、それぞれの台帳を持たず、gwtd の台帳を読み書きする。（同上）
@@ -111,6 +111,7 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **AC-019**: Issue #6954 AC-1..AC-4 remain authoritative. Native deterministic regressions cover bounded pages, pagination/retry progress, preserved holds/launch continuation, and ledger distinction. The one-hour machine measurements must be reported with the running binary and observation window; unmeasured or old-binary results do not satisfy AC-1/AC-2.（補完 2026-12-10：原典 spec コメント 6206262278 192 行、「Issue #6954 — Incremental open-PR readback」の「Acceptance:」段落。元は ID なし、補完時に付番）
 - **AC-020**: GitHub App とオーナーの認証の両方で GitHub を呼ぶと、台帳に 2 つの主体の残りが別に出て、片方を使い切っても、もう片方の残りは減らない（検証方法：自動テスト。FR-009）。
 - **AC-021**: 画面とエージェントのフックから同時に GitHub を呼んでも、台帳は 1 つで、両方の消費が載る。残りの量は、最後の GitHub の応答の値と一致する（検証方法：自動テスト。FR-009・FR-010）。
+- **AC-022**: 上限に達している間は、積まれた課題の始まらない理由に上限と再開予定時刻が出て、時刻を過ぎると消える（検証方法：自動テスト。FR-006）。
 
 ## 非機能要件
 
@@ -144,3 +145,4 @@ Issue #6877 の契約（原典「Issue #6877: automatic scan retries retain boun
 - v5 r2（2026-12-25）：FR-003 の条件付きリクエストの控えの置き場と、使う一覧を書いた。
 - v6 r1（2026-12-25、#4308）：意味変更。FR-4308-2 に、明示した取り直しでは失敗と読んだ CI も読み直すことを足した。
 - v7 r1（2026-12-25、#8526）：意味変更。FR-6877-8 の読む対象から、urgent の印と自動補充を外した。
+- v8 r1（2026-12-25）：意味変更。始まらない理由に上限を出すこと（FR-006・AC-022）と、読めない設定の扱い（FR-007）を足した。
