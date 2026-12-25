@@ -694,6 +694,15 @@ pub fn authenticated_pm_pane_send_input_events(
             pm_registry::pm_delivery_receipt_for_operation(&receipt_path, &worker_operation_id)
                 .map_err(|error| format!("PM delivery receipt replay failed: {error}"))
                 .and_then(|existing| {
+                    if pm_registry::messages::cancelled_pm_message(
+                        &receipt_path,
+                        &worker_operation_id,
+                    )
+                    .map_err(|error| format!("PM message log is unavailable: {error}"))?
+                    .is_some()
+                    {
+                        return Err("pm.message.send refused: this message was cancelled".into());
+                    }
                     if let Some(existing) = existing {
                         if existing.principal_session_id != principal_session_id
                             || existing.target_window_id != worker_window_id
