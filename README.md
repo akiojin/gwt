@@ -913,12 +913,14 @@ hosts are excluded before repository identity resolution. Its shared candidate
 cache never replaces fresh endpoint and process checks.
 
 `workspace.project_prune` inspects abandoned stores under `~/.gwt/projects`
-without changing them by default. Review its candidate hashes and `manifest_hash`,
-then pass `dry_run:false` with that hash to move eligible stores to
-`~/.gwt/project-quarantine/<id>/`. No files are deleted. Open projects, active
-Sessions, PM stores, recent writes, unknown data and malformed state are retained.
-A dry run reports `protection_changed:true` if the fleet changes during inspection;
-applying always reloads protection and refuses further changes. A changed plan
+without changing them by default. It lists stores that nothing has written to for
+more than 180 days. Review its candidate hashes and `manifest_hash`, then pass
+`dry_run:false` with that hash to move the listed stores to
+`~/.gwt/project-quarantine/<id>/`, or add `ids` to move only some of them. No files
+are deleted. Open projects, active Sessions, PM stores, recent writes, unknown data
+and malformed state are retained. A dry run reports `protection_changed:true` if the
+fleet changes during inspection; applying reloads protection whenever the fleet
+changes and keeps every store that became protected. A changed plan
 requires another dry run. Each quarantine includes a recovery
 manifest; after closing gwt, a store can be moved back to its original hash only
 if that destination is absent.
@@ -1949,6 +1951,18 @@ work elsewhere, push its branch, offer it with `pm.shared_work.change`
 (`{"issue":123,"action":{"kind":"hand_over","to":"<machine id>"}}`), and answer
 it on the other machine with `accept` or `decline`. The other machine becomes
 the holder when it starts the Issue and takes the claim.
+
+`pm.team_work` reads what the other people on the same repository are working
+on. It needs nothing but GitHub, and names the person by GitHub account, the
+machine, the Issue and how long the claim lasts. To show how far your own work
+is as well (state, tool, branch and pull request), add this to
+`~/.gwt/config.toml`. It is off by default: it is written into a comment on the
+Issue, so everyone who can read the repository can read it.
+
+```toml
+[team]
+share_progress = true
+```
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a

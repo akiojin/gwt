@@ -17,6 +17,7 @@ import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { HookCenter } from "../surfaces/HookCenter.jsx";
 import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
+import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusWithoutScroll, revealNotification } from "../hosts/focus.js";
@@ -33,8 +34,6 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 export { createToastRegion, createIslandContainer, createDetachedIslandContainer, placeIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
-import { PmChat } from "../surfaces/PmChat.jsx";
-export { createPmChatHost } from "../hosts/pm-chat.js";
 import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
 import { ConnectionOverlay } from "../surfaces/ConnectionOverlay.jsx";
 import { RenderDegradationBanner } from "../surfaces/RenderDegradationBanner.jsx";
@@ -74,6 +73,7 @@ const islands = Object.freeze({
   "hook-center": HookCenter,
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
+  "profile-window": ProfileWindow,
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,
   "workspace-state-notice": WorkspaceStateNotice,
@@ -86,7 +86,6 @@ const islands = Object.freeze({
   "board-works": BoardWorks,
   "board-composer": BoardComposer,
   "board-timeline": BoardTimeline,
-  "pm-chat": PmChat,
   "theme-toggle": ThemeToggle,
   "connection-overlay": ConnectionOverlay,
   "render-degradation-banner": RenderDegradationBanner,

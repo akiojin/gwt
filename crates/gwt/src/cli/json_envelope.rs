@@ -804,12 +804,13 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "workspace.project_prune" => {
             reject_unknown_params(
                 params,
-                &["dry_run", "manifest_hash"],
+                &["dry_run", "manifest_hash", "ids"],
                 "workspace.project_prune",
             )?;
             CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
                 dry_run: optional_bool(params, "dry_run")?.unwrap_or(true),
                 manifest_hash: optional_string(params, "manifest_hash")?,
+                ids: optional_string_vec(params, "ids")?,
             })
         }
         "workspace.work_repair" => {
@@ -2471,6 +2472,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 action: serde_json::from_value(action)
                     .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
             })
+        }
+        "pm.team_work" => {
+            reject_unknown_params(params, &[], "pm.team_work")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamWork)
         }
         "pm.request_tasks.capture" => {
             reject_unknown_params(
@@ -6652,18 +6657,22 @@ mod tests {
             ok("workspace.project_prune", json!({})),
             CliCommand::Workspace(WorkspaceCommand::ProjectPrune {
                 dry_run: true,
-                manifest_hash: None
+                manifest_hash: None,
+                ..
             })
         ));
         assert!(matches!(
             ok("workspace.project_scan", json!({})),
             CliCommand::Workspace(WorkspaceCommand::ProjectScan)
         ));
-        assert!(
-            err("workspace.project_prune", json!({"ids": ["unexpected"]}))
-                .to_string()
-                .contains("ids")
-        );
+        assert!(err("workspace.project_prune", json!({"older_than": 1}))
+            .to_string()
+            .contains("older_than"));
+        assert!(matches!(
+            ok("workspace.project_prune", json!({"ids": ["0123456789abcdef"]})),
+            CliCommand::Workspace(WorkspaceCommand::ProjectPrune { ids, .. })
+                if ids == ["0123456789abcdef"]
+        ));
     }
 
     /// Issue #4465 AC-8: `workspace.work_prune` mutates durable Work state, so
