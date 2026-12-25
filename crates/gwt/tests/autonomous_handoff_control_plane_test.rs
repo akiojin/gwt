@@ -252,6 +252,32 @@ fn answering_a_handoff_resumes_the_same_session_without_a_duplicate_launch() {
     );
 }
 
+/// An answer settles its own Issue. The failure of another one stays on screen.
+#[test]
+fn answering_a_handoff_keeps_the_error_of_another_issue() {
+    let mut monitor = autonomous_monitor();
+    monitor.set_max_active_agents(2);
+    launch_autonomous(&mut monitor, &auto_issue(42));
+    monitor.absorb_autonomous_handoffs(vec![handoff(42, "session-abc")]);
+    monitor.apply_pending_autonomous_handoffs(NOW);
+    monitor.escalate_to_needs_human(
+        43,
+        gwt::issue_monitor::NeedsHumanKind::UserChoiceRequired,
+        "the other failure",
+    );
+    let other = monitor.agent_status().last_error;
+    assert!(other.as_deref().unwrap().contains("the other failure"));
+
+    assert!(monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z"));
+    assert_eq!(
+        monitor
+            .resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z")
+            .len(),
+        1
+    );
+    assert_eq!(monitor.agent_status().last_error, other);
+}
+
 /// AC-4/AC-8 (the point of the whole change): parking one Issue on a question
 /// lets the Monitor launch the NEXT ready Issue on the same pass, instead of
 /// the queue stalling until the stuck timeout expires.

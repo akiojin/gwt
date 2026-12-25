@@ -44,6 +44,9 @@ const TEST_FIXTURE_INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
 const TEST_AGENT_READY_TIMEOUT: Duration = Duration::from_secs(180);
 // The direct provider process must exit after its readiness marker.
 const TEST_PROVIDER_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the public GUI route may stay silent. It only ends a hang, so it is
+/// far longer than a loaded runner needs.
+const PUBLIC_ROUTE_HANG_GUARD: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Provider {
@@ -524,9 +527,11 @@ async fn assert_public_ws_conpty_boundary_async(
     // browser can therefore connect during that narrow startup seam. Re-send
     // the idempotent readiness handshake until the event loop proves it is
     // consuming frontend events instead of racing one pre-run send.
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
     let handshake_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut observed_kinds = Vec::new();
     let mut known_project_keys = None;
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
     while known_project_keys.is_none() && tokio::time::Instant::now() < handshake_deadline {
         socket
             .send(tokio_tungstenite::tungstenite::Message::Text(
@@ -535,11 +540,14 @@ async fn assert_public_ws_conpty_boundary_async(
             .await
             .map_err(|error| format!("send frontend_ready: {error}"))?;
         let attempt_deadline = std::cmp::min(
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
             tokio::time::Instant::now() + Duration::from_millis(500),
             handshake_deadline,
         );
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
         while tokio::time::Instant::now() < attempt_deadline {
             let remaining = attempt_deadline.saturating_duration_since(tokio::time::Instant::now());
+            // test-hygiene: allow-wall-clock-deadline The websocket event decides; the deadline ends a hang.
             let Ok(message) = tokio::time::timeout(remaining, socket.next()).await else {
                 break;
             };
@@ -578,13 +586,16 @@ async fn assert_public_ws_conpty_boundary_async(
         ))
         .await
         .map_err(|error| format!("send reopen_recent_project: {error}"))?;
-    let project_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
+    let project_deadline = tokio::time::Instant::now() + PUBLIC_ROUTE_HANG_GUARD;
     let canonical_workspace = std::fs::canonicalize(&workspace)
         .map_err(|error| format!("canonicalize public workspace: {error}"))?;
     let mut project_key = None;
     let mut project_event_kinds = Vec::new();
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
     while project_key.is_none() && tokio::time::Instant::now() < project_deadline {
         let remaining = project_deadline.saturating_duration_since(tokio::time::Instant::now());
+        // test-hygiene: allow-wall-clock-deadline The websocket event decides; the deadline ends a hang.
         let message = tokio::time::timeout(remaining, socket.next())
             .await
             .map_err(|_| {
@@ -635,7 +646,8 @@ async fn assert_public_ws_conpty_boundary_async(
         ))
         .await
         .map_err(|error| format!("send project frontend_ready: {error}"))?;
-    let board_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
+    let board_deadline = tokio::time::Instant::now() + PUBLIC_ROUTE_HANG_GUARD;
     synchronize_public_project_view(
         &mut socket,
         &project_key,
@@ -651,8 +663,10 @@ async fn assert_public_ws_conpty_boundary_async(
         .await
         .map_err(|error| format!("send create Board window: {error}"))?;
     let mut board_id = None;
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
     while board_id.is_none() && tokio::time::Instant::now() < board_deadline {
         let remaining = board_deadline.saturating_duration_since(tokio::time::Instant::now());
+        // test-hygiene: allow-wall-clock-deadline The websocket event decides; the deadline ends a hang.
         let message = tokio::time::timeout(remaining, socket.next())
             .await
             .map_err(|_| "timed out waiting for Board workspace_state".to_string())?
@@ -705,15 +719,19 @@ async fn assert_public_ws_conpty_boundary_async(
         .await
         .map_err(|error| format!("send open_board_origin_agent: {error}"))?;
 
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
     let agent_deadline = tokio::time::Instant::now() + Duration::from_secs(180);
     let mut route_events = Vec::new();
     let mut route_diagnostics = Vec::new();
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
     while !capture.is_file() && tokio::time::Instant::now() < agent_deadline {
         let attempt_deadline = std::cmp::min(
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
             tokio::time::Instant::now() + Duration::from_millis(250),
             agent_deadline,
         );
         let remaining = attempt_deadline.saturating_duration_since(tokio::time::Instant::now());
+        // test-hygiene: allow-wall-clock-deadline The websocket event decides; the deadline ends a hang.
         match tokio::time::timeout(remaining, socket.next()).await {
             Ok(Some(Ok(message))) => {
                 if let Ok(payload) = message.to_text() {
@@ -849,11 +867,14 @@ async fn assert_public_ws_conpty_boundary_async(
         .await
         .map_err(|error| format!("send create_window: {error}"))?;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
+    let deadline = tokio::time::Instant::now() + PUBLIC_ROUTE_HANG_GUARD;
     let mut shell_id = None;
     let mut early_shell_events = std::collections::VecDeque::new();
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
     while shell_id.is_none() && tokio::time::Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        // test-hygiene: allow-wall-clock-deadline The websocket event decides; the deadline ends a hang.
         let message = tokio::time::timeout(remaining, socket.next())
             .await
             .map_err(|_| "timed out waiting for shell workspace_state".to_string())?
@@ -884,18 +905,21 @@ async fn assert_public_ws_conpty_boundary_async(
     }
     let shell_id = shell_id.ok_or_else(|| "shell window was not materialized".to_string())?;
     let marker = "PHASE75-PUBLIC-WS-CONPTY";
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
+    let deadline = tokio::time::Instant::now() + PUBLIC_ROUTE_HANG_GUARD;
     let mut decoded_output = String::new();
     let mut command_sent = false;
     let mut remote_snapshot_seen = false;
     let mut child_ready = false;
     let mut shell_screen = vt100::Parser::new(32, 120, 0);
     let mut shell_events = Vec::new();
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
     while tokio::time::Instant::now() < deadline {
         let value = if let Some(value) = early_shell_events.pop_front() {
             value
         } else {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            // test-hygiene: allow-wall-clock-deadline The websocket event decides; the deadline ends a hang.
             let message = tokio::time::timeout(remaining, socket.next())
                 .await
                 .map_err(|_| format!("timed out waiting for Shell marker; shell={shell_id}, remote_snapshot={remote_snapshot_seen}, child_ready={child_ready}, command_sent={command_sent}, events={shell_events:?}; output={decoded_output:?}"))?
@@ -1186,6 +1210,7 @@ fn read_pty_until_marker(
         } else {
             remaining
         };
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: the PTY output or exit decides.
         match receiver.recv_timeout(receive_for) {
             Ok(Ok(chunk)) if chunk.is_empty() => {
                 if exit_deadline.is_some() {
@@ -1208,6 +1233,7 @@ fn read_pty_until_marker(
                         timeout.as_millis()
                     );
                     // Wait for the installed CLI to exit before the next route starts.
+                    // test-hygiene: allow-wall-clock-deadline Hang guard only: the PTY output or exit decides.
                     exit_deadline = Some(Instant::now() + TEST_PROVIDER_EXIT_TIMEOUT);
                 }
             }
@@ -1321,6 +1347,7 @@ fn install_fixture_provider(fixture: &WindowsNpmRegistryFixture, provider: Provi
         "npm.cmd",
         &args,
         options,
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: the installer exit decides.
         Instant::now() + TEST_FIXTURE_INSTALL_TIMEOUT,
     )
     .expect("bounded loopback fixture install");

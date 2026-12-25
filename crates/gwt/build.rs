@@ -47,23 +47,26 @@ fn emit_build_stamp() {
         return;
     }
 
-    // Without these the stamp survives a rebuild and starts lying, which is
-    // the exact failure this feature exists to report. HEAD covers a checkout;
-    // the branch ref covers a commit on the current branch. A packed ref has
-    // no file to watch, so it is skipped rather than watched as a missing path
-    // (that would rerun the script on every single build).
-    for path in ["HEAD", &current_branch_ref(&workspace_root)] {
-        if path.is_empty() {
-            continue;
-        }
-        let Some(resolved) = git_output(&workspace_root, &["rev-parse", "--git-path", path]) else {
-            continue;
-        };
-        let resolved = workspace_root.join(resolved);
-        if resolved.exists() {
-            println!("cargo:rerun-if-changed={}", resolved.display());
-        }
+    for path in stamp_inputs(&workspace_root) {
+        println!("cargo:rerun-if-changed={}", path.display());
     }
+}
+
+/// The Git files that change when the stamped commit does.
+///
+/// Without these the stamp survives a rebuild and starts lying, which is the
+/// exact failure this feature exists to report. HEAD covers a checkout; the
+/// branch ref covers a commit on the current branch. A packed ref has no file
+/// of its own until the next commit, which HEAD's reflog records. Missing
+/// paths are skipped: watching one reruns the script on every single build.
+fn stamp_inputs(workspace_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    ["HEAD", &current_branch_ref(workspace_root), "logs/HEAD"]
+        .into_iter()
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| git_output(workspace_root, &["rev-parse", "--git-path", path]))
+        .map(|path| workspace_root.join(path))
+        .filter(|path| path.exists())
+        .collect()
 }
 
 fn build_epoch(
@@ -123,6 +126,31 @@ mod tests {
             ),
             expected
         );
+    }
+
+    /// After `git pack-refs` the branch has no file of its own, so a new
+    /// commit has to be seen through another file that already exists.
+    #[test]
+    fn a_commit_on_a_packed_branch_touches_a_watched_file() {
+        let root = std::env::temp_dir().join(format!("gwt-build-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            git_output(&root, &[&identity, args].concat())
+        };
+        git(&["init", "--quiet"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
+        git(&["pack-refs", "--all"]);
+        let read = |paths: &[std::path::PathBuf]| -> Vec<_> {
+            paths.iter().map(|path| std::fs::read(path).ok()).collect()
+        };
+        let watched = stamp_inputs(&root);
+        let before = read(&watched);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "two"]);
+        let after = read(&watched);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(before.iter().all(Option::is_some), "{watched:?}");
+        assert_ne!(before, after, "{watched:?}");
     }
 
     #[test]

@@ -227,7 +227,9 @@ fn issue_5644_daemon_start_persists_scan_stage_and_total_timings() {
     // A non-repository fixture fails remote resolution locally, exercising a
     // real scan and its early-return timings without reaching GitHub.
     let log = current_log_file(&home.join(".gwt/logs"));
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // Just under nextest's 120-second limit, so a hang still prints its diagnostic.
+    // test-hygiene: allow-wall-clock-deadline Bound a real daemon startup hang; scan records determine success.
+    let deadline = Instant::now() + Duration::from_secs(100);
     loop {
         if let Some(status) = daemon.0.try_wait().unwrap() {
             let diagnostic = daemon.diagnostic(Some(status), log.is_file(), [None; 3]);

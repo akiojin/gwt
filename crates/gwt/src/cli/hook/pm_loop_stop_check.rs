@@ -810,7 +810,7 @@ mod tests {
             // Exercise the same deadline-aware worktree-list route as a
             // prompt and retain its measured spawn/wait stages in evidence.
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                std::time::Instant::now() + std::time::Duration::from_secs(30),
+                gwt_core::test_support::hang_deadline(),
             );
             gwt_git::WorktreeManager::new(&repo).list().unwrap();
         }

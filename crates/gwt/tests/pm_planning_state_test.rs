@@ -190,12 +190,20 @@ fn corrupt_json_fails_closed_and_preserves_unique_forensic_copies() {
             before
         );
         let copies = corrupt_copies(&path);
-        assert_eq!(copies.len(), initial_copies + attempt);
+        assert_eq!(copies.len(), initial_copies + 1, "attempt {attempt}");
         for copy in copies {
             assert_eq!(fs::read(copy).expect("read forensic copy"), before);
         }
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    fs::write(&path, b"{\"schema_version\":").expect("break it another way");
+    assert!(mutate_planning_state(&path, 0, |_| Ok(())).is_err());
+    assert_eq!(
+        corrupt_copies(&path).len(),
+        initial_copies + 2,
+        "different bytes are kept too"
+    );
 }
 
 #[test]

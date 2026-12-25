@@ -1543,8 +1543,6 @@ fn json_commands(raw: &str) -> Vec<String> {
 /// for the holder and failed the deadline instead.
 #[test]
 fn materializing_one_worktree_does_not_wait_on_a_sibling_worktrees_asset_lock() {
-    use std::time::{Duration, Instant};
-
     let _env_guard = env_lock();
     let home = tempdir().expect("tempdir");
     let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
@@ -1592,7 +1590,7 @@ fn materializing_one_worktree_does_not_wait_on_a_sibling_worktrees_asset_lock() 
     fs2::FileExt::lock_exclusive(&held).expect("hold sibling lock");
 
     let deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        Instant::now() + Duration::from_secs(20),
+        gwt_core::test_support::hang_deadline(),
     );
     let outcome = refresh_managed_gwt_assets_for_agent(&sibling, &AgentId::ClaudeCode);
     drop(deadline);

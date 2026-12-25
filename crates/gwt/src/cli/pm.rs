@@ -57,6 +57,11 @@ pub enum PmCommand {
     RequestTasksRequestChange {
         request: Box<SharedChangeRequest>,
     },
+    /// Hand the work on an Issue to another machine, or answer such an offer.
+    SharedWorkChange {
+        issue: u64,
+        action: crate::request_task_sharing::issue_work::WorkAction,
+    },
     ProjectExecutionStatus {
         operation_id: Option<String>,
     },
@@ -485,6 +490,11 @@ pub(super) fn run<E: CliEnv>(
         PmCommand::RequestTasksCapture { request } => {
             request_tasks(env.repo_path(), RequestTasksCall::Capture(&request), out)
         }
+        PmCommand::SharedWorkChange { issue, action } => request_tasks(
+            env.repo_path(),
+            RequestTasksCall::SharedWork(issue, &action),
+            out,
+        ),
         PmCommand::RequestTasksSync => request_tasks(env.repo_path(), RequestTasksCall::Sync, out),
         PmCommand::RequestTasksRequestChange { request } => request_tasks(
             env.repo_path(),
@@ -1230,6 +1240,7 @@ enum RequestTasksCall<'a> {
     Capture(&'a NativeCaptureRequest),
     Sync,
     RequestChange(&'a SharedChangeRequest),
+    SharedWork(u64, &'a crate::request_task_sharing::issue_work::WorkAction),
 }
 
 /// The part of `pm.request_tasks.*` that concerns other machines.
@@ -1248,6 +1259,10 @@ fn shared_request_tasks(
         RequestTasksCall::RequestChange(change) => {
             request_task_sharing::request_change(repo, &change.item, change.seen, &change.action)
                 .map(|request| json!({"schema_version":1,"ok":true,"waiting":request}))
+        }
+        RequestTasksCall::SharedWork(issue, action) => {
+            request_task_sharing::issue_work::act(repo, *issue, action)
+                .map(|view| json!({"schema_version":1,"ok":true,"shared":view}))
         }
         _ => return None,
     })
@@ -1291,7 +1306,9 @@ fn request_tasks(
             RequestTasksCall::Read(selector) => (Some(selector), None, None),
             RequestTasksCall::Apply(request) => (None, Some(request), None),
             RequestTasksCall::Capture(capture) => (None, None, Some(capture)),
-            RequestTasksCall::Sync | RequestTasksCall::RequestChange(_) => {
+            RequestTasksCall::Sync
+            | RequestTasksCall::RequestChange(_)
+            | RequestTasksCall::SharedWork(..) => {
                 unreachable!("shared calls answered above")
             }
         };
@@ -2692,6 +2709,10 @@ mod tests {
                     json!({"item":"request-task:desk:task-1","seen":{"term":1,"seq":1},
                         "action":{"kind":"cancel","task_id":"task-1"}}),
                 ),
+                (
+                    "pm.shared_work.change",
+                    json!({"issue":7,"action":{"kind":"accept"}}),
+                ),
             ] {
                 let result = invoke(&repo, operation, params);
                 assert_eq!(result.0, 1);
@@ -2708,6 +2729,13 @@ mod tests {
         assert_eq!(shared.0, 0);
         assert_eq!(shared.1["shared"]["enabled"], false);
         let off = invoke(&repo, "pm.request_tasks.sync", json!({}));
+        assert_eq!(off.0, 1);
+        assert_eq!(off.1["error"]["code"], "sharing");
+        let off = invoke(
+            &repo,
+            "pm.shared_work.change",
+            json!({"issue":7,"action":{"kind":"withdraw"}}),
+        );
         assert_eq!(off.0, 1);
         assert_eq!(off.1["error"]["code"], "sharing");
         let foreign = home.path().join("foreign");

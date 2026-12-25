@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 19
+version: 20
 revision: 1
 status: current
 depends_on:
@@ -247,7 +247,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-034（search-first backlog lifecycle）**: PM は新規登録前に日英を含む 2〜3 query で既存 owner を検索し、Issue の作成後も scope correction、AC 追加、dependency/bundle marker、duplicate fold、obsolete close、label/hold/auto-merge を管理する。不可逆または queue に影響する mutation 前には remote state / labels / linked PR / active claim を fresh read し、canonical operation を reason と expected revision 相当の競合検出付きで実行し、readback する。stale cache を不可逆判断の根拠にしない。
 - **FR-035（revision-bound priority/state mutation）**: priority.set/move、config、queue mutation は直前の fresh status/revision を基準にし、concurrent write を検知して再評価する。full order を stale active snapshot から再構築せず、write 後に readback し、順序理由を durable note に残す。max_active は target reservation の代替にしない。（後続 slice: priority.set/move は status の priority_order を expected_priority_order として渡し prefs writer lock 内で完全一致比較する値 CAS を用いる。queue.move/remove も expected_queue_order で同様。新しい revision store は作らない。individual tier configuration、profiles.set observation guard、launch_now terminal queue observation、priority rationale note の各 slice を含む。）
 - **FR-036（continuous execution supervision and convergence）**: resident loop は毎 cycle、Board(all)→Monitor snapshot→異常 pane read の順で running/ready/blocked/error/quiet/merged/closed/crashed/human-wait を分類する。active_launches、claim、delivery、pane、execution generation の不一致を exact identity で settle し、放置 pane/slot を残さない。Board mention は pull-based であり、応答や起動の証明として待たない。
-- **FR-037（human decision and user verification brokerage）**: 人間だけが判断できる質問、不可逆操作、security/credential、visual verification は provider-neutral な exact Issue/session/question/options/reason/resumability を持つ NeedsHuman/Paused handoff へ変換し、active slot を解放する。回答は同じ execution を重複なしで resume し、user verification / PR / merge gate を迂回しない。可逆で owner scope 内の判断は PM/implementation agent が安全な既定で進める。
+- **FR-037（human decision and user verification brokerage）**: 人間だけが判断できる質問、不可逆操作、security/credential、visual verification は provider-neutral な exact Issue/session/question/options/reason/resumability を持つ NeedsHuman/Paused handoff へ変換し、active slot を解放する。回答は同じ execution を重複なしで resume し、user verification / PR / merge gate を迂回しない。可逆で owner scope 内の判断は PM/implementation agent が安全な既定で進める。（2026-12-25 追記）質問の種類の見分けは日本語の質問にも同じように働く。種類は表示のための印で、これによって自動で進めるものは無い。回答で消えるのは、その Issue の失敗の表示だけとする。
 - **FR-038（subscriber principal separation）**: daemon subscriber は observer と GUI/materializer principal を区別する。PM observer の接続は gui_connected として数えず、launch request/NeedsHuman notice/claim preparation を drain または所有しない。disconnect/reconnect と lossy ring は fresh snapshot reconcile で回復する。
 - **FR-039（targeted launch reservation and implementation profile bootstrap）**: implementation-agent launch profile は headless PM から決定・診断でき、GUI 設定を必須 bootstrap にしない。launch_now(issue) は launchability preflight と target-bound reservation を持ち、対象が materialize 不能なら無関係な Issue に slot を譲らず diagnostic NeedsHuman/error または明示 policy を返す。起動報告は active launch / claim / launched window の一致後だけ行う。
 - **FR-040（cross-instance project-global identity）**: PM singleton、active execution claim、delivery、launch identity は GUI instance や fresh HOME ではなく canonical repo/project identity に束縛する。registry/status は instance identity も返し、nested gwt や foreign instance の active PM/agent を検出して重複起動を fail closed にする。pane.list の instance-local absence は global absence の証拠にしない。
@@ -1283,7 +1283,8 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
-- v19 r1（2026-12-25、#9152、#9154、#9171、#9172）：意味変更。計画の記録の削除と変更の控えの置き場（FR-210、AC-131）、PM の伝言の返事・期限・一覧・取り消し（FR-211、AC-132）、発言の自動の受付（FR-212、AC-133）、PM への案内のうち gwt だけの決まりの分け（FR-213、AC-134）を足した。FR-159 と FR-092 の決まりを満たすための追加で、既存の文面は変えていない。
+- v20 r1（2026-12-25、#9152、#9154、#9171、#9172）：意味変更。計画の記録の削除と変更の控えの置き場（FR-210、AC-131）、PM の伝言の返事・期限・一覧・取り消し（FR-211、AC-132）、発言の自動の受付（FR-212、AC-133）、PM への案内のうち gwt だけの決まりの分け（FR-213、AC-134）を足した。FR-159 と FR-092 の決まりを満たすための追加で、既存の文面は変えていない。
+- v19 r1（2026-12-25、#8526）：意味変更。FR-037 に、日本語の質問の種類分けと、回答で消える失敗の表示の範囲を足した。
 - v18 r1（2026-12-25、#8152、#9052）：意味変更。PM の窓と浮きボタン（FR-018〜FR-022）、PM 専用の実行環境リスト（FR-181・FR-182・AC-066）、PM のモデルを人が選ぶ部分（FR-026・FR-PM-1210-7）が、オーナー決定（2026-12-24、2026-12-25）で置き換わったことを明記した。元の文面は変えていない。
 - v17 r2（2026-12-25、#8526）：意味を変えない明確化。FR-PM-1210-3 の「人は選ばない」は、人に選ばせないことではなく、選ぶ必要が無いことだと書いた。
 - v17 r1（2026-12-25、#8526）：意味変更。FR-PM-1210-3 を、PM が Issue ごとに種類、熟練度、推論、順番を決める形に置き換え、材料を担当ごとの着地率から種類・熟練度・モデルごとの実績に替え、低い熟練度から始めて差し戻しで上げる選び方を入れた（2026-12-24、2026-12-25 オーナー裁定）。

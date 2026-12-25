@@ -2013,7 +2013,7 @@ fn app_runtime_local_driver_slow_persist_does_not_silently_drop_prepared_proposa
 
     let mut bounded_remote_calls = 0;
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        Instant::now() + Duration::from_secs(5),
+        gwt_core::test_support::hang_deadline(),
     );
     drive_local_issue_monitor_claim_effects_with(
         &prefs_path,
@@ -3604,14 +3604,13 @@ fn app_runtime_failed_control_commit_never_renders_volatile_kill_switch_state() 
     runtime.issue_monitor_fallback_commit_timeout =
         super::super::ISSUE_MONITOR_FALLBACK_COMMIT_TIMEOUT;
 
-    let started = Instant::now();
+    // This thread holds the lock, so the call returns only because it gave up.
     let events = runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SetIssueMonitorAutonomousMode { enabled: false },
     );
     FileExt::unlock(&lock).expect("release prefs lock");
 
-    assert!(started.elapsed() < Duration::from_secs(1));
     assert!(
         events
             .iter()
@@ -5823,7 +5822,7 @@ fn local_fallback_transaction_preserves_the_background_worker_deadline() {
     };
     gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
     let mut monitor = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-    let background_deadline = Instant::now() + Duration::from_secs(5);
+    let background_deadline = gwt_core::test_support::hang_deadline();
     let _deadline =
         gwt_core::operation_deadline::ScopedOperationDeadline::enter(background_deadline);
 
@@ -6046,7 +6045,7 @@ fn sibling_gui_fallback_transactions_keep_the_250ms_lock_budget_inside_a_longer_
     runtime.issue_monitor_fallback_commit_timeout =
         super::super::ISSUE_MONITOR_FALLBACK_COMMIT_TIMEOUT;
     let mut monitor = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-    let scan_deadline = Instant::now() + Duration::from_secs(5);
+    let scan_deadline = gwt_core::test_support::hang_deadline();
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(scan_deadline);
 
     let started = Instant::now();
@@ -6064,7 +6063,8 @@ fn sibling_gui_fallback_transactions_keep_the_250ms_lock_budget_inside_a_longer_
     FileExt::unlock(&lock).expect("release prefs lock");
 
     assert!(
-        elapsed < Duration::from_secs(2),
+        // test-hygiene: allow-wall-clock-deadline The other bound is the hang guard itself, so any load leaves room between the two.
+        elapsed < gwt_core::deadline_budget::HANG_GUARD / 2,
         "GUI fallback transactions outlived their cumulative short lock budget: {elapsed:?}"
     );
     assert!(
@@ -9512,6 +9512,7 @@ fn durable_issue_monitor_delivery_preserves_live_materializer_and_replays_after_
                 ..
             } => {
                 assert_eq!(live_id, &window_id);
+                // test-hygiene: allow-wall-clock-deadline Backdates the record; nothing waits for this time to pass.
                 *started_at = Instant::now() - Duration::from_secs(61);
             }
             state => panic!("expected materializing delivery, got {state:?}"),

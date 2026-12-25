@@ -1109,8 +1109,16 @@ fn every_workspace_gate_reports_its_own_violation() {
     let empty = WorkspaceScan::default();
     let stale = BTreeSet::from(["short-wall-clock|gone.rs|gone".to_string()]);
     assert!(stale_baseline_failure(&empty, &stale).is_some());
-    // The recorded debt is not empty, so a scan that finds none is stale.
-    assert!(time_dependency_failure(&empty).is_some());
+    let waits = WorkspaceScan {
+        time_dependencies: hygiene::scan_time_dependencies(
+            "crates/demo/tests/demo.rs",
+            &Lexed::new("fn demo() { receiver.recv_timeout(LIMIT); }"),
+            SourceKind::WholeFileIsTest,
+        ),
+        ..Default::default()
+    };
+    assert!(time_dependency_failure(&waits)
+        .is_some_and(|text| text.contains("crates/demo/tests/demo.rs|demo|")));
 
     let reads = WorkspaceScan {
         production_home_reads: vec!["src/a.rs:1: production".to_string()],
