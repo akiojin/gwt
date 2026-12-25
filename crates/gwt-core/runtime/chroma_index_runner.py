@@ -407,9 +407,23 @@ def load_gitignore_patterns(project_root: Path) -> List[tuple[str, str]]:
 
 
 def load_project_ignore_patterns(project_root: Path) -> List[tuple[str, str]]:
-    """Load project-local ignore patterns without consulting global git ignores."""
+    """Load project-local ignore patterns without consulting global git ignores.
+
+    Later patterns win, so the order is Git's: info/exclude, then .gitignore
+    files from the root down.
+    """
     policy = load_index_path_policy()
     patterns: List[tuple[str, str]] = []
+
+    def add(ignore_file: Path, base_rel: str) -> None:
+        for line in ignore_file.read_text(encoding="utf-8", errors="replace").split("\n"):
+            line = re.sub(r"(?<!\\)[ \r]+$", "", line)
+            if line and not line.startswith("#"):
+                patterns.append((base_rel, line))
+
+    info_exclude = _git_info_exclude_path(project_root)
+    if info_exclude and info_exclude.is_file():
+        add(info_exclude, "")
 
     for root, dirs, files in os.walk(project_root):
         root_path = Path(root)
@@ -424,20 +438,8 @@ def load_project_ignore_patterns(project_root: Path) -> List[tuple[str, str]]:
             )
         ]
 
-        if ".gitignore" not in files:
-            continue
-        gitignore = root_path / ".gitignore"
-        for line in gitignore.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#"):
-                patterns.append((base_rel, line))
-
-    info_exclude = _git_info_exclude_path(project_root)
-    if info_exclude and info_exclude.is_file():
-        for line in info_exclude.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#"):
-                patterns.append(("", line))
+        if ".gitignore" in files:
+            add(root_path / ".gitignore", base_rel)
 
     return patterns
 
@@ -461,35 +463,69 @@ def _git_info_exclude_path(project_root: Path) -> Optional[Path]:
     return path if path.is_absolute() else project_root / path
 
 
+def _glob_to_regex(glob: str) -> Optional[str]:
+    """Translate one gitignore glob; None for an unclosed bracket."""
+    out = []
+    pos = 0
+    while pos < len(glob):
+        char = glob[pos]
+        at_segment_start = pos == 0 or glob[pos - 1] == "/"
+        if glob.startswith("**/", pos) and at_segment_start:
+            out.append("(?:.*/)?")
+            pos += 3
+        elif glob[pos:] == "**" and at_segment_start:
+            out.append(".+")
+            pos += 2
+        elif char == "*":
+            out.append("[^/]*")
+            pos += 1
+        elif char == "?":
+            out.append("[^/]")
+            pos += 1
+        elif char == "[":
+            start = pos + 1
+            negated = glob[start:start + 1] in ("!", "^")
+            start += negated
+            # A `]` right after the opening is a member, not the end.
+            end = glob.find("]", start + 1)
+            if end < 0:
+                return None
+            members = re.sub(r"([\[&~|^])", r"\\\1", glob[start:end])
+            out.append(f"(?!/)[{'^' if negated else ''}{members}]")
+            pos = end + 1
+        else:
+            if char == "\\" and pos + 1 < len(glob):
+                pos += 1
+            out.append(re.escape(glob[pos]))
+            pos += 1
+    return "".join(out)
+
+
 def _pattern_to_regex(pattern: str, base_rel: str = "") -> Optional[re.Pattern]:
-    """Convert a simplified gitignore-style pattern to a regex."""
+    """Compile one gitignore line for `should_ignore`.
+
+    The regex matches the named entry itself, directories with a trailing
+    slash. A `!` line carries the empty group `reinclude`.
+    """
     negated = pattern.startswith("!")
-    if negated:
+    glob = pattern[negated:]
+    directory_only = glob.endswith("/")
+    glob = glob.rstrip("/")
+    anchored = "/" in glob
+    glob = glob.lstrip("/")
+    regex = _glob_to_regex(glob) if glob else None
+    if regex is None:
         return None
-
-    pattern = pattern.rstrip("/")
-    pattern = pattern.lstrip("/")
-    if not pattern:
-        return None
-
     base_rel = base_rel.strip("/")
-    regex = pattern.replace(".", r"\.")
-    regex = regex.replace("**", "{{GLOBSTAR}}")
-    regex = regex.replace("*", "[^/]*")
-    regex = regex.replace("{{GLOBSTAR}}", ".*")
-    regex = regex.replace("?", "[^/]")
-
-    if base_rel and "/" not in pattern:
-        regex = f"^{re.escape(base_rel)}/(.*/)?{regex}(/.*|$)"
-    elif base_rel:
-        regex = f"^{re.escape(base_rel)}/{regex}(/.*|$)"
-    elif "/" not in pattern:
-        regex = f"(^|.*/){regex}(/.*|$)"
-    else:
-        regex = f"^{regex}(/.*|$)"
-
+    regex = (
+        ("(?P<reinclude>)" if negated else "")
+        + "^" + (re.escape(base_rel) + "/" if base_rel else "")
+        + ("" if anchored else "(?:.*/)?") + regex
+        # `dir/*` names what is in the directory, never the directory itself.
+        + (r"(?<!/)/\Z" if directory_only else r"(?<!/)/?\Z")
+    )
     try:
-        return re.compile(regex)
+        return re.compile(regex, re.DOTALL)
     except re.error:
         return None
 
@@ -498,14 +534,21 @@ def _pattern_to_regex(pattern: str, base_rel: str = "") -> Optional[re.Pattern]:
 def _should_ignore_cached(
     rel_path: str, compiled_patterns: tuple[re.Pattern, ...],
 ) -> bool:
-    for pat in compiled_patterns:
-        if pat.search(rel_path):
-            return True
+    # As in Git, nothing below an ignored directory can be re-included.
+    parent, separator, _name = rel_path.rstrip("/").rpartition("/")
+    if separator and _should_ignore_cached(parent + separator, compiled_patterns):
+        return True
+    for pattern in reversed(compiled_patterns):
+        if pattern.search(rel_path):
+            return "reinclude" not in pattern.groupindex
     return False
 
 
 def should_ignore(rel_path: str, compiled_patterns: Sequence[re.Pattern]) -> bool:
-    """Check the pure predicate; callers still load current ignore patterns."""
+    """Check the pure predicate; callers still load current ignore patterns.
+
+    A directory is named with a trailing slash.
+    """
     return _should_ignore_cached(rel_path, tuple(compiled_patterns))
 
 
@@ -557,7 +600,7 @@ def collect_files(project_root: Path) -> List[Path]:
                 f"{rel_root_str}/{d}" if rel_root_str else d,
                 policy,
             )
-            and not should_ignore(f"{rel_root_str}/{d}" if rel_root_str else d, compiled)
+            and not should_ignore(f"{rel_root_str}/{d}/" if rel_root_str else f"{d}/", compiled)
         ]
 
         for fname in files:
@@ -2625,9 +2668,9 @@ def _collect_file_index_v2_files_strict(project_root: Path) -> List[tuple[str, P
                 policy,
             )
             and not should_ignore(
-                f"{relative_root_text}/{directory}"
+                f"{relative_root_text}/{directory}/"
                 if relative_root_text
-                else directory,
+                else f"{directory}/",
                 compiled,
             )
         ]
@@ -4806,6 +4849,18 @@ def _read_file_index_v2_head(path: Path) -> Optional[Dict[str, Any]]:
     return _read_file_index_v2_head_token(path)[1]
 
 
+def _file_index_v2_head_bytes_are_damaged(token: Optional[bytes]) -> bool:
+    """Whether an invalid head was read in full and no newer gwt wrote it."""
+    if token is None:
+        return False
+    try:
+        payload = json.loads(token.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return True
+    version = payload.get("schema_version") if isinstance(payload, dict) else None
+    return not (isinstance(version, int) and not isinstance(version, bool) and version > 1)
+
+
 def _write_durable_json_atomic(path: Path, payload: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
@@ -4940,14 +4995,22 @@ def _publish_file_index_v2_view(
                 "error": "file-index-v2 View closure changed before head publish",
                 "retryable": True,
             }
-        current = _read_file_index_v2_head(head_path)
+        current_token, current = _read_file_index_v2_head_token(head_path)
+        lost_head = None
         if head_path.exists() and current is None:
-            return {
-                "ok": False,
-                "error_code": "PUBLISH_FAILED",
-                "error": "existing file-index-v2 head is invalid",
-                "retryable": True,
-            }
+            if not _file_index_v2_head_bytes_are_damaged(current_token):
+                return {
+                    "ok": False,
+                    "error_code": "PUBLISH_FAILED",
+                    "error": "existing file-index-v2 head is invalid",
+                    "retryable": True,
+                }
+            # Nothing can serve damaged bytes and no other step replaces them,
+            # so this verified View does. The journal is the head before the
+            # lost one: keep it reachable and count past the lost sequence.
+            lost_head = _read_file_index_v2_head(previous_head_path)
+            if lost_head is not None and lost_head["sequence"] >= 2**64 - 2:
+                lost_head = None
         if current is not None and current["active_view_id"] == view_id:
             try:
                 _clear_file_index_v2_recovery_marker(recovery_marker_path)
@@ -4975,9 +5038,16 @@ def _publish_file_index_v2_view(
             "schema_version": 1,
             "active_view_id": view_id,
             "previous_view_id": (
-                current["active_view_id"] if current is not None else None
+                current["active_view_id"] if current is not None
+                else lost_head["active_view_id"]
+                if lost_head is not None and lost_head["active_view_id"] != view_id
+                else None
             ),
-            "sequence": current["sequence"] + 1 if current is not None else 1,
+            "sequence": (
+                current["sequence"] + 1 if current is not None
+                else lost_head["sequence"] + 2 if lost_head is not None
+                else 1
+            ),
         }
         head = {**canonical, "checksum": _sha256_json(canonical)}
         try:
@@ -7791,6 +7861,7 @@ def _load_board_documents(
 
 def _board_entry_document(entry: Dict[str, Any]) -> str:
     parts = [
+        str(entry.get("title") or ""),
         str(entry.get("title_summary") or ""),
         str(entry.get("kind") or ""),
         str(entry.get("body") or ""),
@@ -7817,6 +7888,8 @@ def _build_board_records(entries: Sequence[Dict[str, Any]]) -> List[Dict[str, An
                     "entry_id": entry_id,
                     "kind": str(entry.get("kind") or ""),
                     "author": str(entry.get("author") or ""),
+                    # Only a titled post changes, so the others keep their vectors.
+                    **({"title": str(entry["title"])} if entry.get("title") else {}),
                     "title_summary": str(entry.get("title_summary") or ""),
                     "body_preview": body[:500],
                     "created_at": str(entry.get("created_at") or ""),
@@ -9861,6 +9934,7 @@ def _format_board_results(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "entry_id": meta.get("entry_id", it["id"]),
                     "kind": meta.get("kind", ""),
                     "author": meta.get("author", ""),
+                    "title": meta.get("title", ""),
                     "title_summary": meta.get("title_summary", ""),
                     "body_preview": meta.get("body_preview", ""),
                     "created_at": meta.get("created_at", ""),

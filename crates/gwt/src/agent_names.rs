@@ -3353,7 +3353,12 @@ pub(crate) fn release_reaped_project_member(
                             "Saved Work return requires the captured reaped runtime and terminal Session",
                         ));
                     }
-                    Ok(intent.request.operation_id.clone())
+                    let stage = if intent.stop.is_some() {
+                        AgentSwitchStage::Completed
+                    } else {
+                        AgentSwitchStage::Returned
+                    };
+                    Ok((intent.request.operation_id.clone(), stage))
                 })
                 .transpose()?;
             member.assignment = None;
@@ -3361,13 +3366,9 @@ pub(crate) fn release_reaped_project_member(
                 .revision
                 .checked_add(1)
                 .ok_or_else(|| std::io::Error::other("Agent roster revision exhausted"))?;
-            if let Some(operation) = returned_operation {
+            if let Some((operation, stage)) = returned_operation {
                 prefs
-                    .transition_agent_switch(
-                        &operation,
-                        AgentSwitchStage::Returned,
-                        None,
-                    )
+                    .transition_agent_switch(&operation, stage, None)
                     .map_err(std::io::Error::other)?;
             }
             Ok(())

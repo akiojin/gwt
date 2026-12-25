@@ -93,6 +93,11 @@ pub enum Basis {
     TakenOver {
         approved_by: String,
     },
+    /// This machine was granted the work itself by an arbiter outside the
+    /// copies that admits one machine at a time, such as an Issue claim.
+    Granted {
+        claim_id: String,
+    },
 }
 
 /// What a holder had written when its work was taken into the current body.
@@ -188,7 +193,8 @@ impl Record {
             || (term > 1 && !self.lineage.iter().any(|step| step.version.term == term - 1))
             || matches!(&self.standing, Standing::Offered { to, since } if *to == self.holder || *since == 0 || *since > seq)
             || matches!(&self.standing, Standing::Released { to } if *to == self.holder)
-            || matches!(&self.basis, Basis::TakenOver { approved_by } if approved_by.trim().is_empty());
+            || matches!(&self.basis, Basis::TakenOver { approved_by } if approved_by.trim().is_empty())
+            || matches!(&self.basis, Basis::Granted { claim_id } if claim_id.trim().is_empty());
         if broken {
             return Err(Refusal::Malformed);
         }
@@ -248,6 +254,19 @@ pub struct Copies {
 impl Copies {
     pub fn items(&self) -> impl Iterator<Item = &str> {
         self.items.keys().map(String::as_str)
+    }
+
+    /// The records of `holder` that say something the current ones do not:
+    /// what it holds, and its work that nobody has taken in.
+    pub fn still_said_by<'a>(&'a self, holder: &'a MachineId) -> impl Iterator<Item = &'a Record> {
+        self.items.iter().flat_map(move |(item, records)| {
+            records.iter().filter(move |record| {
+                record.holder == *holder
+                    && self
+                        .current(item)
+                        .is_some_and(|current| current == *record || !current.has_taken_in(record))
+            })
+        })
     }
 
     pub fn current(&self, item: &str) -> Option<&Record> {
@@ -448,6 +467,32 @@ impl Copies {
         }
         let approved_by = actor.person.clone();
         let record = Self::successor(current, Basis::TakenOver { approved_by }, actor, at);
+        self.publish(record)
+    }
+
+    /// Write an item whose work was granted to this machine elsewhere, whoever
+    /// held it. What the last holder did after this copy becomes stranded work.
+    pub fn granted(
+        &mut self,
+        item: &str,
+        claim_id: &str,
+        body: serde_json::Value,
+        actor: Actor,
+        at: UtcTimestamp,
+    ) -> Result<Record, Refusal> {
+        let current = self.current(item).ok_or(Refusal::UnknownItem)?;
+        let basis = match &current.standing {
+            Standing::Released { to } if *to == actor.machine => Basis::Accepted,
+            Standing::Released { .. } => Basis::Granted {
+                claim_id: claim_id.into(),
+            },
+            _ if current.holder == actor.machine => return Err(Refusal::AlreadyHolder),
+            _ => Basis::Granted {
+                claim_id: claim_id.into(),
+            },
+        };
+        let mut record = Self::successor(current, basis, actor, at);
+        record.body = body;
         self.publish(record)
     }
 

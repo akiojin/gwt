@@ -481,10 +481,7 @@ mod tests {
         let hooks = super::super::IssueMonitorWorkerTestHooks {
             scan_override: Some(Arc::new(move |monitor| {
                 started_hook.notify_one();
-                let _ = blocked
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(60));
+                let _ = blocked.lock().unwrap().recv();
                 finished_hook.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(monitor)
             })),
@@ -552,7 +549,8 @@ mod tests {
             None,
         );
         let full_scan_started =
-            tokio::time::timeout(Duration::from_secs(30), scan_started.notified())
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: the scan start decides.
+            tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, scan_started.notified())
                 .await
                 .is_ok();
         let before_claims = crate::load_issue_monitor_prefs(&prefs_path)
@@ -576,35 +574,34 @@ mod tests {
         } else {
             None
         };
-        let launch_dispatched = tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                if let gwt_core::daemon::DaemonFrame::Event { payload, .. } =
-                    statuses.recv().await.unwrap()
-                {
-                    if payload.get("event").and_then(serde_json::Value::as_str)
-                        == Some("launch_request")
-                        && payload
-                            .pointer("/payload/issue_number")
-                            .and_then(serde_json::Value::as_u64)
-                            == Some(42)
+        let launch_dispatched =
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a dispatch that waits for the held scan.
+            tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+                loop {
+                    if let gwt_core::daemon::DaemonFrame::Event { payload, .. } =
+                        statuses.recv().await.unwrap()
                     {
-                        break;
+                        if payload.get("event").and_then(serde_json::Value::as_str)
+                            == Some("launch_request")
+                            && payload
+                                .pointer("/payload/issue_number")
+                                .and_then(serde_json::Value::as_u64)
+                                == Some(42)
+                        {
+                            break;
+                        }
                     }
                 }
-            }
-        })
-        .await
-        .is_ok();
+            })
+            .await
+            .is_ok();
         let maintenance_pending_at_dispatch =
             !scan_finished.load(std::sync::atomic::Ordering::SeqCst);
         let dispatch_elapsed = started.elapsed();
         let dispatched = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
         let _ = release.send(());
         shutdown.request();
-        tokio::time::timeout(Duration::from_secs(30), worker)
-            .await
-            .unwrap()
-            .unwrap();
+        worker.await.unwrap();
         println!(
             "{}",
             serde_json::json!({
@@ -713,6 +710,8 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // fresh HOME isolates the real driver and prefs
     async fn issue_5557_failed_scan_retries_before_the_long_poll() {
+        // Past the hang guard, so only the error retry can scan again in time.
+        const LONG_POLL_SECS: u64 = 3600;
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -751,29 +750,30 @@ mod tests {
             hub,
             Arc::clone(&shutdown),
             crate::IssueMonitorConfig {
-                poll_interval_secs: 300,
+                poll_interval_secs: LONG_POLL_SECS,
                 ..Default::default()
             },
             Duration::from_secs(30),
             hooks,
             None,
         );
-        let retried = tokio::time::timeout(Duration::from_secs(30), second_scan.notified())
-            .await
-            .is_ok();
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a retry that waits for the long poll.
+        let retried = tokio::time::timeout(
+            gwt_core::deadline_budget::HANG_GUARD,
+            second_scan.notified(),
+        )
+        .await
+        .is_ok();
         let retry_elapsed = first_started
             .lock()
             .unwrap()
             .map(|started| started.elapsed());
         shutdown.request();
-        tokio::time::timeout(Duration::from_secs(30), worker)
-            .await
-            .unwrap()
-            .unwrap();
+        worker.await.unwrap();
         println!(
             "{}",
             serde_json::json!({
-                "scenario": "failed-scan-retry", "configured_poll_seconds": 300,
+                "scenario": "failed-scan-retry", "configured_poll_seconds": LONG_POLL_SECS,
                 "retry_ms": retry_elapsed.map(|elapsed| elapsed.as_millis()),
                 "scan_calls": scan_calls.load(std::sync::atomic::Ordering::SeqCst),
             })

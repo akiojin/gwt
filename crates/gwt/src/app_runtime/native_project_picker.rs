@@ -232,6 +232,7 @@ mod tests {
                     }
                     (handle, was_foreground)
                 });
+                // test-hygiene: allow-wall-clock-deadline The deadline that closes a real native dialog is the contract here.
                 let result = pick_project_folder(Instant::now() + Duration::from_secs(3));
                 finished.store(true, Ordering::Release);
                 (result, observer.join().expect("native window observer"))

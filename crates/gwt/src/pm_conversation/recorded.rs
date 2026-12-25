@@ -111,11 +111,6 @@ pub(super) fn append(
         },
     )?;
     line.push(b'\n');
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
     // What a write that was cut short left behind would make the whole record
     // unreadable.
     let complete = earlier
@@ -123,9 +118,17 @@ pub(super) fn append(
         .rposition(|byte| *byte == b'\n')
         .map_or(0, |at| at + 1);
     if complete < earlier.len() {
-        file.set_len(complete as u64)?;
+        // Windows refuses to shorten a file through an append-only handle.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_len(complete as u64)?;
     }
-    file.write_all(&line)
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(&line)
 }
 
 pub(super) fn message(

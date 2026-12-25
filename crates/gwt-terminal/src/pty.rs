@@ -2289,7 +2289,7 @@ impl PtyInputState {
         framing: RawInputFraming,
         pending: &Arc<[u8]>,
     ) -> bool {
-        if !data.is_empty() {
+        if !data.is_empty() && !is_terminal_report(data) {
             self.ordinary_input_revision = self.ordinary_input_revision.saturating_add(1);
         }
         if human
@@ -2335,6 +2335,41 @@ fn next_unsent_user_input(unsent: bool, data: &[u8]) -> bool {
         return chunk_has_prompt_content(&data[offset + 1..]);
     }
     unsent || chunk_has_prompt_content(data)
+}
+
+/// Whether `data` holds nothing but what a terminal sends by itself: focus
+/// changes, the pointer passing over it with no button held, and answers to
+/// queries. The program asked for these, but nobody typed them, so they must
+/// not count as a person's input. Clicks and the wheel do count.
+pub fn is_terminal_report(data: &[u8]) -> bool {
+    /// "No button", with any of Shift (4), Meta (8), Control (16), moving (32).
+    fn passes_over(button: &[u8]) -> bool {
+        std::str::from_utf8(button)
+            .ok()
+            .and_then(|button| button.parse::<u16>().ok())
+            .is_some_and(|button| button & !0b1_1100 == 35)
+    }
+    let mut rest = data;
+    while let Some(body) = rest.strip_prefix(b"\x1b[") {
+        let Some(end) = body.iter().position(|byte| (0x40..=0x7e).contains(byte)) else {
+            return false;
+        };
+        let report = match (&body[..end], body[end]) {
+            ([], b'I' | b'O') => true,
+            ([b'<', at @ ..], b'M' | b'm') => at
+                .split(|byte| *byte == b';')
+                .next()
+                .is_some_and(passes_over),
+            // F3 with a modifier looks like a cursor report, so `R` counts.
+            ([b'?' | b'>', ..], b'c') | (b"0", b'n') | ([b'?', .., b'$'], b'y') => true,
+            _ => false,
+        };
+        if !report {
+            return false;
+        }
+        rest = &body[end + 1..];
+    }
+    !data.is_empty() && rest.is_empty()
 }
 
 fn chunk_has_prompt_content(data: &[u8]) -> bool {
@@ -2629,7 +2664,7 @@ impl PtyInputReservation {
                 let mut state = Some(state);
                 commit(&mut || {
                     let mut state = state.take().expect("one physical write attempt");
-                    if !data.is_empty() {
+                    if !data.is_empty() && !is_terminal_report(data) {
                         state.ordinary_input_revision =
                             state.ordinary_input_revision.saturating_add(1);
                     }
@@ -4329,6 +4364,70 @@ mod tests {
 
         assert!(handle.write_input(b"late input").is_err());
         assert!(handle.write_terminal_reply(report, &current).is_err());
+    }
+
+    #[test]
+    fn terminal_reports_are_told_apart_from_input() {
+        for report in [
+            b"\x1b[I".as_slice(),
+            b"\x1b[O",
+            b"\x1b[<35;10;4M",
+            b"\x1b[<51;10;4M\x1b[<35;11;4M",
+            b"\x1b[?1;2c",
+            b"\x1b[>0;276;0c",
+            b"\x1b[0n",
+            b"\x1b[?2026;2$y",
+        ] {
+            assert!(is_terminal_report(report), "{report:?}");
+        }
+        for input in [
+            b"".as_slice(),
+            b"a",
+            b"\r",
+            b"\x1b",
+            b"\x1b[A",
+            b"\x1bOI",
+            b"\x1b[1;2R",
+            b"\x1b[<0;10;4M",
+            b"\x1b[<0;10;4m",
+            b"\x1b[<32;10;4M",
+            b"\x1b[<64;10;4M",
+            b"\x1b[<67;10;4M",
+            b"\x1b[<35;10;4",
+            b"\x1b[<35;10;4Mx",
+            b"\x1b[200~hi\x1b[201~",
+        ] {
+            assert!(!is_terminal_report(input), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_passing_pointer_reaches_the_program_without_counting_as_input() {
+        use std::io::Read as _;
+
+        let _pty_guard = lock_pty_test();
+        let handle = PtyHandle::spawn(sleep_config("60")).expect("spawn sleeper");
+        handle.write_input(b"draft").unwrap();
+        let seen = handle.ordinary_input_revision();
+        let mut reader = handle.reader().expect("reader");
+        handle.write_input(b"\x1b[<35;10;4M\x1b[O").unwrap();
+        assert_eq!(handle.ordinary_input_revision(), seen);
+        assert!(handle.has_unsent_user_input(), "the draft is still there");
+        // The terminal echoes what reached the program. `read_until_contains`
+        // leaves control sequences out, and these are nothing else.
+        let mut echoed = Vec::new();
+        while !echoed.ends_with(b"[O") {
+            let mut byte = [0];
+            reader
+                .read_exact(&mut byte)
+                .expect("the report was written");
+            echoed.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
+
+        handle.write_input(b"\x1b[<0;10;4M").unwrap();
+        assert!(handle.ordinary_input_revision() > seen, "a click counts");
+        handle.kill().unwrap();
     }
 
     #[test]

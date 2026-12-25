@@ -402,6 +402,22 @@ mod tests {
         assert_eq!(roots, vec![dunce::canonicalize(other).unwrap()]);
     }
 
+    /// Two changes within one tick of the file clock share a stamp. Change the
+    /// directory until its stamp differs from the cached one.
+    fn await_new_stamp(cached: &Catalog, directory: &Path) {
+        let before = cached
+            .directories
+            .iter()
+            .find(|stamp| stamp.path == directory)
+            .expect("the directory is watched")
+            .modified;
+        gwt_core::test_support::wait_until("the directory stamp moves on", || {
+            fs::write(directory.join(".touch"), b"").unwrap();
+            fs::remove_file(directory.join(".touch")).unwrap();
+            DirectoryStamp::read(directory).unwrap().modified != before
+        });
+    }
+
     #[test]
     fn catalog_detects_first_daemon_and_new_store_without_waiting_for_ttl() {
         let temp = tempfile::tempdir().unwrap();
@@ -419,12 +435,15 @@ mod tests {
             .iter()
             .any(|stamp| stamp.path == projects.join("empty")));
         endpoint(&projects.join("empty"), &root, 1);
+        await_new_stamp(&cached, &projects.join("empty"));
         let (roots, refreshed) = host_project_catalog(&projects, &cache, now, |_| true).unwrap();
         assert!(!refreshed.cache_hit);
         assert_eq!(roots, vec![dunce::canonicalize(&root).unwrap()]);
+        let cached: Catalog = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
         let other = temp.path().join("other");
         fs::create_dir(&other).unwrap();
         endpoint(&projects.join("new"), &other, 2);
+        await_new_stamp(&cached, &projects);
         let (roots, refreshed) = host_project_catalog(&projects, &cache, now, |_| true).unwrap();
         assert!(!refreshed.cache_hit);
         assert_eq!(roots.len(), 2);

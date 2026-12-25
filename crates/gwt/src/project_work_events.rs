@@ -1118,6 +1118,7 @@ where
     // Every discovered group: its snapshot, and whether it holds a source.
     let mut discovered_groups = BTreeMap::<String, (String, bool)>::new();
     let mut vanished_groups = Vec::new();
+    let mut offline_groups = Vec::new();
 
     // 1) Local worktree filesystems (base/main checkout included): committed
     //    or not, the working copy is the freshest view of each branch's log.
@@ -1291,6 +1292,14 @@ where
         .map(str::to_owned)
         .collect::<Vec<_>>();
     for name in vanished_local {
+        // A worktree on a detached volume took nothing with it. What it had
+        // folded stays, unless this pass rebuilds for another reason.
+        if name.strip_prefix(SOURCE_WORKTREE).is_some_and(|path| {
+            gwt_core::repo_hash::linked_worktree_is_offline(project_root, Path::new(path))
+        }) {
+            offline_groups.push(name);
+            continue;
+        }
         // Issue #5767: a worktree gwt removed itself leaves the ledger on the
         // removal's own record; the projection keeps what it had folded.
         let removed_by_gwt = retired.resolve_removed_worktree(&name);
@@ -1475,6 +1484,11 @@ where
         }
     }
     phases.mark("ref_scan");
+    if rebuild_required {
+        // The new projection is derived without these sources, so the ledger
+        // must not call them folded when the volume returns.
+        vanished_groups.append(&mut offline_groups);
+    }
 
     let close_path = work_items_path
         .parent()
@@ -4148,6 +4162,11 @@ mod tests {
         run(gwt_core::process::hidden_command("git")
             .args(["config", "user.name", "Test User"])
             .current_dir(path));
+        // A commit may start `git maintenance` in the background, and that
+        // removes the entry of a worktree which is just being added.
+        run(gwt_core::process::hidden_command("git")
+            .args(["config", "maintenance.auto", "false"])
+            .current_dir(path));
         run(gwt_core::process::hidden_command("git")
             .args(["commit", "--allow-empty", "-m", "init"])
             .current_dir(path));
@@ -6671,6 +6690,44 @@ mod tests {
         let quiet = fixture.ingest();
         assert_incremental(&quiet);
         assert_eq!(quiet.sources_rederived, 0, "{quiet:?}");
+    }
+
+    /// A worktree on a detached volume took nothing with it, so the pass keeps
+    /// its history. A rebuild for another reason cannot read it and folds it
+    /// again once the volume is back.
+    #[cfg(unix)]
+    #[test]
+    fn offline_worktree_keeps_its_events_until_it_returns() {
+        let mut fixture = GoneWorktree::new(&["evt-a"]);
+        let _home = gwt_core::test_support::ScopedGwtHome::set(fixture.temp.path());
+        fixture.remove_linked();
+        let volume = dunce::canonicalize(fixture.temp.path())
+            .expect("canonical temp")
+            .join("volume");
+        fixture.linked = volume.join("linked");
+        fixture.add_linked(&["--detach"], &["evt-a", "evt-volume"]);
+        fixture.ingest();
+        let has_volume_event = || {
+            folded_work_items(&fixture.works)
+                .to_string()
+                .contains("work-evt-volume")
+        };
+        assert!(has_volume_event());
+
+        let detached = fixture.temp.path().join("detached");
+        std::fs::rename(&volume, &detached).expect("detach the volume");
+        for _ in 0..2 {
+            assert_incremental(&fixture.ingest());
+            assert!(has_volume_event());
+        }
+
+        std::fs::remove_file(&fixture.works).expect("lose the projection");
+        assert!(fixture.ingest().projection_rebuilt);
+        assert!(!has_volume_event(), "a rebuild reads what is reachable");
+
+        std::fs::rename(&detached, &volume).expect("attach the volume");
+        fixture.ingest();
+        assert!(has_volume_event(), "the returned worktree is read again");
     }
 
     /// A landed branch's worktree is removed while no other worktree has its

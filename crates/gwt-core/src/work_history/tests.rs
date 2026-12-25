@@ -588,9 +588,11 @@ fn a_compacted_work_neither_grows_back_nor_reopens() {
 
 /// A Work whose history was cut still decides who owns its sessions: events
 /// refused before the cut stay refused, and none that were accepted go.
-#[test]
-fn cut_histories_grow_into_what_a_complete_rebuild_makes_of_them() {
-    for seed in 0..12 {
+///
+/// The seeds are spread over tests that run side by side: in one test they took
+/// longer than everything else at the end of a coverage run.
+fn assert_cut_histories_grow_like_a_complete_rebuild(seeds: std::ops::Range<u64>) {
+    for seed in seeds {
         let mut dice = Dice(1_000 + seed);
         let mut store = Store::new();
         let events = (0..500)
@@ -641,6 +643,26 @@ fn cut_histories_grow_into_what_a_complete_rebuild_makes_of_them() {
             .unwrap();
         assert_eq!((report.rebuilt, report.applied), (true, 0), "seed {seed}");
     }
+}
+
+#[test]
+fn cut_histories_grow_like_a_complete_rebuild_seeds_0_to_2() {
+    assert_cut_histories_grow_like_a_complete_rebuild(0..3);
+}
+
+#[test]
+fn cut_histories_grow_like_a_complete_rebuild_seeds_3_to_5() {
+    assert_cut_histories_grow_like_a_complete_rebuild(3..6);
+}
+
+#[test]
+fn cut_histories_grow_like_a_complete_rebuild_seeds_6_to_8() {
+    assert_cut_histories_grow_like_a_complete_rebuild(6..9);
+}
+
+#[test]
+fn cut_histories_grow_like_a_complete_rebuild_seeds_9_to_11() {
+    assert_cut_histories_grow_like_a_complete_rebuild(9..12);
 }
 
 /// FR-015: other fold rules, or a complete engine that ran meanwhile, fold

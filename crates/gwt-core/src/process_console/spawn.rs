@@ -376,6 +376,7 @@ fn block_on_spawn(
     let span = tracing::Span::current();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     let env_overrides = crate::env::overrides();
+    let console_scope = super::ProcessConsoleScope::current();
     #[cfg(any(test, feature = "test-support"))]
     let mut ready = TEST_SPAWN_READY.with(|slot| slot.borrow_mut().take());
     #[cfg(test)]
@@ -389,6 +390,7 @@ fn block_on_spawn(
                     let _deadline =
                         deadline.map(crate::operation_deadline::ScopedOperationDeadline::enter);
                     let _env_overrides = env_overrides.install();
+                    let _console_scope = super::ProcessConsoleScope::enter(console_scope);
                     #[cfg(any(test, feature = "test-support"))]
                     TEST_SPAWN_READY.with(|slot| *slot.borrow_mut() = ready.take());
                     #[cfg(test)]

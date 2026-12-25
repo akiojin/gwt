@@ -7,10 +7,10 @@ use std::{
     io::Read,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gwt_terminal::{pane::OWNER_QUERY_PREFIX_MAX_BYTES, pty::TerminalReply, Pane, PaneStatus};
@@ -38,6 +38,87 @@ pub enum PaneRuntimeEvent {
         detail: Option<String>,
         exit_confirmed: bool,
     },
+}
+
+impl PaneRuntimeEvent {
+    /// The memory this observation keeps while it waits to be taken up.
+    fn payload_bytes(&self) -> usize {
+        match self {
+            Self::Output {
+                data,
+                screen,
+                screen_ansi,
+                ..
+            } => {
+                data.len()
+                    + screen.as_ref().map_or(0, String::len)
+                    + screen_ansi.as_ref().map_or(0, Vec::len)
+            }
+            Self::Status { .. } => 0,
+        }
+    }
+}
+
+/// How much of one pane's output may wait for the owner before its reader
+/// pauses, and how long the reader pauses at most before it goes on anyway.
+const OUTPUT_WAITING_MAX_BYTES: usize = 4 * 1024 * 1024;
+const OUTPUT_WAITING_PAUSE: Duration = Duration::from_millis(500);
+
+/// The output of one pane that was handed to the owner and not taken up yet.
+///
+/// The owner's queue has no bound and carries control messages too, so it must
+/// never refuse one. A program can print faster than a busy owner reads, and
+/// what waits then is memory. The reader slows such a program down, as a slow
+/// terminal would.
+#[derive(Clone, Default)]
+pub struct OutputWaiting(Arc<(Mutex<usize>, Condvar)>);
+
+impl OutputWaiting {
+    /// Wait for room, then count `event` until the returned value is dropped.
+    /// A retired pane does not wait.
+    pub fn hold(&self, event: &PaneRuntimeEvent, current: &AtomicBool) -> WaitingOutput {
+        self.hold_bytes(
+            event.payload_bytes(),
+            OUTPUT_WAITING_MAX_BYTES,
+            if current.load(Ordering::Acquire) {
+                OUTPUT_WAITING_PAUSE
+            } else {
+                Duration::ZERO
+            },
+        )
+    }
+
+    fn hold_bytes(&self, bytes: usize, limit: usize, pause: Duration) -> WaitingOutput {
+        let (waiting, taken) = &*self.0;
+        let waiting = waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut waiting, _) = taken
+            .wait_timeout_while(waiting, pause, |waiting| *waiting > limit)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *waiting += bytes;
+        WaitingOutput {
+            bytes,
+            of: self.clone(),
+        }
+    }
+}
+
+/// One counted piece of [`OutputWaiting`].
+pub struct WaitingOutput {
+    bytes: usize,
+    of: OutputWaiting,
+}
+
+impl Drop for WaitingOutput {
+    fn drop(&mut self) {
+        // Taken up, or thrown away with the queue: not waiting either way.
+        let (waiting, taken) = &*self.of.0;
+        *waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) -= self.bytes;
+        taken.notify_one();
+    }
 }
 
 /// Parse PTY output and report each chunk with its snapshot stream position.
@@ -301,11 +382,12 @@ mod tests {
     use std::{
         collections::HashMap,
         sync::{atomic::AtomicBool, mpsc, Arc, Mutex},
+        time::Duration,
     };
 
     use gwt_terminal::Pane;
 
-    use super::{spawn_output_thread, spawn_status_thread, PaneRuntimeEvent};
+    use super::{spawn_output_thread, spawn_status_thread, OutputWaiting, PaneRuntimeEvent};
 
     #[test]
     fn status_worker_has_no_idle_polling_timer() {
@@ -321,6 +403,50 @@ mod tests {
             !worker.contains("thread::sleep"),
             "idle panes must block on child exit instead of waking a polling timer"
         );
+    }
+
+    #[test]
+    fn output_nobody_takes_up_holds_its_reader_back() {
+        let waiting = OutputWaiting::default();
+        let first = waiting.hold_bytes(10, 5, Duration::ZERO);
+        let (sender, receiver) = mpsc::channel();
+        let reader = std::thread::spawn({
+            let waiting = waiting.clone();
+            move || {
+                let next = waiting.hold_bytes(3, 5, gwt_core::deadline_budget::HANG_GUARD);
+                sender.send(*waiting.0 .0.lock().unwrap()).unwrap();
+                drop(next);
+            }
+        });
+        drop(first);
+        assert_eq!(
+            receiver.recv().unwrap(),
+            3,
+            "it went on only when room was made"
+        );
+        reader.join().unwrap();
+        assert_eq!(*waiting.0 .0.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn an_owner_that_never_comes_back_does_not_stop_the_reader_for_good() {
+        let waiting = OutputWaiting::default();
+        let _first = waiting.hold_bytes(10, 5, Duration::ZERO);
+        let _next = waiting.hold_bytes(3, 5, Duration::from_millis(100));
+        assert_eq!(*waiting.0 .0.lock().unwrap(), 13);
+    }
+
+    #[test]
+    fn waiting_output_counts_the_screens_it_carries() {
+        let event = PaneRuntimeEvent::Output {
+            id: "pane".into(),
+            incarnation: 1,
+            data: vec![0; 3],
+            seq: 1,
+            screen: Some("ab".into()),
+            screen_ansi: Some(vec![0; 4]),
+        };
+        assert_eq!(event.payload_bytes(), 9);
     }
 
     #[test]

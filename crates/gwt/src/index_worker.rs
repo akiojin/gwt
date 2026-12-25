@@ -1593,6 +1593,29 @@ pub(crate) fn rebuild_action_for_scope(
     }
 }
 
+/// Whether any process on this host is rebuilding the scope or waiting for
+/// its turn to.
+pub(crate) fn rebuild_job_is_live(
+    repo_hash: &str,
+    scope: IndexRebuildScope,
+    worktree_hash: Option<&str>,
+) -> bool {
+    let label = rebuild_action_for_scope(scope).label;
+    let key = match worktree_hash {
+        Some(worktree) => TargetKey::worktree(repo_hash, label, worktree),
+        None => TargetKey::repo_shared(repo_hash, label),
+    };
+    let Ok(coordinator) = IndexCoordinator::open_default() else {
+        return false;
+    };
+    // Open only an existing lock: asking must not create one.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(coordinator.target_lock_path(&key))
+        .is_ok_and(|lock| fs2::FileExt::try_lock_exclusive(&lock).is_err())
+}
+
 pub fn rebuild_index_target(
     project_root: &Path,
     scope: IndexRebuildScope,
@@ -2994,13 +3017,13 @@ fn run_project_index_git_probe(
             vec![
                 OsString::from("-NoProfile"),
                 OsString::from("-Command"),
-                OsString::from("Start-Sleep -Seconds 4"),
+                OsString::from("Start-Sleep -Seconds 600"),
             ],
         );
         #[cfg(not(windows))]
         let command = (
             OsString::from("sh"),
-            vec![OsString::from("-c"), OsString::from("sleep 4")],
+            vec![OsString::from("-c"), OsString::from("exec sleep 600")],
         );
         command
     } else {
@@ -3307,7 +3330,7 @@ mod tests {
             runner: PathBuf::from("--ignored"),
         };
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() + gwt_core::deadline_budget::HANG_GUARD,
+            gwt_core::test_support::hang_deadline(),
         );
         let error = gwt_core::process_console::spawn::with_spawn_ready_for_tests(
             // The cleanup reserve is a quarter of this budget, capped at the
@@ -3316,11 +3339,7 @@ mod tests {
             // path (no reap evidence, no marker) fired instead.
             Duration::from_secs(4),
             move || {
-                let started = Instant::now();
-                while !ready.exists() {
-                    assert!(started.elapsed() < gwt_core::deadline_budget::HANG_GUARD);
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+                gwt_core::test_support::wait_until("the runner child is ready", || ready.exists());
             },
             || {
                 run_rebuild_runner_for_target(
@@ -3525,10 +3544,9 @@ mod tests {
             })).expect("repair JSON")).expect("write incomplete repair");
         }
         std::fs::write(marker, b"started").expect("write rebuild marker");
-        // Stay alive beyond the loaded-machine deadline used by the parent
-        // fixture so settlement proves process-tree termination, not a normal
-        // child exit.
-        std::thread::sleep(Duration::from_secs(15));
+        // Outlive every budget of the parent fixture, so settlement proves
+        // process-tree termination, not a normal child exit.
+        std::thread::sleep(gwt_core::deadline_budget::HANG_GUARD);
     }
 
     #[test]
@@ -3965,7 +3983,7 @@ mod tests {
             let expected = default_project_index_worktree_root(temp.path())
                 .expect("public active default root");
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                Instant::now() + Duration::from_secs(10),
+                gwt_core::test_support::hang_deadline(),
             );
             let actual = default_project_index_worktree_root(temp.path())
                 .expect("deadline active default root");
@@ -3981,7 +3999,7 @@ mod tests {
             let expected = default_project_index_worktree_root(temp.path())
                 .expect("public first-active default root");
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                Instant::now() + Duration::from_secs(10),
+                gwt_core::test_support::hang_deadline(),
             );
             let actual = default_project_index_worktree_root(temp.path())
                 .expect("deadline first-active default root");
@@ -4020,7 +4038,7 @@ mod tests {
                 )
             });
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                Instant::now() + Duration::from_secs(10),
+                gwt_core::test_support::hang_deadline(),
             );
             let actual = project_index_git_context_for_search(path)
                 .expect("deadline-aware git probe")
@@ -5641,6 +5659,7 @@ mod tests {
                 let deadline =
                     gwt_core::operation_deadline::current().expect("issues build deadline");
                 assert!(
+                    // test-hygiene: allow-wall-clock-deadline An upper bound on what is left; load only shortens it.
                     deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(600)
                 );
                 let lease = coordinator.heavy_lease_status().unwrap();
@@ -5708,21 +5727,13 @@ mod tests {
             std::fs::write(&started_for_thread, b"started").expect("write marker");
             // PR #3301 review: only release after the joiner is registered,
             // so the main thread can never race into ownership.
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while guard.waiter_count().expect("waiter count") == 0 {
-                assert!(Instant::now() < deadline, "joiner never registered");
-                // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the registered joiner decides.
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            gwt_core::test_support::wait_until("the joiner is registered", || {
+                guard.waiter_count().expect("waiter count") > 0
+            });
             guard.complete(JobOutcome::Completed).expect("complete");
         });
 
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !started.exists() {
-            assert!(Instant::now() < deadline, "owner never started");
-            // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the start marker decides.
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        gwt_core::test_support::wait_until("the owner started", || started.exists());
         let run = run_coordinated_index_job_with_coordinator::<()>(
             &coordinator,
             "coalescetestrepo",

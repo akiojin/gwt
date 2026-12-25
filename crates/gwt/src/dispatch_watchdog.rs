@@ -332,7 +332,7 @@ mod tests {
             },
         );
         let guard = watchdog.enter("refresh");
-        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        gwt_core::test_support::recv_event(&entered_rx, "the initial warning is blocked");
         // Observe the long-stall threshold while the initial warning is blocked.
         guard
             .watchdog
@@ -345,14 +345,18 @@ mod tests {
             .unwrap()
             .started -= Duration::from_secs(6);
         guard.watchdog.shared.1.notify_one();
-        let persisted = persisted_rx.recv_timeout(Duration::from_secs(5));
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a report that waits for the held warning.
+        let persisted = persisted_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
         drop(guard);
         let progressed = thread::scope(|scope| {
             scope.spawn(move || {
                 drop(watchdog);
                 completed_tx.send(()).unwrap();
             });
-            let progressed = completed_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+            let progressed = completed_rx
+                // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a shutdown that waits for the held warning.
+                .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
+                .is_ok();
             // Always release the warning before asserting, including the RED case.
             release_tx.send(()).unwrap();
             progressed
@@ -385,7 +389,8 @@ mod tests {
                 ))
                 .unwrap();
             });
-            let result = rx.recv_timeout(Duration::from_secs(10));
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends an append that waits for the held ledger.
+            let result = rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
             // Release our holder before joining, including the unbounded RED case.
             fs2::FileExt::unlock(&holder).unwrap();
             result
@@ -413,15 +418,16 @@ mod tests {
             active.started_at -= time::Duration::seconds(6);
         }
         guard.watchdog.shared.1.notify_one();
-        let deadline = Instant::now() + Duration::from_secs(10);
         let records = loop {
             let records = gwt_core::error_ledger::list_since(None).unwrap();
-            if !records.is_empty() || Instant::now() >= deadline {
+            if !records.is_empty() {
                 break records;
             }
             // Keep a core busy throughout sampling so a cold Windows CPU
             // counter (averaged since boot) cannot masquerade as this interval.
+            // test-hygiene: allow-wall-clock-deadline Burns CPU for a while; the ledger row decides.
             let busy_until = Instant::now() + Duration::from_millis(100);
+            // test-hygiene: allow-wall-clock-deadline As above.
             while Instant::now() < busy_until {
                 std::hint::spin_loop();
             }
@@ -456,7 +462,8 @@ mod tests {
             tx.send((event.to_owned(), elapsed)).unwrap();
         });
         let mut guard = watchdog.enter("refresh");
-        let (event, elapsed) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (event, elapsed) =
+            gwt_core::test_support::recv_event(&rx, "the live handler is reported");
         assert_eq!(event, "refresh");
         assert!(elapsed > STALL_THRESHOLD);
         guard.set_event("completion");

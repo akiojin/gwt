@@ -58,6 +58,12 @@ JSON
 JSON
 ```
 
+The registered project PM and the user decide the order, who works on an Issue,
+and when a seat starts or stops. From any other agent Session, the operations
+that change these (`priority.*`, `queue.push/move/remove/demote/adopt`,
+`launch_now`, `stop`, `failover`, `schedule.assign/reassign`) are refused and
+change nothing. Ask the PM instead.
+
 Ask the Issues runtime to take an Issue next — move it to the priority head and
 trigger an immediate scan. The launch itself still goes through the Monitor's
 own claim/slot path, so this can never produce a duplicate agent:
