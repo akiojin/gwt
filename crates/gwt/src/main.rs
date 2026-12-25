@@ -11521,6 +11521,11 @@ fn main() -> std::io::Result<()> {
     )));
     let clients = ClientHub::default();
     let attachment_uploads = AttachmentUploadStore::in_system_temp();
+    drop(
+        runtime
+            .handle()
+            .spawn_blocking(AttachmentUploadStore::remove_abandoned_in_system_temp),
+    );
     let bootstrap_proxy = proxy.clone();
     let bootstrap_uploads = attachment_uploads.clone();
     let bootstrap_tasks = BlockingTaskSpawner::tokio(runtime.handle().clone());

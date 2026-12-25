@@ -13293,6 +13293,8 @@ mod restore_launch_tests;
 #[cfg(test)]
 mod runtime_contract_tests;
 #[cfg(test)]
+mod runtime_projection_loss_tests;
+#[cfg(test)]
 mod session_history_tests;
 #[cfg(test)]
 mod startup_status_tests;
