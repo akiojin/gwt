@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 18
+version: 19
 revision: 1
 status: current
 depends_on: []
@@ -464,7 +464,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-7524-2: issue.monitor.status and the GUI Monitor status publication expose the host verification coordinator's current capacity/running/available as verification_capacity. The GUI Verification slots metric displays those measured values; absence remains explicitly unavailable. Reading metrics must not acquire a verification lease or change admission.
 - FR-7524-3: Works omits Cost and Landed PRs and their persistent unavailable notes until supported source paths exist. This slice introduces no billing/merge aggregation.
 - FR-8006-R1（返却の要求）: 既存 `issue.monitor.switch.request` に `disposition` を追加する。`switch_to_target`（省略時、既存どおり `target_issue_number` 必須）と `save_and_return`（`target_issue_number` 指定を拒否）の 2 値とする。`save_and_return` の要求者は既存どおり登録済み PM。source の owner Issue に、現在の Monitor 依存観測で未完了と確定した blocker が 1 件以上無い場合は拒否する（Idle だけを理由にした返却・停止を作らない）。target 0・他プロジェクトの Issue・sentinel・ダミー queue owner は使わない。
-- FR-8006-R2（状態遷移）: `save_and_return` は `Requested → Checkpointing → CheckpointVerified → StoppingCurrent → Returned → Resuming → Completed` を通る。`LaunchingNext` は `switch_to_target` 専用とする。`Failed` / `Unknown` への遷移と、`StoppingCurrent` 以前に限る `issue.monitor.switch.cancel` は既存のまま。`Returned` と `Resuming` を既存の安全遷移表に追加し、それ以外の遷移を拒否する。切り替えの途中で gwt が終わって `Unknown` になったものは、切り替えを動かした gwt と元の Session の両方が終わったと証明でき、切り替え先の起動も残っていない時に限り、`issue.monitor.switch.cancel` で取り消せる。取り消しは担当と両方の課題を放すだけで、停止も起動も行わない（2026-12-25 追加）。
+- FR-8006-R2（状態遷移）: `save_and_return` は `Requested → Checkpointing → CheckpointVerified → StoppingCurrent → Returned → Resuming → Completed` を通る。`LaunchingNext` は `switch_to_target` 専用とする。`Failed` / `Unknown` への遷移と、`StoppingCurrent` 以前に限る `issue.monitor.switch.cancel` は既存のまま。`Returned` と `Resuming` を既存の安全遷移表に追加し、それ以外の遷移を拒否する。切り替えの途中で gwt が終わって `Unknown` になったものは、切り替えを動かした gwt と元の Session の両方が終わったと証明でき、切り替え先の起動も残っていない時に限り、`issue.monitor.switch.cancel` で取り消せる。取り消しは担当と両方の課題を放すだけで、停止も起動も行わない（2026-12-25 追加）。（2026-12-25 追記、#9165）止めるための保存（プロジェクトの停止と、`issue.monitor.stop` の `wait_for_save: true`）も、同じ依頼、返事、確かめを使う。待つ相手の課題が無いので、再開の条件は求めず、`StoppingCurrent → Completed` で終わる。`Completed` は、runtime の終了を実際に確かめた後に限る。
 - FR-8006-R3（保存と ACK）: source Session は既存 `issue.monitor.switch.ack` で checkpoint（verified HEAD / Work / Board entry）に加えて再開条件を ACK する。ACK 時に、記録する blocker が owner Issue の現在の依存宣言に含まれ未完了であることを検証し、不一致は ACK を拒否する。再開条件は Switch intent の任意フィールドとして既存の永続 intent に保存する。launch teardown が消す `AutonomousWaitDeclaration` や、失効する stuck 検知用の wait を再開台帳として使わない。
 - FR-8006-R4（返却の確定）: `StoppingCurrent → Returned` は、既存の typed stop、runtime exit と process tree exit の実確認、`release_reaped_project_member` による完全一致の割当解放の後に限る。期限切れ・Idle・EOF・観測不明・部分 census は返却としない。返却は Done や execution completion ではなく、owner Issue・Work・claim 外の履歴・失敗証跡を保持する。`Returned` は admission pin を持たず、枠を占有しない。
 - FR-8006-R5（依存解消の検出）: 既存の Monitor 依存観測（`dependency_facts`、`observe_dependency_completions`、`dependency_is_done`、current source hash の completion observation）を使う。保存した blocker のすべてが Done（closed / merged / Released）または current hash の completion `Some(true)` の場合に限り再開可能とする。facts 不明、観測 `None`、hash 不一致、閉鎖観測が stale、cycle、owner Issue の closed / hold / 固定担当 / foreign live claim の場合は `Returned` に留める。Monitor の scan が不明な依存を fail-open で扱う既存方針は新規候補向けのまま変えず、再開側は fail-closed とする。`Returned` の blocker は既存の dependency probe 対象に含め、claim 枠を消費しない。
@@ -1049,6 +1049,7 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
+- v19 r1（2026-12-25、#9165）：意味変更。FR-8006-R2 に、止めるための保存の終わり方を足した。
 - v18 r1（2026-12-25、#9151）：意味変更。FR-109 に、読んだ後に変わった本文へ書かないこと、一部だけを替える形を足した。
 - v17 r1（2026-12-25、#8526）：意味変更。FR-5080-1 に、読み直し中に書き換えられた 1 件の扱いを足した。FR-226 に、捨てた scan の理由の記録と、起動先の候補が減ったという観測の終わりを足した。
 - v16 r1（2026-12-25、#8526）：意味変更。自動補充を実装から外したのに合わせ、FR-8169-1、AC-8169-1、AC-4158-4、AS-D0910-124 に廃止・置き換えを明記した。
