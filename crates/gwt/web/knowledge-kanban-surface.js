@@ -1883,6 +1883,7 @@ export function createKnowledgeKanbanSurface({
         if (number == null && level === "error") unregisteredTitle = registeringTitle;
         else if (number == null) return;
         registeringTitle = "";
+        issueNewPopover?.returnTitle();
       }
 
       function ensureIssueNewPopover() {
@@ -2002,6 +2003,10 @@ export function createKnowledgeKanbanSurface({
             backdrop.removeAttribute("aria-hidden");
             releaseTrap = createFocusTrap(dialog, { document });
             title.focus();
+          },
+          // The refusal can arrive after the form is open again.
+          returnTitle() {
+            if (backdrop.classList.contains("open") && !title.value) title.value = unregisteredTitle;
           },
           close,
         };
