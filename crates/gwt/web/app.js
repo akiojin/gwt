@@ -2849,28 +2849,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
 
-      function appendMeta(container, value) {
-        if (!value) return;
-        container.appendChild(createNode("span", "", value));
-      }
-
-      function createWorkspacePrMeta(projection) {
-        if (!projection?.pr_number) return null;
-        const item = createNode("span", "workspace-pr-meta");
-        const label = `PR #${projection.pr_number}`;
-        if (projection.pr_url) {
-          const link = createNode("a", "workspace-pr-link", label);
-          link.href = projection.pr_url;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          item.appendChild(link);
-        } else {
-          item.appendChild(createNode("span", "", label));
-        }
-        appendMeta(item, projection.pr_state);
-        return item;
-      }
-
       function applyStatus(windowId, status, detail, source = "snapshot", retryable = false) {
         return traceMeasure(
           UI_TRACE_EVENT.applyStatus,
@@ -4345,14 +4323,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onChanged: (windowId) => renderKnowledgeBridge(windowId),
         activeWorkspace,
         agentStatusLabel,
-        appendMeta,
-        createWorkspacePrMeta,
-        createNode,
         getActiveWorkProjection: () => activeWorkProjection,
         openWorkspaceCleanup,
         send,
         windowMap,
-        workspaceWindowById,
         focusBoardEntry,
         launchPending,
         continueWork: (workId) =>

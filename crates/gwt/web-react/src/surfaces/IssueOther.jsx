@@ -1,0 +1,303 @@
+import { useRef, useState } from "react";
+import { useStoreSelector } from "../store/useStoreSelector.js";
+import { focusElement } from "../hosts/focus.js";
+import { scrollToNearest } from "../hosts/scroll.js";
+
+// Work that belongs to no Issue, folded under the Issue list: the list on top,
+// the selected work below it. What is shown comes ready from
+// `issue-other-surface.js`; the disclosure keeps its own open state.
+const selectView = view => view;
+
+const Empty = ({ children, className = "" }) => <div className={`workspace-overview-empty${className}`}>{children}</div>;
+const Meta = ({ values }) => values.map((value, index) => <span key={index}>{value}</span>);
+
+// "work/" stands back and the last part is read first, so long lists scan by it.
+function BranchName({ name }) {
+  const cut = name.lastIndexOf("/") + 1;
+  return cut > 1 && cut < name.length ? <>
+    <span className="workspace-branch-prefix">{name.slice(0, cut)}</span>
+    <span className="workspace-branch-leaf">{name.slice(cut)}</span>
+  </> : <span className="workspace-branch-leaf">{name}</span>;
+}
+
+const Lifecycle = ({ lifecycle }) => lifecycle ? (
+  <span className="workspace-overview-lifecycle" data-lifecycle={lifecycle.state} data-derived={lifecycle.derived ? "true" : undefined}
+    title={lifecycle.derived ? "Merged with no updates since — derived Done (no close recorded)" : undefined}>{lifecycle.label}</span>
+) : null;
+
+const PullRequest = ({ pr }) => (
+  <span className="workspace-pr-meta">
+    {pr.url ? <a className="workspace-pr-link" href={pr.url} target="_blank" rel="noopener noreferrer">{`PR #${pr.number}`}</a> : <span>{`PR #${pr.number}`}</span>}
+    {pr.state ? <span>{pr.state}</span> : null}
+  </span>
+);
+
+function Row({ row, actions }) {
+  const open = () => actions.select(row.id);
+  return (
+    <div className="workspace-overview-row" role="option" tabIndex={0} aria-selected={row.selected} data-workspace-id={row.id} data-attention={row.lane}
+      data-status={row.status.key} onClick={open} onKeyDown={event => {
+        if (event.target !== event.currentTarget || event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        open();
+      }}>
+      <span className="workspace-overview-status">{row.status.label}</span>
+      <span className="workspace-overview-row-copy">
+        <span className="workspace-overview-row-title-row">
+          <span className="workspace-overview-row-title">{row.purpose || <BranchName name={row.place} />}</span>
+          <Lifecycle lifecycle={row.lifecycle} />
+          {row.merged ? <span className="workspace-overview-merged">Merged</span> : null}
+          {row.remote ? <span className="workspace-overview-remote">Remote</span> : null}
+          {row.hookError ? <span className="workspace-overview-hook-health" data-status={row.hookError.status} title={row.hookError.title}>Hook error</span> : null}
+          {row.age ? <span className="workspace-overview-row-time" title={row.age.title}>{row.age.text}</span> : null}
+        </span>
+        <span className="workspace-overview-row-meta"><Meta values={row.meta} />{row.pr ? <PullRequest pr={row.pr} /> : null}</span>
+        {row.reason ? <span className="workspace-attention-reason">{row.reason}</span> : null}
+        {row.next ? <span className="workspace-attention-next">{row.next}</span> : null}
+      </span>
+      <span className="workspace-overview-row-actions">{row.branch ? (
+        <button type="button" className="icon-button workspace-overview-row-action" data-action="launch-workspace-row" title="Launch Agent"
+          aria-label={`Launch Agent on ${row.branch}`} onClick={event => { event.stopPropagation(); actions.launch(row.branch); }}>▶</button>
+      ) : null}</span>
+    </div>
+  );
+}
+
+function List({ view, actions }) {
+  if (!view.total) return <Empty>No Workspaces</Empty>;
+  const none = view.ready ? undefined : "No cleanup-ready Workspaces";
+  return <>
+    <div className="workspace-overview-bulk-cleanup">
+      <button type="button" className="wizard-button is-compact" data-action="cleanup-merged-workspaces" disabled={!view.ready} title={none} aria-label={none}
+        onClick={actions.cleanUpReady}>{`Clean Up Ready (${view.ready})`}</button>
+    </div>
+    <div className="workspace-overview-list" role="listbox" aria-label="Workspaces">
+      {view.rows.length ? view.rows.map(row => <Row key={row.id} row={row} actions={actions} />) : <Empty>No Workspaces in this filter</Empty>}
+    </div>
+  </>;
+}
+
+const UnassignedAgents = ({ agents }) => (
+  <section className="workspace-agent-queue" data-role="unassigned-agents">
+    <div className="workspace-overview-section-label">Unassigned Agents</div>
+    {agents.length ? (
+      <div className="workspace-overview-agent-list">{agents.map((agent, index) => (
+        <article key={index} className="workspace-overview-agent-row" data-status={agent.status}>
+          <div className="workspace-overview-agent-name">{agent.name}</div>
+          <div className="workspace-overview-agent-meta"><Meta values={agent.meta} /></div>
+        </article>
+      ))}</div>
+    ) : <Empty>No Unassigned Agents</Empty>}
+  </section>
+);
+
+const Section = ({ title, name, className = "", children, ...section }) => (
+  <section className={`workspace-detail-section${className}`} data-section={name} {...section}>
+    <h3 className="workspace-detail-section-title">{title}</h3>
+    <div className="workspace-detail-section-body">{children}</div>
+  </section>
+);
+const Text = ({ children, className = "" }) => children ? <p className={`workspace-detail-text${className}`}>{children}</p> : null;
+const Facts = ({ rows, children }) => rows.length || children ? (
+  <dl className="workspace-detail-meta-grid">
+    {rows.map(({ label, value }) => [<dt key={`${label}:name`}>{label}</dt>, <dd key={label}>{value}</dd>])}
+    {children}
+  </dl>
+) : null;
+
+const Hooks = ({ hooks }) => (
+  <Section title="Managed Hooks" name="managed-hooks" data-status={hooks.status}>
+    <Facts rows={hooks.rows} />
+    <Text>{hooks.question}</Text>
+    {hooks.slow.length ? <div className="workspace-hook-slow-list">{hooks.slow.map((handler, index) => (
+      <div key={index} className="workspace-hook-slow-row"><span className="workspace-hook-slow-name">{handler.name}</span><Meta values={handler.meta} /></div>
+    ))}</div> : null}
+    {hooks.issues.length ? <div className="workspace-hook-issue-list">
+      {hooks.issues.map((issue, index) => <div key={index} className="workspace-hook-issue">{issue}</div>)}
+      {hooks.moreIssues ? <Empty>{`+${hooks.moreIssues} more issues`}</Empty> : null}
+    </div> : null}
+  </Section>
+);
+
+const Execution = ({ execution }) => (
+  <Section title="Execution" name="execution-diagnosis" className={` workspace-execution-diagnosis is-${execution.severity}`} data-severity={execution.severity}
+    aria-label="Execution diagnosis">
+    <span className="workspace-execution-severity" aria-label={`Settlement severity: ${execution.severity}`}>{execution.label}</span>
+    <Facts rows={execution.rows} />
+    <Text className=" workspace-execution-alert is-blocked">{execution.blocked}</Text>
+    {execution.warnings.map((warning, index) => <Text key={index} className=" workspace-execution-alert is-warning">{warning}</Text>)}
+    {execution.lists.map(({ kind, title, values }) => (
+      <div key={kind} className="workspace-execution-list-group">
+        <div className="workspace-execution-list-label">{title}</div>
+        <ul className={`workspace-execution-${kind}-list`}>{values.map((value, index) => <li key={index}><code>{value}</code></li>)}</ul>
+      </div>
+    ))}
+  </Section>
+);
+
+function Session({ session, actions }) {
+  const { conversation, current, resume } = session, state = current ? "Current" : "Past";
+  return (
+    <article className="workspace-detail-session" data-active={current}
+      aria-label={[`Session ${conversation}`.trim(), state, resume ? "resumable" : "not resumable", session.age && `started ${session.age}`].filter(Boolean).join(", ")}>
+      <div className="workspace-detail-session-main">
+        <div className="workspace-detail-session-name">
+          <span className="workspace-detail-session-badge" data-session-state={state.toLowerCase()}>{state}</span>
+          <span className="workspace-detail-session-id" title={conversation || undefined}>{conversation ? `Session ${session.short}` : "Session"}</span>
+        </div>
+        <div className="workspace-detail-session-meta">{session.age ? <span title={session.startedAt}>{session.age}</span> : null}</div>
+      </div>
+      {resume ? (
+        <button type="button" className={`wizard-button is-compact${resume.pending ? " is-pending" : ""}`} data-action="resume-session" data-session-id={resume.sessionId}
+          data-agent-session-id={conversation || undefined} aria-label={conversation ? `Open conversation ${conversation}` : "Open this conversation"} disabled={resume.pending}
+          onClick={() => actions.resume(resume.sessionId, conversation)}>{resume.pending ? "Opening..." : "Open session"}</button>
+      ) : null}
+    </article>
+  );
+}
+
+function Work({ work, actions }) {
+  const sessions = work.agents.some(agent => agent.session);
+  return (
+    <div className="workspace-detail-work-group" data-work-id={work.id || undefined} data-agent-color={work.color}>
+      <div className="workspace-detail-work-head">
+        <div className="workspace-detail-work-heading">{work.title}</div>
+        <Lifecycle lifecycle={work.lifecycle} />
+      </div>
+      {work.proceed || work.close ? (
+        <div className="workspace-detail-work-action-rail">
+          {/* While it starts, the button keeps the keyboard focus, so it is not disabled natively. */}
+          {work.proceed ? (
+            <button type="button" className={`wizard-button primary is-compact workspace-detail-work-primary-action${work.proceed.pending ? " is-pending" : ""}`}
+              data-action="continue-work" data-work-id={work.id} aria-disabled={work.proceed.pending || undefined} aria-busy={work.proceed.pending || undefined}
+              onClick={() => actions.proceed(work.id)}>{work.proceed.pending ? "Continuing..." : "Continue work"}</button>
+          ) : null}
+          {work.close ? (
+            <div className="workspace-detail-work-actions">{[["done", "Done", "close-work-done", ""], ["discarded", "Discard", "close-work-discard", " destructive"]].map(([kind, label, action, tone]) => (
+              <button key={kind} type="button" className={`wizard-button is-compact${tone}`} data-action={action} disabled={Boolean(work.close.blocked)}
+                title={work.close.blocked || undefined} aria-label={work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : undefined}
+                onClick={() => actions.close(work.id, kind)}>{label}</button>
+            ))}</div>
+          ) : null}
+        </div>
+      ) : null}
+      {work.agents.map((agent, index) => [
+        agent.name ? <div key={`${index}:name`} className="workspace-detail-work-heading">{agent.name}</div> : null,
+        agent.session ? <Session key={index} session={agent.session} actions={actions} /> : null,
+      ])}
+      {sessions ? null : <Empty className=" workspace-detail-session-guidance">No previous session to open. Continue work can start a new one.</Empty>}
+    </div>
+  );
+}
+
+function Works({ works, more, actions }) {
+  if (!works.length) return <Empty>No Work yet</Empty>;
+  return <>
+    <div className="workspace-detail-work-list">{works.map((work, index) => <Work key={work.id || index} work={work} actions={actions} />)}</div>
+    {more ? <div className="workspace-detail-more-sessions workspace-overview-empty">{`+${more} more sessions`}</div> : null}
+  </>;
+}
+
+const BoardRefs = ({ refs, focus }) => (
+  <details className="workspace-linked-diagnostics" data-section="board-diagnostics">
+    <summary className="workspace-linked-diagnostics-summary">{`Diagnostics (${refs.length})`}</summary>
+    <div className="workspace-board-ref-list">{refs.map(ref => focus
+      ? <button key={ref} type="button" className="workspace-board-ref" data-action="focus-board-entry" data-board-entry-id={ref} onClick={() => focus(ref)}>{ref}</button>
+      : <span key={ref} className="workspace-board-ref">{ref}</span>)}</div>
+  </details>
+);
+
+function Events({ events, limit }) {
+  const [all, setAll] = useState(false);
+  if (!events.length) return <Empty>No lifecycle events</Empty>;
+  return <>
+    <ol className="workspace-detail-event-list">{(all ? events : events.slice(0, limit)).map((event, index) => (
+      <li key={index} className="workspace-detail-event">
+        <div className="workspace-detail-event-title">{event.title}</div>
+        {event.summary ? <p className="workspace-detail-event-summary">{event.summary}</p> : null}
+        <div className="workspace-detail-event-meta"><Meta values={event.meta} /></div>
+      </li>
+    ))}</ol>
+    {all || events.length <= limit ? null
+      : <button type="button" className="workspace-detail-more" onClick={() => setAll(true)}>{`${events.length - limit} more events`}</button>}
+  </>;
+}
+
+function Detail({ detail, actions }) {
+  const { state, worktree, linked } = detail;
+  return <>
+    <header className="workspace-detail-header">
+      <div className="workspace-detail-heading has-brackets">
+        <h2 className="workspace-detail-title">{detail.purpose || <BranchName name={detail.place} />}</h2>
+        <div className="workspace-detail-subtitle"><Meta values={detail.subtitle} /></div>
+      </div>
+    </header>
+    <Section title="Progress Summary">{detail.progress ? <Text>{detail.progress}</Text> : <Empty>No progress summary yet</Empty>}</Section>
+    {detail.hooks ? <Hooks hooks={detail.hooks} /> : null}
+    <Section title="Current State">
+      <Facts rows={state.rows} />
+      <Text>{state.latest}</Text>
+      <Text className=" is-warning">{state.blocked}</Text>
+      {state.rows.length || state.latest || state.blocked ? null : <Empty>No current state</Empty>}
+    </Section>
+    {detail.execution ? <Execution execution={detail.execution} /> : null}
+    <Section title="Branch" name="branch-context">
+      {detail.branch ? <>
+        <Facts rows={[{ label: "Branch", value: detail.branch }]} />
+        <button type="button" className="wizard-button" data-action="launch-workspace" onClick={() => actions.launch(detail.branch)}>Launch Agent</button>
+      </> : null}
+    </Section>
+    {worktree ? (
+      <Section title="Worktree" name="worktree-context">
+        <Facts rows={worktree.path ? [{ label: "Path", value: worktree.path }] : []} />
+        {worktree.cleanup ? (
+          <button type="button" className="wizard-button" data-action={worktree.cleanup.blocked ? "cleanup-blocked-workspace" : "cleanup-merged-workspace"}
+            disabled={Boolean(worktree.cleanup.blocked)} title={worktree.cleanup.blocked || undefined} aria-label={worktree.cleanup.blocked || undefined}
+            onClick={() => actions.cleanUp(detail.id)}>Clean Up</button>
+        ) : null}
+      </Section>
+    ) : null}
+    <Section title="Agents &amp; Sessions"><Works works={detail.works} more={detail.moreSessions} actions={actions} /></Section>
+    <Section title="Linked Work">
+      <Facts rows={linked.owner ? [{ label: "Owner", value: linked.owner }] : []}>
+        {linked.pr ? <><dt>PR</dt><dd><PullRequest pr={linked.pr} /></dd></> : null}
+        {linked.prState ? <><dt>PR state</dt><dd>{linked.prState}</dd></> : null}
+      </Facts>
+      {linked.refs.length ? <BoardRefs refs={linked.refs} focus={actions.focusBoardEntry} /> : null}
+      {linked.owner || linked.pr || linked.prState || linked.refs.length ? null : <Empty>No linked work</Empty>}
+    </Section>
+    <Section title="Lifecycle"><Facts rows={detail.lifecycle} /><Events events={detail.events} limit={detail.eventsShown} /></Section>
+    <Section title="Context"><Facts rows={detail.purpose ? [{ label: "Purpose", value: detail.purpose }] : []} /></Section>
+  </>;
+}
+
+export function IssueOther({ store, actions }) {
+  const view = useStoreSelector(store, selectView);
+  const list = useRef(null);
+  // The arrow keys move the selection from anywhere in the group but its controls.
+  const onKeyDown = event => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step || event.target.closest("button, input, select, textarea, summary, a") || !view.rows.length) return;
+    event.preventDefault();
+    const at = view.rows.findIndex(row => row.selected), next = Math.min(view.rows.length - 1, Math.max(0, at === -1 ? 0 : at + step));
+    if (next === at) return;
+    actions.select(view.rows[next].id);
+    const row = list.current.querySelectorAll('[role="option"]')[next];
+    focusElement(row);
+    scrollToNearest(row);
+  };
+  return (
+    <details className="issue-other-group workspace-overview-root" onKeyDown={onKeyDown}>
+      <summary className="issue-other-summary">{`Other (${view.rows.length})`}</summary>
+      <div className="workspace-overview-shell">
+        <section ref={list} className="workspace-overview-list-pane" aria-label="Other workspaces">
+          <List view={view} actions={actions} />
+          <UnassignedAgents agents={view.agents} />
+        </section>
+        <section className="workspace-overview-detail-pane" aria-label="Other work detail">
+          {view.detail ? <Detail key={view.detail.id} detail={view.detail} actions={actions} /> : <Empty>No Workspace selected</Empty>}
+        </section>
+      </div>
+    </details>
+  );
+}

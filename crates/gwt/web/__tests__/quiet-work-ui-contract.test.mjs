@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
-const workspaceSource = readFileSync(resolve(here, "../issue-other-surface.js"), "utf8");
+const workspaceSource = readFileSync(resolve(here, "../../web-react/src/surfaces/IssueOther.jsx"), "utf8");
 const releaseNotesSource = readFileSync(resolve(here, "../release-notes-window.js"), "utf8");
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
@@ -24,7 +24,7 @@ test("Workspace Overview is governed by Quiet Work UI list filters + Detail", ()
   );
   assert.doesNotMatch(
     workspaceSource,
-    /createNode\("pre"|"pre",\s*"workspace/,
+    /<pre\b/,
     "Workspace detail must not render work content as preformatted dumps",
   );
 });

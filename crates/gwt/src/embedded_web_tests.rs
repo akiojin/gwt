@@ -136,8 +136,9 @@ fn launch_wizard_surface_js() -> &'static str {
     root_js_module_source("/launch-wizard-surface.js")
 }
 
-fn workspace_kanban_surface_js() -> &'static str {
-    root_js_module_source("/issue-other-surface.js")
+// The list and the detail of work without an Issue, as React draws them.
+fn work_detail_jsx() -> &'static str {
+    include_str!("../web-react/src/surfaces/IssueOther.jsx")
 }
 
 fn styles_components_css() -> &'static str {
@@ -2444,17 +2445,18 @@ fn embedded_web_active_work_sidebar_css_is_removed() {
 /// / Discarded).
 #[test]
 fn embedded_web_work_surface_renders_lifecycle_state_badge() {
-    let html = frontend_bundle_source();
+    let badge = "<Lifecycle lifecycle={row.lifecycle} />";
 
     assert!(
-        html.contains("workspace-overview-lifecycle") && html.contains("formatLifecycleStateLabel"),
+        work_detail_jsx().contains("workspace-overview-lifecycle")
+            && work_detail_jsx().contains(badge),
         "Work surface must render a lifecycle_state badge on each Work card",
     );
 }
 
 #[test]
 fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() {
-    let js = workspace_kanban_surface_js();
+    let js = work_detail_jsx();
     let css = styles_components_css();
 
     assert!(
@@ -2465,8 +2467,8 @@ fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() 
         "embedded Work detail must keep producing continuation on Work while historical sessions reopen with input enabled",
     );
     assert!(
-        js.contains("createNode(\"button\", \"wizard-button\", \"Launch Agent\")")
-            && !js.contains("createNode(\"button\", \"wizard-button primary\", \"Launch Agent\")"),
+        js.contains("className=\"wizard-button\" data-action=\"launch-workspace\"")
+            && js.matches("wizard-button primary").count() == 1,
         "Continue work must remain the sole producing primary action",
     );
     assert!(
@@ -2479,13 +2481,13 @@ fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() 
 
 #[test]
 fn embedded_web_work_detail_execution_diagnosis_uses_existing_surface_and_operator_tokens() {
-    let js = workspace_kanban_surface_js();
+    let js = work_detail_jsx();
     let css = styles_components_css();
 
     assert!(
-        js.contains("section.dataset.section = \"execution-diagnosis\"")
-            && js.contains("settlement_severity")
-            && js.contains("available_recoveries"),
+        js.contains("name=\"execution-diagnosis\"")
+            && root_js_module_source("/issue-other-surface.js").contains("settlement_severity")
+            && root_js_module_source("/issue-other-surface.js").contains("available_recoveries"),
         "execution diagnosis must render from the backend contract in the existing Work detail",
     );
     assert!(
@@ -2514,16 +2516,16 @@ fn embedded_web_work_detail_execution_diagnosis_uses_existing_surface_and_operat
 
 #[test]
 fn embedded_web_board_entry_ids_are_diagnostics_only() {
-    let js = workspace_kanban_surface_js();
+    let js = work_detail_jsx();
 
     assert!(
-        js.contains("details.dataset.section = \"board-diagnostics\"")
-            && js.contains("appendBoardDiagnostics(body, boardDiagnosticRefs(workspace))"),
+        js.contains("data-section=\"board-diagnostics\"")
+            && js.contains("<BoardRefs refs={linked.refs}"),
         "raw Board entry ids must be routed through the collapsed Diagnostics disclosure",
     );
     assert!(
-        !js.contains("event?.kind || event?.board_entry_id")
-            && !js.contains("appendMetaText(meta, event.board_entry_id)"),
+        !root_js_module_source("/issue-other-surface.js")
+            .contains("said(event.kind, event.updated_at, event.board_entry_id"),
         "raw Board entry ids must not leak into lifecycle titles or metadata",
     );
 }

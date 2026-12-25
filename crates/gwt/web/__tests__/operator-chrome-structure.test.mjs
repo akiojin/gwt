@@ -68,9 +68,8 @@ const windowWorktreeFormSource = existsSync(windowWorktreeFormPath)
   : "";
 const branchCleanupSource = readFileSync(resolve(here, "../../web-react/src/surfaces/BranchCleanupModal.jsx"), "utf8");
 const workspaceOverviewPath = resolve(here, "../issue-other-surface.js");
-const workspaceOverviewSource = existsSync(workspaceOverviewPath)
-  ? readFileSync(workspaceOverviewPath, "utf8")
-  : "";
+const workspaceOverviewSource = readFileSync(workspaceOverviewPath, "utf8")
+  + readFileSync(resolve(here, "../../web-react/src/surfaces/IssueOther.jsx"), "utf8");
 const appAndProjectTabsSource = appSource;
 const typographySource = readFileSync(resolve(here, "../styles/typography.css"), "utf8");
 // Issue #2694 Phase D: the formerly-inline <style> block now lives at
@@ -948,29 +947,6 @@ test("Workspace Overview legacy drawer scaffold is retired", () => {
     appSource,
     /closeWorkspaceOverview|renderWorkspaceOverview|workspaceOverviewFocusTrapRelease/,
     "Workspace Overview drawer lifecycle code should not remain in app.js",
-  );
-});
-
-test("Work surface renders PR metadata as links via the shared renderer (SPEC-2359 W-12 FR-351)", () => {
-  assert.match(
-    appSource,
-    /function\s+createWorkspacePrMeta\(/,
-    "expected a shared PR metadata renderer instead of duplicating string-only PR labels",
-  );
-  assert.match(
-    workspaceOverviewSource,
-    /createWorkspacePrMeta\?\.\(item\)/,
-    "expected the Work surface to render the saved PR link/state from the projection",
-  );
-  assert.match(
-    appSource,
-    /PR #\$\{projection\.pr_number\}[\s\S]{0,200}?projection\.pr_url[\s\S]{0,160}?link\.href = projection\.pr_url/,
-    "expected PR metadata to use the backend-provided URL for the link target",
-  );
-  assert.match(
-    appSource,
-    /appendMeta\(item,\s*projection\.pr_state\)/,
-    "expected PR state to be displayed next to the PR link",
   );
 });
 

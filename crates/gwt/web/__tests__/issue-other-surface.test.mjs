@@ -1930,38 +1930,10 @@ function createSurface(fixture, projection, overrides = {}) {
   const surface = createIssueOtherSurface({
     activeWorkspace: () => workspace,
     agentStatusLabel: (status) => String(status || "unknown"),
-    appendMeta(container, value) {
-      if (!value) return;
-      container.appendChild(createNode(fixture.document, "span", "", value));
-    },
-    // Mirrors app.js `createWorkspacePrMeta`: the PR number is an anchor to
-    // `pr_url` when one exists, with the PR state appended as meta text.
-    createWorkspacePrMeta: (entry) => {
-      if (!entry?.pr_number) return null;
-      const node = createNode(fixture.document, "span", "workspace-pr-meta");
-      const label = `PR #${entry.pr_number}`;
-      if (entry.pr_url) {
-        const link = createNode(fixture.document, "a", "workspace-pr-link", label);
-        link.href = entry.pr_url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        node.appendChild(link);
-      } else {
-        node.appendChild(createNode(fixture.document, "span", "", label));
-      }
-      if (entry.pr_state) {
-        node.appendChild(createNode(fixture.document, "span", "", entry.pr_state));
-      }
-      return node;
-    },
-    createNode: (tag, className, text) =>
-      createNode(fixture.document, tag, className, text),
     getActiveWorkProjection: () => withAuthority(projection),
     openWorkspaceCleanup() {},
     send() {},
     windowMap: fixture.windowMap,
-    workspaceWindowById: (windowId) =>
-      workspace.windows.find((window) => window.id === windowId) || null,
     onChanged: (windowId) => surface.renderInto(fixture.body, windowId),
     ...overrides,
   });
@@ -3395,44 +3367,52 @@ test("Continue work click marks the Work pending and a re-click does not re-send
   assert.equal(sent.length, 1, "re-click while pending must not re-send");
 });
 
-test("Continue work keeps keyboard focus on the pending replacement action", () => {
-  const projection = continuationProjection();
+test("Continue work keeps its button, and with it the keyboard focus, while it starts", () => {
   const fixture = createFixture();
-  let activeElement = null;
-  Object.defineProperty(fixture.document, "activeElement", {
-    configurable: true,
-    get: () => activeElement,
-  });
-  const launchPending = createLaunchPendingController({
-    setTimeoutFn: () => 1,
-    clearTimeoutFn: () => {},
-  });
-  const dispatcher = createContinueWorkDispatcher({
-    launchPending,
-    send() {},
-    createOperationId: () => "continue-operation-focus",
-  });
-  const surface = createSurface(fixture, projection, {
-    continueWork: dispatcher.dispatch,
-    launchPending,
-    createNode: (tag, className, text) => {
-      const node = createNode(fixture.document, tag, className, text);
-      node.focus = () => {
-        activeElement = node;
-      };
-      return node;
-    },
-  });
+  const launchPending = createLaunchPendingController({ setTimeoutFn: () => 1, clearTimeoutFn: () => {} });
+  const dispatcher = createContinueWorkDispatcher({ launchPending, send() {}, createOperationId: () => "continue-operation-focus" });
+  const surface = createSurface(fixture, continuationProjection(), { continueWork: dispatcher.dispatch, launchPending });
 
   surface.renderInto(fixture.body, fixture.windowData.id);
   const button = fixture.body.querySelector("[data-action='continue-work']");
-  button.focus();
   button.click();
 
-  assert.equal(activeElement?.dataset?.action, "continue-work");
-  assert.equal(activeElement?.dataset?.workId, "work-opaque-1");
-  assert.equal(activeElement?.disabled, false);
-  assert.equal(activeElement?.getAttribute("aria-disabled"), "true");
+  assert.ok(fixture.body.querySelector("[data-action='continue-work']") === button);
+  assert.equal(button.dataset.workId, "work-opaque-1");
+  assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute("aria-disabled"), "true");
+});
+
+test("an update keeps the rows, the selection and what was opened in the detail", async () => {
+  const fixture = createFixture();
+  let projection = { ...sampleProjection(), active_works: ["a", "b"].map((id, index) => ({ id, title: id, status_category: "idle", lifecycle_state: "paused",
+    agents: [], board_refs: ["entry-1"], updated_at: `2026-12-25T0${index}:00:00Z`, events: Array.from({ length: 7 }, (_, at) => ({ title: `Event ${at}` })) })) };
+  const surface = createSurface(fixture, null, { getActiveWorkProjection: () => ({ ...projection,
+    active_works: projection.active_works.map(work => ({ ...work, linked_issue_numbers: [] })) }) });
+  const draw = () => surface.renderInto(fixture.body, fixture.windowData.id);
+  const find = selector => fixture.body.querySelector(selector);
+  draw();
+  assert.deepEqual(rowIdsInList(fixture), ["b", "a"]);
+  const selected = () => find('[aria-selected="true"]').dataset.workspaceId;
+  assert.equal(selected(), "b", "the newest is selected at first");
+
+  const kept = [".issue-other-group", '[data-workspace-id="b"]', "[data-section=board-diagnostics]"].map(find);
+  kept[2].setAttribute("open", "");
+  find(".workspace-detail-more").click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fixture.body.querySelectorAll(".workspace-detail-event").length, 7);
+  projection = { ...projection, active_works: projection.active_works.map(work => ({ ...work, updated_at: work.id === "a" ? "2026-12-25T09:00:00Z" : work.updated_at })) };
+  draw();
+  assert.deepEqual(rowIdsInList(fixture), ["a", "b"]);
+  assert.equal(selected(), "b", "the selection does not follow the order");
+  assert.ok([".issue-other-group", '[data-workspace-id="b"]', "[data-section=board-diagnostics]"].every((selector, index) => find(selector) === kept[index]));
+  assert.equal(kept[2].hasAttribute("open"), true);
+  assert.equal(fixture.body.querySelectorAll(".workspace-detail-event").length, 7);
+
+  find('[data-workspace-id="a"]').click();
+  assert.equal(fixture.body.querySelectorAll(".workspace-detail-event").length, 5, "another work starts folded");
+  surface.deleteState(fixture.windowData.id);
+  assert.equal(fixture.body.childElementCount, 0);
 });
 
 test("a pending Work renders focusable disabled semantics with progress label", () => {
