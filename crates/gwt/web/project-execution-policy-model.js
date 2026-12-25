@@ -1,5 +1,6 @@
 import { createUiStateStore } from './ui-state-store.js';
 import { formatObservedTime } from './time-format.js';
+import { createIslandContainer, mountIsland, removeIslandContainer } from './react/islands.js';
 
 // LAN HTTP origins expose getRandomValues even when randomUUID is unavailable.
 export function createProjectOperationId() {
@@ -62,39 +63,33 @@ function startReasonText(reason) {
   return START_REASONS[reason] || (reason.startsWith('runtime_unavailable') ? 'The runtime is unavailable' : 'Other reason');
 }
 
-export function mountProjectExecutionStatus(container, model, { projectTitle = '', onSettings } = {}) {
-  const doc = container.ownerDocument;
-  const line = doc.createElement('p'); line.className = 'settings-status';
-  line.dataset.projectExecutionStatus = ''; line.setAttribute('role', 'status');
-  line.setAttribute('aria-live', 'polite'); container.append(line);
-  const unsubscribe = model.subscribe(state => state, state => {
-    const snapshot = state.snapshot;
-    const title = typeof projectTitle === 'function' ? projectTitle() : projectTitle;
-    const stateLabel = labels[snapshot?.effective_state] || 'Unknown';
-    const unknown = state.disconnected || !snapshot || snapshot.degraded || snapshot.effective_state === 'unknown';
-    const observed = formatObservedTime(snapshot?.observed_at);
-    const known = unknown ? state.lastKnown : null;
-    const last = known && known.observed_at !== snapshot?.observed_at ? formatObservedTime(known.observed_at) : null;
-    let current = unknown ? 'Unknown' : stateLabel;
-    if (known) current += ` · Last known: ${labels[known.effective_state] || 'Unknown'}`;
-    if (last) current += ` · ${last.text}`;
-    const choice = snapshot?.choice === 'continue' ? 'Continue' : snapshot?.choice === 'stop' ? 'Stop' : !snapshot || snapshot.degraded ? 'Unknown' : 'None';
-    const reason = startReasonText(snapshot?.start_reason);
-    line.title = last?.title
+function executionStatusView(state, title) {
+  const snapshot = state.snapshot;
+  const unknown = state.disconnected || !snapshot || snapshot.degraded || snapshot.effective_state === 'unknown';
+  const observed = formatObservedTime(snapshot?.observed_at);
+  const known = unknown ? state.lastKnown : null;
+  const last = known && known.observed_at !== snapshot?.observed_at ? formatObservedTime(known.observed_at) : null;
+  let current = unknown ? 'Unknown' : labels[snapshot.effective_state] || 'Unknown';
+  if (known) current += ` · Last known: ${labels[known.effective_state] || 'Unknown'}`;
+  if (last) current += ` · ${last.text}`;
+  const choice = snapshot?.choice === 'continue' ? 'Continue' : snapshot?.choice === 'stop' ? 'Stop' : !snapshot || snapshot.degraded ? 'Unknown' : 'None';
+  const problem = state.disconnected ? 'Connection lost.' : snapshot && unknown ? 'Project activity could not be verified.' : '';
+  return {
+    tone: unknown ? 'unknown' : snapshot.effective_state,
+    title: last?.title
       ? `Last known: ${last.title}` + (observed.title ? `\nObserved: ${observed.title}` : '')
-      : observed.title;
-    line.textContent = `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${reason} · Observed ${observed.text}${snapshot?.degraded ? ' · Degraded' : ''}`;
-    line.dataset.state = unknown ? 'unknown' : snapshot.effective_state;
-    if (state.disconnected || (snapshot && unknown)) {
-      const problem = state.disconnected ? 'Connection lost.' : 'Project activity could not be verified.';
-      line.textContent += ` · ${problem} The status may be out of date. Reload the project to check it.`;
-    }
-  });
-  if (onSettings) {
-    const button = doc.createElement('button'); button.type = 'button'; button.className = 'text-button';
-    button.textContent = 'Project Manager settings'; button.addEventListener('click', onSettings); container.append(button);
-  }
-  return unsubscribe;
+      : observed.title,
+    text: `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${startReasonText(snapshot?.start_reason)} · Observed ${observed.text}${snapshot?.degraded ? ' · Degraded' : ''}`
+      + (problem ? ` · ${problem} The status may be out of date. Reload the project to check it.` : ''),
+  };
+}
+
+export function mountProjectExecutionStatus(parent, model, { projectTitle = '' } = {}) {
+  const container = createIslandContainer(parent);
+  const view = state => executionStatusView(state, typeof projectTitle === 'function' ? projectTitle() : projectTitle);
+  const island = mountIsland('project-execution-status', container, view(model.read()));
+  const unsubscribe = model.subscribe(state => state, state => island.update(view(state)));
+  return () => { unsubscribe(); island.unmount(); removeIslandContainer(container); };
 }
 
 export function createProjectViewReadiness({ document, projectKey, send, viewId = createProjectOperationId(),

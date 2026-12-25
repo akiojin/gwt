@@ -22,7 +22,7 @@ test("terminal context menu copies only an existing selection and restores termi
   copyButton().dispatchEvent(new fixture.window.Event("click", { bubbles: true, cancelable: true }));
   await flushPromises();
   assert.equal(copies, 1);
-  assert.equal(fixture.menu().hidden, true);
+  assert.equal(fixture.menu(), null);
   assert.equal(fixture.focusCount, 1);
   fixture.dispose();
   assert.equal(fixture.menu(), null);
@@ -41,7 +41,7 @@ test("terminal context menu pastes clipboard text through xterm paste", async ()
   const menu = fixture.menu();
   assert.equal(event.defaultPrevented, true);
   assert.equal(bubbledContextMenuCount, 0);
-  assert.equal(menu.hidden, false);
+  assert.ok(menu);
   assert.equal(menu.style.left, "24px");
   assert.equal(menu.style.top, "36px");
   assert.equal(fixture.pasteButton().textContent, "Paste");
@@ -51,7 +51,7 @@ test("terminal context menu pastes clipboard text through xterm paste", async ()
 
   assert.deepEqual(fixture.pastedText, ["printf 'hello'\n"]);
   assert.deepEqual(fixture.pastedImages, []);
-  assert.equal(menu.hidden, true);
+  assert.equal(fixture.menu(), null);
   assert.equal(fixture.focusCount, 1);
   fixture.dispose();
 });
@@ -86,7 +86,7 @@ test("terminal context menu prefers clipboard images before text fallback", asyn
       filename: null,
     },
   ]);
-  assert.equal(fixture.menu().hidden, true);
+  assert.equal(fixture.menu(), null);
   assert.equal(fixture.focusCount, 1);
   fixture.dispose();
 });
@@ -105,7 +105,7 @@ test("terminal context menu falls back to text when clipboard item read fails", 
 
   assert.deepEqual(fixture.pastedText, ["fallback text"]);
   assert.deepEqual(fixture.pastedImages, []);
-  assert.equal(fixture.menu().hidden, true);
+  assert.equal(fixture.menu(), null);
   assert.equal(fixture.focusCount, 1);
   fixture.dispose();
 });
@@ -116,19 +116,19 @@ test("terminal context menu dismisses without paste on outside input and Escape"
   });
 
   fixture.openContextMenu();
-  assert.equal(fixture.menu().hidden, false);
+  assert.ok(fixture.menu());
   fixture.document.body.dispatchEvent(
     pointerEvent(fixture.window, "pointerdown", { target: fixture.document.body }),
   );
-  assert.equal(fixture.menu().hidden, true);
+  assert.equal(fixture.menu(), null);
 
   fixture.openContextMenu();
   fixture.document.dispatchEvent(keyEvent(fixture.window, "Escape"));
-  assert.equal(fixture.menu().hidden, true);
+  assert.equal(fixture.menu(), null);
 
   fixture.openContextMenu();
   fixture.window.dispatchEvent(new fixture.window.Event("blur"));
-  assert.equal(fixture.menu().hidden, true);
+  assert.equal(fixture.menu(), null);
 
   assert.deepEqual(fixture.pastedText, []);
   assert.deepEqual(fixture.pastedImages, []);

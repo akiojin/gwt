@@ -550,15 +550,15 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm')).toHaveCount(1);
     await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm').evaluate(node => { (window as any).__worksNativeTerminal = node; });
     await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "discarded line\r\n<span>literal</span>\r\n\u001b[32mgreen line\u001b[0m\r\nfinal line\r\n"));
-    const tail = workRow(page, "agent-one").locator(".work-tail > .terminal-text-preview");
+    const tail = workRow(page, "agent-one").locator(".work-tail .terminal-text-preview");
     await expect(tail).toHaveText("<span>literal</span>\ngreen line\nfinal line", { useInnerText: false });
     await expect(tail.locator("span")).toHaveCount(0);
     await page.evaluate(() => {
       (window as any).__worksAgentsFixture.output("pm-window", "Project supervision\r\nReviewing current work\r\nWaiting for agent updates\r\n");
       (window as any).__worksAgentsFixture.output("agent-two", "Reading the assigned issue\r\nChanges saved\r\nWaiting for input\r\n");
     });
-    await expect(workRow(page, "pm-window").locator(".work-tail > .terminal-text-preview")).toHaveText("Project supervision\nReviewing current work\nWaiting for agent updates");
-    await expect(workRow(page, "agent-two").locator(".work-tail > .terminal-text-preview")).toHaveText("Reading the assigned issue\nChanges saved\nWaiting for input");
+    await expect(workRow(page, "pm-window").locator(".work-tail .terminal-text-preview")).toHaveText("Project supervision\nReviewing current work\nWaiting for agent updates");
+    await expect(workRow(page, "agent-two").locator(".work-tail .terminal-text-preview")).toHaveText("Reading the assigned issue\nChanges saved\nWaiting for input");
     await page.evaluate(() => {
       const target = document.querySelector('.works-surface:not(.works-surface--preview)')!;
       const row = target.querySelector('[data-window-id="agent-one"].work-row')!;

@@ -1,17 +1,7 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useState } from "react";
+import { TerminalHost } from "../hosts/TerminalHost.jsx";
 
-function TerminalHost({ id, sessionId, createTerminalRuntime }) {
-  const root = useRef(null);
-  useLayoutEffect(() => {
-    // The workspace owns xterm and reparents it when the card changes lanes.
-    createTerminalRuntime?.(id, root.current);
-  }, [id, sessionId, createTerminalRuntime]);
-  return (
-    <div className="agent-kanban-card-terminal">
-      <div className="terminal-root" ref={root} onMouseDown={event => event.stopPropagation()} />
-    </div>
-  );
-}
+const keepPress = event => event.stopPropagation();
 
 function action(callback) {
   return event => {
@@ -53,7 +43,9 @@ function Card({ card, createTerminalRuntime, dragType }) {
           </button>
         </div>
       </div>
-      {!collapsed && <TerminalHost id={id} sessionId={card.sessionId} createTerminalRuntime={createTerminalRuntime} />}
+      {!collapsed && <div className="agent-kanban-card-terminal">
+        <TerminalHost id={id} sessionId={card.sessionId} open={createTerminalRuntime} onPress={keepPress} />
+      </div>}
     </article>
   );
 }
