@@ -921,13 +921,12 @@ mod tests {
             assert_eq!(run(&mut env, not_ready, &mut out).expect("typed exit"), 75);
             assert!(out.contains("\"rebuilding_scopes\":[\"board\"]"), "{out}");
         }
-        let handed_over =
-            crate::cli::index::DETACHED_OPERATIONS.with(|operations| operations.take());
-        let [(marker, envelope)] = handed_over
-            .iter()
+        let handed_over: Vec<_> = crate::cli::index::DETACHED_OPERATIONS
+            .with(|operations| operations.take())
+            .into_iter()
             .filter(|(marker, _)| marker.ends_with("=board"))
-            .collect::<Vec<_>>()[..]
-        else {
+            .collect();
+        let [(marker, envelope)] = handed_over.as_slice() else {
             panic!("one worker for two searches: {handed_over:?}");
         };
         assert!(envelope.contains("index.rebuild"), "{envelope}");
@@ -938,8 +937,8 @@ mod tests {
                 .any(|line| line.contains(action) && line.contains("--qos background"))
         };
         assert!(!ran("--action index-board"), "this process must not rebuild");
-        let (key, value) = marker.split_once('=').expect("worker marker");
-        let _worker = ScopedEnvOverride::set(key, value);
+        assert_eq!(marker, "GWT_INDEX_SEARCH_REPAIR=board");
+        let _worker = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR", "board");
         let mut out = String::new();
         let rebuild = crate::cli::index::IndexCommand::Rebuild {
             scope: crate::cli::index::IndexScope::Board,

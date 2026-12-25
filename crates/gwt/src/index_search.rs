@@ -3835,6 +3835,7 @@ mod tests {
             &project_root,
             &[("specs".to_string(), "missing".to_string())],
             None,
+            RepairHost::ThisProcess,
         );
         assert!(wait_for_index_search_repairs(Duration::from_secs(10)));
         let log = std::fs::read_to_string(output.path()).expect("read repair log");
@@ -4068,7 +4069,12 @@ mod tests {
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(search_expiry);
 
         let started = Instant::now();
-        queue_scope_rebuilds(&repo, &[("specs".to_string(), "missing".to_string())], None);
+        queue_scope_rebuilds(
+            &repo,
+            &[("specs".to_string(), "missing".to_string())],
+            None,
+            RepairHost::ThisProcess,
+        );
 
         let marker_wait_started = Instant::now();
         while !marker.exists() && marker_wait_started.elapsed() < repair_budget {
