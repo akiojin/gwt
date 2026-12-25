@@ -483,6 +483,17 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
     assert_eq!(out, "pulled all SPEC issues\n");
 
     out.clear();
+    env.client
+        .fail_next_fetch(gwt_github::ApiError::Network("reset".into()));
+    let pull_all = IssueCommand::SpecPull {
+        all: true,
+        numbers: Vec::new(),
+    };
+    assert_eq!(run(&mut env, pull_all, &mut out).unwrap(), 1);
+    assert!(out.contains("these failed:\n#"), "{out}");
+    assert!(out.contains("network error: reset"), "{out}");
+
+    out.clear();
     assert_eq!(
         run(
             &mut env,

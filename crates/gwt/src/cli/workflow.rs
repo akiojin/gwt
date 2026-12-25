@@ -10,7 +10,7 @@
 
 use gwt_agent::{session::GWT_SESSION_ID_ENV, update_session, Session, WorkflowBypass};
 use gwt_core::{paths::gwt_sessions_dir, timestamp::UtcTimestamp};
-use gwt_github::{ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use super::{CliEnv, WorkflowCommand};
 
@@ -100,7 +100,7 @@ fn render_result(session: &Session) -> String {
 }
 
 fn config_error(message: String) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(message))
+    SpecOpsError::Operation(message)
 }
 
 #[cfg(test)]

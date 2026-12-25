@@ -1436,7 +1436,8 @@ leaves the pool when it refuses a launch, not when a usage reading predicts it
 will; the exact rules are specified in SPEC
 [#3914](https://github.com/akiojin/gwt/issues/3914)), so one rate-limited
 provider no longer stops the queue. `issue.monitor.status` reports each
-provider's latest usage reading under `provider_usage`, or why there is none.
+provider's latest usage reading under `provider_usage`, one row per account, or
+why there is none.
 Every rate-limit refusal immediately holds its provider. If all candidates
 are held, the queue resumes at the earliest known reset; if every reset is
 unknown, `needs_human_fleet` reports `launch_candidates_exhausted` instead
@@ -2743,8 +2744,9 @@ stays readable there and is not imported into the Board.
 
 Talk to the device Project Manager on Home. Answer a pending decision from the
 conversation on Home or open **Decisions** with the PM button in the shared
-header. An answer from either location resolves the same decision. Find project
-PM reports on **Board**. To inspect PM session output, open the terminal from
+header. An answer from either location resolves the same decision. The PM's own
+questions arrive the same way: gwt refuses a choice screen that would open only
+inside the PM's terminal. Find project PM reports on **Board**. To inspect PM session output, open the terminal from
 the issue detail or the project’s Agents surface.
 
 Use **Tasks** on Home to choose an open project and inspect its saved request

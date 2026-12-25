@@ -27,7 +27,7 @@ use gwt_github::{ApiError, SpecOpsError};
 use serde::Serialize;
 
 use crate::agent_names::{AgentMember, AgentRosterAction};
-use crate::cli::env::CliEnv;
+use crate::cli::{env::CliEnv, operation_catalog};
 use crate::pm_registry::{
     self,
     messages::{self, PmMessageFilter, PmMessageOutcome},
@@ -386,6 +386,33 @@ pub struct Capability {
     pub permission_stage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternative_operation: Option<String>,
+    /// What the catalog says about the operation (Issue #9168). A step only
+    /// the user can take on the screen has no operation and none of this.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<CapabilityEffect>,
+}
+
+/// What a caller has to know before it runs an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CapabilityEffect {
+    pub class: operation_catalog::Class,
+    pub scope: operation_catalog::Scope,
+    /// `a|b` is at least one of the two.
+    pub required_params: &'static [&'static str],
+    /// Switches that make a reading operation write.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub changes_with: &'static [&'static str],
+}
+
+impl CapabilityEffect {
+    fn of(operation: &str) -> Option<Self> {
+        operation_catalog::find(operation).map(|operation| Self {
+            class: operation.class,
+            scope: operation.scope,
+            required_params: operation.required,
+            changes_with: operation.changes_with,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -402,7 +429,7 @@ pub struct CapabilitiesReport {
 const CAPABILITY_GAPS: &[(&str, &str, CapabilityGapReason, &str)] = &[];
 
 pub(crate) fn capabilities_report() -> CapabilitiesReport {
-    let dispatched = crate::cli::operation_catalog::canonical_names().map(|name| {
+    let dispatched = operation_catalog::canonical_names().map(|name| {
         // Issue #8617: repository administration stays with the owner until
         // the PM has a GitHub identity of its own.
         let administration = gwt_core::pm_authorization::ADMINISTRATION.contains(&name);
@@ -416,6 +443,7 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
             permission_stage: gwt_core::pm_authorization::needs_confirmation(name)
                 .then(|| gwt_core::pm_authorization::CONFIRMED.into()),
             alternative_operation: None,
+            effect: CapabilityEffect::of(name),
         }
     });
     let owner_only = crate::host_operations::OWNER_ONLY
@@ -428,6 +456,7 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
             owner_action: Some((*owner_action).to_string()),
             permission_stage: None,
             alternative_operation: None,
+            effect: None,
         });
     let gaps = CAPABILITY_GAPS
         .iter()
@@ -440,6 +469,7 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
             owner_action: Some((*owner_action).to_string()),
             permission_stage: Some(gwt_core::pm_authorization::AUTONOMOUS.into()),
             alternative_operation: Some("pm.operation.execute".into()),
+            effect: CapabilityEffect::of(operation),
         });
     CapabilitiesReport {
         schema_version: 1,
@@ -452,6 +482,7 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
             owner_action:Some("Use actions.diagnostic.observe with the fixed profile_id to inspect current PM Host authority, publication and repository permission. Requests reserve the historical source budget; cancellation requires the current exact run/revision. Release-policy approval does not authorize the diagnostic workflow.".into()),
             permission_stage:Some("registered_pm_and_repository_policy".into()),
             alternative_operation:Some("actions.diagnostic.observe".into()),
+            effect: CapabilityEffect::of(operation),
         })).collect(),
     }
 }
@@ -568,7 +599,7 @@ pub(super) fn run<E: CliEnv>(
         PmCommand::ProjectExecutionStatus { operation_id } => {
             let status =
                 super::project_execution_policy::status(env.repo_path(), operation_id.as_deref())
-                    .map_err(super::io_as_api_error)?;
+                    .map_err(SpecOpsError::LocalIo)?;
             out.push_str(&serde_json::to_string(&status).map_err(super::serde_as_api_error)?);
             out.push('\n');
             Ok(0)
@@ -929,7 +960,7 @@ pub(super) fn run<E: CliEnv>(
                     let turn = qa_turn.as_ref().ok_or_else(|| refusal(
                         "permission_stage=instruction: PM instruction capture requires the current human PM turn; automatic prompts use structured submissions, and an operation without a human turn runs directly under audited autonomous PM authority".into()))?;
                     let (session, turn_id) = super::hook::pm_reporting::instruction_prompt_identity(
-                        &repo_path, turn, &input.original).map_err(super::io_as_api_error)?;
+                        &repo_path, turn, &input.original).map_err(SpecOpsError::LocalIo)?;
                     gwt_core::user_instruction::record_from_prompt(&repo_path, *input, &session, &turn_id)
                 } else {
                     gwt_core::user_instruction::record(&repo_path, *input)
@@ -977,7 +1008,7 @@ pub(super) fn run<E: CliEnv>(
                 return Err(refusal("pm.theme.record requires the registered PM".into()));
             }
             let turn = super::hook::pm_reporting::capture_qa_turn(&repo_path)
-                .map_err(super::io_as_api_error)?
+                .map_err(SpecOpsError::LocalIo)?
                 .ok_or_else(|| {
                     refusal("pm.theme.record needs the current human PM turn; automatic prompts are not recorded as themes".into())
                 })?;
@@ -997,7 +1028,7 @@ pub(super) fn run<E: CliEnv>(
             let record = super::hook::pm_reporting::record_theme_decision(
                 &repo_path, &turn, &decision, number, &source,
             )
-            .map_err(super::io_as_api_error)?;
+            .map_err(SpecOpsError::LocalIo)?;
             // The theme is recorded either way; Home only shows it with the
             // message it came from.
             if let (Some(number), true) = (number, crate::overall_pm::enabled()) {
@@ -3400,6 +3431,41 @@ mod tests {
             }))
         );
         assert_eq!(fs::read(&planning_path).unwrap(), bytes);
+    }
+
+    /// Issue #9168 AC-5: every operation says what running it does, and the
+    /// fields that were there before keep their names and meaning.
+    #[test]
+    fn capabilities_say_what_each_operation_does() {
+        let report = serde_json::to_value(super::capabilities_report()).unwrap();
+        assert_eq!(report["schema_version"], 1);
+        let rows = report["capabilities"].as_array().unwrap();
+        let row = |operation: &str| {
+            rows.iter()
+                .find(|row| row["operation"] == operation)
+                .unwrap_or_else(|| panic!("{operation}"))
+        };
+        assert_eq!(
+            row("agent.custom.delete"),
+            &serde_json::json!({
+                "operation": "agent.custom.delete", "executable": true,
+                "permission_stage": gwt_core::pm_authorization::CONFIRMED,
+                "class": "delete", "scope": "machine", "required_params": ["agent_id"],
+            })
+        );
+        let release = row("release.status");
+        assert_eq!(release["class"], "read");
+        assert_eq!(
+            release["changes_with"],
+            serde_json::json!(["ensure_release_pr"])
+        );
+        for row in rows {
+            // A step on the screen that only the user can take is no operation.
+            let on_screen = row["reason"] == "owner_only";
+            for field in ["class", "scope", "required_params"] {
+                assert_eq!(row.get(field).is_none(), on_screen, "{field}: {row}");
+            }
+        }
     }
 
     /// Issue #4249 AC-4 / T-121 / T-122: every dispatched operation is listed

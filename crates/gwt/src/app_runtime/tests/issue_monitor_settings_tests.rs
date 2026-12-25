@@ -2505,6 +2505,77 @@ fn app_runtime_issue_monitor_launch_now_ignores_auto_max_active_setting() {
     );
 }
 
+/// github-api-budget FR-006 / FR-007: every page hears once that GitHub's limit
+/// is reached and when it resets, once that it is over, and Launch Now says so.
+#[test]
+fn a_github_limit_reaches_every_page_once_and_answers_launch_now() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let ledger = gwt_core::github_budget::BudgetLedger::global();
+    let status = || {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let mut status = gwt::IssueMonitorState::new(Default::default()).status_view();
+        status.github_budget = Some(gwt_core::github_budget::status_by_resource(
+            &ledger.snapshot(now),
+            &Default::default(),
+            now,
+        ));
+        Box::new(status)
+    };
+    let limits = |events: &[OutboundEvent]| -> Vec<Option<_>> {
+        events
+            .iter()
+            .filter_map(|event| match (&event.target, &event.event) {
+                (DispatchTarget::Hub, BackendEvent::HubState { hub }) => {
+                    Some(hub.github_limit.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // Settle the unrelated first Hub update.
+    runtime.issue_monitor_daemon_status_events(&repo, status());
+    assert!(limits(&runtime.issue_monitor_daemon_status_events(&repo, status())).is_empty());
+
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    ledger.record_block(
+        &gwt_core::github_quota::RateLimitBlock {
+            resource: "graphql".to_string(),
+            limit: 5000,
+            remaining: 0,
+            reset_at: now + time::Duration::minutes(30),
+        },
+        now,
+    );
+    let refusal = ledger.refusal(now).expect("a refusal in force");
+    let before = status();
+    let told = runtime.issue_monitor_daemon_status_events(&repo, before.clone());
+    assert_eq!(limits(&told), [Some(refusal)]);
+    assert!(limits(&runtime.issue_monitor_daemon_status_events(&repo, before)).is_empty());
+
+    let events = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::IssueMonitorLaunchNow {
+            issue_number: 3165,
+            linked_issue_kind: Some(LinkedIssueKind::Issue),
+        },
+    );
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::IssueMonitorToast { level, message, .. }
+            if level == "warn" && message.contains("request limit is reached")
+    )));
+
+    fs::remove_dir_all(ledger.dir()).expect("GitHub answers again");
+    let over = runtime.issue_monitor_daemon_status_events(&repo, status());
+    assert_eq!(limits(&over), [None]);
+}
+
 /// Issue #3628 AC-3/AC-6: the GUI recovery for a row whose launch is gone.
 ///
 /// Launch Now only opens the wizard, so an operator who wanted the row back in

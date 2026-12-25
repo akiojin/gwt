@@ -3299,6 +3299,7 @@ fn decision_operation(
                 recommendation: optional_string(params, "recommendation")?,
                 reason: optional_string(params, "reason")?,
                 session_id: None,
+                from_pm: false,
             }))
         }
         "decision.list" => {
@@ -4706,7 +4707,7 @@ mod tests {
         assert!(reply["error"]
             .as_str()
             .unwrap()
-            .starts_with("network error: queue_order changed"));
+            .starts_with("queue_order changed"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 

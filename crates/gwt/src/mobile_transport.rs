@@ -1824,6 +1824,7 @@ mod tests {
                     device_name: "device".into(),
                     projects: Vec::new(),
                     recent_projects: Vec::new(),
+                    github_limit: None,
                 },
             },
             &project,

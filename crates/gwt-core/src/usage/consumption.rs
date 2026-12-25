@@ -169,53 +169,52 @@ pub fn parse_codex_events(jsonl: &str) -> Vec<ConsumptionEvent> {
 
 /// Extract consumption events from a Claude transcript JSONL. Claude's
 /// `input_tokens` is already the uncached input; cache fields are separate.
+///
+/// The lines of one answer share its usage, so they make one event with the
+/// counts of the last line.
 pub fn parse_claude_events(jsonl: &str) -> Vec<ConsumptionEvent> {
-    let mut events = Vec::new();
+    let mut events: Vec<ConsumptionEvent> = Vec::new();
+    let mut answers = claude::RecentAnswers::default();
     for line in jsonl.lines() {
-        let line = line.trim();
-        if line.is_empty() {
+        let Ok(line) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
+        };
+        let Some(event) = claude_event(&line) else {
+            continue;
+        };
+        let answer = claude::answer_key(&line);
+        match answer.and_then(|answer| answers.get(answer).copied()) {
+            Some(index) => events[index] = event,
+            None => {
+                answers.replace(answer, events.len());
+                events.push(event);
+            }
         }
-        let Ok(obj) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if obj.get("type").and_then(Value::as_str) != Some("assistant") {
-            continue;
-        }
-        let Some(ts) = parse_ts(obj.get("timestamp")) else {
-            continue;
-        };
-        let Some(usage) = obj.get("message").and_then(|m| m.get("usage")) else {
-            continue;
-        };
-        let Some(input) = usage.get("input_tokens").and_then(Value::as_u64) else {
-            continue;
-        };
-        let Some(output) = usage.get("output_tokens").and_then(Value::as_u64) else {
-            continue;
-        };
-        let cache_read = usage
-            .get("cache_read_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let cache_create = usage
-            .get("cache_creation_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        events.push((
-            ts,
-            ConsumptionBreakdown {
-                input,
-                output,
-                cached: cache_read + cache_create,
-                cache_read: usage.get("cache_read_input_tokens").and_then(Value::as_u64),
-                cache_creation: usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(Value::as_u64),
-            },
-        ));
     }
     events
+}
+
+/// The usage one transcript line reports, or `None` when it is not a
+/// timestamped answer.
+pub(super) fn claude_event(line: &Value) -> Option<ConsumptionEvent> {
+    if line.get("type").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let at = parse_ts(line.get("timestamp"))?;
+    let usage = line.get("message")?.get("usage")?;
+    let tokens = |field: &str| usage.get(field).and_then(Value::as_u64);
+    let cache_read = tokens("cache_read_input_tokens");
+    let cache_creation = tokens("cache_creation_input_tokens");
+    Some((
+        at,
+        ConsumptionBreakdown {
+            input: tokens("input_tokens")?,
+            output: tokens("output_tokens")?,
+            cached: cache_read.unwrap_or(0) + cache_creation.unwrap_or(0),
+            cache_read,
+            cache_creation,
+        },
+    ))
 }
 
 /// Project one conversation's existing measured events at an injected clock.
