@@ -6949,7 +6949,7 @@ a.gwt-hub__project:hover,
   gap: var(--space-2);
   overflow-x: auto;
 }
-.issue-bridge-root .knowledge-monitor-controls { flex-wrap: nowrap; margin: 0; }
+/* The row wraps: beside the buttons of a phone the usage line had one word of width. */
 .issue-bridge-root .knowledge-monitor-bar [data-action="monitor-settings"] { margin-left: 0; }
 .issue-monitor-limit { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); white-space: nowrap; }
 .issue-monitor-limit input { width: 6ch; min-height: 30px; padding: var(--space-1); border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-text); font-family: var(--font-mono); }
