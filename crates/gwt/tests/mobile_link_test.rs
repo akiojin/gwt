@@ -626,8 +626,11 @@ async fn a_forged_moved_or_repeated_offer_is_never_answered() {
         stage.write_offer(&phone.code, body).await.unwrap();
         let seen = stage.list_calls();
         wait_for(|| stage.list_calls() > seen + 2).await;
-        let view = stage.pc.panel(json!({"action": "status"})).unwrap();
-        assert!(view["link"]["last_failure"].is_string());
+        // The list calls are counted as they arrive, before the PC has judged
+        // what they returned, so wait for the refusal itself.
+        stage
+            .view(|view| view["link"]["last_failure"].is_string().then_some(()))
+            .await;
         assert!(stage.answered(&phone.code, id).is_none(), "{body}");
     }
     // The genuine one is answered once; written again it is not.

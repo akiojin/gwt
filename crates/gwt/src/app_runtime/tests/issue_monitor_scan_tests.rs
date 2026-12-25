@@ -1337,11 +1337,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
     let release_rx = Mutex::new(release_rx);
     let _hook = super::super::ScopedScanGenerationReaperTestHook::set(&prefs_path, move || {
         started_tx.send(()).expect("report recovery started");
-        release_rx
-            .lock()
-            .unwrap()
-            .recv()
-            .expect("release recovery");
+        release_rx.lock().unwrap().recv().expect("release recovery");
     });
     let (completed_tx, completed_rx) = mpsc::channel();
     let result = thread::scope(|scope| {

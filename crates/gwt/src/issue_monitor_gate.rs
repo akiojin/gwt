@@ -254,7 +254,7 @@ fn external_verification_ids(ids: &[String], texts: &[(String, String)]) -> Vec<
 /// Heading lines (case-insensitive, trimmed of leading `#`/spaces) that open the
 /// structured acceptance-criteria block. Japanese entries are stored in the
 /// okurigana-less spelling `heading_text` normalizes to.
-pub(crate) const ACCEPTANCE_HEADINGS: &[&str] = &[
+const ACCEPTANCE_HEADINGS: &[&str] = &[
     "acceptance criteria",
     "受入基準",
     "受入条件",
@@ -267,7 +267,7 @@ pub(crate) const ACCEPTANCE_HEADINGS: &[&str] = &[
 /// Issue #7359: the matching form folds the okurigana variants of 受け入れ
 /// (`受け入れ` / `受入れ` / `受け入` / `受入`) into `受入`, so `## 受入条件`
 /// opens the block exactly like `## 受け入れ条件`.
-pub(crate) fn heading_text(line: &str) -> Option<(String, String)> {
+fn heading_text(line: &str) -> Option<(String, String)> {
     let trimmed = line.trim_start();
     if !trimmed.starts_with('#') {
         return None;
@@ -279,6 +279,43 @@ pub(crate) fn heading_text(line: &str) -> Option<(String, String)> {
         .replace("受入れ", "受入")
         .replace("受け入", "受入");
     Some((matching, written.to_string()))
+}
+
+/// Whether a line belongs to the acceptance-criteria block. The one place that
+/// knows where the block starts and ends, for every reader of it.
+///
+/// A recognized heading opens the block. A heading below it groups criteria and
+/// stays inside; one on its level or above closes it.
+#[derive(Debug, Default)]
+pub(crate) struct AcceptanceBlock {
+    opened_at: Option<usize>,
+}
+
+impl AcceptanceBlock {
+    pub(crate) fn is_open(&self) -> bool {
+        self.opened_at.is_some()
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.opened_at = None;
+    }
+
+    /// Take over a heading. Answers its text as written when it opened the
+    /// block, and `None` for any other line that is not a heading.
+    pub(crate) fn heading(&mut self, line: &str) -> Option<Option<String>> {
+        let (heading, written) = heading_text(line)?;
+        let level = line
+            .trim_start()
+            .bytes()
+            .take_while(|byte| *byte == b'#')
+            .count();
+        if self.opened_at.is_some_and(|opened| level > opened) {
+            return Some(None);
+        }
+        let opens = ACCEPTANCE_HEADINGS.contains(&heading.as_str());
+        self.opened_at = opens.then_some(level);
+        Some(opens.then_some(written))
+    }
 }
 
 /// Split an item's text into its explicit `AC-<id>` (when the item starts with
@@ -340,14 +377,14 @@ fn owner_judges(criterion_text: &str) -> bool {
 ///
 /// The block is a heading from `ACCEPTANCE_HEADINGS` followed by checklist
 /// items of the form `- [ ] AC-<id>: <text>` (optionally trailing `(visual)`).
-/// Parsing stops at the next heading. Issue #3930: a `- [ ]` item without the
+/// Parsing stops at the next heading that is not below it. Issue #3930: a `- [ ]` item without the
 /// `AC-<id>:` prefix is still a criterion and is numbered by position, unless
 /// the text already carries explicit ids (then only those count, so launch
 /// snapshots of well-formed Issues never drift). A bullet that is neither a
 /// checkbox nor an explicit `AC-<id>:` item is prose, not a criterion. No agent
 /// is invoked; this is coarse machine-checkability only.
 pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
-    let mut in_block = false;
+    let mut block = AcceptanceBlock::default();
     let mut heading_found: Option<String> = None;
     // (explicit id, checked, criterion text) for every checklist / explicit-id
     // item. `checked` is Issue #3917 AC-2 completion evidence.
@@ -361,24 +398,25 @@ pub fn classify_acceptance_criteria(issue_body: &str) -> AcceptanceCriteria {
         let item = line.trim_start();
         if item.starts_with("<!--") && item.contains("artifact:tasks ") {
             in_tasks_section = item.contains(" BEGIN");
-            in_block = false;
+            block.close();
             continue;
         }
-        if let Some((heading, written)) = heading_text(line) {
-            in_block = !in_tasks_section && ACCEPTANCE_HEADINGS.iter().any(|h| heading == *h);
-            if in_block && heading_found.is_none() {
-                heading_found = Some(written);
+        if let Some(opened) = block.heading(line) {
+            if in_tasks_section {
+                block.close();
+            } else if heading_found.is_none() {
+                heading_found = opened;
             }
             continue;
         }
-        if !in_block && !in_tasks_section {
+        if !block.is_open() && !in_tasks_section {
             continue;
         }
         // A gwt-spec section boundary (`<!-- artifact:NAME BEGIN/END -->`)
         // closes the block too: a `tasks` section that follows without a
         // markdown heading must not contribute positional criteria.
         if item.starts_with("<!--") && item.contains("artifact:") {
-            in_block = false;
+            block.close();
             continue;
         }
         // Checklist item: `- [ ] AC-..:` or `- [x] AC-..:` (and `*` bullets).
@@ -1127,6 +1165,36 @@ mod tests {
             vec!["AC-1"],
             "AC-9 under a later heading is excluded"
         );
+    }
+
+    #[test]
+    fn criteria_grouped_under_lower_headings_are_read() {
+        let body = "## 受け入れ基準\n### 画面\n- [ ] AC-1: 一覧が出る (visual)\n\
+                    #### 細部\n- [x] AC-2: 並び順\n### 保存\n- [ ] AC-3: 残る\n\
+                    ## 補足\n### 受け入れ基準の補足\n- [ ] AC-9: 条件ではない\n";
+        let c = classify_acceptance_criteria(body);
+        assert_eq!(c.ids, vec!["AC-1", "AC-2", "AC-3"]);
+        assert_eq!(c.unchecked, vec!["AC-1", "AC-3"]);
+        assert!(c.visual_surface);
+
+        // The block is as deep as its own heading.
+        let nested = classify_acceptance_criteria(
+            "## Spec\n### Acceptance Criteria\n#### Saving\n- [ ] first\n### Notes\n- [ ] other\n",
+        );
+        assert_eq!(nested.ids, vec!["AC-1"]);
+
+        // A lower heading alone is no criterion.
+        let empty = classify_acceptance_criteria("## Acceptance Criteria\n### Saving\ntext\n");
+        assert_eq!(
+            empty.defect,
+            Some(AcceptanceDefect::NoChecklistItems {
+                heading: "Acceptance Criteria".into()
+            })
+        );
+        let tasks = classify_acceptance_criteria(
+            "<!-- artifact:tasks BEGIN -->\n## Acceptance Criteria\n### Phase 1\n- [ ] AC-1: x\n<!-- artifact:tasks END -->\n",
+        );
+        assert_eq!(tasks.defect, Some(AcceptanceDefect::MisplacedInTasks));
     }
 
     #[test]

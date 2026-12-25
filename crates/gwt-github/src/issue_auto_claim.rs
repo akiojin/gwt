@@ -240,6 +240,14 @@ fn author_may_claim(comment: &CommentSnapshot) -> bool {
         .is_none_or(crate::client::CommentOrigin::may_claim)
 }
 
+fn work_in(body: &str) -> Option<ClaimWork> {
+    parse_claim_payload(body)
+        .ok()
+        .and_then(|payload| payload.work)
+        .and_then(|work| serde_json::from_value::<ClaimWork>(work).ok())
+        .and_then(ClaimWork::plain)
+}
+
 /// The live claim that wins on an Issue, with the person and their progress.
 pub fn claimed_work(comments: &[CommentSnapshot], now: &str) -> Option<ClaimedWork> {
     let claim = select_winning_claim(&extract_claim_comments(comments), now)?.clone();
@@ -251,11 +259,7 @@ pub fn claimed_work(comments: &[CommentSnapshot], now: &str) -> Option<ClaimedWo
             .origin
             .as_ref()
             .and_then(|origin| origin.author_login.clone()),
-        work: parse_claim_payload(&comment.body)
-            .ok()
-            .and_then(|payload| payload.work)
-            .and_then(|work| serde_json::from_value::<ClaimWork>(work).ok())
-            .and_then(ClaimWork::plain),
+        work: work_in(&comment.body),
         claim,
     })
 }
@@ -272,7 +276,7 @@ pub fn acquire_claim<C: IssueClient + ?Sized>(
             claim.issue_number
         )));
     }
-    let claims = fetch_claims(client, issue_number, Some((&claim.claim_id, &claim.owner)))?;
+    let claims = fetch_rivals(client, issue_number, &claim, now)?;
     if !matches!(
         classify_claim_resolution(&claims, &claim, issue_number, now),
         ClaimResolution::NoWinner
@@ -316,8 +320,8 @@ pub fn acquire_claim_mutation<C: IssueClient + ?Sized>(
             ),
         )));
     }
-    let claims = fetch_claims(client, issue_number, Some((&claim.claim_id, &claim.owner)))
-        .map_err(OwnerMutationError::PreSubmit)?;
+    let claims =
+        fetch_rivals(client, issue_number, &claim, now).map_err(OwnerMutationError::PreSubmit)?;
     if !matches!(
         classify_claim_resolution(&claims, &claim, issue_number, now),
         ClaimResolution::NoWinner
@@ -386,12 +390,8 @@ pub fn observe_claim_acquisition<C: IssueClient + ?Sized>(
     requested: &ClaimComment,
     now: &str,
 ) -> OwnerMutationResult<ClaimAcquireOutcome> {
-    let claims = fetch_claims(
-        client,
-        issue_number,
-        Some((&requested.claim_id, &requested.owner)),
-    )
-    .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
+    let claims = fetch_rivals(client, issue_number, requested, now)
+        .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
     match classify_claim_resolution(&claims, requested, issue_number, now) {
         ClaimResolution::Acquired(claim) => Ok(ClaimAcquireOutcome::Acquired(claim)),
         ClaimResolution::Blocked(claim) => Ok(ClaimAcquireOutcome::Blocked(claim)),
@@ -401,6 +401,234 @@ pub fn observe_claim_acquisition<C: IssueClient + ?Sized>(
             ))
         }
     }
+}
+
+/// The start of the claim id of an offer. The person follows the Issue number,
+/// so every version of gwt reads the offer as a reservation by its owner.
+const HAND_OVER: &str = "gwt-hand-over";
+
+/// Work on an Issue offered to one person. It is a Queued claim: until it runs
+/// out nobody else starts the Issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandOverOffer {
+    pub claim: ClaimComment,
+    /// The GitHub account the work is offered to.
+    pub to: String,
+    /// The account that offered it.
+    pub from: Option<String>,
+    pub branch: Option<String>,
+    pub declined: bool,
+}
+
+fn hand_over_target(claim: &ClaimComment) -> Option<&str> {
+    let rest = claim.claim_id.strip_prefix(HAND_OVER)?.strip_prefix(':')?;
+    let (issue, rest) = rest.split_once(':')?;
+    let (to, _) = rest.split_once(':')?;
+    (issue.parse() == Ok(claim.issue_number) && is_account(to)).then_some(to)
+}
+
+/// The spelling GitHub allows for an account, with the suffix of an App.
+fn is_account(login: &str) -> bool {
+    let name = login.strip_suffix("[bot]").unwrap_or(login);
+    !name.is_empty()
+        && name.len() <= 100
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn is_declined(offer: &ClaimComment, claims: &[ClaimComment]) -> bool {
+    claims.iter().any(|answer| {
+        answer.claim_id == offer.claim_id
+            && answer.owner != offer.owner
+            && answer.status == ClaimStatus::Released
+    })
+}
+
+/// The offer that stands on an Issue, the newest first.
+pub fn hand_over_offer(comments: &[CommentSnapshot], now: &str) -> Option<HandOverOffer> {
+    let claims = extract_claim_comments(comments);
+    let claim = claims
+        .iter()
+        .filter(|claim| claim_is_queued(claim, now) && hand_over_target(claim).is_some())
+        .max_by(|left, right| left.heartbeat_at.cmp(&right.heartbeat_at))?;
+    let comment = comments
+        .iter()
+        .find(|comment| Some(comment.id) == claim.comment_id)?;
+    Some(HandOverOffer {
+        to: hand_over_target(claim)?.to_string(),
+        from: comment
+            .origin
+            .as_ref()
+            .and_then(|origin| origin.author_login.clone()),
+        branch: work_in(&comment.body).and_then(|work| work.branch),
+        declined: is_declined(claim, &claims),
+        claim: claim.clone(),
+    })
+}
+
+/// What a person offers.
+#[derive(Debug, Clone, Copy)]
+pub struct NewHandOver<'a> {
+    /// Different for every offer.
+    pub id: &'a str,
+    pub owner: &'a str,
+    pub to: &'a str,
+    pub branch: Option<&'a str>,
+    pub expires_at: &'a str,
+}
+
+/// Offer the work on an Issue to `to`. The caller has stopped it: an Active
+/// claim, whoever holds it, refuses the offer.
+pub fn offer_hand_over<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+    offer: &NewHandOver<'_>,
+    now: &str,
+) -> Result<HandOverOutcome, ApiError> {
+    let NewHandOver {
+        id,
+        owner,
+        to,
+        branch,
+        expires_at,
+    } = *offer;
+    if !is_account(to) {
+        return Ok(HandOverOutcome::Refused(
+            "the person must be a GitHub account name".into(),
+        ));
+    }
+    let claims = fetch_claims(client, issue_number, None)?;
+    if let Some(running) = select_winning_claim(&claims, now) {
+        return Ok(HandOverOutcome::Refused(format!(
+            "{} works on the Issue until {}",
+            running.owner, running.expires_at
+        )));
+    }
+    if let Some(other) = claims
+        .iter()
+        .find(|claim| claim_is_queued(claim, now) && !is_declined(claim, &claims))
+    {
+        return Ok(HandOverOutcome::Refused(match hand_over_target(other) {
+            Some(to) => format!("the Issue is already offered to {to}; withdraw that first"),
+            None => format!("{} has queued the Issue", other.owner),
+        }));
+    }
+    let claim = ClaimComment {
+        comment_id: None,
+        claim_id: format!("{HAND_OVER}:{}:{to}:{id}", issue_number.0),
+        owner: owner.to_string(),
+        issue_number: issue_number.0,
+        status: ClaimStatus::Queued,
+        heartbeat_at: now.to_string(),
+        expires_at: expires_at.to_string(),
+        launched_work_id: None,
+    };
+    let work = ClaimWork {
+        state: "offered".into(),
+        branch: branch.map(str::to_string),
+        ..ClaimWork::default()
+    };
+    client.create_comment(
+        issue_number,
+        &render_claim_work_comment(&claim, Some(&work)),
+    )?;
+    Ok(HandOverOutcome::Done)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandOverOutcome {
+    Done,
+    Refused(String),
+}
+
+/// Take back every offer `owner` made on the Issue.
+pub fn withdraw_hand_over<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+    owner: &str,
+    now: &str,
+) -> Result<HandOverOutcome, ApiError> {
+    let offers: Vec<_> = fetch_claims(client, issue_number, None)?
+        .into_iter()
+        .filter(|claim| {
+            claim_is_queued(claim, now)
+                && hand_over_target(claim).is_some()
+                && same_queue_owner(&claim.owner, owner)
+        })
+        .collect();
+    Ok(
+        if terminalize_claims(client, offers, ClaimStatus::Released)?.is_some() {
+            HandOverOutcome::Done
+        } else {
+            HandOverOutcome::Refused("nothing is offered from here".into())
+        },
+    )
+}
+
+/// Say no to the offer made to the account this client writes as.
+pub fn decline_hand_over<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+    owner: &str,
+    now: &str,
+) -> Result<HandOverOutcome, ApiError> {
+    let claims = fetch_claims(client, issue_number, None)?;
+    let me = client.authenticated_login()?;
+    let Some(offer) = claims.iter().find(|claim| {
+        claim_is_queued(claim, now)
+            && is_offered_to(claim, me.as_deref())
+            && !is_declined(claim, &claims)
+    }) else {
+        return Ok(HandOverOutcome::Refused("nothing is offered to you".into()));
+    };
+    if same_queue_owner(&offer.owner, owner) {
+        return Ok(HandOverOutcome::Refused(
+            "the offer is from here; withdraw it".into(),
+        ));
+    }
+    let mut answer = offer.clone();
+    answer.owner = owner.to_string();
+    answer.status = ClaimStatus::Released;
+    client.create_comment(issue_number, &render_claim_comment(&answer))?;
+    Ok(HandOverOutcome::Done)
+}
+
+fn is_offered_to(claim: &ClaimComment, login: Option<&str>) -> bool {
+    matches!((hand_over_target(claim), login), (Some(to), Some(me)) if to.eq_ignore_ascii_case(me))
+}
+
+/// The claims that count when `claim` wants the Issue.
+fn fetch_rivals<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+    claim: &ClaimComment,
+    now: &str,
+) -> Result<Vec<ClaimComment>, ApiError> {
+    let claims = fetch_claims(client, issue_number, Some((&claim.claim_id, &claim.owner)))?;
+    Ok(without_answered_offers(client, claims, now))
+}
+
+/// Without the offers that do not stand in the way of the account this client
+/// writes as. GitHub is asked who that is only when there is an offer.
+fn without_answered_offers<C: IssueClient + ?Sized>(
+    client: &C,
+    claims: Vec<ClaimComment>,
+    now: &str,
+) -> Vec<ClaimComment> {
+    let is_offer =
+        |claim: &ClaimComment| claim_is_queued(claim, now) && hand_over_target(claim).is_some();
+    if !claims.iter().any(is_offer) {
+        return claims;
+    }
+    // Not knowing keeps the offer in the way, which only delays a start.
+    let me = client.authenticated_login().ok().flatten();
+    claims
+        .iter()
+        .filter(|claim| {
+            !(is_offer(claim)
+                && (is_declined(claim, &claims) || is_offered_to(claim, me.as_deref())))
+        })
+        .cloned()
+        .collect()
 }
 
 /// Renew an existing Active claim after the caller proves its execution is live.
@@ -509,12 +737,8 @@ fn resolve_claim_after_mutation<C: IssueClient + ?Sized>(
     own_claim: ClaimComment,
     now: &str,
 ) -> OwnerMutationResult<ClaimAcquireOutcome> {
-    let claims = fetch_claims(
-        client,
-        issue_number,
-        Some((&own_claim.claim_id, &own_claim.owner)),
-    )
-    .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
+    let claims = fetch_rivals(client, issue_number, &own_claim, now)
+        .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
     ensure_submitted_claim_read_back(&claims, &own_claim, issue_number)
         .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
     resolve_claim_snapshot_mutation(client, issue_number, &claims, &own_claim, now, true)
@@ -526,11 +750,7 @@ fn resolve_claim_after_submission<C: IssueClient + ?Sized>(
     own_claim: ClaimComment,
     now: &str,
 ) -> Result<ClaimAcquireOutcome, ApiError> {
-    let claims = fetch_claims(
-        client,
-        issue_number,
-        Some((&own_claim.claim_id, &own_claim.owner)),
-    )?;
+    let claims = fetch_rivals(client, issue_number, &own_claim, now)?;
     ensure_submitted_claim_read_back(&claims, &own_claim, issue_number)?;
     resolve_claim_snapshot(client, issue_number, &claims, &own_claim, now)
 }
