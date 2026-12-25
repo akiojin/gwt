@@ -69,9 +69,8 @@ function fixture({ routeProjectKey = null } = {}) {
     resyncSettings: () => {
       context.resyncCalls.push(["settings"]);
       context.send({ kind: "get_system_settings" });
-      context.resyncHookDoctor();
     },
-    hookDoctorResyncs: 0, resyncHookDoctor: () => { context.hookDoctorResyncs++; },
+    projectHooks: { connected() {} },
     applyPmWindowReceiveEvent: createPmWindowModel().applyPmWindowReceiveEvent,
     appState: { tabs: [], active_tab_id: null }, hubCatalog: null,
     routeProjectKey, routeProjectMissing: false, routeWebSocketUrl, projectUrlPath,
@@ -412,7 +411,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   const oldSearch = sockets[1].sent.findLast(message => message.kind === "search_project_index");
   assert.equal(oldSearch.match_mode, "all_terms");
   assert.deepEqual(oldSearch.scopes, ["memory"]);
-  assert.equal(context.hookDoctorResyncs, 1, "ordinary project connect recovers Hook Doctor requests");
   const board = surface.ensureBoardState("board");
   board.composerBody = "Unsent draft";
   board.pendingSubmit = { body: "Submitted draft", parentId: null, existingEntryIds: new Set() };
@@ -432,7 +430,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   assert.equal(context.attentionReportCount, 1, "fresh attention is reported for each opened Project connection");
   assert.equal(new URL(sockets.at(-1).url).searchParams.get("repo_hash"), projectA.project_key);
   sockets.at(-1).open();
-  assert.equal(context.hookDoctorResyncs, 2, "ordinary close/reopen recovers pending Hook Doctor reads");
   const replacementSearches = sockets.at(-1).sent.filter(message => message.kind === "search_project_index");
   assert.equal(replacementSearches.length, 1, "ordinary reconnect reissues the interrupted Index search exactly once");
   const replacementSearch = replacementSearches[0];

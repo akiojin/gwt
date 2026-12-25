@@ -1,5 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { createDetachedIslandContainer, createIslandContainer, mountIsland } from "./react/islands.js";
+import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { planText } from "./initial-setup.js";
 
 // Issue #7648 (SPEC #7007 T-030): the Execution environments screen is the
@@ -439,22 +439,29 @@ function shareChoices(view, { id }) {
   }));
 }
 
+// The version alone, without the name and the build a tool prints with it
+// (Issue #5594).
+export function toolVersion(value) {
+  return value?.match(/(?:^|[\s(])v?(\d+\.\d+\.\d+(?:-[\da-z.-]+)?)(?:\+[\da-z.-]+)?(?=$|[\s)])/i)?.[1] || null;
+}
+
 // Every tool gwt supports, one row each (tools-and-accounts FR-028): its name
 // and what can be done with it. `tools` is the state of `supported-agents.js`,
 // `column` the rows of `accountColumn`; the row has the shape the first setup
 // draws (`InitialSetup.jsx`).
-export function toolRows(tools, column, choices, shown = {}) {
+export function toolRows(tools, column, choices, shown = {}, problems = {}) {
   const busy = Object.values(tools?.maintenanceByAgent || {}).some(result => result.pending);
   return (tools?.agents || []).map(agent => {
     const result = tools.maintenanceByAgent?.[agent.id];
     const accounts = column.filter(row => row.tools.some(tool => tool.id === agent.id));
     const row = {
       id: agent.id, name: agent.name, state: agent.installed ? "ready" : "missing", detail: "", actions: [],
-      opens: agent.installed, installed: agent.installed, version: agent.installed_version || null, latest: agent.available_version || null,
+      opens: agent.installed, installed: agent.installed, version: toolVersion(agent.installed_version), latest: agent.available_version || null,
       latestError: agent.update_check_error || null, upToDate: agent.up_to_date, updateAvailable: agent.update_available,
       items: accounts.map(({ id, title, name, state }) => ({ id, title, name, state })),
       canAdd: choices.some(choice => choice.tool === agent.id && !choice.blockedReason),
-      error: result && !result.pending && result.success === false ? result.message : "",
+      error: result && !result.pending && result.success === false ? result.message
+        : agent.installed && !result?.pending ? problems[agent.id] || "" : "",
     };
     const act = (kind, label, primary = false, disabled = false) => row.actions.push({ kind, label, primary, disabled });
     if (result?.pending) return { ...row, busy: agent.installed ? "Updating" : "Installing" };
@@ -464,6 +471,8 @@ export function toolRows(tools, column, choices, shown = {}) {
         row.accounts = { label: `${accounts.length} account${accounts.length === 1 ? "" : "s"}`, open: shown.accounts === agent.id, names: row.items };
       }
       if (row.canAdd) act("addAccount", "Add account", !accounts.length);
+      // What the person still has to do, such as the terminal's own PATH.
+      if (result?.success) row.help = result.message;
       return row;
     }
     const { install: plan, needs_node: needsNode, install_page: page } = agent;
@@ -488,29 +497,13 @@ const VIEWS = new Set(["environments", "detail", "add", "tools", "tool"]);
 // Links from before sign-ins and environments became one list.
 const FORMER_VIEWS = { accounts: "environments", account: "detail", edit: "detail" };
 
-// The ledger and Settings still own their DOM. Mount the same React
-// navigation before their content and release it with the owning screen.
-export function createToolNavigation(parent, actions) {
-  let island;
-  return {
-    show(current) {
-      if (island) island.update({ actions, current });
-      else if (current) {
-        const host = createIslandContainer(parent, parent.firstChild);
-        island = mountIsland("tool-navigation", host, { actions, current });
-      }
-    },
-    unmount: () => island?.unmount(),
-  };
-}
-
 // Execution environments host. Rendered by the React surface
 // `ExecutionEnvironments` (crates/gwt/web-react). The definitions come from
 // the backend (`execution_environments`); the usage snapshot and the tool
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
   document, projectUrl = null, usageModel, supportedAgents, getAccountUsage,
-  toolActions, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, send = () => {}, scheduleFrame,
+  toolActions, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, projectHooks = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
   let login = null;
@@ -536,7 +529,7 @@ export function createExecutionEnvironments({
       rows,
       column,
       choices,
-      tools: toolRows(tools, column, choices, shown),
+      tools: toolRows(tools, column, choices, shown, projectHooks?.store.read().problems),
       toolsLoaded: agents != null,
       autoUpdate: tools?.autoUpdateDraft ?? tools?.autoUpdate ?? false,
       toolsError: tools?.maintenanceByAgent?.[""]?.success === false ? tools.maintenanceByAgent[""].message : "",
@@ -554,6 +547,7 @@ export function createExecutionEnvironments({
   const refresh = () => model.update(state => ({ ...state, ...derive() }));
   const releases = [usageModel.subscribe(state => state, refresh)];
   if (supportedAgentsModel) releases.push(supportedAgentsModel.subscribe(state => state, refresh));
+  if (projectHooks) releases.push(projectHooks.store.subscribe(state => state.problems, refresh));
   // What to show once the pending request is answered.
   let afterSave = null;
   function open(requested = "environments", key = null) {
@@ -565,6 +559,7 @@ export function createExecutionEnvironments({
       if (!["tools", "tool"].includes(model.read().view.name)) {
         shown = {};
         send({ kind: "list_supported_agents" });
+        projectHooks?.check();
       }
     }
     model.update(state => ({

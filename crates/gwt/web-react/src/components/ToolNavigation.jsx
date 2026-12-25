@@ -2,7 +2,6 @@
 const sections = [
   ["envs", "Accounts"],
   ["tools", "Tools"],
-  ["hooks", "Hooks"],
 ];
 
 export function ToolNavigation({ current, actions, detail = false }) {

@@ -7,7 +7,6 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { createInteractionGuard } from "../interaction-guard.js";
 import { renderCustomAgentEnvEditor } from "../custom-agent-env-editor.js";
 import * as uiContent from "../ui-content.js";
-import { renderHookCenterPanel, hookRepairUnavailableReason } from "../hook-center-panel.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "../first-run-setup.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "../supported-agents.js";
 
@@ -285,8 +284,8 @@ test("Issues settings follow the server status and offer no launch candidates", 
   const window = document.defaultView, sent = [];
   const frames = new Set(), flush = () => { for (const fn of [...frames]) { frames.delete(fn); fn(); } };
   const factory = Function("AUTOMATIC_REPORTS_NOTE", "NO_SUPPORTED_AGENTS", "createSupportedAgents", "supportedAgentMaintained", "supportedAgentsListed", "document", "window", "createInteractionGuard", "createUiStateStore", "setControlExplanation", "bindControlExplanations",
-    "renderIndexSettingsPanel", "renderCustomAgentEnvEditor", "renderHookCenterPanel", "hookRepairUnavailableReason", "SETUP_REVIEW_STEPS", "firstRunSetupUrlPath", `${source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "")}\nreturn createSettingsSurface;`)(
-    AUTOMATIC_REPORTS_NOTE, NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed, document, window, createInteractionGuard, createUiStateStore, setControlExplanation, () => {}, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason,
+    "renderIndexSettingsPanel", "renderCustomAgentEnvEditor", "SETUP_REVIEW_STEPS", "firstRunSetupUrlPath", `${source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "")}\nreturn createSettingsSurface;`)(
+    AUTOMATIC_REPORTS_NOTE, NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed, document, window, createInteractionGuard, createUiStateStore, setControlExplanation, () => {}, () => {}, renderCustomAgentEnvEditor,
     SETUP_REVIEW_STEPS, firstRunSetupUrlPath);
   const surface = factory({ send: message => sent.push(message),
     scheduleFrame: fn => { frames.add(fn); return () => frames.delete(fn); },

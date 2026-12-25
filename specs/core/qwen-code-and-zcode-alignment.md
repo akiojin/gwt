@@ -3,7 +3,7 @@ id: qwen-code-and-zcode-alignment
 title: Qwen Code・ZCode 整合 — 導入・起動・再開と、実物で確かめるまでの扱い
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - runtime-environment-model
@@ -100,7 +100,7 @@ Alibaba の Qwen Code（コマンドは `qwen`）と、Z.ai の ZCode（コマ�
 
 ## 受け入れ基準
 
-- **AC-001**: 起動ウィザード、Supported Agents、使用量の一覧に、Qwen Code と ZCode が 1 つずつ出る（FR-001、FR-002。検証方法：自動テスト）。
+- **AC-001**: 起動ウィザード、ツールの一覧（specs/core/tools-and-accounts.md の FR-028）、使用量の一覧に、Qwen Code と ZCode が 1 つずつ出る（FR-001、FR-002。検証方法：自動テスト）。
 - **AC-002**: 未導入のとき、Qwen Code には npm での導入が、ZCode には操作の無い案内が出る（FR-001、FR-002。検証方法：自動テスト）。
 - **AC-003**: 起動と再開の引数が、設計の表と一致する（FR-003〜FR-005。検証方法：自動テスト）。
 - **AC-004**: 権限確認を省く設定を保存しても、`--yolo`、`--approval-mode`、`--mode`、`--prompt` が付かない（FR-006、FR-007。検証方法：自動テスト）。
@@ -121,3 +121,4 @@ Alibaba の Qwen Code（コマンドは `qwen`）と、Z.ai の ZCode（コマ�
 ## 変更履歴
 
 - v1（2026-12-24、#9072）：新設。#7007 の項目86・87・177 で対応ツールに決まっていた 2 つについて、公式の資料と公開ソースの確認結果から作成した。
+- v1 r2（2026-12-25、#8149）：設定の「Supported Agents」が無くなり、ツールの一覧に移ったので、AC-001 の呼び名を合わせた。
