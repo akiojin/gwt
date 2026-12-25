@@ -1,7 +1,7 @@
 /* SPEC-2356 Operator Design System — Components.
  *
  * Operator Chrome Shell + Living Telemetry + Drawer + Command Palette +
- * Hotkey Overlay + Mission Briefing intro + Backdrop + Bracket ornament.
+ * Hotkey Overlay + Backdrop + Bracket ornament.
  *
  * All values consume tokens.css. No raw color literals here so dual-theme
  * switching is purely a token resolution.
@@ -2285,50 +2285,6 @@ kbd.op-kbd {
 }
 
 /* ============================================================
-   Mission Briefing intro — staged splash
-   ============================================================ */
-
-.op-briefing {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: var(--color-canvas);
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  font-family: var(--font-body);
-  color: var(--color-text-muted);
-  font-size: var(--type-sm);
-  /* SPEC-2356 — splash should accept click-to-dismiss (`pointer-events`
-     auto) but the cursor hints at the affordance. The hidden state still
-     uses `display: none` from the [hidden] attr, so events stop firing
-     once the splash is exited. */
-  pointer-events: auto;
-  cursor: pointer;
-  opacity: 1;
-  transition: opacity var(--motion-slow) var(--motion-curve);
-}
-
-.op-briefing[data-state="exiting"] {
-  opacity: 0;
-}
-
-.op-briefing[hidden] {
-  display: none;
-}
-
-.op-briefing__title {
-  margin: 0;
-  font: var(--font-section-heading);
-  color: var(--color-text);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .op-briefing { transition: none; }
-}
-
-/* ============================================================
    Forced colors — let system colors win
    ============================================================ */
 
@@ -3703,8 +3659,7 @@ button.workspace-board-ref:focus-visible {
    Operator architectural feel. The ornament is positional only — it
    never affects layout because the pseudo-elements use position:
    absolute against the surface's natural padding. Living Telemetry
-   pulse rims and Mission Briefing splash already carry their own
-   ornament; these rules add the bracket to chrome / wizard / picker
+   pulse rims already carry their own ornament; these rules add the bracket to chrome / wizard / picker
    surfaces.
    ============================================================ */
 

@@ -12864,14 +12864,12 @@ impl AppRuntime {
                 codex_trust_managed_hooks,
                 board_provider,
                 agent_resource,
-                works_preview_lines,
             } => self.system_settings_update_events(
                 client_id,
                 language,
                 codex_trust_managed_hooks,
                 board_provider,
                 agent_resource,
-                works_preview_lines,
             ),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
             FrontendEvent::UpdateMachineSettings { change } => {
@@ -14438,14 +14436,12 @@ impl AppRuntime {
                 codex_trust_managed_hooks,
                 board_provider,
                 agent_resource,
-                works_preview_lines,
             } => self.system_settings_update_events(
                 client_id,
                 language,
                 codex_trust_managed_hooks,
                 board_provider,
                 agent_resource,
-                works_preview_lines,
             ),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
             FrontendEvent::UpdateMachineSettings { change } => {

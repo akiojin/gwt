@@ -362,7 +362,6 @@ function pmInterval(page: any): any {
 async function suppressStartupOverlays(page: any): Promise<void> {
   await page.addStyleTag({
     content: `
-      #op-briefing,
       #project-picker,
       #project-onboarding {
         display: none !important;

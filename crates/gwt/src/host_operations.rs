@@ -314,10 +314,10 @@ pub const TABLE: &[HostOperation] = &[
         event: "UpdateSystemSettings",
         access: Access::Run,
         reach: Reach::Machine,
-        params: &["language", "works_preview_lines"],
+        params: &["language"],
         replies: SYSTEM_SETTINGS,
         snapshot: Some("settings.system.read"),
-        effect: "Changes the display language or the preview lines in Works.",
+        effect: "Changes the output language.",
     },
     HostOperation {
         name: "update.apply_when_idle",
@@ -585,8 +585,8 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         return Err("params must not exceed 8 KiB".into());
     }
     match operation.name {
-        "settings.system.set" if params.is_empty() => {
-            return Err("set language, works_preview_lines, or both".into())
+        "settings.system.set" if !params.contains_key("language") => {
+            return Err("language is required".into())
         }
         "settings.machine.set" if params.is_empty() => {
             return Err(format!("set at least one of {:?}", operation.params))
@@ -1016,7 +1016,7 @@ mod tests {
             "settings.notifications.set" => json!({"settings":{
                 "decision":true,"report":true,"info":false,"sound":true,
                 "quiet_hours":{"enabled":true,"start":"22:00","end":"07:00"}}}),
-            "settings.system.set" => json!({"works_preview_lines":5}),
+            "settings.system.set" => json!({"language":"en"}),
             "update.apply_when_idle" | "update.download" | "update.download.cancel" => {
                 json!({"version":"9.190.0"})
             }
@@ -1043,7 +1043,7 @@ mod tests {
                 .contains("unknown parameter confirmed"));
         }
         // The mandatory language is repeated, never reset.
-        let set = find("settings.system.set").unwrap();
+        let set = find("settings.board_provider.set").unwrap();
         let event = build_event(set, sample(set.name).as_object().unwrap(), "ja").unwrap();
         assert!(
             matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language == "ja")
@@ -1126,6 +1126,10 @@ mod tests {
             (
                 "settings.system.set",
                 json!({"language":"en","codex_trust_managed_hooks":true}),
+            ),
+            (
+                "settings.system.set",
+                json!({"language":"en","works_preview_lines":5}),
             ),
             (
                 "settings.board_provider.set",
@@ -1346,9 +1350,8 @@ mod tests {
     fn a_direct_operation_is_audited_and_a_failure_is_reported_as_one() {
         let fixture = fixture();
         let mut sent = Vec::new();
-        let params = json!({"works_preview_lines":5});
-        let updated =
-            json!({"kind":"system_settings_updated","language":"auto","works_preview_lines":5});
+        let params = json!({"language":"en"});
+        let updated = json!({"kind":"system_settings_updated","language":"en"});
         let done = fixture
             .call("settings.system.set", params.clone(), &mut sent, updated)
             .unwrap();
@@ -1356,7 +1359,7 @@ mod tests {
             (done.status, done.performed),
             (HostOperationStatus::Done, true)
         );
-        assert_eq!(done.result["works_preview_lines"], 5);
+        assert_eq!(done.result["language"], "en");
         assert_eq!(sent, ["settings.system.read", "settings.system.set"]);
         assert!(fixture.audit().contains(authority::AUTONOMOUS));
         assert_eq!(queue::snapshot(&fixture.repo).unwrap().waiting_count, 1);

@@ -1603,11 +1603,16 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     expect(secondErrors, "project B cleanup console and page errors").toEqual([]);
   });
 
-  test("Works output lines survive saved settings, reload and owned native restart", async ({ page }, info) => {
+  test("Works keeps its last three output lines through reload and owned native restart, and leaves a retired line count in the file", async ({ page }, info) => {
     const lines = ["body01", "body02", "body03", "body04", "body05", "body06", "body07", "body08", "<x>raw", "footer", "> input", "last"];
     const fixture = await startExactRelaunchFixture(info, {
       page,
-      async prepare({ bin }) {
+      async prepare({ home, bin }) {
+        // Saved by a version that had the setting; gwt no longer reads it.
+        await mkdir(join(home, ".gwt"), { recursive: true });
+        const saved = join(home, ".gwt", "config.toml");
+        const existing = await readFile(saved, "utf8").catch(() => "");
+        await writeFile(saved, `works_preview_lines = 10\n${existing}`);
         const path = join(bin, "codex");
         const provider = await readFile(path, "utf8");
         const command = "  if (line.trim() === 'GWT_FIXTURE_EXIT')";
@@ -1670,16 +1675,15 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     try {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await openWorks(page);
-      await expect(surface).toHaveCSS("--works-preview-lines", "3");
       await chooseInNavigation(page, '.op-rail__surface[data-surface="settings"]');
-      const setting = page.getByRole("spinbutton", { name: "Monitor output lines", exact: true });
-      await expect(setting).toHaveValue("3");
-      await setting.fill("10"); await setting.press("Tab");
-      await expect(page.locator('[data-role="system-settings-status"]')).toContainText("Saved system settings");
+      const settings = page.locator('.workspace-window[data-preset="settings"]');
+      await expect(settings.getByLabel("Monitor output lines")).toHaveCount(0);
+      await settings.locator('[data-settings-tab="general"]').click();
+      await settings.getByLabel("Output Language", { exact: true }).selectOption("en");
+      await expect.poll(() => readFile(config, "utf8")).toMatch(/^language\s*=\s*"en"$/m);
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
       await page.screenshot({ path: info.outputPath("settings-native-works-output-lines.png") });
       await openWorks(page);
-      await expect(surface).toHaveCSS("--works-preview-lines", "10");
       await launchCodex(page, fixture.branch);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       const launch = (await fixture.launches())[0];
@@ -1693,9 +1697,8 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         const row = surface.locator(`.work-row[data-window-id="${window.id}"]`);
         await expect(row).toBeVisible({ timeout: 60_000 });
         await sendLiveGwtEvent(page, { kind: "terminal_input", id: window.id, data: "GWT_FIXTURE_LINES\r" });
-        await expect(row.locator(".terminal-text-preview")).toHaveText(lines.slice(-10).join("\n"), { useInnerText: false });
+        await expect(row.locator(".terminal-text-preview")).toHaveText(lines.slice(-3).join("\n"), { useInnerText: false });
         await expect(row.locator(".terminal-text-preview x")).toHaveCount(0);
-        await expect(surface).toHaveCSS("--works-preview-lines", "10");
         await expect(surface.locator(".works-counts [data-count]")).toHaveCount(4);
         await expect(surface.locator(".works-today [data-metric]")).toHaveCount(4);
         await expect(row.locator(".work-stats [data-stat]")).toHaveCount(8);
@@ -1730,7 +1733,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect((await liveCodexWindow(page, session)).id).toBe(currentWindow.id);
       expect((await fixture.launches()).length).toBe(launchesBeforeClose);
       await page.reload();
-      await expect(surface).toHaveCSS("--works-preview-lines", "10");
       await checkOutput("reload");
       await expect(page.locator('.workspace-window[data-preset="settings"]')).toHaveCount(0);
       const oldPid = fixture.ownedPid;
@@ -1742,7 +1744,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await gotoLiveGwt(page, restarted, { enableTestBridge: true });
       await snapshot("after-restart");
       await openWorks(page);
-      await expect(surface).toHaveCSS("--works-preview-lines", "10");
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(2);
       const resumed = (await fixture.launches())[1];

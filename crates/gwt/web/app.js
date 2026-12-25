@@ -210,14 +210,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       // SPEC-2356 Operator Design System — boot the chrome shell as soon as the
       // module loads so the theme toggle, hotkey overlay,
-      // status strip clock, and Mission Briefing intro are wired before the
+      // and status strip clock are wired before the
       // rest of app.js continues bootstrapping the legacy surfaces.
       let __op;
       try {
         __op = initOperatorShell();
       } catch (error) {
         console.error("operator shell failed during startup", error);
-        dismissOperatorBriefing();
         __op = {
           themeManager: null,
           hotkey: null,
@@ -481,14 +480,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           ]),
         }),
       });
-
-      function dismissOperatorBriefing() {
-        const briefing = document.getElementById("op-briefing");
-        if (!briefing) return;
-        briefing.dataset.state = "exiting";
-        briefing.hidden = true;
-        briefing.setAttribute("aria-hidden", "true");
-      }
 
       // Diagnostic counter for intermittent key-input drops (bugfix/input-key).
       // Incremented on every `terminal.onData` firing so layer-by-layer counts
@@ -2039,7 +2030,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       function renderAppState(nextState, incomingRuntimeStatus = false) {
-        dismissOperatorBriefing();
         return traceMeasure(
           UI_TRACE_EVENT.renderAppState,
           { tabs: Array.isArray(nextState?.tabs) ? nextState.tabs.length : 0 },
@@ -5009,7 +4999,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         setSettingsStatus,
         supportedAgentsModel,
         customAgentsModel,
-        systemSettingsModel,
       } = createSettingsSurface({
         mountToolNavigation,
         send,
@@ -6388,7 +6377,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onResume: id => send({ kind: "restart_window", id }),
         onOpenIssues: () => openSurface("issues"),
         projectKey: routeProjectKey,
-        systemSettingsModel,
         summaryModel: projectAgentSummaryModel,
         workProjectionModel: activeWorkProjectionModel,
         onOpenBoard: boardWork => {
