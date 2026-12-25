@@ -111,10 +111,7 @@ mod quota;
 pub use environments::{
     normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
 };
-pub use project_crew::{
-    change_project_crew, project_member_personality, ProjectCrew, ProjectCrewChange,
-    ProjectCrewMember, ProjectCrewView,
-};
+pub use project_crew::{ProjectCrew, ProjectCrewMember};
 pub(crate) use quota::provider_quota_reset_label;
 use quota::{PROVIDER_QUOTA_UNKNOWN_RESET_AT, PROVIDER_QUOTA_UNKNOWN_RESET_LABEL};
 
