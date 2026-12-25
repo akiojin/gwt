@@ -215,9 +215,9 @@ impl GitHubApps {
             let ours = rows.iter().find_map(|row| {
                 let files = row["files"].as_object()?;
                 files.contains_key(NOTE_FILE).then_some(())?;
-                Some((row["id"].as_str()?, files.len()))
+                row["id"].as_str()
             });
-            if let Some((id, files)) = ours {
+            if let Some(id) = ours {
                 let gist = self.get(&format!("/gists/{id}"), Some(login))?;
                 let apps = gist["files"][NOTE_FILE]["content"]
                     .as_str()
@@ -225,7 +225,11 @@ impl GitHubApps {
                     .and_then(|note| serde_json::from_value(note["apps"].clone()).ok());
                 return Ok(NotedApps {
                     gist: Some(id.to_string()),
-                    only_ours: files == 1,
+                    // Counted in the newest answer: the person may keep files
+                    // of their own there.
+                    only_ours: gist["files"]
+                        .as_object()
+                        .is_some_and(|files| files.len() == 1),
                     apps: apps.unwrap_or_default(),
                 });
             }
