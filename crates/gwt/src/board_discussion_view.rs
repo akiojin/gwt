@@ -94,6 +94,17 @@ pub fn attach(
     let act = act.normalized()?;
     let store = coordination::load_discussion_store(root).map_err(|error| error.to_string())?;
     store.check(&act)?;
+    if let BoardDiscussionAct::CloseQuestion { question_id, .. } = &act {
+        if store
+            .question(question_id)
+            .is_some_and(|question| question.person.is_some())
+        {
+            // Closed here alone, it would stay open for the other person.
+            return Err(format!(
+                "question {question_id} is put to another person; the PM closes it with pm.team_question.change"
+            ));
+        }
+    }
     let subject = match &act {
         BoardDiscussionAct::CloseQuestion { question_id, .. } => store
             .question(question_id)

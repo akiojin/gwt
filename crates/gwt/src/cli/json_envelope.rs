@@ -2547,6 +2547,20 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
             })
         }
+        "pm.team_question" => {
+            reject_unknown_params(params, &[], "pm.team_question")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamQuestion)
+        }
+        "pm.team_question.change" => {
+            reject_unknown_params(params, &["action"], "pm.team_question.change")?;
+            let action = lookup(params, "action")
+                .cloned()
+                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamQuestionChange {
+                action: serde_json::from_value(action)
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+            })
+        }
         "pm.team_work" => {
             reject_unknown_params(params, &[], "pm.team_work")?;
             CliCommand::Pm(crate::cli::pm::PmCommand::TeamWork)
@@ -3804,7 +3818,8 @@ fn optional_message_id(
     match lookup(params, key) {
         None => Ok(None),
         Some(Value::String(id))
-            if uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == *id) =>
+            if uuid::Uuid::parse_str(id)
+                .is_ok_and(|parsed| parsed.hyphenated().to_string() == *id) =>
         {
             Ok(Some(id.clone()))
         }
@@ -8282,7 +8297,10 @@ mod tests {
             }
         };
         assert_eq!(reply_limit(json!({})), Some(None));
-        assert_eq!(reply_limit(json!({"reply_required": true})), Some(Some(900)));
+        assert_eq!(
+            reply_limit(json!({"reply_required": true})),
+            Some(Some(900))
+        );
         assert_eq!(
             reply_limit(json!({"reply_timeout_seconds": 120})),
             Some(Some(120))
@@ -10181,6 +10199,24 @@ mod tests {
             "pm.shared_work.change",
             json!({"issue":7,"action":{"kind":"hand_over","to":"laptop"}}),
         );
+        ok("pm.team_question", json!({}));
+        for action in [
+            json!({"kind":"ask","to":"sota","text":"Which port?","issue":7}),
+            json!({"kind":"answer","question":"q","text":"8080"}),
+            json!({"kind":"close","question":"q","ending":"resolved","text":"8080 it is"}),
+        ] {
+            ok("pm.team_question.change", json!({"action": action}));
+        }
+        for params in [
+            json!({}),
+            json!({"action":{"kind":"ask","text":"Which port?"}}),
+            json!({"action":{"kind":"close","question":"q","text":"done"}}),
+        ] {
+            assert!(matches!(
+                err("pm.team_question.change", params),
+                CliParseError::InvalidJson(_)
+            ));
+        }
         ok(
             "pm.team_work.change",
             json!({"issue":7,"action":{"kind":"hand_over","to":"sota","branch":"work/issue-7"}}),
