@@ -21,22 +21,20 @@ jobs:
           set -euo pipefail
           image="mcr.microsoft.com/playwright:v$(tr -d '[:space:]' < scripts/playwright-version.txt)-noble"
           docker pull --quiet "$image"
-          for c in now:HEAD~2 fixed:HEAD~1; do
-            git worktree add -q --detach "/tmp/w-${c%%:*}" "${c#*:}"
-            python3 scripts/terminal_selection_trial.py "/tmp/w-${c%%:*}"
+          git worktree add -q --detach /tmp/w HEAD~3
+          python3 scripts/terminal_selection_trial.py /tmp/w
+          for n in 1 2 3 4; do
+            theme=$([ $((n % 2)) = 1 ] && echo dark || echo light)
+            docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" --env HOME=/tmp --env GWT_CI_HEADED_EVIDENCE=1 \
+              --mount "type=bind,source=/tmp/w,target=/workspace" --workdir /workspace --env CI=true "$image" \
+              xvfb-run -a bash scripts/run-visual-tests.sh pm-terminal-rendering.spec.ts --project="chromium-$theme" \
+              --workers=1 --retries=0 --headed --repeat-each=60 --reporter=line --output="/tmp/results-$n" -g "Issue #9188 the terminal keeps" \
+              > "/tmp/out-$n.txt" 2>&1 &
           done
-          for name in now fixed; do
-            for theme in dark light; do
-              docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" --env HOME=/tmp \
-                --mount "type=bind,source=/tmp/w-$name,target=/workspace" --workdir /workspace --env CI=true "$image" \
-                xvfb-run -a bash scripts/run-visual-tests.sh pm-terminal-rendering.spec.ts --project="chromium-$theme" \
-                --workers=4 --retries=0 --headed --repeat-each=40 --reporter=line -g "Issue #9188 the terminal keeps" \
-                > "/tmp/out-$theme.txt" 2>&1 &
-            done
-            wait
-            for theme in dark light; do
-              sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "/tmp/out-$theme.txt" > "/tmp/plain-$theme.txt"
-              grep -oE 'TRC .*' "/tmp/plain-$theme.txt" | sort | uniq -c | sed "s/^/$name $theme /" || true
-              grep -E '^ +[0-9]+ (passed|failed)|Error: |Received|^ +> ' "/tmp/plain-$theme.txt" | sort | uniq -c | sed "s/^/$name $theme /" || tail -30 "/tmp/plain-$theme.txt"
-            done
+          wait
+          for n in 1 2 3 4; do
+            sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "/tmp/out-$n.txt" > "/tmp/plain-$n.txt"
+            grep -oE '^TRC .*' "/tmp/plain-$n.txt" | sort | uniq -c | sed "s/^/run$n /" || true
+            grep -E '^ +[0-9]+ (passed|failed)|Error: ' "/tmp/plain-$n.txt" | sort | uniq -c | sed "s/^/run$n /" || tail -30 "/tmp/plain-$n.txt"
+            grep -A12 -m1 -- '- Expected  -' "/tmp/plain-$n.txt" || true
           done
