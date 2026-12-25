@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on: []
@@ -182,7 +182,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 
 ### Frozen release PR snapshot（Issue #5177）
 
-- **FR-RS1**: version and CHANGELOG changes land on develop first. Prepare Release then creates a fixed `release/vX.Y.Z` ref at that exact commit, without moving an existing release ref to newer develop content.
+- **FR-RS1**: Prepare Release lands the version and CHANGELOG changes on develop and creates a fixed `release/vX.Y.Z` ref at that exact commit in one atomic push. Either both refs change or neither does, and an existing release ref is never moved to newer develop content.
 - **FR-RS2**: main accepts same-repository develop PRs for compatibility and versioned release PRs whose complete source tree matches their merge base with develop. New feature content and unrelated source branches are rejected. A main base synchronization that leaves the snapshot tree unchanged is permitted.
 - **FR-RS3**: release.yml continues to recognize release branch merge commits. No main-to-develop synchronization is required: source/version edits already reside on develop, and release.yml only creates tags and distribution assets.
 
@@ -268,3 +268,4 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - v8 r1（2026-12-24、#8213）：意味変更。FR-RC4 と AC-016 を、実行中の RC のビルドを取り消さない定めと、公開されていないタグを直前の RC と数えない定めに変えた。約 1 時間のビルドがマージのたびに取り消され、RC も昇格の対象も作られない時間が続いたためである。
 - v9 r1（2026-12-24、#5170）：意味変更。RC の公開に、Build と Test の検査の成功を条件として加えた（FR-RC11・AC-023）。develop 向け PR から Mac と Windows のテストを外すのに合わせ、壊れた RC が自動更新で配られないようにするためである。
 - v10 r1（2026-12-25、#8149）：npm・bunx での配布に関わる部分（US-1、FR-002・FR-004・FR-015・FR-023、AC-002・AC-004、NF-001）に「廃止済み」と明記した。Prepare Release の実装が develop へ直接 push していて FR-RA5〜FR-RA8 と食い違うことを、各行に記録した（どちらへ合わせるかは未決）。文面は変えていない。
+- v11 r1（2026-12-25、#5177）：意味変更。FR-RS1 を、develop への反映と `release/vX.Y.Z` の作成を 1 つの push で行う定めに変えた。間で失敗すると、版だけが develop に残り、やり直しも次の RC も止まるためである。

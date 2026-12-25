@@ -879,6 +879,8 @@ pub struct HttpIssueClient<T: HttpTransport = ReqwestTransport> {
 const GRAPHQL_BUDGET_ARGS: [&str; 2] = ["api", "graphql"];
 /// The argv shape the budget classifies this client's REST mutations as.
 const REST_BUDGET_ARGS: [&str; 2] = ["api", "repos"];
+/// GitHub's primary window. A longer wait can only come from a skewed clock.
+const RATE_LIMIT_WINDOW_SECS: u64 = 60 * 60;
 
 impl HttpIssueClient<ReqwestTransport> {
     /// Unattended callers must not enter gh's UI-capable keyring fallback.
@@ -1043,12 +1045,14 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 gate.record_success(quota);
                 budget.clear_block(quota);
             }
-            Err(ApiError::RateLimited { .. }) => {
-                let block = budget.record_block(
-                    &gwt_core::github_quota::block_from_probe(quota, None, now),
-                    now,
-                );
-                gate.record_exhaustion(block);
+            Err(ApiError::RateLimited { retry_after }) => {
+                let mut refusal = gwt_core::github_quota::block_from_probe(quota, None, now);
+                if let Some(secs) = retry_after {
+                    let named = SystemTime::now()
+                        + Duration::from_secs((*secs).min(RATE_LIMIT_WINDOW_SECS));
+                    refusal.reset_at = refusal.reset_at.max(named.into());
+                }
+                gate.record_exhaustion(budget.record_block(&refusal, now));
             }
             Err(_) => {}
         }
@@ -2328,11 +2332,20 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         let source = http_source_for(&GRAPHQL_BUDGET_ARGS, caller);
         self.admit_from(&GRAPHQL_BUDGET_ARGS, &source)?;
         let result = self.graphql_unbudgeted(query, variables);
+        self.settle_graphql(&source, result)
+    }
+
+    /// [`Self::settle`] for a GraphQL call admitted under `source`.
+    fn settle_graphql(
+        &self,
+        source: &str,
+        result: Result<Value, ApiError>,
+    ) -> Result<Value, ApiError> {
         if let (Ok(value), Some((budget, _))) = (&result, &self.budget) {
             // SPEC #4093 FR-001: settle the points the query cost and refresh
             // the window from the same response.
             if let Some(rate_limit) = gwt_core::github_budget::parse_graphql_rate_limit(value) {
-                budget.record_graphql_response(&source, &rate_limit, SystemTime::now().into());
+                budget.record_graphql_response(source, &rate_limit, SystemTime::now().into());
             }
         }
         self.settle(&GRAPHQL_BUDGET_ARGS, result)
@@ -2393,7 +2406,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             // `RateLimited` instead of an opaque `Unexpected`, which is what a
             // caller needs to back off instead of retrying straight into the
             // same limit.
-            return Err(classify_graphql_errors(errs, "graphql query"));
+            return Err(graphql_error(&resp, errs, "graphql query"));
         }
         Ok(value)
     }
@@ -2427,6 +2440,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         deadline: &ResolutionDeadline,
         operation: &str,
     ) -> Result<Value, ApiError> {
+        let source = http_source_for(&GRAPHQL_BUDGET_ARGS, None);
+        self.admit_from(&GRAPHQL_BUDGET_ARGS, &source)?;
+        let result = self.owner_graphql_unbudgeted(query, variables, deadline, operation);
+        self.settle_graphql(&source, result)
+    }
+
+    fn owner_graphql_unbudgeted(
+        &self,
+        query: &str,
+        variables: Value,
+        deadline: &ResolutionDeadline,
+        operation: &str,
+    ) -> Result<Value, ApiError> {
         let mut headers = self.auth_headers();
         headers.push(("Content-Type".to_string(), "application/json".to_string()));
         let response = self.execute_owner_request(
@@ -2447,7 +2473,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             })?;
         deadline.remaining(operation)?;
         if let Some(errors) = value.get("errors").filter(|errors| !errors.is_null()) {
-            return Err(classify_graphql_errors(errors, operation));
+            return Err(graphql_error(&response, errors, operation));
         }
         Ok(value)
     }
@@ -2459,18 +2485,29 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         body: Value,
         operation: &str,
     ) -> OwnerMutationResult<()> {
-        self.admit(&REST_BUDGET_ARGS)
-            .map_err(OwnerMutationError::PreSubmit)?;
-        let result = self.owner_rest_mutation(
+        self.owner_rest_mutation(
             method,
             path,
             body,
             &ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(30)),
             operation,
-        );
-        match result {
-            Ok(_) => self
-                .settle(&REST_BUDGET_ARGS, Ok(()))
+        )
+        .map(|_| ())
+    }
+
+    fn owner_rest_mutation(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Value,
+        deadline: &ResolutionDeadline,
+        operation: &str,
+    ) -> OwnerMutationResult<HttpResponse> {
+        self.admit(&REST_BUDGET_ARGS)
+            .map_err(OwnerMutationError::PreSubmit)?;
+        match self.owner_rest_mutation_unbudgeted(method, path, body, deadline, operation) {
+            Ok(response) => self
+                .settle(&REST_BUDGET_ARGS, Ok(response))
                 .map_err(OwnerMutationError::PreSubmit),
             Err(OwnerMutationError::PreSubmit(error)) => self
                 .settle(&REST_BUDGET_ARGS, Err(error))
@@ -2481,7 +2518,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         }
     }
 
-    fn owner_rest_mutation(
+    fn owner_rest_mutation_unbudgeted(
         &self,
         method: HttpMethod,
         path: &str,
@@ -2537,6 +2574,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     }
 
     fn owner_rest_optional(
+        &self,
+        path: &str,
+        deadline: &ResolutionDeadline,
+        operation: &str,
+    ) -> Result<Option<HttpResponse>, ApiError> {
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            self.owner_rest_optional_unbudgeted(path, deadline, operation),
+        )
+    }
+
+    fn owner_rest_optional_unbudgeted(
         &self,
         path: &str,
         deadline: &ResolutionDeadline,
@@ -2663,7 +2713,7 @@ fn http_source_for(args: &[&str], caller: Option<&str>) -> String {
 
 fn check_status(resp: &HttpResponse) -> Result<(), ApiError> {
     let lowercase_body = resp.body.to_ascii_lowercase();
-    let retry_after = response_header(resp, "retry-after").and_then(|value| value.parse().ok());
+    let retry_after = rate_limit_retry_after(resp);
     match resp.status {
         200..=299 => Ok(()),
         _ if response_header(resp, "x-ratelimit-remaining") == Some("0") => {
@@ -2703,6 +2753,40 @@ fn response_header<'a>(response: &'a HttpResponse, name: &str) -> Option<&'a str
         .iter()
         .find(|(header, _)| header.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.as_str())
+}
+
+/// Seconds until GitHub accepts calls again, when a refusal says so.
+fn rate_limit_retry_after(response: &HttpResponse) -> Option<u64> {
+    if let Some(secs) = response_header(response, "retry-after").and_then(|v| v.parse().ok()) {
+        return Some(secs);
+    }
+    // With budget left the refusal is a secondary limit, which the hourly
+    // reset does not describe.
+    if response_header(response, "x-ratelimit-remaining") != Some("0") {
+        return None;
+    }
+    let reset: u64 = response_header(response, "x-ratelimit-reset")?
+        .parse()
+        .ok()?;
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    reset
+        .checked_sub(now)
+        .filter(|secs| *secs > 0)
+        .map(|secs| secs.min(RATE_LIMIT_WINDOW_SECS))
+}
+
+/// [`classify_graphql_errors`] for a whole response: GraphQL refuses with HTTP
+/// 200, so the reset is only in the headers.
+fn graphql_error(response: &HttpResponse, errors: &Value, operation: &str) -> ApiError {
+    match classify_graphql_errors(errors, operation) {
+        ApiError::RateLimited { .. } => ApiError::RateLimited {
+            retry_after: rate_limit_retry_after(response),
+        },
+        error => error,
+    }
 }
 
 fn classify_graphql_errors(errors: &Value, operation: &str) -> ApiError {
@@ -4872,7 +4956,132 @@ mod check_status_tests {
         check_status, classify_graphql_errors, HttpError, HttpIssueClient, HttpRequest,
         HttpResponse, HttpTransport, ResolutionDeadline, UtcTimestamp,
     };
-    use crate::client::{ApiError, IssueClient, SpecListFilter};
+    use crate::client::{
+        ApiError, IssueClient, IssueNumber, OwnerMutationError, OwnerRepositoryClient,
+        RepositoryIdentity, SpecListFilter,
+    };
+    use gwt_core::github_quota::GitHubQuota;
+
+    fn budgeted_client(
+        dir: &std::path::Path,
+    ) -> (
+        HttpIssueClient<super::FakeTransport>,
+        gwt_core::github_budget::BudgetLedger,
+    ) {
+        let ledger = gwt_core::github_budget::BudgetLedger::at(dir);
+        let gate = Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
+        let client = HttpIssueClient::with_transport(
+            super::FakeTransport::new(),
+            "token".into(),
+            "octo",
+            "gwt",
+        )
+        .with_budget(ledger.clone(), gate);
+        (client, ledger)
+    }
+
+    /// SPEC #4093 FR-004: comment writes and owner reads share the gate too.
+    #[test]
+    fn comment_writes_and_owner_reads_are_gated_and_settled() {
+        let temp = tempfile::tempdir().unwrap();
+        let (client, ledger) = budgeted_client(temp.path());
+        let now = || UtcTimestamp::from(SystemTime::now());
+        let deadline = ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(30));
+        let upstream = RepositoryIdentity::gwt_upstream();
+        let refusal = || HttpResponse {
+            status: 429,
+            headers: Vec::new(),
+            body: String::new(),
+        };
+
+        client.transport().enqueue(refusal());
+        for _ in 0..2 {
+            assert!(matches!(
+                client.create_comment_mutation(IssueNumber(7), "claim"),
+                Err(OwnerMutationError::PreSubmit(ApiError::RateLimited { .. }))
+            ));
+        }
+        assert_eq!(
+            client.transport().recorded().len(),
+            1,
+            "the refusal opens the window that stops the second write"
+        );
+        assert!(ledger.active_block(GitHubQuota::Rest, now()).is_some());
+        assert!(ledger.active_block(GitHubQuota::GraphQl, now()).is_none());
+
+        client.transport().enqueue(refusal());
+        for _ in 0..2 {
+            assert!(matches!(
+                client.list_issues(&upstream, &deadline),
+                Err(ApiError::RateLimited { .. })
+            ));
+        }
+        assert_eq!(client.transport().recorded().len(), 2);
+        assert!(ledger.active_block(GitHubQuota::GraphQl, now()).is_some());
+        let local = ledger.snapshot(now()).local;
+        assert_eq!(local["core"].calls_last_hour, 1);
+        assert_eq!(local["graphql"].calls_last_hour, 1);
+    }
+
+    #[test]
+    fn an_exhausted_budget_waits_for_the_reset_github_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let (client, ledger) = budgeted_client(temp.path());
+        let now = || UtcTimestamp::from(SystemTime::now());
+        let reset_in = |secs: u64| {
+            let reset = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + secs;
+            vec![
+                ("x-ratelimit-limit".to_string(), "5000".to_string()),
+                ("x-ratelimit-remaining".to_string(), "0".to_string()),
+                ("x-ratelimit-reset".to_string(), reset.to_string()),
+            ]
+        };
+
+        client.transport().enqueue(HttpResponse {
+            status: 403,
+            headers: reset_in(1800),
+            body: r#"{"message":"API rate limit exceeded"}"#.into(),
+        });
+        client
+            .create_comment_mutation(IssueNumber(7), "claim")
+            .unwrap_err();
+        let block = ledger.active_block(GitHubQuota::Rest, now()).unwrap();
+        assert!(block.retry_after_secs(now()) > 1500, "{block:?}");
+
+        // GraphQL refuses with HTTP 200. A skewed clock stays within one window.
+        client.transport().enqueue(HttpResponse {
+            status: 200,
+            headers: reset_in(86_400),
+            body: r#"{"errors":[{"type":"RATE_LIMIT","message":"API rate limit exceeded"}]}"#
+                .into(),
+        });
+        client.fetch(IssueNumber(7), None).unwrap_err();
+        let block = ledger.active_block(GitHubQuota::GraphQl, now()).unwrap();
+        let wait = block.retry_after_secs(now());
+        assert!((1500..=3600).contains(&wait), "{block:?}");
+    }
+
+    /// The hourly reset says nothing about a secondary limit, which GitHub
+    /// answers while budget is left.
+    #[test]
+    fn a_secondary_limit_does_not_inherit_the_hourly_reset() {
+        let resp = HttpResponse {
+            status: 429,
+            headers: vec![
+                ("x-ratelimit-remaining".to_string(), "4000".to_string()),
+                ("x-ratelimit-reset".to_string(), "99999999999".to_string()),
+            ],
+            body: String::new(),
+        };
+        assert!(matches!(
+            check_status(&resp),
+            Err(ApiError::RateLimited { retry_after: None })
+        ));
+    }
 
     /// SPEC-3214 T-016 / FR-011: a non-rate-limit 403 must surface the
     /// GitHub-provided reason (e.g. personal repo restrictions) instead of
