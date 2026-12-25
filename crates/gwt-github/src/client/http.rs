@@ -3964,6 +3964,18 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         }
     }
 
+    fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
+        let answer = self.graphql(
+            "query{ viewer{ login } rateLimit{ cost remaining resetAt nodeCount } }",
+            json!({}),
+        )?;
+        Ok(answer
+            .pointer("/data/viewer/login")
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty())
+            .map(str::to_string))
+    }
+
     fn fetch_label_assignment(
         &self,
         number: IssueNumber,

@@ -412,6 +412,8 @@ pub struct Settings {
     pub profiling: bool,
     /// Always-on performance collection and budget settings.
     pub perf: PerfConfig,
+    /// Detailed diagnostic records (Issue #8214).
+    pub developer_mode: crate::DeveloperModeConfig,
     /// Profile management.
     pub profiles: ProfilesConfig,
     /// Voice input configuration.
@@ -471,6 +473,7 @@ impl Default for Settings {
             debug: false,
             profiling: false,
             perf: PerfConfig::default(),
+            developer_mode: crate::DeveloperModeConfig::default(),
             profiles: ProfilesConfig::default(),
             voice: VoiceConfig::default(),
             agent: AgentConfig::default(),

@@ -1,4 +1,4 @@
-//! App keys in the macOS Keychain.
+//! Secrets in the macOS Keychain.
 
 use std::ptr::{self, NonNull};
 
@@ -9,15 +9,13 @@ use objc2_security::{
     SecItemCopyMatching, SecItemDelete, SecItemUpdate,
 };
 
-use super::SERVICE;
-
 fn failed(action: &str, status: i32) -> String {
-    format!("macOS Keychain could not {action} the App's key (status {status}).")
+    format!("macOS Keychain could not {action} the key (status {status}).")
 }
 
-pub fn put(name: &str, secret: &str) -> Result<(), String> {
+pub fn put(service: &str, name: &str, secret: &str) -> Result<(), String> {
     let account = CFString::from_str(name);
-    let service = CFString::from_str(SERVICE);
+    let service = CFString::from_str(service);
     let secret = CFData::from_bytes(secret.as_bytes());
     // SAFETY: Both dictionaries contain only initialized Core Foundation objects.
     let status = unsafe {
@@ -45,9 +43,9 @@ pub fn put(name: &str, secret: &str) -> Result<(), String> {
     }
 }
 
-pub fn get(name: &str) -> Result<Option<String>, String> {
+pub fn get(service: &str, name: &str) -> Result<Option<String>, String> {
     let account = CFString::from_str(name);
-    let service = CFString::from_str(SERVICE);
+    let service = CFString::from_str(service);
     let mut result = ptr::null();
     // SAFETY: The query contains valid, retained Core Foundation objects.
     let status = unsafe {
@@ -75,10 +73,10 @@ pub fn get(name: &str) -> Result<Option<String>, String> {
         .map_err(|_| unreadable())
 }
 
-pub fn delete(name: &str) -> Result<(), String> {
+pub fn delete(service: &str, name: &str) -> Result<(), String> {
     let account = CFString::from_str(name);
-    let service = CFString::from_str(SERVICE);
-    // SAFETY: The query is limited to gwt's own service and one account.
+    let service = CFString::from_str(service);
+    // SAFETY: The query is limited to one of gwt's own services and one account.
     let status = unsafe {
         let query = CFDictionary::<CFString, CFType>::from_slices(
             &[kSecClass, kSecAttrService, kSecAttrAccount],

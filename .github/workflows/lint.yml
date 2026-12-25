@@ -123,6 +123,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      # Issue #9159: release.yml lists the shipped parts with this script.
+      - name: Test the list of shipped parts
+        run: node --test scripts/release_sbom.test.mjs
       - name: Test frontend dependency gate
         run: node --test scripts/check-frontend-deps.test.mjs
       - name: Check frontend licenses and production advisories
@@ -252,6 +255,9 @@ jobs:
       # here and never committed (FR-007).
       - name: Test spec bindings
         run: node --test scripts/spec-bindings.test.mjs
+      # FR-041 (#9158): what release.yml attaches to a release.
+      - name: Test release spec evidence
+        run: node --test scripts/release_spec_evidence.test.mjs
       # FR-040 (#9160): what spec-version-notice.yml posts after a merge.
       - name: Test spec version notice
         run: node --test scripts/spec_version_notice.test.mjs

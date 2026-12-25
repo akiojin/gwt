@@ -607,9 +607,7 @@ impl IssueMonitorPrefs {
         if current.is_some_and(|entry| entry.agent_member_id == member_id) {
             return Ok(true);
         }
-        let override_set = crate::execution_environments::load()
-            .is_ok_and(|store| store.agent_priority_ids(member_id).is_some());
-        if self.environment_tools().is_none() && !override_set {
+        if self.environment_tools().is_none() {
             if let Some(reason) =
                 selected_member_tool_exclusion(&self.launch_profile_pool(), Some(target), member_id)
             {
@@ -1028,7 +1026,7 @@ fn member_runner_health(
             probes.entry(key).or_insert_with(|| probe(profile)).clone()
         };
         let mut rejected = None;
-        let profile = prefs.member_candidate_with_store(&store, &pool, member, |tool| {
+        let profile = prefs.member_candidate_with_store(&store, &pool, member, None, |tool| {
             let candidate = prefs.member_candidate_on_environment(&pool, id, tool);
             match check(&candidate) {
                 Ok(()) => true,
@@ -1038,18 +1036,6 @@ fn member_runner_health(
                 }
             }
         });
-        // Issue #9052: a member with nowhere to start its model waits with
-        // that reason instead of being planned and refused at launch.
-        if profile.is_none() && rejected.is_none() {
-            let models = prefs.member_unavailable_models(&store, member);
-            if !models.is_empty() {
-                failures.insert(
-                    id.clone(),
-                    format!("model_unavailable: {}", models.join("; ")),
-                );
-                continue;
-            }
-        }
         let error = match profile {
             Some(profile) => check(&profile).err(),
             None => rejected,
@@ -1191,7 +1177,6 @@ impl IssueMonitorPrefs {
         if !bound {
             return unavailable;
         }
-        let store = crate::execution_environments::load().ok();
         for member in self
             .agent_roster
             .iter()
@@ -1199,12 +1184,6 @@ impl IssueMonitorPrefs {
             .filter(|member| member.implementation_eligible() && member.assignment.is_none())
         {
             let id = &member.agent_member_id;
-            if store
-                .as_ref()
-                .is_some_and(|store| store.agent_priority_ids(id).is_some())
-            {
-                continue;
-            }
             if let Some(reason) = automatic_member_ineligibility(&pool, member) {
                 unavailable.entry(id.clone()).or_insert(reason);
             }
@@ -1499,11 +1478,7 @@ impl IssueMonitorState {
                 .iter()
                 .find(|member| member.agent_member_id == id)
         });
-        let uses_environment = self.environments_off.is_some()
-            || !normalize_project_execution_environments(self.execution_environments.clone())
-                .is_empty()
-            || crate::execution_environments::load()
-                .is_ok_and(|store| store.agent_priority_ids(id).is_some());
+        let uses_environment = self.shared_prefs(prefs).environment_tools().is_some();
         let tool_matches = (!uses_environment
             && self
                 .launch_profiles
@@ -1564,7 +1539,12 @@ impl IssueMonitorState {
                 )
             })
             .unwrap_or_else(|| "absent".into());
-        let current = format!("{current}{own}");
+        let tools = self.shared_prefs(prefs).unavailable_tools_reason(number);
+        let tools = match tools.as_str() {
+            "" => String::new(),
+            reason => format!("; no tool can start this Issue now: {reason}"),
+        };
+        let current = format!("{current}{own}{tools}");
         (!available).then(|| format!("scheduled_member_unavailable: expected local idle member {id}; current {current} (including pending claims/deliveries); it waits for that member unless the PM assigns another with issue.monitor.schedule.assign (read issue.monitor.schedule.read for revisions)"))
     }
 }
@@ -3753,40 +3733,44 @@ mod tests {
         assert_eq!(monitor.agent_schedule_launch_exclusion(42), None);
     }
 
-    /// Issue #9052: a member whose tool lists no model of its proficiency is
-    /// left out of the plan with that reason, and its runner is not probed.
+    /// Issue #9052: the level belongs to the Issue, so an agent is planned
+    /// whatever its tool offers, and the Issue that cannot start says why.
     #[test]
-    fn a_member_without_a_model_for_its_proficiency_is_not_planned() {
+    fn an_issue_whose_level_no_tool_offers_waits_with_that_reason() {
         let (temp, _home, roster, mut prefs) = issue_7027_busy_plan();
         let catalog = temp.path().join("models_cache.json");
         std::fs::write(
             &catalog,
-            r#"{"models":[{"slug":"gpt-8-sol","visibility":"list"}]}"#,
+            r#"{"models":[{"slug":"gpt-8-terra","visibility":"list"}]}"#,
         )
         .unwrap();
         let _catalog = crate::launch_wizard::codex_models::test_override::set(catalog);
-        let waiting = roster.members[1].agent_member_id.clone();
-        let member = &mut prefs.agent_roster.as_mut().unwrap().members[1];
-        member.agent_id = Some("codex".into());
-        member.traits.proficiency = Some(crate::agent_names::Proficiency::Level3);
-        let mut pool = prefs.launch_profile_pool();
-        pool[1].agent_id = "codex".into();
-        prefs.set_launch_profile_pool(pool);
-        let mut probed = Vec::new();
-        let health = member_runner_health(
-            &prefs,
-            |_| true,
-            |profile| {
-                probed.push(profile.agent_member_id.clone());
-                Ok(())
-            },
-        );
-        assert_eq!(health.keys().collect::<Vec<_>>(), [&waiting]);
+        crate::execution_environments::mutate(|store| {
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        assert!(member_runner_health(&prefs, |_| true, |_| Ok(())).is_empty());
+        prefs.agent_issue_schedule.reservations[0]
+            .agent_member_id
+            .clone_from(&roster.members[1].agent_member_id);
+        let waits = |prefs: &IssueMonitorPrefs| {
+            IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone())
+                .agent_schedule_launch_exclusion(41)
+        };
+        let reason = waits(&prefs).unwrap();
         assert!(
-            health[&waiting].starts_with("model_unavailable: Codex lists no astra model"),
-            "{health:?}"
+            reason.contains("Codex lists no sol model, which Level 2 needs"),
+            "{reason}"
         );
-        assert!(!probed.contains(&Some(waiting)));
+        prefs
+            .set_issue_work_settings(
+                41,
+                serde_json::from_value(serde_json::json!({"level": "level_1"})).unwrap(),
+                WorkSettingsAuthor::Pm,
+            )
+            .unwrap();
+        assert_eq!(waits(&prefs), None);
     }
 
     #[test]
