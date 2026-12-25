@@ -180,7 +180,7 @@ test.describe("Machine settings", () => {
     await expect(page.getByText("Unavailable while measurement is off.")).toBeVisible();
   });
 
-  test("detailed records are turned on, read in full and only then saved", async ({ page }) => {
+  test("detailed records are turned on, read in full and only then saved", async ({ page }, info) => {
     expect(await sent(page, "developer_mode")).toEqual([]);
     await page.locator('[data-settings-tab="metrics"]').click();
     const panel = page.locator('[data-settings-panel="metrics"]');
@@ -193,11 +193,20 @@ test.describe("Machine settings", () => {
     await panel.getByRole("button", { name: "Record", exact: true }).click();
     await expect(panel.getByText(/^Recording until/)).toBeVisible();
     await panel.getByRole("button", { name: "Stop", exact: true }).click();
-    await expect(panel.getByRole("button", { name: "Save file", exact: true })).toBeHidden();
+    await expect(panel.getByRole("link", { name: "Save file", exact: true })).toBeHidden();
     await panel.getByRole("button", { name: "Review", exact: true }).click();
     await expect(panel.getByLabel("Recorded data")).toContainText('"bytes":42');
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await panel.getByRole("link", { name: "Save file", exact: true }).scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-root .settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
+        `the recorded data does not widen the screen at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-developer-mode-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-developer-mode-${width}`, { path: shot, contentType: "image/png" });
+    }
     const download = page.waitForEvent("download");
-    await panel.getByRole("button", { name: "Save file", exact: true }).click();
+    await panel.getByRole("link", { name: "Save file", exact: true }).click();
     expect((await download).suggestedFilename()).toMatch(/^gwt-developer-mode-.*\.jsonl$/);
     await panel.getByRole("button", { name: "Discard", exact: true }).click();
     await expect(panel.getByRole("button", { name: "Record", exact: true })).toBeVisible();

@@ -2958,8 +2958,10 @@ body {
   box-shadow: 0 1px 0 var(--color-border);
 }
 
-.settings-row[hidden] {
-  display: none;
+.settings-row-control > a.wizard-button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 
 /* SPEC developer-mode: everything a saved capture will hold. */

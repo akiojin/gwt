@@ -4976,7 +4976,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         hooks: () => openToolSettings("hooks"),
       };
       const mountToolNavigation = parent => createToolNavigation(parent, toolActions);
-      const developerMode = createDeveloperMode({ window, send });
+      const developerModeReplyModel = createUiStateStore(null);
+      const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
 
       const {
         applyHookDoctorEvent,
@@ -6134,7 +6135,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             applyBugReportEvent(event);
             break;
           case "developer_mode":
-            developerMode.apply(event);
+            developerModeReplyModel.update(() => event);
             break;
           case "hook_doctor":
             applyHookDoctorEvent(event);

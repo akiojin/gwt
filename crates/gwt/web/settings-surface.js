@@ -2023,7 +2023,7 @@ export function createSettingsSurface({
             ? phoneConnection?.mount(body.querySelector("[data-settings-phone]")) : null;
           body.releaseDeveloperMode?.();
           body.releaseDeveloperMode = event.detail.section === "metrics"
-            ? developerMode?.mount(developerHost, { row, toggle: settingsSwitch, button: rowButton }) : null;
+            ? developerMode?.mount(developerHost) : null;
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
           if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
           if (event.detail.section === "environment" && !machinePanels.environment.firstChild) {

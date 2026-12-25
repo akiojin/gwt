@@ -64,6 +64,7 @@ function loadFunctionWithDeps(name, deps) {
 
 function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager, createDeveloperMode, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
+  if (createDeveloperMode) Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
   // linkedom exposes HTMLSelectElement.value as getter-only.
   Object.defineProperty(window.HTMLSelectElement.prototype, "value", { configurable: true, writable: true, value: "" });
   const sent = [];
@@ -78,7 +79,7 @@ function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mo
     AUTOMATIC_REPORTS_NOTE, document, window, createInteractionGuard, createUiStateStore, setControlExplanation, bindControlExplanations, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason,
     SETUP_REVIEW_STEPS, firstRunSetupUrlPath,
   );
-  const developerMode = createDeveloperMode?.({ window, send: message => { sent.push(message); return "sent"; } });
+  const developerMode = createDeveloperMode?.({ replies: createUiStateStore(null), send: message => { sent.push(message); return "sent"; } });
   const surface = factory({
     developerMode,
     scheduleFrame: frameScheduler,
@@ -1960,7 +1961,7 @@ test("Developer Mode stands under Measurement and is read only while that tab is
   assert.deepEqual(asked().map(message => message.action), ["status"]);
   const panel = body.querySelector('[data-settings-panel="metrics"]');
   const titles = () => [...panel.querySelectorAll(".settings-row-title")].map(title => title.textContent);
-  assert.deepEqual(titles().slice(2), ["Developer Mode", "Record for a while", "Recorded data", "Record the next start"]);
+  assert.deepEqual(titles().slice(2), ["Developer Mode", "Record for a while", "Record the next start"]);
   assert.match(panel.textContent, /changes only what is recorded, not how gwt works/);
   assert.ok(developerMode);
   body.querySelector('[data-settings-tab="general"]').click();
