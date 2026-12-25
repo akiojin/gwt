@@ -4955,15 +4955,18 @@ fn agent_roster_view_from_snapshot(
         .as_ref()
         .map(|store| gwt::execution_environments::project_list(store, prefs).1)
         .unwrap_or_default();
-    let history_for = |session: &gwt_agent::Session| {
-        let posts = posts_for(&session.id);
-        let environment = environments.as_ref().and_then(|store| {
+    let environment_for = |session: &gwt_agent::Session| {
+        environments.as_ref().and_then(|store| {
             gwt::execution_environments::environment_for_candidate(
                 store,
                 &project_environments,
                 session.agent_id.command(),
             )
-        });
+        })
+    };
+    let history_for = |session: &gwt_agent::Session| {
+        let posts = posts_for(&session.id);
+        let environment = environment_for(session);
         let title = posts
             .iter()
             .filter(|entry| entry.title_summary.is_some())
@@ -5215,6 +5218,8 @@ fn agent_roster_view_from_snapshot(
                         .max(0) as u64
                 }),
                 warning_count: None,
+                environment: environment_for(session).map(|environment| environment.name.clone()),
+                started_at: session.created_at.to_rfc3339(),
             },
         );
     }
@@ -8909,6 +8914,8 @@ mod bounded_cache_merge_tests {
             "read the branch from the same worktree as divergence"
         );
         assert_eq!(facts["ahead_of_develop"], 0);
+        assert_eq!(facts["started_at"], source_session.created_at.to_rfc3339());
+        assert!(facts.get("environment").is_none(), "none is registered");
         std::fs::remove_dir_all(context.project_root.join(".git")).unwrap();
         let unavailable = work_facts();
         assert!(

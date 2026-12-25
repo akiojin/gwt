@@ -1,11 +1,31 @@
 import { mountIsland } from "./react/islands.js";
 import { FLEET_RATE_POINTS, FLEET_RATE_WINDOW_MINUTES } from "./agent-activity-model.js";
+import { agentAvatar } from "./agent-avatar.js";
+import { clockTime } from "./monitor-issues.js";
 
 const finite = value => typeof value === "number" && Number.isFinite(value);
 const number = value => finite(value) ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value) : "—";
 const seconds = value => finite(value) ? `${Math.floor(value / 3600)}h ${Math.floor(value % 3600 / 60)}m` : "—";
 const stateFor = status => ({ running: "running", starting: "running", waiting: "waiting", idle: "idle", ready: "idle", stopped: "stopped", exited: "stopped", error: "error", interrupted: "interrupted" })[status] || "unknown";
 const labelFor = state => state.charAt(0).toUpperCase() + state.slice(1);
+
+const KINDS = { implementation: "Implementation", bug_fix: "Bug fix", design: "Design", verification: "Verification" };
+const LEVELS = { level_1: "Level 1", level_2: "Level 2", level_3: "Level 3" };
+const capitalized = value => value ? value.charAt(0).toUpperCase() + value.slice(1) : "";
+const plain = value => capitalized(String(value || "").replaceAll("_", " ").trim());
+// Verification and hook states that need nobody's attention.
+const QUIET_CHECKS = new Set(["", "fresh", "fresh_with_quarantine", "missing_record", "running", "not_evaluated"]);
+const QUIET_HOOKS = new Set(["", "ready", "self_healed", "waiting_for_first_hook_event"]);
+// Minutes since the agent last used tokens, from the same buckets as its graph.
+function quietFor(buckets) {
+  if (!Array.isArray(buckets) || !buckets.some(finite)) return "";
+  const last = buckets.findLastIndex(value => value > 0);
+  if (last < 0) return `No activity in the last ${buckets.length} minutes`;
+  const ago = buckets.length - 1 - last;
+  return ago <= 1 ? "Active now" : `Active ${ago} minutes ago`;
+}
+const SPLIT_LIMIT = 4;
+const HISTORY_LIMIT = 8;
 
 // Live activity owns active membership. Explicitly stopped catalog windows
 // remain readable without granting the former runtime input authority.
@@ -45,8 +65,14 @@ function currentWorks(catalog, activity, roster, projectKey, entries) {
     works.push({ data, assignment, member, projectKey: projectKey ?? activity.snapshot?.project_key,
       hostId, ready: true, state: "stopped", retained: true });
   }
-  return works.sort((a, b) => Number(!!b.assignment.is_pm) - Number(!!a.assignment.is_pm) || order(a) - order(b));
+  works.sort((a, b) => Number(!!b.assignment.is_pm) - Number(!!a.assignment.is_pm) || order(a) - order(b));
+  // Agents on one issue stand together, where the first of them is.
+  const first = new Map();
+  works.forEach((work, index) => { const key = issueOf(work); if (key && !first.has(key)) first.set(key, index); });
+  const place = new Map(works.map((work, index) => [work, first.get(issueOf(work)) ?? index]));
+  return works.sort((a, b) => place.get(a) - place.get(b));
 }
+const issueOf = work => work.assignment.is_pm ? null : work.assignment.issue_number || null;
 
 function sparkData(previous, input, maximum, minutes = 30, label = "Tokens per minute") {
   const values = Array.from({ length: minutes }, (_, index) => finite(input?.[index]) ? Math.max(0, input[index]) : null);
@@ -93,15 +119,21 @@ function drawFleet(document, svg, data) {
 }
 
 export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
-  summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, onStop, onResume, onOpenIssues, autonomyControl = null, issueReason = () => "", getTelemetry = () => null }) {
+  summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, onStop, onResume, onOpenIssues, autonomyControl = null, issueReason = () => "", issueRecord = () => null, getTelemetry = () => null,
+  issueQuestion = () => "", issueTitle = () => "", getIssuePanels = () => null, scheduleModel = null, onOpenIssue, onAnswer, onTalkToPm,
+  onOpenHistory = () => {}, onOpenAgents, onOpenShell, onLoadResults = null, onCopyOutput, onAttachFiles, onTerminalKey }) {
   const element = document.createElement("section");
   element.className = "works-surface"; element.setAttribute("aria-label", "Monitor");
   element.innerHTML = `<div class="works-overview"><header class="works-heading"></header>
-    <div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b> · Landed PRs <b data-metric="today-landed">—</b>
+    <div class="works-now"><div class="works-main"><div class="works-holds"></div>
+    <div class="works-summary"><div class="works-today">Today · Tokens <b data-metric="today-total">—</b> · Input <b data-metric="today-input">—</b> · Cache <b data-metric="today-cache">—</b> · Output <b data-metric="today-output">—</b> · Landed PRs <b data-metric="today-landed">—</b>
       <small class="works-availability" data-availability="today"></small></div>
-    <div class="works-fleet"><div>Fleet tokens/min <b data-metric="fleet-now">—</b><small>${FLEET_RATE_WINDOW_MINUTES}-minute average · Last ${FLEET_RATE_POINTS} completed minutes</small></div><svg></svg><small class="works-availability" data-availability="fleet"></small></div>
-    <div class="works-list" role="list" aria-label="Current agent works"></div><div class="works-empty-host"></div></div>
-    <section class="works-full" aria-label="Work terminal" hidden><header class="works-full-header"></header><div class="works-terminal-host"></div></section>`;
+    <div class="works-fleet"><div>Fleet tokens/min <b data-metric="fleet-now">—</b><small>${FLEET_RATE_WINDOW_MINUTES}-minute average · Last ${FLEET_RATE_POINTS} completed minutes</small></div><svg></svg><small class="works-availability" data-availability="fleet"></small></div></div>
+    <div class="works-list" role="list" aria-label="Current agent works"></div><div class="works-empty-host"></div><div class="works-panels"></div></div>
+    <aside class="works-detail" aria-label="Selected agent"></aside></div><div class="works-view" hidden></div></div>
+    <section class="works-full" aria-label="Work terminal" hidden><header class="works-full-header"></header><div class="works-full-question"></div>
+    <div class="works-full-body"><div class="works-terminal-host"></div><aside class="works-full-details" aria-label="Session details" hidden></aside></div>
+    <div class="works-full-keys" role="group" aria-label="Terminal keys"></div></section>`;
   const overview = element.querySelector(".works-overview"), list = element.querySelector(".works-list"), full = element.querySelector(".works-full");
   // Issue #7728's one stop/start, shown where the agents it stops are listed.
   if (autonomyControl) {
@@ -111,10 +143,19 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     overview.querySelector(".works-heading").after(controls);
   }
   const emptyHost = overview.querySelector(".works-empty-host");
+  const nowHost = overview.querySelector(".works-now"), viewHost = overview.querySelector(".works-view");
+  const holdsHost = overview.querySelector(".works-holds");
+  const detailHost = overview.querySelector(".works-detail"), panelsHost = overview.querySelector(".works-panels");
+  const fullDetails = full.querySelector(".works-full-details");
   const heading = overview.querySelector(".works-heading");
   let fleetSpark;
-  const overviewIsland = mountIsland("works-overview", heading, { summaryModel });
-  const navigation = { onBack: () => back(), onStep: stepWork };
+  let view = "now", detailId = null, detailsOpen = false;
+  let splitIds = null, splitNote = "";
+  let results = { rows: null, error: "", loading: false }, resultsRequest = 0;
+  const overviewIsland = mountIsland("works-overview", heading, { summaryModel, view, onView: setView, hasResults: Boolean(onLoadResults), onOpenShell });
+  const viewIsland = mountIsland("monitor-view", viewHost, { view });
+  const navigation = { onBack: () => back(), onStep: stepWork, detailsHost: fullDetails,
+    questionHost: full.querySelector(".works-full-question"), keysHost: full.querySelector(".works-full-keys") };
   const fullHeader = mountIsland("work-terminal-header", full.querySelector(".works-full-header"), navigation);
   let headerProps = navigation, previewHeading = null;
   function setPreviewHeading(heading) {
@@ -171,9 +212,73 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       return { key: `${key}:resume`, kind: "resume", name, onRun: () => { if (exactWork(target)) onResume(work.data.id); } };
     }
     if (!onStop || work.state === "unknown") return null;
-    return { key: `${key}:stop`, kind: "stop", name,
+    return { key: `${key}:stop`, kind: "stop", name, issue: issueOf(work),
       disabledReason: work.assignment.is_pm ? "The Project Manager runs while the project runs. Restart it from the Agent roster." : "",
-      onRun: () => { if (exactWork(target)) onStop(work.data.id); } };
+      onRun: hold => { if (exactWork(target)) onStop(work.data.id, { holdIssue: hold ? issueOf(work) : null }); } };
+  }
+  const avatarFor = work => agentAvatar({ name: nameFor(work), avatar: work.member?.avatar });
+  const issueLabel = work => work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—";
+  const questionFor = work => (["waiting", "stopped", "error"].includes(work.state) && issueOf(work) && issueQuestion(issueOf(work))) || "";
+  // The one work record this session owns, with the row it is grouped under.
+  function recordFor(work) {
+    const projection = work.ready && work.assignment.session_id && workProjectionModel?.read()?.projection;
+    if (!projection || projection.local_agent_activity?.project_key !== work.projectKey) return null;
+    const owner = item => item.agents?.find(agent => agent.session_id === work.assignment.session_id
+      && (!agent.window_id || agent.window_id === work.data.id));
+    for (const row of projection.active_works || []) {
+      const child = (row.works || []).find(owner);
+      if (child || owner(row)) return { row, child, agent: owner(child || row) };
+    }
+    return null;
+  }
+  // What it is on, and what its record still lacks (execution diagnosis).
+  function recordFacts(work) {
+    const record = recordFor(work), automatic = issueOf(work) ? issueRecord(issueOf(work)) : null;
+    const diagnosis = record?.child?.execution_diagnosis || {}, hooks = record?.row.managed_hook_health;
+    const broken = ["stale", "host_unreachable", "corrupt"].includes(diagnosis.binding_state);
+    const open = [["Blocked by", diagnosis.blocked_reason], ["Missing check", diagnosis.missing_verification],
+      ["Verification state", !QUIET_CHECKS.has(String(diagnosis.verification_state || "")) && plain(diagnosis.verification_state)],
+      ["Work record", broken && [plain(diagnosis.binding_state), plain(diagnosis.binding_cause)].filter(Boolean).join(": ")],
+      ["Merge waits for", automatic?.gate], ["Review", automatic?.review],
+      ["Repair", diagnosis.repair?.outcome && plain(diagnosis.repair.outcome)],
+      ["Still open", (diagnosis.open_obligations || []).map(plain).join(", ")],
+      ["Hooks", !QUIET_HOOKS.has(String(hooks?.status || "")) && [plain(hooks.status), ...(hooks.issues || [])].filter(Boolean).join(": ")],
+    ].filter(([, value]) => value);
+    return { facts: [["Working on", record?.agent?.current_focus], ["Progress", record?.row.progress_summary],
+      ["Tries", automatic?.attempts > 1 && `${automatic.attempts} automatic tries`]].filter(([, value]) => value), open };
+  }
+  // What a session runs as, from its own records. Unrecorded facts stay out.
+  function factsFor(work, t) {
+    const tokens = [["in", t.input_tokens], ["cached", t.cache_tokens], ["out", t.output_tokens]].filter(([, value]) => finite(value));
+    const branch = [t.branch, finite(t.ahead_of_develop) && t.ahead_of_develop > 0 && `${t.ahead_of_develop} ahead of develop`].filter(Boolean).join(" · ");
+    return [["Kind", KINDS[t.kind]], ["Level", LEVELS[t.level]], ["Reasoning", capitalized(t.reasoning)],
+      ["Model", work.member?.model || t.model || "—"], ["Execution environment", t.environment || providerFor(work)],
+      ["Context left", finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : ""],
+      ["Branch", branch], ["Verification", t.verification], ["Activity", quietFor(t.tokens_per_minute)],
+      ["Tokens", tokens.map(([label, value]) => `${number(value)} ${label}`).join(" · ")],
+      ["Last action", t.last_action], ["Started", clockTime(t.started_at)],
+      ["Session", work.assignment.session_id]].filter(([, value]) => value);
+  }
+  function detailProps(work, t) {
+    const target = targetFor(work), issue = issueOf(work), record = recordFacts(work);
+    return { name: nameFor(work), avatar: avatarFor(work), status: work.state, state: labelFor(work.state), ready: work.ready,
+      issue: issue ? `#${issue} ${purposeFor(work)}` : "", facts: [...record.facts, ...factsFor(work, t)], open: record.open,
+      reason: questionFor(work) || reasonFor(work),
+      onOpen: () => openWork(target),
+      onOpenIssue: issue && onOpenIssue ? () => onOpenIssue(issue) : null,
+      onBoard: boardWork(work) ? () => openBoard(exactWork(target)) : null,
+      onAnswer: questionFor(work) && onAnswer ? () => onAnswer() : null,
+      onTalk: work.assignment.is_pm && onTalkToPm ? () => onTalkToPm() : null };
+  }
+  // The detail stands beside the list only where there is room for both.
+  const detailShown = () => (detailHost.getClientRects?.().length || 0) > 0;
+  function selectRow(work) {
+    if (!detailShown()) return openWork(targetFor(work));
+    detailId = work.data.id;
+    for (const row of rows) row.selected = row.id === detailId;
+    rows = [...rows];
+    updateOverview(renderedActivity);
+    return true;
   }
   const targetFor = work => ({ ...work.assignment, projectKey: work.projectKey, hostId: work.hostId });
   function park(entry, rehost = false) {
@@ -184,7 +289,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function back(restore = true) {
     awaited = null;
     const previous = selected; selected = null; full.hidden = true; overview.hidden = false;
-    for (const entry of entries.values()) park(entry);
+    for (const entry of entries.values()) if (!inSplit(entry.work.data.id)) park(entry);
+    updateOverview(renderedActivity); updateView(true);
     if (restore) entries.get(previous?.window_id)?.row.focus({ preventScroll: true });
     syncPreview(); onLayout();
   }
@@ -200,6 +306,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   }
   function showFull(work, rehost = true) {
     selected = { ...work.assignment, hostId: work.hostId, root: entries.get(work.data.id).terminal }; overview.hidden = true; full.hidden = false;
+    fullDetails.hidden = !detailsOpen;
     const entry = entries.get(work.data.id);
     for (const other of entries.values()) if (other !== entry) park(other);
     const host = full.querySelector(".works-terminal-host");
@@ -209,14 +316,36 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     headerProps = {
       ...navigation,
       nameProps: nameProps(work),
-      issue: work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—",
+      issue: issueLabel(work), avatar: avatarFor(work), status: work.state,
       purpose: purposeFor(work), state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
       provider: providerFor(work), model: modelFor(work, t), available,
       input: number(t.input_tokens), cache: number(t.cache_tokens), output: number(t.output_tokens),
       context: finite(t.context_remaining_percent) ? `${t.context_remaining_percent}%` : "—",
     };
-    headerProps.reason = reasonFor(work);
+    const id = work.data.id, target = targetFor(work);
+    const ready = currentWorks(windowCatalogModel.read().catalog, activityModel.read(), rosterModel.read(), projectKey, entries).filter(item => item.ready);
+    const at = ready.findIndex(item => item.data.id === id);
+    const together = issueOf(work) ? ready.filter(item => issueOf(item) === issueOf(work)) : [];
+    headerProps.question = questionFor(work);
+    // The reason is said once: beside its answer when the issue asks one.
+    headerProps.reason = headerProps.question ? "" : reasonFor(work);
     headerProps.session = sessionControl(work);
+    headerProps.facts = [KINDS[t.kind], LEVELS[t.level], t.reasoning && `${capitalized(t.reasoning)} reasoning`,
+      t.verification && `Verification ${t.verification.toLowerCase()}`].filter(Boolean);
+    headerProps.position = at < 0 ? "" : `${at + 1} / ${ready.length}`;
+    headerProps.siblings = together.length < 2 ? [] : together.map(item => ({ id: item.data.id, name: nameFor(item), avatar: avatarFor(item),
+      current: item.data.id === id, onOpen: () => openWork(targetFor(item)) }));
+    headerProps.detailsOpen = detailsOpen;
+    headerProps.details = detailsOpen ? detailProps(work, t) : null;
+    headerProps.onDetails = () => {
+      detailsOpen = !detailsOpen; fullDetails.hidden = !detailsOpen;
+      const current = exactWork(target); if (current) showFull(current, false);
+      onLayout();
+    };
+    headerProps.onCopy = onCopyOutput ? () => onCopyOutput(id) : null;
+    headerProps.onAttach = onAttachFiles ? () => { if (exactWork(target)) onAttachFiles(id); } : null;
+    headerProps.onAnswer = () => onAnswer?.();
+    headerProps.onKey = onTerminalKey ? data => { if (exactWork(target)) onTerminalKey(id, data); } : null;
     fullHeader.update({ ...headerProps, previewHost: previewHeading });
     // Attachment progress may remain after another surface moves the native xterm.
     if ((rehost || !entry.terminal.querySelector(".xterm")) && work.ready && isPresented()) { mountTerminal(work.data.id, entry.terminal, { readOnly: work.retained === true, identity: targetFor(work) }); entry.revoked = false; }
@@ -280,7 +409,8 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       nameProps: nameProps(work), purpose: purposeFor(work), title: windowDisplayTitle(work.data),
       identity: `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`,
       reason, ready: work.ready, hasBoard: Boolean(boardWork(work)),
-      onOpen: () => openWork(targetFor(work)),
+      avatar: avatarFor(work), selected: work.data.id === detailId,
+      onOpen: () => openWork(targetFor(work)), onSelect: () => selectRow(work),
       onBoard: () => openBoard(exactWork(targetFor(work))),
       state: labelFor(work.state), elapsed: seconds(t.elapsed_seconds),
       model: modelFor(work, t), warnings: number(t.warning_count),
@@ -425,7 +555,141 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     updateOverview(renderedActivity);
   }
   function updateOverview(activity) {
-    overviewIsland.update({ summaryModel, onOpenIssues, rows, list, emptyHost, ...previewContent, unavailable: activity.count === null });
+    const now = view === "now" && !selected;
+    const picked = now && detailId && entries.get(detailId)?.work;
+    overviewIsland.update({ summaryModel, hasResults: Boolean(onLoadResults), onOpenIssues, rows, list, emptyHost, ...previewContent, unavailable: activity.count === null,
+      view, onView: setView, onOpenShell, holdsHost, detailHost, detail: picked ? detailProps(picked, telemetryFor(picked)) : null,
+      panelsHost, panels: now ? panelProps() : null });
+  }
+  // Agents whose terminal ended without anyone stopping them: a crash, or a
+  // restart of gwt that did not bring them back.
+  function endedAgents() {
+    if (activityModel.read().count === null) return [];
+    const { catalog } = windowCatalogModel.read(), live = new Set((activityModel.read().agents || []).map(agent => agent.window_id));
+    const key = projectKey ?? activityModel.read().snapshot?.project_key;
+    return (catalog.appState.tabs || []).filter(tab => !key || tab.project_key === key).flatMap(tab => tab.workspace?.windows || [])
+      .filter(data => data.session_id && !data.is_pm && data.preset !== "shell" && data.persist !== false && !live.has(data.id)
+        && (data.agent_id || ["agent", "claude", "codex"].includes(data.preset)))
+      .map(data => ({ data, state: stateFor(catalog.runtimeStates[data.id] ?? data.status) }))
+      .filter(({ state }) => ["error", "stopped", "interrupted"].includes(state))
+      .map(({ data, state }) => {
+        const member = (rosterModel.read().members || []).find(item => item.assignment?.session_id === data.session_id);
+        const name = member?.name || data.agent_name || "Agent";
+        return { id: data.id, name, avatar: agentAvatar(member || { name }), number: data.linked_issue_number || null,
+          title: data.dynamic_title || data.purpose_title || issueTitle(data.linked_issue_number) || data.title || "", state: labelFor(state),
+          reason: String(catalog.haltDetails?.[data.id] || "").trim(),
+          attempts: data.linked_issue_number ? issueRecord(data.linked_issue_number)?.attempts || 0 : 0,
+          onResume: onResume && state !== "interrupted" ? () => onResume(data.id) : null };
+      });
+  }
+  // Built from what this page already holds; nothing is requested for it.
+  function panelProps() {
+    const busy = new Set((activityModel.read().agents || []).map(agent => agent.session_id));
+    const idle = activityModel.read().count === null ? [] : (rosterModel.read().members || []).filter(member =>
+      member.enabled !== false && !member.is_pm && !member.assignment && !(member.active_assignments || []).length
+      && !busy.has(member.assignment?.session_id)).map(member => ({ id: member.member_id, name: member.name, avatar: agentAvatar(member) }));
+    return { failures: [], next: [], ...getIssuePanels(), idle, ended: endedAgents(), onOpenIssue, onOpenIssues, onSelectMember };
+  }
+  function historyAgents() {
+    const works = displayWorks(windowCatalogModel.read().catalog, activityModel.read(), rosterModel.read());
+    const plan = scheduleModel?.read(), snapshot = !plan?.error && plan?.snapshot;
+    const current = snapshot && snapshot.roster_revision === rosterModel.read().revision;
+    return (rosterModel.read().members || []).map(member => {
+      const now = works.filter(work => work.member?.member_id === member.member_id || (member.is_pm && work.assignment.is_pm));
+      const live = new Set(now.map(work => work.assignment.session_id));
+      const past = (member.history || []).filter(item => !live.has(item.session_id))
+        .sort((left, right) => (Date.parse(right.started_at) || 0) - (Date.parse(left.started_at) || 0));
+      return { id: member.member_id, name: member.name, avatar: agentAvatar(member), pm: Boolean(member.is_pm),
+        now: now.map(work => ({ id: work.data.id, issue: issueLabel(work), title: purposeFor(work), state: labelFor(work.state),
+          onOpen: () => openWork(targetFor(work)) })),
+        past: past.slice(0, HISTORY_LIMIT).map(item => ({ id: item.session_id, number: item.issue_number, title: item.title || (item.issue_number && issueTitle(item.issue_number)) || "",
+          result: item.result, at: clockTime(item.ended_at || item.started_at) })),
+        more: Math.max(0, past.length - HISTORY_LIMIT),
+        next: current ? (snapshot.members.find(item => item.agent_member_id === member.member_id)?.issues || [])
+          .map(item => ({ number: item.issue_number, title: issueTitle(item.issue_number) })) : null };
+    });
+  }
+  const splitWorks = () => rows.map(row => entries.get(row.id)?.work).filter(work => work?.ready && !work.assignment.is_pm);
+  function chosenSplit() {
+    const works = splitWorks(), ids = new Set(works.map(work => work.data.id));
+    if (splitIds === null) splitIds = works.slice(0, element.ownerDocument?.defaultView?.matchMedia?.("(max-width: 760px)").matches ? 1 : 2).map(work => work.data.id);
+    splitIds = splitIds.filter(id => ids.has(id));
+    if (!splitIds.length && works.length) splitIds = [works[0].data.id];
+    return splitIds;
+  }
+  function toggleSplit(id) {
+    const chosen = chosenSplit();
+    splitNote = "";
+    if (chosen.includes(id)) {
+      if (chosen.length > 1) splitIds = chosen.filter(item => item !== id);
+    } else if (chosen.length >= SPLIT_LIMIT) splitNote = `Up to ${SPLIT_LIMIT} terminals fit side by side. Hide one first.`;
+    else splitIds = [...chosen, id];
+    updateView(true);
+  }
+  function splitProps() {
+    const chosen = chosenSplit();
+    // Chosen order is the order on screen; the chips keep the list's order.
+    const works = splitWorks().map(work => ({ work, at: chosen.indexOf(work.data.id) }));
+    return { note: splitNote, onToggle: toggleSplit, choices: works.map(({ work, at }) => ({
+      id: work.data.id, name: nameFor(work), avatar: avatarFor(work), issue: issueOf(work) ? `#${issueOf(work)}` : "",
+      title: `${issueOf(work) ? `#${issueOf(work)} ` : ""}${purposeFor(work)}`, status: work.state, state: labelFor(work.state),
+      shown: at >= 0, onOpen: () => openWork(targetFor(work)) })) };
+  }
+  // Each shown terminal is the agent's own, moved into its pane; it is drawn
+  // in one place at a time.
+  const inSplit = id => view === "split" && !selected && splitIds?.includes(id);
+  function placeSplit(rehost) {
+    for (const pane of viewHost.querySelectorAll(".works-split-pane")) {
+      const entry = entries.get(pane.dataset.windowId), host = pane.querySelector(".works-split-host");
+      if (!entry) continue;
+      const moved = entry.terminal.parentElement !== host;
+      if (moved) host.append(entry.terminal);
+      if ((moved || rehost || entry.revoked) && entry.work.ready && isPresented()) {
+        mountTerminal(entry.work.data.id, entry.terminal, { readOnly: entry.work.retained === true, identity: targetFor(entry.work) });
+        entry.revoked = false;
+      }
+    }
+  }
+  function updateView(rehost = false) {
+    nowHost.hidden = view !== "now"; viewHost.hidden = view === "now";
+    if (view === "split") {
+      const chosen = selected ? [] : chosenSplit();
+      let moved = false;
+      // Leave a pane before React removes it.
+      for (const pane of viewHost.querySelectorAll(".works-split-pane")) {
+        const entry = entries.get(pane.dataset.windowId);
+        if (entry && !chosen.includes(pane.dataset.windowId) && !(selected && entry.terminal === selected.root)) { park(entry); moved = true; }
+      }
+      if (selected) return;
+      const before = viewHost.querySelectorAll(".works-split-pane").length;
+      viewIsland.update({ view, split: splitProps() });
+      placeSplit(rehost);
+      if (moved || rehost || before !== chosen.length) onLayout();
+      return;
+    }
+    viewIsland.update(view === "history" ? { view, history: historyAgents(), onOpenIssue, onOpenAgents }
+      : view === "results" ? { view, results, onReload: loadResults } : { view });
+  }
+  function setView(next) {
+    if (view === next) return;
+    if (view === "split") for (const entry of entries.values()) if (splitIds?.includes(entry.work.data.id)) park(entry);
+    view = next; splitNote = ""; element.dataset.view = view;
+    if (view === "history") onOpenHistory();
+    if (view === "results" && !results.loading) loadResults();
+    updateOverview(renderedActivity); updateView(true);
+    if (view !== "split") onLayout();
+  }
+  function loadResults() {
+    resultsRequest += 1;
+    const sent = onLoadResults(resultsRequest);
+    results = sent ? { ...results, error: "", loading: true } : { ...results, loading: false, error: "Not connected. Try again when the connection is back." };
+    if (view === "results") updateView();
+  }
+  function applyResults(event) {
+    if (event?.request_id !== resultsRequest) return false;
+    results = event.error ? { ...results, loading: false, error: event.error } : { rows: event.rows || [], error: "", loading: false };
+    if (view === "results") updateView();
+    return true;
   }
   function render(rehost) {
     if (disposed) return;
@@ -436,6 +700,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     element.style.setProperty("--works-preview-lines", String(lines));
     const catalog = windowCatalogModel.read().catalog, activity = activityModel.read(), roster = rosterModel.read();
     const works = displayWorks(catalog, activity, roster), ids = new Set(works.map(work => work.data.id));
+    if (!ids.has(detailId)) detailId = (works.find(work => work.state === "waiting") ?? works[0])?.data.id ?? null;
     let changed = false;
     for (const [id, entry] of entries) if (!ids.has(id) || !works.some(work => work.data.id === id && sameIdentity(work, entry.work))) {
       releaseEntry(entry, "identity-ended");
@@ -448,7 +713,13 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       const entry = entries.get(work.data.id);
       return updateEntry(entry, work, maximum);
     });
+    works.forEach((work, index) => {
+      const issue = issueOf(work), count = issue ? works.filter(item => issueOf(item) === issue).length : 0;
+      if (count > 1 && (index === 0 || issueOf(works[index - 1]) !== issue)) rows[index].group = { number: issue, title: issueTitle(issue) || purposeFor(work), count };
+    });
+    renderedActivity = activity;
     updateOverview(activity);
+    if (view !== "now" && view !== "results") updateView(changed || rehost);
     for (const [key, value] of Object.entries({ total: finite(today.input_tokens) && finite(today.output_tokens) ? number(today.input_tokens + today.output_tokens) : "—", input: number(today.input_tokens), cache: number(today.cache_tokens), output: number(today.output_tokens) })) element.querySelector(`[data-metric="today-${key}"]`).textContent = value;
     element.querySelector('[data-metric="today-landed"]').textContent = number(telemetry.landed);
     for (const key of ["today", "fleet"]) {
@@ -477,7 +748,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     }
     if (isPresented()) for (const entry of entries.values()) {
       if (!entry.work.ready) continue;
-      if (!selected || entry.work.data.id !== selected.window_id) park(entry, rehost || !entry.previewMounted);
+      if ((!selected || entry.work.data.id !== selected.window_id) && !inSplit(entry.work.data.id)) park(entry, rehost || !entry.previewMounted);
       if (!entry.previewMounted) {
         entry.cleanup = mountPreview(entry.work.data.id, entry.row.querySelector(".work-tail"), { tailLines: previewLines() });
         entry.previewMounted = true;
@@ -502,17 +773,18 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     windowCatalogModel.subscribeFrame(state => state.catalog, value => { if (value !== renderedCatalog) render(false); }),
     activityModel.subscribeFrame(state => state, value => { if (value !== renderedActivity) render(false); }),
     rosterModel.subscribeFrame(state => state, value => { if (value !== renderedRoster) render(false); }),
+    scheduleModel?.subscribeFrame(state => state, () => { if (view === "history") updateView(); }),
     systemSettingsModel?.subscribeFrame(state => state.worksPreviewLines, () => render(false)),
     workProjectionModel?.subscribeFrame(state => state?.projection?.active_works, () => {
       rows = rows.map(row => ({ ...row, hasBoard: Boolean(boardWork(entries.get(row.id).work)) }));
       updateOverview(renderedActivity);
     }),
   ];
-  return { element, prepareWorkspaceReconciliation,
+  return { element, prepareWorkspaceReconciliation, applyResults,
     nativeIdentity: (id, root) => { const entry = entries.get(id); return entry?.terminal === root ? targetFor(entry.work) : null; },
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
     sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false), setPreviewHost,
     contains: id => !!exactWork(id), isVisible: id => !element.hidden && !!exactWork(id),
-    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); setPreviewHost(null); overviewIsland.unmount(); fullHeader.unmount(); rows = []; for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
+    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); setPreviewHost(null); overviewIsland.unmount(); viewIsland.unmount(); fullHeader.unmount(); rows = []; for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
   };
 }
