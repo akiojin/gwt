@@ -1253,7 +1253,7 @@ test("the Tasks screen shows every open task under its theme and fits every widt
   const sections = page.locator(".task-section");
   await expect(sections.locator("h2")).toHaveText(["Monthly report", "Faster start", "First release", "No theme"]);
   await expect(sections.nth(0).locator(".knowledge-row")).toHaveCount(4);
-  await expect(sections.nth(0).locator(".task-progress")).toContainText("1 / 5");
+  await expect(sections.nth(0).locator(".task-tally")).toContainText("1 / 5");
   await expect(sections.nth(2), "a finished theme is folded").toContainText("Almost done");
   await expect(sections.nth(2).locator(".task-section__fold")).toHaveAttribute("aria-expanded", "false");
   await expect(row(page, 70), "a theme is no task").toHaveCount(0);

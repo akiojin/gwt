@@ -163,13 +163,13 @@ test.describe("Themes", () => {
 
     await expect(tasks.locator(".task-section h2")).toHaveText(["Full screen refresh", "Daemon shutdown fix", "No theme"]);
     await expect(section(page, 7007).locator(".knowledge-row-title")).toHaveText(["End-to-end regression check", "Shared status bar"]);
-    await expect(section(page, 7007).locator(".task-progress")).toHaveText("1 / 4");
+    await expect(section(page, 7007).locator(".task-tally")).toHaveText("1 / 4");
     await expect(section(page, 7541)).toContainText("Almost done");
     await expect(section(page, "none").locator(".knowledge-row-title")).toHaveText(["Task of its own"]);
     // AC-2: the number the backend counted.
     await expect(tasks.locator('[data-count="done-today"]')).toHaveText("5");
     // The bar is drawn: a quarter of its track for one of four issues.
-    const bar = section(page, 7007).locator(".task-progress__bar");
+    const bar = section(page, 7007).locator(".task-tally__bar");
     const [track, fill] = await Promise.all([bar.boundingBox(), bar.locator("i").boundingBox()]);
     expect(Math.round((fill!.width / track!.width) * 100)).toBe(25);
     await page.screenshot({ path: info.outputPath("themes-list.png"), fullPage: true });
