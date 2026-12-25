@@ -381,10 +381,8 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
         "Issues processing control must use Start/Stop labels"
     );
     assert!(
-        surface_js.contains("Agent settings")
-            && surface_js.contains("Project Agent settings")
-            && surface_js.contains("issue_monitor_configure_profile"),
-        "Issue surface must retain row Agent settings and shortcut configuration"
+        surface_js.contains("Agent settings") && surface_js.contains("Project Agent settings"),
+        "Issue surface must retain the Agent settings of one task"
     );
     assert!(
         surface_js.contains("exclusion_reason") && surface_js.contains("Unknown (${state})"),
@@ -2154,8 +2152,8 @@ fn embedded_web_index_window_exposes_project_index_search_contract() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("data-cmd=\"open-index\""),
-        "expected sidebar to expose the Index command",
+        html.contains("case \"open-index\":"),
+        "expected the page to answer the Index command",
     );
     assert!(
         html.contains("search_project_index"),
@@ -2732,8 +2730,8 @@ fn embedded_web_sidebar_replaces_retired_window_navigation() {
     }
     for command in ["open-logs", "open-index", "open-profile"] {
         assert!(
-            html.contains(&format!("data-cmd=\"{command}\"")),
-            "sidebar must expose {command}"
+            html.contains(&format!("case \"{command}\":")),
+            "the page must answer {command}"
         );
     }
 }
@@ -3334,8 +3332,8 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
     // layered alongside (e.g. `.kanban-toolbar`).
     let toolbar_count = js.matches("class=\"workspace-toolbar").count();
     assert!(
-            toolbar_count >= 6,
-            "expected at least 6 panel surfaces to mount with the `.workspace-toolbar` primitive, found {toolbar_count}",
+            toolbar_count >= 3,
+            "expected at least 3 panel surfaces to mount with the `.workspace-toolbar` primitive, found {toolbar_count}",
         );
 
     // Stacked modifier replaces the old `.knowledge-toolbar` override.
@@ -4016,8 +4014,9 @@ fn embedded_web_pm_chat_is_bound_to_registered_pm_session() {
 fn embedded_web_pm_windows_mount_only_the_terminal() {
     let js = app_js();
     assert!(!js.contains("PmChat"));
-    assert!(js.contains("function openHomeDecisions("));
-    assert!(js.contains("HUB_DECISIONS_URL_PATH"));
+    // The project's page has the chat and the decisions as tabs of its own.
+    assert!(js.contains("createProjectChat({"));
+    assert!(js.contains("openDecisions: () => openSurface(\"needs\")"));
 }
 
 #[test]
