@@ -1149,7 +1149,11 @@ fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
         .items
         .iter()
         .filter(|item| item.status == DecisionStatus::Answered && item.kind.reaches_user())
-        .filter_map(|item| item.answer.as_ref().map(|said| (said.answered_at, item, said)))
+        .filter_map(|item| {
+            item.answer
+                .as_ref()
+                .map(|said| (said.answered_at, item, said))
+        })
         .collect();
     answered.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
     QueueSnapshot {
