@@ -123,10 +123,9 @@ fn decide_consent(root: &Path, id: &str, prompt: &str) -> Result<Option<bool>, S
                     .as_ref()
                     .is_some_and(|answer| answer.by == AnsweredBy::User) =>
         {
-            Ok(Some(
-                item.answer
-                    .is_some_and(|answer| consents_to_send(&answer.text)),
-            ))
+            Ok(Some(item.answer.as_ref().is_some_and(|answer| {
+                consents_to_send(item.picked_option().unwrap_or(&answer.text))
+            })))
         }
         Some(item) if item.status == DecisionStatus::Open => Ok(None),
         _ => {
@@ -3096,7 +3095,17 @@ mod tests {
     #[test]
     fn foreign_feedback_waits_in_decide_until_the_user_answers() {
         use gwt_core::decision_queue::{self, AnsweredBy, DecisionKind, Waiter};
-        for (answer, sends) in [(FEEDBACK_SEND, true), (FEEDBACK_KEEP_LOCAL, false)] {
+        // The screens send a pressed option with its number in front.
+        let pressed = [
+            format!("1. {FEEDBACK_SEND}"),
+            format!("2. {FEEDBACK_KEEP_LOCAL}"),
+        ];
+        for (answer, sends) in [
+            (FEEDBACK_SEND, true),
+            (FEEDBACK_KEEP_LOCAL, false),
+            (pressed[0].as_str(), true),
+            (pressed[1].as_str(), false),
+        ] {
             let home = tempfile::tempdir().unwrap();
             let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
             let (dir, store, record) = report("https://github.com/acme/app.git");

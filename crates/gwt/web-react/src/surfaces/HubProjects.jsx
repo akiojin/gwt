@@ -86,7 +86,7 @@ export function HubProjects({ store, actions }) {
       </header>
       <input type="search" className="gwt-hub__search" data-hub-search="" aria-label="Search projects" placeholder="Search projects…"
         hidden={search === null} value={search ?? ""} onInput={event => actions.search(event.currentTarget.value)} />
-      <Section id="gwt-hub-orphans-title" title="Still shutting down" list="orphans" hidden={!orphans.length} items={orphans} empty=""
+      <Section id="gwt-hub-orphans-title" title="Still shutting down" list="orphans" hidden={!orphans.length} items={orphans.filter(project => project.shown)} empty="No project matches."
         copy="These projects were closed but did not finish shutting down. Retry to finish it." row={project => <OrphanRow project={project} actions={actions} />}>
         <button type="button" className="text-button" data-hub-action="refresh-orphans" onClick={actions.checkOrphans}>Check again</button>
       </Section>

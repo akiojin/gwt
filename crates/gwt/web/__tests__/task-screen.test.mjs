@@ -72,7 +72,7 @@ test("the screen reads its task when it is shown, and follows the page while it 
   at.close();
 });
 
-test("what agents put on record about the task stands in its conversation, and is read again when the messages change", () => {
+test("what agents put on record about the task stands in its conversation, and is read again when the messages change", async () => {
   const at = page(), asked = () => at.asked("load_task_notes");
   const post = (id, minute, extra = {}) => ({ id, kind: "decision", author: "agent", origin_agent_name: "Mika", title: id, body: `about ${id}`, related_owners: ["#7"], created_at: `2026-12-25T01:0${minute}:00Z`, ...extra });
   const shown = () => [...at.host.querySelectorAll("[data-note]")].map(node => node.dataset.note);
@@ -90,12 +90,20 @@ test("what agents put on record about the task stands in its conversation, and i
   assert.equal(asked().length, 2, "a change during a read is read once after it");
   at.screen.receive({ kind: "task_notes", request_id: 2, issue_number: 7, entries: [], error: "The messages could not be read." });
   assert.deepEqual(shown(), ["tabs"], "a failed read takes nothing away");
+  at.screen.receive({ kind: "task_notes_changed" });
+  const unowned = { related_owners: [] };
+  at.screen.receive({ kind: "task_notes", request_id: 3, issue_number: 7, error: "The questions could not be read.",
+    entries: [post("plain", 1, unowned), post("named", 2, { parent_id: "plain" }), post("untagged", 3, { ...unowned, parent_id: "plain" }), post("other", 4, unowned)] });
+  assert.deepEqual(shown(), ["plain"], "what could be read is shown");
+  at.click('[data-note="plain"] button');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(at.host.querySelector('[data-note="plain"]').textContent, /about plain.*about named.*about untagged/s, "a thread that names the task once is whole");
   at.screen.open(8);
   assert.equal(asked().at(-1).issue_number, 8);
   assert.equal(at.screen.receive({ kind: "task_notes", request_id: 2, issue_number: 7, entries: [post("late", 2)] }), false);
   assert.deepEqual(shown(), []);
   at.screen.connected();
-  assert.equal(asked().length, 4, "read again after the connection came back");
+  assert.equal(asked().length, 5, "read again after the connection came back");
   at.close();
 });
 
@@ -124,11 +132,25 @@ test("the question a task waits with is answered under its conversation", () => 
   assert.ok(box());
   assert.equal(result({ ok: false, error: "Answered already." }), true);
   assert.match(box().querySelector('[role="alert"]').textContent, /Answered already\./);
+  notes({ error: "gwt is busy." });
+  assert.match(box().querySelector('[role="alert"]').textContent, /Answered already\./, "a read that failed does not take the question away");
   at.click('[data-option="0"]');
   assert.equal(result({ ok: true }), true);
   assert.equal(box(), null);
   notes({ question });
   assert.equal(box(), null, "a reply from before the answer does not ask again");
+  at.close();
+});
+
+test("a connection that went while another screen stood here leaves no read waiting", () => {
+  const at = page(), asked = () => at.asked("load_task_notes");
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  at.screen.setHost(null);
+  at.screen.connected();
+  assert.equal(asked().length, 1, "a screen that is not shown reads nothing");
+  at.screen.setHost(at.host);
+  assert.equal(asked().length, 2, "it is read again when it is shown");
   at.close();
 });
 
