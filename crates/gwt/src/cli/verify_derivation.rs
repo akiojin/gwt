@@ -2280,8 +2280,8 @@ mod tests {
             workflow_cargo_tests("nightly.yml", "test-windows-default-parallel"),
             vec![
                 format!("{nightly_gate} --no-run"),
-                format!("{nightly_core} --no-run"),
                 nightly_gate.clone(),
+                format!("{nightly_core} --no-run"),
                 nightly_core,
             ],
             "CI's Windows Rust gate changed — update verify.plan derivation with it (#4182)"
