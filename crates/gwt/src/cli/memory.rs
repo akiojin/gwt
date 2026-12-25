@@ -5,7 +5,7 @@ use std::{
 };
 
 use gwt_core::timestamp::{parse_utc_date, UtcTimestamp};
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use super::{CliEnv, CliParseError};
 
@@ -189,5 +189,5 @@ fn format_memory_entry(date: &str, add: &MemoryAddCommand) -> String {
 }
 
 fn io_as_spec_error(err: std::io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }

@@ -167,19 +167,10 @@ impl AppRuntime {
         if let Some(identity) = identity {
             identity.save(probe.as_ref())?;
         }
-        let mut found = checks::run(&checks::SETUP_TOOLS, probe);
-        // Any other tool counts once it is signed in. One that is not has no
-        // row: the setup only offers the tools in SETUP_TOOLS.
-        for agent in installed
-            .iter()
-            .filter_map(|id| gwt_agent::resolve_agent_id(id))
-            .filter(|agent| !checks::SETUP_TOOLS.contains(&agent.command()))
-        {
-            let tool = agent.command();
-            if let Some(sign_in) = gwt::account_homes::sign_in_state(tool, None) {
-                found.push(checks::SetupCheck::signed_in(tool, sign_in.identity));
-            }
-        }
+        let known = checks::ThisMachine {
+            installed: installed.to_vec(),
+        };
+        let found = checks::run(&checks::setup_tools(), probe, Arc::new(known));
         Ok(BackendEvent::SetupChecks {
             can_continue: checks::can_continue(&found),
             checks: found,

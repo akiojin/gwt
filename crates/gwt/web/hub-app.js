@@ -70,6 +70,7 @@ const SETUP_EVENT_KINDS = new Set([
   "setup_checks",
   "first_run_setup_error",
   "supported_agent_maintenance",
+  "execution_environment_error",
   "pool_account_login_started",
   "pool_account_login_output",
   "pool_account_login_finished",

@@ -5331,7 +5331,7 @@ mod tests {
     // Issue #5016 AC-14 (T-TRES): a reply that ends a pending UI state or
     // mutates a model the UI never re-reads must survive a lossy flood.
     // Dropping one left the surface waiting until the next reconnect.
-    const REQUEST_TERMINAL_RESPONSES: [&str; 15] = [
+    const REQUEST_TERMINAL_RESPONSES: [&str; 16] = [
         "branch_cleanup_result",
         "clone_project_done",
         "clone_project_parent_selected",
@@ -5345,6 +5345,7 @@ mod tests {
         "ui_trace_saved",
         "hook_doctor",
         "bug_report",
+        "developer_mode",
         "orphan_daemon_result",
         "project_closed",
     ];

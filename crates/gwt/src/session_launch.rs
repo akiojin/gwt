@@ -1009,6 +1009,13 @@ mod tests {
             .contains("Codex から Claude Code（session successo）に引き継ぎ"));
         assert!(comments[2].body.contains("が PR #43 を作成"));
         assert!(comments[3].body.contains("が対応を完了"));
+
+        // The work goes back to the first tool.
+        assert!(record_named_issue_assignment(&client, &session, Some("Claude Code")).unwrap());
+        assert!(!record_named_issue_assignment(&client, &session, None).unwrap());
+        let comments = client.comments(IssueNumber(42));
+        assert_eq!(comments.len(), 5);
+        assert!(comments[4].body.contains("Claude Code から Codex"));
     }
 
     #[test]
