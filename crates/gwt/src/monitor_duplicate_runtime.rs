@@ -946,6 +946,7 @@ fn reconcile_project(
     inventory: &crate::session_inventory::SessionInventory,
 ) -> io::Result<()> {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        // test-hygiene: allow-wall-clock-deadline The bound the host puts on one Project pass; only a stuck pass reaches it.
         std::time::Instant::now() + Duration::from_secs(5),
     );
     let census = publish_project_census(project_root, sessions_dir, entries)?;
