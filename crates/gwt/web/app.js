@@ -5133,6 +5133,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     boardStateMap.get(windowId)?.worksIsland?.unmount();
                     boardStateMap.get(windowId)?.timelineIsland?.unmount();
                     boardStateMap.get(windowId)?.composerIsland?.unmount();
+                    boardStateMap.get(windowId)?.frameIsland?.unmount();
                     boardStateMap.delete(windowId);
                     logStateMap.get(windowId)?.logsIsland?.unmount();
                     logStateMap.delete(windowId);
