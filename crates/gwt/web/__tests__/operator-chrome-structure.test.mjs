@@ -4392,3 +4392,11 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
   }
   assert.match(document.getElementById("op-strip-issue-monitor").getAttribute("title"), /starts agents on queued Issues automatically/);
 });
+
+test("a failed attachment's message wraps instead of being cut off", () => {
+  const rule = inlineStyle.match(
+    /\.attachment-progress\[data-state="error"\] \.attachment-progress__label \{([^}]*)\}/,
+  )?.[1] || "";
+  assert.match(rule, /white-space:\s*normal/);
+  assert.match(rule, /overflow-wrap:\s*anywhere/);
+});

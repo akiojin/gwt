@@ -469,7 +469,7 @@ test.describe("Browser file drop attachments", () => {
     await page.screenshot({ path: testInfo.outputPath("attachment-replacement.png") });
   });
 
-  test("unknown receipts stay visible at 400px and late progress cannot revive or resend them", async ({ page }) => {
+  test("unknown receipts stay visible at 400px and late progress cannot revive or resend them", async ({ page }, testInfo) => {
     if (!fileDropBase) await installEmbeddedRoutes(page);
     await installFileDropBackend(page);
     await page.goto(fileDropAppUrl);
@@ -489,6 +489,10 @@ test.describe("Browser file drop attachments", () => {
     const bounds = (await progress.boundingBox())!;
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(400);
+    const cutOff = await progress.locator(".attachment-progress__label")
+      .evaluate((label) => label.scrollWidth > label.clientWidth || label.scrollHeight > label.clientHeight);
+    expect(cutOff, "the whole message can be read").toBe(false);
+    await page.screenshot({ path: testInfo.outputPath("attachment-outcome-unknown-400px.png") });
     expect(await attachFilesMessages(page)).toHaveLength(1);
   });
 
