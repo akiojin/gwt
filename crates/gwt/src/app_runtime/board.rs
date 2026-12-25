@@ -857,7 +857,7 @@ impl AppRuntime {
         project_root: &Path,
     ) -> Vec<OutboundEvent> {
         let job = self.board_projection_refresh_job(project_root);
-        let (refreshed, _) = run_board_projection_refresh(job, BoardScopedViews::new());
+        let (refreshed, _) = run_board_projection_refresh(job, BoardScopedViews::default());
         self.apply_board_projection_refresh(refreshed)
     }
 }
@@ -942,9 +942,16 @@ pub(crate) struct BoardDecisionNotification {
     pub(super) session_id: String,
 }
 
-/// Scoped Board views of one project, by Board window, kept between refreshes
-/// so a post is applied incrementally instead of rescanning the history.
-pub(crate) type BoardScopedViews = HashMap<String, coordination::ScopedBoardView>;
+/// What one project's refreshes hand to the next.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BoardScopedViews {
+    /// By Board window, so a post is applied incrementally instead of
+    /// rescanning the history.
+    pub(crate) windows: HashMap<String, coordination::ScopedBoardView>,
+    /// How many posts there were and when the last one changed: the same twice
+    /// is a repeated notice.
+    pub(crate) latest: Option<(usize, Option<UtcTimestamp>)>,
+}
 
 /// Issue #4406: refresh every Board window of a project. Runs off the GUI
 /// event loop; the views of windows that no longer exist are dropped.
@@ -956,7 +963,7 @@ pub(crate) fn run_board_projection_refresh(
         context: job.context.clone(),
         ..Default::default()
     };
-    let mut retained = BoardScopedViews::new();
+    let mut retained = BoardScopedViews::default();
     let Some(context) = job.context.as_ref() else {
         return (refreshed, retained);
     };
@@ -1003,14 +1010,15 @@ pub(crate) fn run_board_projection_refresh(
             coordination::BoardAudienceScope::All
         } else {
             let Ok(scope) = gui_default_board_scope_for_project(&window.tab_project_root) else {
-                if let Some(previous) = views.remove(&window.window_id) {
-                    retained.insert(window.window_id, previous);
+                if let Some(previous) = views.windows.remove(&window.window_id) {
+                    retained.windows.insert(window.window_id, previous);
                 }
                 continue;
             };
             scope
         };
         let previous = views
+            .windows
             .remove(&window.window_id)
             .filter(|view| view.scope == scope);
         let known = previous.as_ref().map(|view| {
@@ -1037,7 +1045,7 @@ pub(crate) fn run_board_projection_refresh(
             previous.clone(),
         ) else {
             if let Some(previous) = previous {
-                retained.insert(window.window_id, previous);
+                retained.windows.insert(window.window_id, previous);
             }
             continue;
         };
@@ -1082,7 +1090,7 @@ pub(crate) fn run_board_projection_refresh(
                     Err(error) => {
                         tracing::warn!(%error, "failed to load Board catch-up entries");
                         if let Some(previous) = previous {
-                            retained.insert(window.window_id, previous);
+                            retained.windows.insert(window.window_id, previous);
                         }
                         continue;
                     }
@@ -1090,7 +1098,7 @@ pub(crate) fn run_board_projection_refresh(
             }
         }
         let has_more_before = view.board.has_more_before;
-        retained.insert(window.window_id.clone(), view);
+        retained.windows.insert(window.window_id.clone(), view);
         if entries.is_empty() {
             continue;
         }
@@ -1109,6 +1117,21 @@ pub(crate) fn run_board_projection_refresh(
                     has_more_before,
                 }
             },
+        ));
+    }
+    retained.latest = Some((
+        snapshot.board.total_entries,
+        snapshot
+            .board
+            .entries
+            .iter()
+            .map(|entry| entry.updated_at)
+            .max(),
+    ));
+    if retained.latest != views.latest {
+        refreshed.events.push(OutboundEvent::project(
+            context.project_key.clone(),
+            BackendEvent::TaskNotesChanged {},
         ));
     }
     if let (Some(root), Some(entry)) = (

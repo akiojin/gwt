@@ -55,7 +55,10 @@ async function openProject(page: Page, path = "") {
           record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } }, conversation } }
           : message.kind === "load_session_work" ? { kind: "session_work", work: { id: message.work_id, has_older: false,
             steps: [{ id: "s1", kind: "shell", tool: "Bash", title: "pnpm test", state: "done", output: "6 passed" }] } }
-          : message.kind === "pane_send_input" ? { kind: "pane_send_result", ok: true } : null;
+          : message.kind === "pane_send_input" ? { kind: "pane_send_result", ok: true }
+          : message.kind === "answer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "answer", ok: true }
+          : message.kind === "load_task_notes" ? { kind: "task_notes", issue_number: message.issue_number, ...(window as any).__taskScreenNotes ?? { entries: [] } } : null;
+        if (message.kind === "answer_decision") delete (window as any).__taskScreenNotes.question;
         if (reply) this.emit({ ...reply, session_id: message.session_id, request_id: message.request_id });
       }
       close() { this.readyState = 3; this.dispatchEvent(new CloseEvent("close")); }
@@ -71,6 +74,34 @@ async function openProject(page: Page, path = "") {
 for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 860 }, phone: { width: 390, height: 844 } })) {
   test.describe(`a task of the navigation on a ${name}`, () => {
     test.use({ viewport, deviceScaleFactor: 1 });
+
+    test("shows what was put on record, and takes the answer it waits for", async ({ page }, info) => {
+      await page.addInitScript(() => {
+        const post = (id: string, kind: string, minute: number, title: string, body: string, extra = {}) => ({ id, kind, title, body, author: "Claude Code", author_kind: "agent",
+          origin_agent_name: "Mika", related_owners: ["#8231"], created_at: `2026-12-25T01:0${minute}:00Z`, updated_at: `2026-12-25T01:0${minute}:00Z`, ...extra });
+        (window as any).__taskScreenNotes = {
+          entries: [post("n1", "decision", 3, "One tab for each command", "A second run of the same command reuses its tab."),
+            post("n2", "handoff", 5, "The styles are ready", "The tab bar follows the side list. What is left: the keyboard.")],
+          question: { id: "d1", issue: 8231, question: "Should a finished command keep its tab?", options: ["Keep it until it is closed", "Close it after ten minutes"], recommendation: "Keep it until it is closed" },
+        };
+      });
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      const notes = screen.locator("[data-note]");
+      await expect(notes).toHaveCount(2);
+      await expect(notes.first()).toContainText("One tab for each command");
+      const question = screen.locator("[data-question=d1]");
+      await expect(question).toContainText("Should a finished command keep its tab?");
+      await expect(question).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-screen-notes");
+      await notes.first().getByRole("button").first().click();
+      await expect(notes.first()).toContainText("reuses its tab");
+      await question.getByRole("button", { name: "Keep it until it is closed" }).click();
+      await expect(question).toHaveCount(0);
+      expect((await sent(page)).filter(message => message.kind === "answer_decision")).toMatchObject([
+        { id: APP_PROJECT_KEY, decision_id: "d1", answer: "1. Keep it until it is closed" }]);
+    });
 
     test("opens on its conversation, and its terminal is the agent's own", async ({ page }, info) => {
       const screen = await openProject(page);

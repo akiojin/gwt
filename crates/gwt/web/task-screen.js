@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createTaskConversation } from "./task-conversation.js";
-import { taskOf } from "./task-sessions.js";
+import { notesOf, questionFrom, taskOf } from "./task-sessions.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 
 // The screen of one task on a project's page (task-conversation-screen). It
@@ -10,28 +10,75 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 // `read` gives the page's own state as `taskOf` needs it. `openTerminal` puts an
 // agent's terminal into an element and returns how to give it back, and
 // `terminalActions` copies from it, attaches files to it and sends it keys.
-export function createTaskScreen({ document, read, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onBack }) {
+// `project` is the page's own key: a decision is answered in its queue.
+export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenDecisions, onBack }) {
   const element = createDetachedIslandContainer(document);
   const place = createUiStateStore({ number: null, title: "", shown: false });
   const talk = createTaskConversation({
     // The PM's window counts its own requests on this connection.
     send, onStop, requestsAfter: 1_000_000_000,
     onRetry: task => send({ kind: "issue_monitor_requeue", issue_number: task.number }),
+    onAnswer: answerQuestion,
   });
-  const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions, openIssue: () => onOpenIssue(place.read().number) }, openTerminal, onBack };
+  const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions, openIssue: () => onOpenIssue(place.read().number), openDecisions: onOpenDecisions }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null;
+  // What was put on record about the task on the screen, read when it is shown
+  // and again after the project's messages changed, one read at a time.
+  const nothing = number => ({ number, list: [], question: null });
+  let notes = nothing(null), answered = null, reading = null, changed = false, reads = 0;
+  function readNotes() {
+    const { number, shown } = place.read();
+    if (!shown || number === null) return;
+    if (reading?.number === number) { changed = true; return; }
+    changed = false;
+    const id = ++reads;
+    reading = send({ kind: "load_task_notes", request_id: id, issue_number: number }) === "unavailable" ? null : { id, number };
+  }
+  function receiveNotes(event) {
+    if (event.kind === "task_notes_changed") { readNotes(); return true; }
+    if (reading?.id !== event.request_id) return false;
+    const { number } = reading;
+    reading = null;
+    // A read that failed takes nothing away from what stands there.
+    const before = notes.number === number ? notes : nothing(number), asked = event.question;
+    notes = { number, list: event.error ? before.list : notesOf(number, event.entries || []),
+      question: asked && asked.id !== answered ? { ...questionFrom(asked), ...(before.question?.id === asked.id && answering(before.question)) } : null };
+    draw();
+    if (changed) readNotes();
+    return true;
+  }
+  // One answer is on its way at a time; what came of it stands at the question.
+  const answering = question => ({ status: question.status, error: question.error, requestId: question.requestId });
+  const mark = state => { notes = { ...notes, question: { ...notes.question, ...state } }; draw(); };
+  function answerQuestion(question, index) {
+    if (notes.question?.id !== question.id || notes.question.status === "sending") return;
+    const requestId = ++reads;
+    const went = send({ kind: "answer_decision", id: project, request_id: requestId, decision_id: question.id, answer: `${index + 1}. ${question.options[index]}` });
+    mark(went === "sent" ? { status: "sending", error: null, requestId } : { status: "failed", error: "Not connected to gwt. Answer again when the connection is back." });
+  }
+  function receiveAnswer(event) {
+    const mine = event.id === project && notes.question?.status === "sending" && event.request_id === notes.question.requestId;
+    if (mine && event.ok) {
+      answered = event.decision_id;
+      notes = { ...notes, question: null };
+      draw();
+    } else if (mine) mark({ status: "failed", error: event.error || "The answer was not recorded." });
+    // Answered somewhere else, it is not asked here any more either.
+    readNotes();
+    return mine;
+  }
   const taskFor = (number, title) => taskOf(number, { ...read(), title });
   const draw = () => {
     const { number, title, shown } = place.read();
     if (!shown || number === null) return;
     drawn = number;
-    const task = taskFor(number, title);
+    const task = { ...taskFor(number, title), ...(notes.number === number ? { notes: notes.list, question: notes.question } : {}) };
     talk.show(task);
     const session = task.sessions.find(({ windowId }) => windowId && windowId === wanted);
     wanted = null;
     if (session) talk.actions.select(session.id);
   };
-  const stops = [place.subscribe(state => state, draw), ...sources.map(source => source.subscribeFrame(state => state, draw))];
+  const stops = [place.subscribe(state => state, draw), place.subscribe(({ number, shown }) => shown ? number : null, readNotes), ...sources.map(source => source.subscribeFrame(state => state, draw))];
   return {
     // Whether the task has something to show: an agent, or why none started.
     // With `windowId`, whether that window's agent is one of the task's.
@@ -63,9 +110,17 @@ export function createTaskScreen({ document, read, sources = [], send, openTermi
       island = null;
       removeIslandContainer(element);
     },
-    receive: talk.receive,
+    receive: event => ["task_notes", "task_notes_changed"].includes(event?.kind) ? receiveNotes(event)
+      : event?.kind === "decision_result" ? receiveAnswer(event) : talk.receive(event),
     // What was said while the connection was away is read again.
-    connected() { if (island) talk.refresh(); },
+    connected() {
+      if (!island) return;
+      talk.refresh();
+      reading = null;
+      // Whether an answer arrived before the connection went is read again.
+      if (notes.question?.status === "sending") mark({ status: null, error: null });
+      readNotes();
+    },
     dispose() { for (const stop of stops) stop(); talk.dispose(); island?.unmount(); },
   };
 }

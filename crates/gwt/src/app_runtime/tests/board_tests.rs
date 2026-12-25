@@ -463,7 +463,7 @@ fn board_refresh_sends_only_changed_entries_and_suppresses_duplicate_notificatio
         runtime.board_projection_refresh_job(&repo),
         Default::default(),
     );
-    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.events.len(), 2);
     let new = entry("**new**");
     post_entry(&repo, new.clone()).unwrap();
     let (next, views) = super::super::board::run_board_projection_refresh(
@@ -473,7 +473,7 @@ fn board_refresh_sends_only_changed_entries_and_suppresses_duplicate_notificatio
     assert!(
         matches!(&next.events[..], [OutboundEvent {
         event: BackendEvent::BoardEntries { entries, .. }, ..
-    }] if entries.len() == 1 && entries[0].id == new.id
+    }, OutboundEvent { event: BackendEvent::TaskNotesChanged {}, .. }] if entries.len() == 1 && entries[0].id == new.id
         && entries[0].body == "**new**"),
         "a post must send only its changed entry: {:?}",
         next.events
@@ -565,7 +565,7 @@ fn the_logs_screen_lists_the_messages_between_agents() {
     assert!(
         matches!(&next.events[..], [OutboundEvent {
         event: BackendEvent::LogMessages { messages, .. }, ..
-    }] if messages.len() == 1 && messages[0].issue.is_none()),
+    }, OutboundEvent { event: BackendEvent::TaskNotesChanged {}, .. }] if messages.len() == 1 && messages[0].issue.is_none()),
         "one message, and no Board payload: {:?}",
         next.events
     );
@@ -626,7 +626,7 @@ fn board_refresh_catches_up_burst_beyond_hot_projection_and_resets_scope() {
     assert!(
         matches!(&burst.events[..], [OutboundEvent {
         event: BackendEvent::BoardEntries { entries, .. }, ..
-    }] if entries.len() == count && entries.iter().all(|entry| entry.body == "burst")),
+    }, OutboundEvent { event: BackendEvent::TaskNotesChanged {}, .. }] if entries.len() == count && entries.iter().all(|entry| entry.body == "burst")),
         "all posts since the cursor, including outside the hot window, must arrive"
     );
     runtime.board_all_view_windows.remove(&id);

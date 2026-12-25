@@ -470,12 +470,16 @@ impl AppRuntime {
         decision_id: String,
         answer: Option<String>,
     ) -> Vec<OutboundEvent> {
-        let root = self
-            .window_lookup
-            .get(window_id)
-            .and_then(|address| self.tab(&address.tab_id))
-            .filter(|tab| tab.project_root == context.project_root)
-            .map(|tab| tab.project_root.clone());
+        // The queue is the project's: a screen without a window names that.
+        let root = if window_id == context.project_key.as_str() {
+            Some(context.project_root.clone())
+        } else {
+            self.window_lookup
+                .get(window_id)
+                .and_then(|address| self.tab(&address.tab_id))
+                .filter(|tab| tab.project_root == context.project_root)
+                .map(|tab| tab.project_root.clone())
+        };
         let Some(root) = root else {
             return vec![OutboundEvent::reply(
                 &client_id,

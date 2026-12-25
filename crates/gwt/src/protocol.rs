@@ -1254,6 +1254,11 @@ pub enum FrontendEvent {
         #[serde(default)]
         before: Option<String>,
     },
+    /// What agents and the Project Manager put on record about one task.
+    LoadTaskNotes {
+        request_id: u64,
+        issue_number: u64,
+    },
     /// Resume a saved Session with `text` as the first thing its agent reads.
     ContinueSession {
         /// Retry correlation only; this value grants no authority.
@@ -4301,6 +4306,21 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadTaskNotes`]: the threads
+    /// that name the task, oldest first, and the question it waits with.
+    TaskNotes {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(serialize_with = "serialize_board_entries")]
+        entries: Vec<BoardEntry>,
+        /// What waits for the user's answer about this task.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The project's messages changed: a task on the screen reads its own again.
+    TaskNotesChanged {},
     /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
     /// taken unless the outcome is `refused`.
     SessionContinueResult {
@@ -5377,6 +5397,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "task_notes",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "task_notes_changed",
+        BackendEventDeliveryClass::IdempotentLatest,
+        BackendEventBackpressurePolicy::LatestWins,
+    ),
+    BackendEventPolicy::new(
         "session_continue_result",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -5741,6 +5771,8 @@ impl BackendEvent {
             BackendEvent::WorkspaceResumeAgentError { .. } => "workspace_resume_agent_error",
             BackendEvent::SessionHistory { .. } => "session_history",
             BackendEvent::SessionWork { .. } => "session_work",
+            BackendEvent::TaskNotes { .. } => "task_notes",
+            BackendEvent::TaskNotesChanged {} => "task_notes_changed",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
             BackendEvent::ContinueWorkOutcome { .. } => "continue_work_outcome",
