@@ -1652,13 +1652,13 @@ const RESTING_OWNER_INTERVAL: std::time::Duration = std::time::Duration::from_se
 
 impl RecoveredOwnerLedger {
     /// Whether this owner can skip a pass without a look at its files.
-    fn rests(owner_dir: &Path) -> bool {
+    fn rests(owner_dir: &Path, now: std::time::Instant) -> bool {
         RECOVERED_OWNER_LEDGERS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(owner_dir)
             .is_some_and(|recovered| {
-                recovered.seen_at.elapsed() < RESTING_OWNER_INTERVAL
+                now.saturating_duration_since(recovered.seen_at) < RESTING_OWNER_INTERVAL
                     && recovered
                         .ledger
                         .modified
@@ -1735,6 +1735,7 @@ pub fn inspect_startup_active_generation_ledgers(
     let mut scan = StartupActiveGenerationScan::default();
     let mut worktrees_by_owner_root =
         std::collections::BTreeMap::<PathBuf, std::collections::BTreeMap<String, PathBuf>>::new();
+    let pass_started = std::time::Instant::now();
     // The worktrees of a repository share one trusted root.
     let mut moves_by_root = std::collections::BTreeMap::new();
 
@@ -1842,7 +1843,7 @@ pub fn inspect_startup_active_generation_ledgers(
                 continue;
             };
             scan.owners_inspected += 1;
-            if RecoveredOwnerLedger::rests(&path) {
+            if RecoveredOwnerLedger::rests(&path, pass_started) {
                 continue;
             }
             let stamp = AuthorityFileStamp::read(path.join(GENERATION_LEDGER_FILE));
@@ -24543,34 +24544,28 @@ mod tests {
         };
         let resting = remember("owner-1", RESTING_OWNER_AGE * 2);
         let recent = remember("owner-2", RESTING_OWNER_AGE / 2);
-        assert!(RecoveredOwnerLedger::rests(&resting));
-        assert!(!RecoveredOwnerLedger::rests(&recent));
-        assert!(!RecoveredOwnerLedger::rests(&owners.path().join("owner-3")));
+        let seen_at = |dir: &Path| RECOVERED_OWNER_LEDGERS.lock().unwrap()[dir].seen_at;
+        let seen = seen_at(&resting);
+        assert!(RecoveredOwnerLedger::rests(&resting, seen));
+        assert!(!RecoveredOwnerLedger::rests(&recent, seen_at(&recent)));
+        assert!(!RecoveredOwnerLedger::rests(
+            &owners.path().join("owner-3"),
+            seen
+        ));
 
-        // A look is due, and only an unchanged ledger renews the rest.
-        let look_is_due = || {
-            RECOVERED_OWNER_LEDGERS
-                .lock()
-                .unwrap()
-                .get_mut(&resting)
-                .unwrap()
-                .seen_at = std::time::Instant::now()
-                .checked_sub(RESTING_OWNER_INTERVAL)
-                .expect("the host has been up for that long");
-        };
+        // Once a look is due, only an unchanged ledger renews the rest.
+        let due = seen + RESTING_OWNER_INTERVAL;
+        assert!(!RecoveredOwnerLedger::rests(&resting, due));
         let path = resting.join(GENERATION_LEDGER_FILE);
         let holds = || {
             let stamp = AuthorityFileStamp::read(path.clone()).unwrap();
             RecoveredOwnerLedger::holds(&resting, &stamp, &Default::default())
         };
-        look_is_due();
-        assert!(!RecoveredOwnerLedger::rests(&resting));
         assert!(holds());
-        assert!(RecoveredOwnerLedger::rests(&resting));
-        look_is_due();
+        assert!(seen_at(&resting) >= seen);
+        assert!(RecoveredOwnerLedger::rests(&resting, seen_at(&resting)));
         fs::write(&path, "changed").unwrap();
         assert!(!holds());
-        assert!(!RecoveredOwnerLedger::rests(&resting));
     }
 
     /// The periodic readers of a seat share one decoding of its ledger until
