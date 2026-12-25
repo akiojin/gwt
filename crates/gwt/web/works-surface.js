@@ -118,7 +118,11 @@ function drawFleet(document, svg, data) {
   }
 }
 
-export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
+// Lines of terminal output a row shows; .work-tail in works-agents.css has the
+// height for them.
+const PREVIEW_LINES = 3;
+
+export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle,
   summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, onStop, onResume, onOpenIssues, autonomyControl = null, issueReason = () => "", issueRecord = () => null, getTelemetry = () => null,
   issueQuestion = () => "", issueTitle = () => "", getIssuePanels = () => null, scheduleModel = null, onOpenIssue, onAnswer, onTalkToPm,
   onOpenHistory = () => {}, onOpenAgents, onOpenShell, onLoadResults = null, onCopyOutput, onAttachFiles, onTerminalKey }) {
@@ -167,7 +171,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   let rows = [], previewContent = { previewHost: null, previewList: null, previewKey: null };
   let selected = null, previewElement = null, previewEntries = [], disposed = false;
   let renderedCatalog, renderedActivity, renderedRoster;
-  const previewLines = () => systemSettingsModel?.read().worksPreviewLines ?? 3;
   const isPresented = () => element.isConnected && !element.hidden;
   const nameFor = work => work.member?.name || work.data.agent_name || (work.assignment.is_pm ? "Project Manager" : "Agent");
   const purposeFor = work => work.assignment.current_task || work.data.dynamic_title || work.data.purpose_title || (work.assignment.is_pm ? "Project Manager" : work.data.title) || "—";
@@ -404,7 +407,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       ? work.assignment : null;
     entry.spark = sparkData(entry.spark, t.tokens_per_minute, max);
     return {
-      label, spark: entry.spark, status: work.state, previewKey: outputKey(work, previewLines()),
+      label, spark: entry.spark, status: work.state, previewKey: outputKey(work, PREVIEW_LINES),
       id: work.data.id, rowKey: entry.rowKey, rowRef: entry.rowRef,
       nameProps: nameProps(work), purpose: purposeFor(work), title: windowDisplayTitle(work.data),
       identity: `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`,
@@ -428,7 +431,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   }
   function syncPreview() {
     if (!previewElement) return;
-    previewElement.style.setProperty("--works-preview-lines", String(previewLines()));
     const previous = previewEntries; previewEntries = [];
     const retainOutput = (work, container, options) => {
       const key = outputKey(work, options?.tailLines);
@@ -464,7 +466,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       for (const row of previewRows.children) {
         const previousWork = entries.get(row.dataset.windowId)?.work;
         const work = previousWork && displayedWork(targetFor(previousWork));
-        if (work) retainOutput(work, row.querySelector(".work-tail"), { tailLines: previewLines() });
+        if (work) retainOutput(work, row.querySelector(".work-tail"), { tailLines: PREVIEW_LINES });
       }
     }
     for (const entry of previous) if (!previewEntries.includes(entry)) entry.cleanup?.();
@@ -695,9 +697,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (disposed) return;
     const header = selected && isPresented() ? full.querySelector(".works-full-header") : null;
     const previousHeader = header?.textContent;
-    const lines = previewLines();
-    const linesChanged = element.style.getPropertyValue("--works-preview-lines") !== String(lines);
-    element.style.setProperty("--works-preview-lines", String(lines));
     const catalog = windowCatalogModel.read().catalog, activity = activityModel.read(), roster = rosterModel.read();
     const works = displayWorks(catalog, activity, roster), ids = new Set(works.map(work => work.data.id));
     if (!ids.has(detailId)) detailId = (works.find(work => work.state === "waiting") ?? works[0])?.data.id ?? null;
@@ -743,14 +742,11 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
         && entry.work.hostId === selected.hostId ? entry.work : null;
       if (work) showFull(work, rehost || entry.revoked); else back(false);
     }
-    for (const entry of entries.values()) if (linesChanged) {
-      entry.cleanup?.(); entry.cleanup = null; entry.previewMounted = false;
-    }
     if (isPresented()) for (const entry of entries.values()) {
       if (!entry.work.ready) continue;
       if ((!selected || entry.work.data.id !== selected.window_id) && !inSplit(entry.work.data.id)) park(entry, rehost || !entry.previewMounted);
       if (!entry.previewMounted) {
-        entry.cleanup = mountPreview(entry.work.data.id, entry.row.querySelector(".work-tail"), { tailLines: previewLines() });
+        entry.cleanup = mountPreview(entry.work.data.id, entry.row.querySelector(".work-tail"), { tailLines: PREVIEW_LINES });
         entry.previewMounted = true;
       }
     }
@@ -774,7 +770,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     activityModel.subscribeFrame(state => state, value => { if (value !== renderedActivity) render(false); }),
     rosterModel.subscribeFrame(state => state, value => { if (value !== renderedRoster) render(false); }),
     scheduleModel?.subscribeFrame(state => state, () => { if (view === "history") updateView(); }),
-    systemSettingsModel?.subscribeFrame(state => state.worksPreviewLines, () => render(false)),
     workProjectionModel?.subscribeFrame(state => state?.projection?.active_works, () => {
       rows = rows.map(row => ({ ...row, hasBoard: Boolean(boardWork(entries.get(row.id).work)) }));
       updateOverview(renderedActivity);

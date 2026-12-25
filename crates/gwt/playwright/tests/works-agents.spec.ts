@@ -811,17 +811,17 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("works-telemetry-preserved.png") });
   });
 
-  test("saved Works output lines preserve raw text, readonly mirrors and native controls", async ({ page }, info) => {
+  test("the last output lines keep raw text, readonly mirrors and native controls", async ({ page }, info) => {
     // Keep each source line short enough for the narrow split terminal grid;
     // the preview intentionally preserves parsed visual wraps, not source rows.
     const lines = ["body01", "body02", "body03", "body04", "body05", "body06", "body07", "body08", "<x>raw", "footer", "> input", "last"];
     const output = async () => page.evaluate(text => (window as any).__worksAgentsFixture.output("agent-one", `\u001b[2J\u001b[H${text}\r\n`), lines.join("\r\n"));
     const tail = () => page.locator('.works-surface:not(.works-surface--preview) .work-row[data-window-id="agent-one"] .terminal-text-preview');
-    const expectLines = async (count: number, mirror = false) => {
+    const count = 3;
+    const expectLines = async (mirror = false) => {
       const surfaces = page.locator(mirror ? ".works-surface" : ".works-surface:not(.works-surface--preview)");
       await expect(surfaces).toHaveCount(mirror ? 2 : 1);
       for (const surface of await surfaces.all()) {
-        await expect(surface).toHaveCSS("--works-preview-lines", String(count));
         await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview'))
           .toHaveText(lines.slice(-count).join("\n"), { useInnerText: false });
         await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview x')).toHaveCount(0);
@@ -832,28 +832,17 @@ test.describe("Works and Agents approved baseline", () => {
         await expect(surface.locator('.work-row[data-window-id="agent-one"] .work-stats [data-stat]')).toHaveCount(8);
       }
     };
-    await output(); await expectLines(3);
+    await output(); await expectLines();
     await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm').evaluate(node => {
       (window as any).__worksLineTerminal = node;
     });
+    // Leaving the screen and coming back keeps the lines and the live terminal.
     await openRail(page, "settings");
     await page.locator('[data-settings-tab="work"]').click();
-    const input = page.getByRole("spinbutton", { name: "Monitor output lines", exact: true });
-    await expect(input).toHaveValue("3");
-    for (const count of [5, 10]) {
-      await input.fill(String(count)); await input.press("Tab");
-      await expect(page.locator('[data-role="system-settings-status"]')).toContainText("Saved system settings");
-      await openRail(page, "works"); await expectLines(count);
-      expect(await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm')
-        .evaluate(node => node === (window as any).__worksLineTerminal)).toBe(true);
-      await openRail(page, "settings");
-    }
-    await page.screenshot({ path: info.outputPath("settings-works-output-lines.png") });
-    const saves = (await sent(page)).filter(message => message.kind === "update_system_settings").length;
-    await input.fill("2"); await input.press("Tab");
-    await expect(page.locator('[data-role="system-settings-status"]')).toContainText("whole number from 3 to 10");
-    expect((await sent(page)).filter(message => message.kind === "update_system_settings")).toHaveLength(saves);
-    await openRail(page, "works"); await expectLines(10);
+    await expect(page.getByLabel("Monitor output lines")).toHaveCount(0);
+    await openRail(page, "works"); await expectLines();
+    expect(await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm')
+      .evaluate(node => node === (window as any).__worksLineTerminal)).toBe(true);
     await tail().click();
     await tail().evaluate(node => {
       const range = document.createRange(); range.selectNodeContents(node);
@@ -863,10 +852,10 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(full(page)).toBeHidden();
     await page.getByRole("button", { name: "Split view", exact: true }).click();
     await page.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expectLines(10, true);
+    await expectLines(true);
     await page.setViewportSize({ width: 400, height: 1000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    await expectLines(10, true);
+    await expectLines(true);
     const graphLabels = await page.locator(".works-surface .work-side small").evaluateAll(nodes => nodes.map(node => {
       const style = getComputedStyle(node);
       return { height: node.getBoundingClientRect().height, line: parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5 };
@@ -877,7 +866,7 @@ test.describe("Works and Agents approved baseline", () => {
     }
     await page.screenshot({ path: info.outputPath("works-output-lines-split-400.png") });
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.reload(); await openRail(page, "works"); await output(); await expectLines(10);
+    await page.reload(); await openRail(page, "works"); await output(); await expectLines();
     await workRow(page, "agent-one").getByRole("button", { name: "Open terminal" }).click();
     await expect(full(page)).toBeVisible();
     const nativeInput = full(page).locator(".xterm-helper-textarea");
@@ -889,8 +878,8 @@ test.describe("Works and Agents approved baseline", () => {
     await full(page).getByRole("button", { name: "Next work" }).click();
     await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
     await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await expectLines(10);
-    await page.screenshot({ path: info.outputPath("works-output-lines-10.png") });
+    await expectLines();
+    await page.screenshot({ path: info.outputPath("works-output-lines.png") });
   });
 
   test("Project assignments retain focused buttons across additions and removals and release them on disposal", async ({ page }) => {
@@ -2018,7 +2007,6 @@ async function installWorksAgentsBackend(page: Page) {
       configured_reasoning: pmProfile.reasoning, configured_codex_speed: pmProfile.codex_speed, running_agent_id: "claude", running_model: "running-model", running_reasoning: "high", is_running: true, available: true, paused: false, auto_start: true, loop_interval_secs: 60,
       agent_options: [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }] });
     // Fixture-only backing storage models backend persistence across page reload.
-    let worksPreviewLines = Number(sessionStorage.getItem("fixture:works-preview-lines") || 3);
     let revision = savedRoster?.revision ?? 3, activityRevision = 0;
     let agents: any[] = [
       { window_id: "agent-two", session_id: "s-two", runtime_incarnation: 2, issue_number: 4001, is_pm: false },
@@ -2114,14 +2102,8 @@ async function installWorksAgentsBackend(page: Page) {
         }
         if (message.kind === "load_landed_metric") this.emit({ kind: "landed_metric", project_key: projectKey,
           request_id: message.request_id, count: 0, valid_for_ms: 120000 });
-        if (message.kind === "get_system_settings") this.emit({ kind: "system_settings", language: "auto", works_preview_lines: worksPreviewLines });
-        if (message.kind === "update_system_settings") {
-          if (Number.isInteger(message.works_preview_lines) && message.works_preview_lines >= 3 && message.works_preview_lines <= 10) {
-            worksPreviewLines = message.works_preview_lines;
-            sessionStorage.setItem("fixture:works-preview-lines", String(worksPreviewLines));
-            this.emit({ kind: "system_settings_updated", language: message.language, works_preview_lines: worksPreviewLines });
-          } else this.emit({ kind: "system_settings_error", message: "Invalid fixture Monitor output lines" });
-        }
+        if (message.kind === "get_system_settings") this.emit({ kind: "system_settings", language: "auto" });
+        if (message.kind === "update_system_settings") this.emit({ kind: "system_settings_updated", language: message.language });
         if (message.kind === "list_supported_agents" && !holdCatalogs) this.emit({ kind: "supported_agent_list", agents: [
           { id: "codex", name: "Codex", installed: true }, { id: "claude", name: "Claude Code", installed: true },
         ] });

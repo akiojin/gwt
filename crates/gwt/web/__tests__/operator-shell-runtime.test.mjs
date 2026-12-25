@@ -1074,7 +1074,7 @@ test("Issue #7519: all four running counters read the same server aggregate", as
   const catalog = { version: 1, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows } }] } };
   const store = value => createUiStateStore(value, { scheduleFrame });
   const works = createWorksSurface({ document, windowCatalogModel: store({ catalog }), activityModel: store(activity),
-    rosterModel: store({ members: [] }), systemSettingsModel: store({ worksPreviewLines: 3 }), summaryModel: metadata.summary,
+    rosterModel: store({ members: [] }), summaryModel: metadata.summary,
     windowDisplayTitle: () => "Agent", mountTerminal() {}, mountPreview: () => () => {} });
   document.body.append(works.element);
   const agents = createAgentsSurface({ document, summaryModel: metadata.summary,
@@ -1135,7 +1135,7 @@ test("AC-HS2: the strip, tab title and Works heading never disagree on one input
   const store = value => createUiStateStore(value, { scheduleFrame });
   const catalog = { version: 1, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows: [] } }] } };
   const works = createWorksSurface({ document, windowCatalogModel: store({ catalog }), activityModel: store({ agents: [] }),
-    rosterModel: store({ members: [] }), systemSettingsModel: store({ worksPreviewLines: 3 }), summaryModel: metadata.summary,
+    rosterModel: store({ members: [] }), summaryModel: metadata.summary,
     windowDisplayTitle: () => "Agent", mountTerminal() {}, mountPreview: () => () => {} });
   document.body.append(works.element);
   // The production wiring: the strip subscribes to the derived summary, as in app.js.

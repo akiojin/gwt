@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 27
+version: 28
 revision: 1
 status: current
 depends_on:
@@ -196,7 +196,7 @@ supersedes_issues:
 - **AC-054**（T-25）: PM交代はsingletonを保ち、currentstatus/reports/decisions/pending asksのdurable briefを新PMへ引継ぐ。provider変更時は新native会話で開始し、異providerへ元native会話を移植するとは約束しない。途中失敗で依頼/責任が消えず、既存PM回復/再試行に到達できる。（検証方法：原典 AC-54。原典では未チェック）。（2026-12-10 のオーナー裁定で置き換え：PM は専用に固定し、選択式にしない。PM は端末に 1 人で、設定はプロジェクト単位にしない。PM のモデルは熟練度で持つ。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-021〜FR-024。削除せず明記して残す）
 - **AC-055**（T-25）: Issue Settingsは上部PM担当、enabled実装候補、queue/対象ラベル/自動登録/同時実行ポリシーをまとめる。人物固有の設定はAgents、install/authはToolsに集約。Issueヘッダーの既存自動実行・補充隣接操作とqueue正本を維持。（検証方法：原典 AC-55。原典では未チェック。2026-11-09 追補で Issue Settings で担当者や優先度を選ぶ部分は廃止された）。（v25 で一部を置き換え、2026-12-25：自動補充の設定と操作は無くなった。後継は specs/gui/issue-kanban-queue-surface.md FR-018）
 - **AC-056**（T-25）: Worksの既存RUNNING/WAITING/IDLE/ERROR/Active、Today total/input/cache/output/cost/landedPR、Fleet/各行30分tokens/min graphを1項目も削除しない。未取得graphはunknownのまま。PMは同じ一人一行一覧の先頭に名前/PM role/現在作業/次の動き/user actionを追加し、別巨大カードで既存情報を縮小しない。（検証方法：原典 AC-56。原典では未チェック）。
-- **AC-057**（T-25）: Works各行の名前/役割/目的/Issue/provider/model/経過/警告、実際のターミナル原文の抜粋（Settingsの整数3〜10行・既定3・即時反映/永続）、Input/Cache/Output、Context remaining、Branch/Ahead、Verification、Last actionを保持。Open terminal/戻る/前後Work/入力と既存リンクの意味を保つ。per-PR一覧へ置換しない。（検証方法：原典 AC-57。原典では未チェック）。
+- **AC-057**（T-25）: Works各行の名前/役割/目的/Issue/provider/model/経過/警告、実際のターミナル原文の抜粋（Settingsの整数3〜10行・既定3・即時反映/永続）、Input/Cache/Output、Context remaining、Branch/Ahead、Verification、Last actionを保持。Open terminal/戻る/前後Work/入力と既存リンクの意味を保つ。per-PR一覧へ置換しない。（検証方法：原典 AC-57。原典では未チェック）。（置き換え、2026-12-25、オーナー決定：行数は設定にしない。出すのは最後の 3 行で、長く読む時は端末を 1 つの大きさで開く。保存済みの値は設定ファイルに残す）
 - **AC-058**（T-25）: 全体刷新せず現行tokens/spacing/radii/共通部品とMona Sans/Hubot Sans/JetBrains Monoを再利用。承認mockの情報階層/操作/項目を実装基準とし、実データ・共通部品との接続に必要な調整でも既存情報を削らない。dark/light・PC/mobile・狭幅で到達可能。（検証方法：原典 AC-58。原典では未チェック）。
 - **AC-059**（T-25）: Worksから既存canonical Work lane/filterのBoardを直接開く。正本Board全履歴と既存paginationを用い、最新50件board_refsだけに限定しない。Session再開/agent交代のsuccessor系譜を越え同じ経緯を読める。（検証方法：原典 AC-59。原典では未チェック）。
 - **AC-060**（T-25）: Work Boardでもmention/To/reply/未読/GeneralとPMのall:true横断read/blocked/handoff監督を維持。表示scopeは新しい秘密/認可境界ではなく、ログ分断やPM督励消失を起こさない。（検証方法：原典 AC-60。原典では未チェック）。
@@ -254,7 +254,7 @@ supersedes_issues:
 
 ### 2026-10-26 最新人間要求: Works表示行数設定（T25受入補正）（原典）
 
-- **AS-T25-WORKS-LINES**: 3/中間/10を選択でき、無効値をcanonical設定へ保存せず、設定変更が通常Works/readonly previewへ即時反映しreload/native restart後も保持される。旧設定無しは3。
+- **AS-T25-WORKS-LINES**: 3/中間/10を選択でき、無効値をcanonical設定へ保存せず、設定変更が通常Works/readonly previewへ即時反映しreload/native restart後も保持される。旧設定無しは3。（置き換え、2026-12-25、オーナー決定：行数は設定にしない。出すのは最後の 3 行で、長く読む時は端末を 1 つの大きさで開く。保存済みの値は設定ファイルに残す）
 - **AS-T25-WORKS-RAW**: 実Session/runtimeの実解析terminal文字・改行・順序を保持し、表示例やAI要約を出荷しない。入力/footerを勝手に削除せず、previewとnative inputを区別する。
 - **AS-T25-WORKS-KEEP**: 既存全Works情報・Fleet/各Work graph・履歴/Past・PM/PM可・Open terminal/戻る/前後Work/native inputを保持。通常/readonly split、狭幅、dark/lightで到達可能、ログ選択/scroll/resizeをterminal誤遷移にしない。
 
@@ -380,3 +380,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v25 r1（2026-12-25、#8526）：意味変更。AC-045（T-24）と AC-055（T-25）のうち、自動補充に関わる部分に置き換えを明記した。
 - v26 r1（2026-12-25、#4777）AC-069 に、他プロジェクトの担当を選んだときの行き先と、Session がもう開いていないときの扱いを補足した。
 - v27 r1（2026-12-25、#7007、モック v4 の反映）：AC-006 に、詳細を閉じて元の行にフォーカスを戻した時は説明を出さないことを加えた。
+- v28 r1（2026-12-25、#7007、オーナー決定）：Monitor の行に出す端末の行数の設定をやめ、3 行に決めた（AC-057、AS-T25-WORKS-LINES に置き換えを明記）。

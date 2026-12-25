@@ -2921,9 +2921,8 @@ These operations do what the matching button in gwt does, in the running gwt.
 They work only from the registered PM session. Read `status` in the reply:
 `performed: false` means nothing changed.
 
-- Run without asking: `settings.system.set {language?, works_preview_lines?}`,
-  `usage.refresh`, `update.download.cancel {version?}`,
-  `update.auto_apply.cancel`.
+- Run without asking: `settings.system.set {language}`, `usage.refresh`,
+  `update.download.cancel {version?}`, `update.auto_apply.cancel`.
 - Run only after the user approves the exact run. Pass `reason`, one sentence
   for the user in their language:
   `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,

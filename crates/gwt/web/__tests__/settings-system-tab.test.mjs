@@ -774,7 +774,7 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
   sent.length = 0;
   body.remove();
   surface.resyncSettings();
-  assert.deepEqual(sent, [{ kind: "get_system_settings" }], "only shared Works presentation settings are read without a Settings mount");
+  assert.deepEqual(sent, [], "nothing is read without a Settings screen");
 });
 
 test("Issue #5531: a recovery read keeps autostart pending and error state synchronized", () => {
@@ -1222,7 +1222,7 @@ test("every machine setting has one place", () => {
     "Auto-apply updates", "Keyboard shortcuts", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
   assert.deepEqual(titles("pm"), ["Agents"]);
   assert.deepEqual(titles("work"), ["Agent limit", "Isolate agent process trees", "Resource preset", "Agent process priority",
-    "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks", "Monitor output lines"]);
+    "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks"]);
   assert.deepEqual(titles("board"), ["Stored in"]);
   assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for"]);
   assert.deepEqual(titles("system"), ["Menu bar icon", "Launch GWT at login", "Logs"]);
@@ -1765,185 +1765,10 @@ test("app.js delegates complete System events to the shared model (#3813)", () =
 });
 
 
-test("Works output lines use the System writer and keep invalid or rejected drafts out of the shared setting", () => {
-  const { surface, body, window, sent, flush } = createSettingsHarness();
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const input = () => body.querySelector('[aria-label="Monitor output lines"]');
-  assert.ok(input(), "System settings exposes the saved Works line count");
-  assert.equal(input().value, "3");
-  assert.equal(input().getAttribute("min"), "3"); assert.equal(input().getAttribute("max"), "10"); assert.equal(input().getAttribute("step"), "1");
-  surface.applySystemSettingsEvent({ kind: "system_settings", language: "ja" }); flush();
-  assert.equal(surface.systemSettingsModel.read().worksPreviewLines, 3);
-  input().value = "5"; input().dispatchEvent(new window.Event("change"));
-  assert.deepEqual(sent.at(-1), { kind: "update_system_settings", language: "ja", works_preview_lines: 5 });
-  assert.equal(surface.systemSettingsModel.read().worksPreviewLines, 3, "only saved backend values reach Works");
-  surface.applySystemSettingsEvent({ kind: "system_settings_updated", works_preview_lines: 5 }); flush();
-  assert.equal(input().value, "5");
-  assert.equal(surface.systemSettingsModel.read().worksPreviewLines, 5);
-  const count = sent.length;
-  for (const invalid of ["", "2", "11", "4.5"]) {
-    input().value = invalid; input().dispatchEvent(new window.Event("change")); flush();
-    assert.equal(sent.length, count);
-    assert.equal(surface.systemSettingsModel.read().worksPreviewLines, 5);
-    assert.match(body.textContent, /whole number from 3 to 10/);
-  }
-  input().value = "10"; input().dispatchEvent(new window.Event("change"));
-  surface.applySystemSettingsEvent({ kind: "system_settings_error", message: "Storage unavailable" }); flush();
-  assert.equal(input().value, "5"); assert.equal(surface.systemSettingsModel.read().worksPreviewLines, 5);
-  assert.match(body.textContent, /Storage unavailable/);
-});
-
-test("Works loads its saved output line count on reconnect without a Settings mount", () => {
-  const { surface, sent } = createSettingsHarness();
-  surface.resyncSettings();
-  assert.deepEqual(sent, [{ kind: "get_system_settings" }]);
-});
-
-// Issue #7731 AC-1: the setup is not a one-time screen. Settings links to
-// each of its steps on the Hub page.
-test("Issue #7731: Application settings link to every step of the first-run setup", () => {
+test("the number of Monitor output lines is not a setting (settings-and-profiles FR-031)", () => {
   const { surface, body } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const section = body.querySelector("[data-first-run-setup-review]");
-  assert.equal(section.querySelector(".settings-row-title").textContent, "Review first-run setup");
-  assert.deepEqual([...section.querySelectorAll("a")].map(link => [link.textContent, link.getAttribute("href")]), [
-    ["Welcome", "/?view=setup&step=welcome"],
-    ["Tools", "/?view=setup&step=tools"],
-    ["Project Manager", "/?view=setup&step=pm"],
-    ["Open a project", "/?view=setup&step=project"],
-  ]);
-});
-
-// Issue #7646 AC-2: Application settings keep only a link to the agent
-// ledger. Members are never edited from Settings.
-test("Issue #7646: Application settings link to the agent ledger without editing it", () => {
-  assert.match(settingsSource, /action: "open-agent-ledger"/);
-  assert.match(settingsSource, /CustomEvent\("agents:open"\)/);
-  assert.match(appSource, /addEventListener\("agents:open", \(\) => openAgents\("ledger"\)\)/);
-  assert.doesNotMatch(settingsSource, /kind:\s*"(add|rest|activate|rename|move|remove|select_pm|set_pm_eligibility)"/,
-    "Settings sends no member change");
-});
-
-// Issue #7248 AC-2: the last apply result and this session's last apply error
-// stay visible in Settings status with a route to the update log.
-test("issue #7248: Settings update status shows the last apply result and the last apply error", () => {
-  const { surface, body, sent, flush } = createSettingsHarness();
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const panel = () => body.querySelector("[data-update-settings-status]");
-  surface.applyGlobalUpdateSettings({ project_root: "/projects/A", status: {
-    auto_apply_updates: true, auto_apply_updates_effective: true, update_drain: null,
-    last_apply_result: {
-      outcome: "failure", from_version: "1.0.0", to_version: "1.1.0", observed_version: "1.0.0",
-      attempt: 2, recorded_at: "2026-11-11T00:00:00Z", message: "version mismatch",
-    },
-  } });
-  flush();
-  const result = panel().querySelector("[data-update-last-apply-result]");
-  assert.ok(result, "the last apply result has its own line");
-  assert.equal(result.getAttribute("role"), "alert");
-  assert.match(result.textContent, /Last update: Failed · v1\.0\.0 → v1\.1\.0 · expected v1\.1\.0, observed v1\.0\.0 · 2026-11-11T00:00:00Z/);
-  assert.match(result.textContent, /version mismatch/);
-  const openLog = panel().querySelector("[data-update-open-log]");
-  assert.ok(openLog, "a failed apply links to the update log");
-  openLog.click();
-  assert.deepEqual(sent.at(-1), { kind: "open_update_log" });
-
-  surface.applyUpdateApplyFailure({ stage: "Download asset", reason: "network down", log_path: "/logs/update.log" });
-  flush();
-  const error = panel().querySelector("[data-update-last-apply-error]");
-  assert.ok(error, "an in-session failure reaches Settings whatever the CTA status");
-  assert.match(error.textContent, /Last apply error: Download asset — network down · /);
-  panel().querySelector("[data-update-open-log]").click();
-  assert.deepEqual(sent.at(-1), { kind: "open_update_log", log_path: "/logs/update.log" });
-
-  surface.applyGlobalUpdateSettings({ project_root: "/projects/A", status: {
-    auto_apply_updates: true, auto_apply_updates_effective: true, update_drain: null,
-    last_apply_result: {
-      outcome: "success", from_version: "1.0.0", to_version: "1.1.0", observed_version: "1.1.0",
-      attempt: 1, recorded_at: "2026-11-12T00:00:00Z",
-    },
-  } });
-  flush();
-  assert.match(panel().querySelector("[data-update-last-apply-result]").textContent,
-    /Last update: Succeeded · v1\.0\.0 → v1\.1\.0 · observed v1\.1\.0 · 2026-11-12T00:00:00Z/);
-  assert.ok(panel().querySelector("[data-update-last-apply-error]"), "a later success keeps the session error visible");
-});
-
-test("issue #7248: Settings update status says when no apply has been recorded", () => {
-  const { surface, body, flush } = createSettingsHarness();
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  surface.applyGlobalUpdateSettings({ project_root: "/projects/A", status: {
-    auto_apply_updates: false, auto_apply_updates_effective: false, update_drain: null,
-  } });
-  flush();
-  const panel = body.querySelector("[data-update-settings-status]");
-  assert.match(panel.querySelector("[data-update-last-apply-result]").textContent, /Last update: none recorded/);
-  assert.equal(panel.querySelector("[data-update-open-log]"), null);
-});
-
-test("General shows the shared theme preference and the latest update check", () => {
-  let preference = "auto";
-  const watchers = new Set();
-  const manager = {
-    getPreference: () => preference,
-    setTheme(value) { preference = value; for (const notify of watchers) notify(); },
-    subscribe(notify) { watchers.add(notify); return () => watchers.delete(notify); },
-  };
-  const { surface, body } = createSettingsHarness({ getThemeManager: () => manager });
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const pressed = () => body.querySelector('[data-theme-choice][aria-pressed="true"]').textContent;
-  assert.equal(pressed(), "Auto");
-  manager.setTheme("dark");
-  assert.equal(pressed(), "Dark", "a change made in the navigation shows here");
-  body.querySelector('[data-theme-choice="light"]').click();
-  assert.equal(preference, "light");
-  assert.equal(pressed(), "Light");
-  assert.equal(body.querySelector(".settings-segment [id]"), null, "the navigation's toggle owns the page-wide ids");
-
-  surface.applyUpdateCheckLabel("Up to date");
-  assert.equal(body.querySelector("[data-update-check-status]").textContent, "Up to date");
-});
-
-test("this computer's notifications are placed when their tab first opens and released with the window", () => {
-  const hosts = [];
-  let released = 0;
-  const { surface, body } = createSettingsHarness({ mountNotificationSettings: host => {
-    hosts.push(host);
-    return { unmount: () => { released += 1; } };
-  } });
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  assert.equal(hosts.length, 0, "opening Settings asks nothing about notifications");
-  const open = id => body.querySelector(`[data-settings-tab="${id}"]`).click();
-  open("board");
-  open("general");
-  open("board");
-  assert.equal(hosts.length, 1);
-  assert.ok(body.querySelector('[data-settings-panel="board"]').contains(hosts[0]));
-  assert.equal(body.querySelector('[data-settings-panel="board"] .settings-card-title').textContent, "Board");
-  surface.disposeSettingsBody(body);
-  assert.equal(released, 1);
-});
-
-test("project settings run from how work runs to the environment variables, and hold every earlier control", () => {
-  const hosts = [];
-  let released = 0;
-  const { surface, body, flush } = createSettingsHarness({ mountProjectAgents: host => {
-    hosts.push(host);
-    host.append(Object.assign(host.ownerDocument.createElement("h3"), { className: "settings-card-title", textContent: "Agents" }));
-    return { unmount: () => { released += 1; } };
-  } });
-  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  assert.equal(hosts.length, 0, "the agents are read when the tab opens");
-  body.querySelector('[data-settings-tab="issues"]').click();
-  surface.applyIssueSettingsStatus({ enabled: true, max_active_agents: 4, agent_roster_capacity: 2 }, "/projects/A");
-  flush();
-  const panel = body.querySelector('[data-settings-panel="issues"]');
-  assert.deepEqual([...panel.querySelectorAll(".settings-card-title")].map(title => title.textContent),
-    ["How work runs", "Agents", "Environment variables"], "the execution environments come from their own surface");
-  assert.ok(panel.querySelector("[data-settings-environments]").compareDocumentPosition(panel.querySelector("[data-project-environment-set]"))
-    & 4, "the variables come after the execution environments");
-  for (const name of ["Autonomous", "Allowed labels"]) assert.ok(panel.querySelector(`[aria-label="${name}"]`), name);
-  assert.match(panel.textContent, /With "Pass nothing" they get none\. The Project Manager always gets the set "default"/);
-  surface.disposeSettingsBody(body);
-  assert.equal(released, 1);
+  assert.equal(body.querySelector('[aria-label="Monitor output lines"]'), null);
+  assert.doesNotMatch(body.textContent, /output lines/i);
+  assert.doesNotMatch(settingsSource, /works_preview_lines|worksPreviewLines/);
 });

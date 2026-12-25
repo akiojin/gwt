@@ -903,8 +903,6 @@ export function createSettingsSurface({
           return {
             ...state,
             language: event.language || (updated ? state.language : "auto"),
-            worksPreviewLines: Number.isInteger(event.works_preview_lines) && event.works_preview_lines >= 3 && event.works_preview_lines <= 10
-              ? event.works_preview_lines : updated ? state.worksPreviewLines : 3,
             codexTrustManagedHooks: event.codex_trust_managed_hooks !== false,
             boardProvider: event.board_provider || state.boardProvider || "local",
             agentResource: normalizeAgentResource(event.agent_resource, state.agentResource),
@@ -970,7 +968,6 @@ export function createSettingsSurface({
       // (auto/en/ja); the backend `system_settings` reply seeds it.
       const systemSettingsModel = createUiStateStore({
         language: "auto",
-        worksPreviewLines: 3,
         codexTrustManagedHooks: true,
         // SPEC #1921 Phase 86 (#3813): agent process-tree resource policy.
         // Numeric null = automatic (derived from max active agents / cores).
@@ -1555,9 +1552,6 @@ export function createSettingsSurface({
             requestSetupChecks();
           }
           renderSystemPanelInAllSettingsWindows();
-        } else {
-          // Works shares this global presentation setting without mounting Settings.
-          send({ kind: "get_system_settings" });
         }
         resyncHookDoctor();
       }
@@ -2236,13 +2230,11 @@ export function createSettingsSurface({
           const control = suffix => panel.querySelector(`[id$='-settings-${suffix}']`);
           for (const [suffix, value] of [
             ["system-language", state.language || "auto"],
-            ["works-preview-lines", state.worksPreviewLines],
             ["system-agent-preset", resource.preset || "automatic"],
             ["system-agent-priority", resource.priority || "below-normal"],
             ["system-agent-cpu-limit", resource.cpuLimitPercent ?? ""],
             ["system-agent-build-jobs", resource.buildJobs ?? ""],
           ]) control(suffix).value = String(value);
-          control("works-preview-lines").disabled = !state.loaded;
           control("system-codex-hooks").checked = state.codexTrustManagedHooks !== false;
           control("system-agent-resource-enabled").checked = resource.enabled !== false;
           for (const suffix of ["system-agent-preset", "system-agent-priority",
@@ -2283,33 +2275,6 @@ export function createSettingsSurface({
             + "Settings UI text and gwtd subcommands stay English.",
           labelFor: "settings-system-language",
           controls: [select],
-        });
-
-        const worksLines = document.createElement("input");
-        worksLines.id = "settings-works-preview-lines";
-        worksLines.className = "settings-input";
-        worksLines.type = "number";
-        worksLines.setAttribute("min", "3"); worksLines.setAttribute("max", "10"); worksLines.setAttribute("step", "1");
-        worksLines.setAttribute("aria-label", "Monitor output lines");
-        worksLines.value = String(state.worksPreviewLines);
-        worksLines.disabled = !state.loaded;
-        worksLines.addEventListener("change", () => {
-          const next = Number(worksLines.value);
-          if (!worksLines.value.trim() || !Number.isInteger(next) || next < 3 || next > 10) {
-            systemSettingsModel.update(state => ({ ...state,
-              statusMessage: "Monitor output lines must be a whole number from 3 to 10.", statusKind: "error" }));
-            renderSystemPanelInAllSettingsWindows();
-            return;
-          }
-          systemSettingsModel.update(state => ({ ...state, statusMessage: "Saving…", statusKind: "info" }));
-          renderSystemPanelInAllSettingsWindows();
-          send({ kind: "update_system_settings", language: systemSettingsModel.read().language || "auto", works_preview_lines: next });
-        });
-        const worksRow = settingsRow(document, {
-          title: "Monitor output lines",
-          help: "Show 3–10 lines of terminal output in Monitor and its read-only list. Default: 3. Applies across projects.",
-          labelFor: "settings-works-preview-lines",
-          controls: [worksLines],
         });
 
         const trustCheckbox = settingsSwitch(document, {
@@ -2559,7 +2524,7 @@ export function createSettingsSurface({
 
         for (const [id, rows] of [
           ["general", [languageRow]],
-          ["work", [resourceRow, presetRow, customSection, trustRow, worksRow]],
+          ["work", [resourceRow, presetRow, customSection, trustRow]],
           ["board", [boardRow]],
           ["system", [autostartRow]],
         ]) {

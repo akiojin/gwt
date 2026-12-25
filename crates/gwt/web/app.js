@@ -4999,7 +4999,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         setSettingsStatus,
         supportedAgentsModel,
         customAgentsModel,
-        systemSettingsModel,
       } = createSettingsSurface({
         mountToolNavigation,
         send,
@@ -6376,7 +6375,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onResume: id => send({ kind: "restart_window", id }),
         onOpenIssues: () => openSurface("issues"),
         projectKey: routeProjectKey,
-        systemSettingsModel,
         summaryModel: projectAgentSummaryModel,
         workProjectionModel: activeWorkProjectionModel,
         onOpenBoard: boardWork => {
