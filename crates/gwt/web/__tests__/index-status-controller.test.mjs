@@ -533,7 +533,7 @@ test("Index result Open uses target numbers for Issue and SPEC hits", () => {
     indexSurfaceSource.indexOf("// --- What a person does in one window"),
   );
   const kind = appSource.slice(appSource.indexOf("function knowledgeKindForPreset(preset)"), appSource.indexOf("function send(message)"));
-  const header = appSource.slice(appSource.indexOf("function runIssueWindowHeaderAction(action, windowData)"), appSource.indexOf("function syncIssueWindowHeader(windowData, element)"));
+  const header = appSource.slice(appSource.indexOf("function runIssueWindowHeaderAction(action, windowData)"), appSource.indexOf("function issueWindowHeaderRenderKey(windowData)"));
   const pending = new Map(), selected = [], opened = [];
   let host = null;
   const routes = new Function("focusOrSpawnPreset", "requestKnowledgeDetail", "pendingIndexOpenTargetsByPreset",

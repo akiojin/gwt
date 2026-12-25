@@ -283,7 +283,7 @@ function Terminal({ view, actions, openTerminal }) {
         {live ? <button type="button" className="text-button" data-action="attach-files" title="Attach files to this agent" onClick={() => actions.attachFiles(id)}>Attach</button> : null}
       </div> : null}
       {live || output.state === "ready"
-        ? <TerminalHost key={live ? "live" : "output"} id={id} sessionId={selected.id}
+        ? <TerminalHost key={live ? "live" : "output"} id={id} sessionId={selected.id} windowId={live ? id : undefined}
           open={(id, root) => openTerminal?.({ id, root, session: selected, output: live ? null : output.base64 })} />
         : <p className={output.state === "error" ? "task-talk__error" : "task-talk__quiet"} role="status">{output.state === "loading" ? "Reading the last output…"
           : output.state === "error" ? output.message : "This agent left no output."}</p>}

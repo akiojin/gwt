@@ -1,4 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
+import { focusElement, focusWithoutScroll, revealBlock } from "../hosts/focus.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MemberPlans } from "./MemberPlans.jsx";
 
@@ -227,8 +228,8 @@ function useFocusRequest(request, scroll = false) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     if (!request) return;
-    ref.current?.focus({ preventScroll: true });
-    if (scroll) ref.current?.scrollIntoView?.({ block: "nearest" });
+    focusWithoutScroll(ref.current);
+    if (scroll) revealBlock(ref.current);
   }, [request, scroll]);
   return ref;
 }
@@ -434,7 +435,7 @@ function HistoryTabs({ tab, onTab }) {
     if (!next) return;
     event.preventDefault();
     onTab(next);
-    buttons.current[next].focus();
+    focusElement(buttons.current[next]);
   };
   return (
     <div className="roster-tabs" role="tablist" aria-label="Agent history views">

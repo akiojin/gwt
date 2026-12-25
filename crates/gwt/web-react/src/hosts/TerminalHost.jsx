@@ -6,10 +6,11 @@ import { memo, useLayoutEffect, useRef } from "react";
 // and again only when another terminal or session takes its place: the terminal
 // itself is kept outside React and moves between these elements. A function that
 // `open` returns gives the terminal back once this element is done with it.
+// `windowId` names the window that files dropped on the terminal belong to.
 //
 // Everything else that a parent passes may change on every update without
 // reaching the terminal.
-export const TerminalHost = memo(function TerminalHost({ id, sessionId, open, onPress, onSelect }) {
+export const TerminalHost = memo(function TerminalHost({ id, sessionId, windowId, open, onPress, onSelect }) {
   const root = useRef(null);
   const latest = useRef(open);
   latest.current = open;
@@ -17,7 +18,7 @@ export const TerminalHost = memo(function TerminalHost({ id, sessionId, open, on
     const giveBack = latest.current?.(id, root.current);
     return typeof giveBack === "function" ? giveBack : undefined;
   }, [id, sessionId]);
-  return <div ref={root} className="terminal-root" onMouseDown={onPress} onClick={onSelect} />;
+  return <div ref={root} className="terminal-root" data-window-id={windowId} onMouseDown={onPress} onClick={onSelect} />;
 });
 
 // A place that shows an agent's terminal while nothing else does. Another screen

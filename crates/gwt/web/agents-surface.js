@@ -1,5 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { createDetachedIslandContainer, mountIsland, placeIslandContainer } from "./react/islands.js";
+import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { agentAvatar } from "./agent-avatar.js";
 
 const configuredPm = member => member?.traits?.dedicated_pm === true;
@@ -279,8 +279,6 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
   return {
     element, sync, selectMember, selectReview,
-    // Shown in the pane the page gives it, or kept hidden where it waits.
-    place(host, parking) { placeIslandContainer(element, host, parking); },
     dispose() {
       if (disposed) return;
       disposed = true;

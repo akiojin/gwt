@@ -1707,7 +1707,7 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
   );
   assert.match(
     appSource,
-    /branchCleanupModal\.classList\.contains\("open"\)[\s\S]*closeBranchCleanupModal/,
+    /branchCleanupModal\.matches\("\.open"\)[\s\S]*closeBranchCleanupModal/,
     "expected Esc to call closeBranchCleanupModal when that modal is open",
   );
   // SPEC-1934 US-7 / FR-032: the confirmation modal is Accept-only. Esc no
@@ -2466,29 +2466,10 @@ test("Workspace Windows render key avoids JSON stringify allocation", () => {
   );
 });
 
-test("Static project chrome renderers guard unchanged DOM writes", () => {
-  assert.match(
-    appSource,
-    /let\s+renderedAppVersionLabel\s*=/,
-    "app.js must track the last rendered app version label",
-  );
-  const renderAppVersionBody = extractFunctionBody(appSource, "renderAppVersion");
-  const versionGuardIndex = renderAppVersionBody.indexOf(
-    "if (renderedAppVersionLabel === label)",
-  );
-  const versionHiddenIndex = renderAppVersionBody.indexOf("appVersionLabel.hidden");
-  assert.ok(
-    versionGuardIndex !== -1 && versionGuardIndex < versionHiddenIndex,
-    "renderAppVersion must return before unchanged label DOM writes",
-  );
-});
-
 test("App version label opens latest release notes when an update is available", () => {
-  assert.match(
-    appSource,
-    /const\s+openReleaseNotesFromLabel\s*=\s*\(\)\s*=>\s*{\s*releaseNotesWindow\.open\(versionState\.latest\s*\|\|\s*versionState\.current\s*\|\|\s*null\);\s*};/s,
-    "#app-version should focus the latest available release notes before falling back to the running version",
-  );
+  assert.match(appSource,
+    /createFooterInfo\(\{ document,\s*onVersion: \(\) => releaseNotesWindow\.open\(versionState\.latest \|\| versionState\.current \|\| null\)/,
+    "#app-version should focus the latest available release notes before falling back to the running version");
 });
 
 test("Static project chrome reuses the renderAppState active tab lookup", () => {

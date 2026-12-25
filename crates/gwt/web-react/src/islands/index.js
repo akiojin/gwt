@@ -22,7 +22,8 @@ export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
 export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
-export { focusTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
+export { chooseFiles } from "../hosts/file-input.js";
+export { focusTerminal, moveTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyThroughSelection } from "../hosts/clipboard.js";
 export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
@@ -58,6 +59,7 @@ import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { SettingsWindow } from "../surfaces/SettingsWindow.jsx";
+import { FooterInfo } from "../surfaces/FooterInfo.jsx";
 import { StatusStrip } from "../surfaces/StatusStrip.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
@@ -98,6 +100,7 @@ const islands = Object.freeze({
   "new-issue": NewIssue,
   "hotkey-reference": HotkeyReference,
   "workspace-window": WorkspaceWindow,
+  "footer-info": FooterInfo,
   "status-strip": StatusStrip,
   "hub-notices": HubNotices,
   "hub-projects": HubProjects,

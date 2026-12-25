@@ -665,7 +665,7 @@ test("Project app routes switch receipts and reads switches with Agents refresh 
   assert.match(app, /case "agent_switch_error":\s*applyAgentSwitchError\(event\)/);
   assert.match(app, /send\(\{ kind: "agent_switch", action \}\)/);
   assert.match(app, /onRefreshSchedule:.*requestAgentSwitch\(\)/);
-  assert.match(app, /if \(host && changed\).*requestAgentSwitch\(\)/);
+  assert.match(app, /setRosterHost = hostedScreen\([\s\S]{0,200}requestAgentSwitch\(\)/);
   assert.match(app, /clearAgentSwitch\(\)/);
 });
 
