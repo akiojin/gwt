@@ -431,6 +431,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SetAccountOrder",
         "Move an account up or down in gwt's list of accounts. The order decides which plan is used first.",
     ),
+    (
+        "SetAccountUsed",
+        "Turn an account on or off in gwt's list of accounts.",
+    ),
     ("SetProjectSignIn", PROJECT_SIGN_INS),
     ("SetProjectTakesLater", PROJECT_SIGN_INS),
     (
