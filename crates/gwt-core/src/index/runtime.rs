@@ -842,6 +842,16 @@ struct IssueMetadata {
     ttl_minutes: u64,
     #[serde(default)]
     document_count: u64,
+    /// Every cached Issue is closed, so the index holds none (FR-435).
+    #[serde(default)]
+    source_all_closed: bool,
+}
+
+impl IssueMetadata {
+    /// False when the index is empty although nothing explains it.
+    fn holds_its_source(&self) -> bool {
+        self.document_count > 0 || self.source_all_closed
+    }
 }
 
 /// Issues runners must terminate before their heavy lease expires.
@@ -1039,7 +1049,7 @@ pub async fn refresh_issues_if_stale<S: RunnerSpawner + ?Sized>(
     let stale = if meta_path.is_file() {
         match read_issue_meta(&meta_path) {
             Some(meta)
-                if meta.document_count > 0
+                if meta.holds_its_source()
                     && issues_dir.parent().is_some_and(issue_store_exists) =>
             {
                 match UtcTimestamp::parse_rfc3339(&meta.last_full_refresh) {
@@ -1094,7 +1104,7 @@ pub fn issue_index_refreshed_since(
     let Some(meta) = read_issue_meta(&meta_path) else {
         return false;
     };
-    if meta.document_count == 0 || !issue_store_exists(&index_root.join(repo_hash)) {
+    if !meta.holds_its_source() || !issue_store_exists(&index_root.join(repo_hash)) {
         return false;
     }
     let Some(last) = UtcTimestamp::parse_rfc3339(&meta.last_full_refresh) else {
@@ -1604,5 +1614,23 @@ mod tests {
         .unwrap();
         assert_eq!(result, RefreshDecision::Spawned);
         assert_eq!(spawner.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_issue_index_is_complete_without_records_only_when_every_issue_is_closed() {
+        let meta = |extra: serde_json::Value| -> IssueMetadata {
+            let mut value = serde_json::json!({
+                "schema_version": 2, "ttl_minutes": 15,
+                "last_full_refresh": "2026-12-25T00:00:00+00:00", "document_count": 0,
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        assert!(!meta(serde_json::json!({})).holds_its_source());
+        assert!(meta(serde_json::json!({"source_all_closed": true})).holds_its_source());
+        assert!(meta(serde_json::json!({"document_count": 1})).holds_its_source());
     }
 }

@@ -39,6 +39,7 @@ test.describe("Environment variable sets", () => {
     expect(await saved()).toBeUndefined();
     await path.fill("/custom/bin");
     await expect.poll(async () => (await saved())?.env_vars).toEqual([{ key: "PATH", value: "/custom/bin" }]);
+    expect(await editor.innerHTML(), "a field keeps its value out of the markup").not.toContain("/custom/bin");
 
     // The fixture's set already leaves GITHUB_TOKEN out.
     await expect(row("GITHUB_TOKEN")).toHaveClass(/is-disabled/);
@@ -184,10 +185,11 @@ test.describe("Environment variable sets", () => {
     await profile.getByRole("button", { name: "+ Add variable" }).click();
     const key = profile.locator('input[aria-label^="Environment variable key"]');
     await key.click();
-    await expect(useAsDefault).toBeDisabled();
     // The autosave timer may have fired before the click left the field.
     const pending = await page.evaluate(() => (window as any).__profileFixturePendingSaves.length);
     expect(pending).toBeGreaterThan(0);
+    // A save on its way takes no click away from the other buttons.
+    await expect(useAsDefault).toBeEnabled();
     for (let reply = 0; reply < pending; reply += 1) await replyToSave(page);
     await expect(useAsDefault).toBeEnabled();
     await expect(key).toBeFocused();

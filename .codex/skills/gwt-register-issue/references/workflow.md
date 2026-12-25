@@ -100,7 +100,8 @@ Registration records verifiable criteria. The local launch queue controls unatte
   - Recognized headings: `## Acceptance Criteria`, `## 受け入れ基準`,
     `## 受け入れ条件`. `## 成功基準` is not scanned.
   - Items: `- [ ] AC-N: <text>` checkbox lines directly under that heading
-    (parsing stops at the next heading). A `- [ ]` line without the `AC-N:`
+    (lower headings may group them; parsing stops at the next heading on the
+    same level or above). A `- [ ]` line without the `AC-N:`
     prefix is also accepted and numbered by position (`AC-1`, `AC-2`, …);
     the prefix is recommended, not required, because it keeps ids stable
     across edits.
