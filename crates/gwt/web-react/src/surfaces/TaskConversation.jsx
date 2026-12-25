@@ -3,6 +3,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
+import { TaskMark } from "../components/TaskMark.jsx";
 import { AgentAvatar, SessionFacts } from "./MonitorParts.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
@@ -13,6 +14,7 @@ import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 const selectView = view => view;
 const EMPTY_ACTIONS = Object.freeze({});
 
+const MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", interrupted: "error", stopped: "stopped", exited: "stopped", idle: "idle", ready: "idle" };
 const TABS = { conversation: "Conversation", terminal: "Terminal" };
 const NOTES = { decision: "Decided", handover: "Handed over", question: "Checking", resolved: "Answered", escalated: "Passed on for a decision", withdrawn: "Withdrawn",
   finding: "Found", blocked: "Blocked", notice: "Notice" };
@@ -41,6 +43,10 @@ function Time({ iso }) {
   const label = relativeTimeLabel(iso);
   return label ? <time dateTime={iso} title={localTimeLabel(iso) ?? undefined}>{label}</time> : null;
 }
+
+const Status = ({ session }) => (
+  <span className="task-talk__status" data-state={session.state}><TaskMark state={MARKS[session.state] ?? "idle"} />{session.stateLabel}</span>
+);
 
 function Words({ message }) {
   return message.text_tree?.length ? <MarkdownTree nodes={message.text_tree} fallback={message.text} />
@@ -83,7 +89,7 @@ function Step({ step }) {
 function Work({ item, several, actions }) {
   const { row, details, live, agent, sessionId } = item;
   const label = <>
-    <b>{several && agent?.role ? `${agent.role}: ` : ""}{live ? "Working" : "Work"} · {plural(row.steps, "step")}</b>
+    {live ? <TaskMark state="running" /> : null}<b>{several && agent?.role ? `${agent.role}: ` : ""}{live ? "Working" : "Work"} · {plural(row.steps, "step")}</b>
     {row.latest ? <code className="task-talk__title" title={row.latest.title || row.latest.tool}>{row.latest.title || row.latest.tool}</code> : null}
     {row.failed ? <span className="task-talk__state">{row.failed} failed</span> : null}
     {!live && lasted(row.started_at, row.ended_at) ? <span>{lasted(row.started_at, row.ended_at)}</span> : null}
@@ -286,11 +292,12 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
     <section className="task-talk" data-task={view.key} data-tab={view.tab} aria-label={view.title}>
       <header className="task-talk__head">
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
-        <h1>{view.number ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
-        {!view.several && selected?.stateLabel ? <span className="task-talk__status" data-state={selected.state}>{selected.stateLabel}</span> : null}
+        <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
+        {!view.several && selected?.stateLabel ? <Status session={selected} /> : null}
         {view.tabs.length ? <div className="task-talk__tabs" role="group" aria-label="View">{view.tabs.map(tab => (
           <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>))}</div> : null}
-        {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Details</button> : null}
+        {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
+        {view.number && actions.openIssue ? <button type="button" className="text-button" data-action="open-issue" title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Open issue</button> : null}
         {selected?.running && selected.windowId ? <button type="button" className="text-button" data-action="stop" aria-expanded={stopping === selected.id}
           onClick={() => setStopping(selected.id)}>Stop…</button> : null}
       </header>
@@ -298,7 +305,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       {view.several ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.sessions.map(session => (
         <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
           <AgentAvatar {...session.avatar} /><b>{session.role || session.name}</b><span>{session.tool}</span>
-          <span className="task-talk__status" data-state={session.state}>{session.stateLabel}</span></button>))}</div> : null}
+          <Status session={session} /></button>))}</div> : null}
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
         {view.tab === "terminal" ? <Terminal view={view} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} />}

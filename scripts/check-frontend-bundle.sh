@@ -24,6 +24,9 @@ node_check crates/gwt/web/frontend-route.js
 node_check crates/gwt/web/hub-app.js
 node_check crates/gwt/web/home-conversation.js
 node_check crates/gwt/web/project-chat.js
+node_check crates/gwt/web/task-conversation.js
+node_check crates/gwt/web/task-screen.js
+node_check crates/gwt/web/task-sessions.js
 node_check crates/gwt/web/side-list.js
 node_check crates/gwt/web/tasks-view.js
 node_check crates/gwt/web/needs-you.js

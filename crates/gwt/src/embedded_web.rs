@@ -219,6 +219,7 @@ root_js_modules! {
     // registered or the ES module load 404s.
     "home-conversation.js" => "createHomeConversation",
     "task-conversation.js" => "createTaskConversation",
+    "task-screen.js" => "createTaskScreen",
     "task-sessions.js" => "taskOf",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",

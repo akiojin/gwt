@@ -153,7 +153,7 @@ function feedOf(task, sessions) {
   return items;
 }
 
-export function taskConversationView(state) {
+function taskConversationView(state) {
   const { task } = state;
   if (!task) return null;
   const selected = task.sessions.find(session => session.id === state.selected) ?? task.sessions[0] ?? null;
@@ -206,13 +206,13 @@ export function taskConversationView(state) {
   };
 }
 
-export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, makeId = () => crypto.randomUUID(), scheduleFrame } = {}) {
+export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, makeId = () => crypto.randomUUID(), requestsAfter = 0, scheduleFrame } = {}) {
   const state = createUiStateStore(EMPTY, { scheduleFrame });
   const store = createUiStateStore(null, { scheduleFrame });
   // Requests this screen is still waiting for. A reply nobody waits for, such
   // as one for the task shown before, changes nothing.
   const waiting = new Map();
-  let sequence = 0;
+  let sequence = requestsAfter;
 
   const sessionOf = id => state.read().sessions[id] ?? EMPTY_SESSION;
   const change = (id, update) => state.update(current => withSession(current, id, update(current.sessions[id] ?? EMPTY_SESSION)));

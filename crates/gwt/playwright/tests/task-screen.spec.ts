@@ -1,0 +1,102 @@
+import { expect, test, type Page } from "@playwright/test";
+import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
+
+// task-conversation-screen: a task of the navigation opens its own screen on
+// the project's page. The gwt side is a WebSocket that answers what it is asked.
+
+type Sent = { kind: string; [name: string]: any };
+const sent = (page: Page): Promise<Sent[]> => page.evaluate(() => (window as any).__taskScreenSent);
+
+async function openProject(page: Page, path = "") {
+  await page.addInitScript(({ key }) => {
+    const all: any[] = [];
+    (window as any).__taskScreenSent = all;
+    const agent = { id: "mika-window", title: "Mika", preset: "agent", geometry: { x: 80, y: 80, width: 560, height: 340 }, geometry_revision: 0, z_index: 1,
+      status: "running", minimized: false, maximized: false, pre_maximize_geometry: null, persist: true, purpose_title: null, dynamic_title: null, dynamic_title_detail: null,
+      agent_id: "claude", agent_name: "Mika", session_id: "session-mika", agent_color: null, tab_group_id: null, tab_group_active: false,
+      placement: { kind: "canvas" }, linked_issue_number: 8231 };
+    const at = (minute: number) => `2026-12-25T01:${String(minute).padStart(2, "0")}:00Z`;
+    const conversation = { conversation_id: "c1", availability: "ready", older_messages: [], has_older: false,
+      messages: [{ id: "m1", role: "user", text: "Split the output panel into tabs.", timestamp: at(1) },
+        { id: "m2", role: "assistant", text: "Each tab keeps its scroll position.", timestamp: at(9) }],
+      work: [{ id: "k1", after: "m1", steps: 12, failed: 0, open: false, latest: { kind: "shell", tool: "Bash", title: "pnpm test" }, started_at: at(1), ended_at: at(9) }] };
+    class Socket extends EventTarget {
+      static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+      readyState = 0;
+      constructor(readonly url: string) {
+        super();
+        const workspace = () => this.emit({ kind: "workspace_state", workspace: { app_version: "playwright", active_tab_id: "tab-1", recent_projects: [], tabs: [{
+          id: "tab-1", title: "Output tabs", project_key: key, project_root: "/fixture", kind: "git",
+          workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ ...agent }] } }] } });
+        (window as any).__taskScreenAgent = (change: object) => { Object.assign(agent, change); workspace(); };
+        setTimeout(() => {
+          this.readyState = 1;
+          this.dispatchEvent(new Event("open"));
+          workspace();
+          this.emit({ kind: "side_list", full: true, projects: [{ project_key: key, title: "Output tabs", project_root: "/fixture", running: 1 }],
+            tasks: [{ id: "t1", project_key: key, title: "Split the output panel into tabs", state: "running", issue_number: 8231, window_id: agent.id, started_at_ms: 1 }] });
+        });
+      }
+      send(raw: string) {
+        const message = JSON.parse(raw);
+        all.push(message);
+        const reply = message.kind === "load_session_history" ? { kind: "session_history", history: {
+          record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } }, conversation } }
+          : message.kind === "load_session_work" ? { kind: "session_work", work: { id: message.work_id, has_older: false,
+            steps: [{ id: "s1", kind: "shell", tool: "Bash", title: "pnpm test", state: "done", output: "6 passed" }] } }
+          : message.kind === "pane_send_input" ? { kind: "pane_send_result", ok: true } : null;
+        if (reply) this.emit({ ...reply, session_id: message.session_id, request_id: message.request_id });
+      }
+      close() { this.readyState = 3; this.dispatchEvent(new CloseEvent("close")); }
+      emit(event: unknown) { setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }))); }
+    }
+    Object.defineProperty(window, "WebSocket", { configurable: true, value: Socket });
+  }, { key: APP_PROJECT_KEY });
+  await installEmbeddedRoutes(page);
+  await page.goto(`${APP_URL}${path}`);
+  return page.locator(".split-pane .task-talk");
+}
+
+for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 860 }, phone: { width: 390, height: 844 } })) {
+  test.describe(`a task of the navigation on a ${name}`, () => {
+    test.use({ viewport, deviceScaleFactor: 1 });
+
+    test("opens on its conversation, and its terminal is the agent's own", async ({ page }) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await expect(screen.getByRole("heading", { level: 1 })).toHaveText("#8231Split the output panel into tabs");
+      await expect(screen.locator("[data-message=m2]")).toContainText("Each tab keeps its scroll position.");
+      const row = screen.locator("[data-work=k1] > button");
+      await expect(row).toContainText("Work · 12 steps");
+      expect((await sent(page)).filter(message => message.kind === "load_session_work")).toEqual([]);
+      await row.click();
+      await expect(screen.locator("[data-work=k1] [data-step-state=done]")).toContainText("pnpm test");
+
+      await screen.getByRole("button", { name: "Terminal", exact: true }).click();
+      await expect(screen.locator(".terminal-root .xterm")).toBeVisible();
+      expect(await page.locator(".xterm").count(), "the terminal is moved, not copied").toBe(1);
+      // News of the agent redraws its window, which leaves the terminal here.
+      await page.evaluate(() => (window as any).__taskScreenAgent({ dynamic_title: "Running the tests" }));
+      await expect(page.locator('[data-id="mika-window"]')).toContainText("Running the tests");
+      await expect(screen.locator(".terminal-root .xterm")).toHaveCount(1);
+      await screen.getByRole("button", { name: "Conversation", exact: true }).click();
+      await expect(screen.locator(".xterm")).toHaveCount(0);
+      await expect(page.locator('[data-id="mika-window"] .xterm')).toHaveCount(1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    });
+
+    test("takes a message, and keeps its place when another screen was open", async ({ page }) => {
+      const screen = await openProject(page, "?issue=8231");
+      const box = screen.getByRole("textbox", { name: "Message to Mika" });
+      await box.fill("Show at most 99.");
+      await box.press("Enter");
+      await expect(box).toHaveValue("");
+      expect((await sent(page)).find(message => message.kind === "pane_send_input")).toMatchObject({ session_id: "session-mika", text: "Show at most 99.\r" });
+      await screen.getByRole("button", { name: "Tasks" }).click();
+      await expect(screen).toHaveCount(0);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await expect(screen.locator("[data-message=m2]")).toBeVisible();
+    });
+  });
+}

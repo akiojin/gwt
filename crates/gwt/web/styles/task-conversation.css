@@ -38,7 +38,7 @@
 }
 .task-talk__number { margin-inline-end: var(--space-2); color: var(--color-text-muted); font-weight: 400; }
 .task-talk__status { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-state-active); font-size: var(--type-xs); white-space: nowrap; }
-.task-talk__status::before { width: 8px; height: 8px; border-radius: var(--radius-pill); background: currentColor; content: ""; }
+.task-talk__status .task-mark { color: inherit; }
 .task-talk__status[data-state="waiting"] { color: var(--color-state-needs-input); }
 .task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="unknown"]) { color: var(--color-state-idle); }
 .task-talk__status:is([data-state="error"], [data-state="interrupted"]) { color: var(--color-state-blocked); }
