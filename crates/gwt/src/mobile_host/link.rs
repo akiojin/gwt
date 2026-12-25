@@ -566,6 +566,9 @@ struct Runner {
     handshakes: JoinSet<Option<Slot>>,
     /// The connection last found in each mailbox, handled or refused.
     handled: HashMap<u64, Uuid>,
+    /// Mailboxes read while the PC could not take their offer yet. GitHub does
+    /// not send an unchanged mailbox again, so they are kept for the next look.
+    waiting: Vec<(u64, String)>,
     seen: SeenConnections,
     last_use: Instant,
     failures: u32,
@@ -582,6 +585,15 @@ enum Prepared {
 }
 
 struct PairingFailure(String);
+
+/// What became of the offer in one mailbox.
+#[derive(PartialEq, Eq)]
+enum Offer {
+    /// Answered, refused or nothing to answer.
+    Done,
+    /// New, but the PC cannot take it yet.
+    Later,
+}
 
 /// A finished preparation and the flag it was started with.
 type Preparation = (Arc<AtomicBool>, Result<Prepared, PairingFailure>);
@@ -613,6 +625,7 @@ impl Runner {
             prepared_by,
             handshakes: JoinSet::new(),
             handled: HashMap::new(),
+            waiting: Vec::new(),
             seen: SeenConnections::default(),
             last_use: Instant::now(),
             failures: 0,
@@ -701,8 +714,11 @@ impl Runner {
         };
         if let (Some(repository), true) = (&repository, self.has_work()) {
             let look = github.look(repository).await?;
-            for (issue, body) in look.bodies.into_iter().flatten() {
-                self.offer(&github, repository, issue, &body).await?;
+            let waiting = std::mem::take(&mut self.waiting);
+            for (issue, body) in look.bodies.unwrap_or(waiting) {
+                if self.offer(&github, repository, issue, &body).await? == Offer::Later {
+                    self.waiting.push((issue, body));
+                }
             }
             if look.low && self.open.is_none() {
                 wait = wait.max(LOW_WAIT);
@@ -720,21 +736,23 @@ impl Runner {
         repository: &LinkRepository,
         issue: u64,
         body: &str,
-    ) -> Result<(), GitHubError> {
+    ) -> Result<Offer, GitHubError> {
         let Some(connection_id) = peek_connection(body) else {
             self.handled.entry(issue).or_default();
-            return Ok(());
+            return Ok(Offer::Done);
         };
-        if self.handled.get(&issue) == Some(&connection_id)
-            || self.handshakes.len() >= MAX_HANDSHAKES
-        {
-            return Ok(());
+        if self.handled.get(&issue) == Some(&connection_id) {
+            return Ok(Offer::Done);
+        }
+        if self.handshakes.len() >= MAX_HANDSHAKES {
+            return Ok(Offer::Later);
         }
         let now = (self.now)();
         let (slot, verified) =
             if let Some(open) = self.open.as_ref().filter(|open| open.slot.issue == issue) {
                 if open.used {
-                    return Ok(());
+                    // The phone's next connection, while its first one ends.
+                    return Ok(Offer::Later);
                 }
                 let sender = Sender::Invite(&open.secret);
                 let verified =
@@ -754,10 +772,10 @@ impl Runner {
                 let Some((slot, device_id)) =
                     phone.and_then(|phone| phone.device_id.map(|id| (phone.slot, id)))
                 else {
-                    return Ok(());
+                    return Ok(Offer::Done);
                 };
                 let Some(public_key) = self.device_key(&device_id) else {
-                    return Ok(());
+                    return Ok(Offer::Done);
                 };
                 let sender = Sender::Device {
                     id: &device_id,
@@ -775,10 +793,10 @@ impl Runner {
         let (offer, purpose) = match verified {
             Ok(verified) => verified,
             // Left from before gwt started: nobody waits for it any more.
-            Err(MailboxError::Expired) if first => return Ok(()),
+            Err(MailboxError::Expired) if first => return Ok(Offer::Done),
             Err(error) => {
                 self.refuse(error);
-                return Ok(());
+                return Ok(Offer::Done);
             }
         };
         self.last_use = Instant::now();
@@ -813,7 +831,7 @@ impl Runner {
                         reason: error.to_string(),
                     };
                 }
-                return Ok(());
+                return Ok(Offer::Done);
             }
         };
         let written =
@@ -855,7 +873,7 @@ impl Runner {
             }
             pairing.then_some(slot)
         });
-        Ok(())
+        Ok(Offer::Done)
     }
 
     fn device_key(&self, device_id: &str) -> Option<Vec<u8>> {

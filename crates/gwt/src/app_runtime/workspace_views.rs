@@ -5131,6 +5131,10 @@ fn agent_roster_view_from_snapshot(
                         == Some(member.agent_member_id.as_str())
                 })
                 .collect();
+            if member.place && member.assignment.is_none() && assigned.is_empty() {
+                // Nobody registered it and nothing ran in it (work-slots FR-027).
+                return Ok(None);
+            }
             assigned.sort_by_key(|session| std::cmp::Reverse(session.created_at));
             let latest = assigned.first();
             let issues: BTreeSet<_> = assigned
@@ -5165,7 +5169,7 @@ fn agent_roster_view_from_snapshot(
                 // An agent of this project alone has no other values to show.
                 member.traits = prefs.project_crew.traits(&member);
             }
-            Ok(gwt::AgentRosterMemberView {
+            Ok(Some(gwt::AgentRosterMemberView {
                 member: member.clone(),
                 provider: member.agent_id.clone(),
                 model: latest.and_then(|session| session.model.clone()),
@@ -5188,8 +5192,9 @@ fn agent_roster_view_from_snapshot(
                 landed_count: None,
                 active_seconds: None,
                 tokens: None,
-            })
+            }))
         })
+        .filter_map(std::io::Result::transpose)
         .collect::<std::io::Result<_>>()?;
     let mut past: BTreeMap<String, gwt::AgentPastContributorView> = BTreeMap::new();
     for entry in entries {
@@ -8085,6 +8090,12 @@ mod bounded_cache_merge_tests {
         assert!(machine.is_file() && state.is_file());
         assert!(!machine.with_file_name("agent-registry.json").exists());
         assert!(!state.with_file_name("pm.json").exists());
+        // work-slots FR-027: places gwt makes are not shown as agents.
+        gwt::agent_names::ensure_places(3).unwrap();
+        let roster = gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        let places = roster.members.iter().filter(|member| member.place);
+        assert_eq!((roster.enabled_count(), places.count()), (3, 2));
+        assert_eq!(read().members.len(), 1);
     }
 
     #[test]

@@ -1172,6 +1172,7 @@ test.describe("Surface rail", () => {
         await expect(logs.locator(".logs-entry")).toHaveCount(1);
         await expect(logs.locator(".logs-unread-button")).toBeVisible();
         await logs.locator('[data-log-level="debug"]').tap();
+        await expect(logs.getByText("Records are deleted after 30 days.")).toBeInViewport();
         await page.screenshot({ path: info.outputPath(`logs-controls-${width}.png`) });
       }
       await logs.locator(".logs-unread-button").tap();

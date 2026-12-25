@@ -7849,7 +7849,7 @@ impl OwnerState {
                     && admission_feedback
                         .as_ref()
                         .is_some_and(|feedback| feedback.issue_monitor_review_dispatch)
-                    && crate::machine_agent_admission::is_auto_capacity_hold(&error.detail);
+                    && crate::machine_agent_admission::is_capacity_hold(&error.detail);
                 if deferred_review {
                     let cleanup = (|| {
                         let (active, stopped) = input
@@ -8347,7 +8347,7 @@ impl OwnerState {
                     }
                     self.refresh_registry_projection();
                     let review_capacity_deferred =
-                        crate::machine_agent_admission::is_auto_capacity_hold(&error.detail)
+                        crate::machine_agent_admission::is_capacity_hold(&error.detail)
                             && input
                                 .launch_feedback_context
                                 .as_ref()
