@@ -1,0 +1,138 @@
+use gwt_github::{
+    client::CommentOrigin,
+    issue_auto_claim::{render_claim_comment, renew_claim_with_work_mutation},
+    issue_auto_claim::{ClaimComment, ClaimStatus},
+    CommentId, FakeIssueClient, IssueSnapshot, UpdatedAt,
+};
+
+use super::*;
+
+fn at(text: &str) -> UtcTimestamp {
+    text.parse().unwrap()
+}
+
+fn claim(issue: u64, owner: &str) -> ClaimComment {
+    ClaimComment {
+        comment_id: None,
+        claim_id: format!("claim-{issue}"),
+        owner: owner.to_string(),
+        issue_number: issue,
+        status: ClaimStatus::Active,
+        heartbeat_at: "2026-12-25T01:00:00Z".to_string(),
+        expires_at: "2026-12-25T01:30:00Z".to_string(),
+        launched_work_id: None,
+    }
+}
+
+fn issue(number: u64, claim: &ClaimComment, login: &str, association: &str) -> IssueSnapshot {
+    IssueSnapshot {
+        number: IssueNumber(number),
+        author_login: None,
+        title: format!("title of {number}"),
+        body: String::new(),
+        labels: Vec::new(),
+        state: IssueState::Open,
+        updated_at: UpdatedAt::new("t1"),
+        comments: vec![CommentSnapshot {
+            id: CommentId(number * 10),
+            body: render_claim_comment(claim),
+            updated_at: UpdatedAt::new("t1"),
+            origin: CommentOrigin::from_json(&serde_json::json!({
+                "createdAt": "2026-12-25T01:00:00Z",
+                "authorAssociation": association,
+                "author": {"login": login, "__typename": "User"},
+            })),
+        }],
+    }
+}
+
+fn working(branch: &str) -> ClaimWork {
+    ClaimWork {
+        state: "working".into(),
+        tool: Some("claude-code".into()),
+        branch: Some(branch.into()),
+        pull_request: Some(12),
+    }
+}
+
+#[test]
+fn a_team_sees_who_works_on_what_from_github_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = Cache::new(home.path().to_path_buf());
+    let client = FakeIssueClient::new();
+    for snapshot in [
+        issue(7, &claim(7, "mio-mac:mio:11"), "mio", "COLLABORATOR"),
+        issue(8, &claim(8, "sota-desk:sota:12"), "sota", "MEMBER"),
+        // Anyone can write a comment that looks like a claim.
+        issue(9, &claim(9, "elsewhere:guest:13"), "guest", "NONE"),
+    ] {
+        cache.write_snapshot(&snapshot).unwrap();
+        client.seed(snapshot);
+    }
+    // Mio shares how far the work is; the copy here is older than that.
+    renew_claim_with_work_mutation(
+        &client,
+        IssueNumber(7),
+        "claim-7",
+        "mio-mac:mio:11",
+        "2026-12-25T01:20:00Z",
+        "2026-12-25T01:50:00Z",
+        Some(&working("work/issue-7")),
+    )
+    .unwrap();
+
+    let view = read(&cache, &client, at("2026-12-25T01:25:00Z")).unwrap();
+    assert!(view.not_fresh.is_empty(), "{view:?}");
+    let shown: Vec<_> = view
+        .work
+        .iter()
+        .map(|work| {
+            (
+                work.issue,
+                work.person.as_deref(),
+                work.machine.as_str(),
+                work.this_machine,
+                work.work.as_ref(),
+            )
+        })
+        .collect();
+    let mio = working("work/issue-7");
+    assert_eq!(
+        shown,
+        [
+            (7, Some("mio"), "mio-mac", false, Some(&mio)),
+            (8, Some("sota"), "sota-desk", false, None),
+        ]
+    );
+    assert_eq!(view.work[0].renewed_at, "2026-12-25T01:20:00Z");
+
+    // Sota's claim ran out; Mio's was renewed.
+    let view = read(&cache, &client, at("2026-12-25T01:40:00Z")).unwrap();
+    assert_eq!(view.work.len(), 1);
+    assert_eq!(view.work[0].issue, 7);
+}
+
+#[test]
+fn a_running_claim_says_how_far_it_is_only_when_the_person_shares_it() {
+    let project = tempfile::tempdir().unwrap();
+    let monitor = IssueMonitorState::with_prefs(
+        crate::IssueMonitorConfig::default(),
+        crate::IssueMonitorPrefs::default(),
+    );
+    let share = |on| gwt_config::TeamConfig { share_progress: on };
+    observe(project.path(), &share(true), &monitor);
+    assert_eq!(progress(project.path(), "claim-7"), None);
+    RUNNING
+        .lock()
+        .unwrap()
+        .get_mut(project.path())
+        .unwrap()
+        .insert("claim-7".into(), working("work/issue-7"));
+    let said = progress(project.path(), "claim-7").unwrap();
+    assert_eq!(said.state, "working");
+    // No agent of this machine is on that branch.
+    assert_eq!(said.tool, None);
+
+    observe(project.path(), &share(false), &monitor);
+    assert_eq!(progress(project.path(), "claim-7"), None);
+}

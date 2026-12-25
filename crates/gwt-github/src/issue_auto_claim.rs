@@ -33,6 +33,55 @@ pub struct ClaimComment {
     pub launched_work_id: Option<String>,
 }
 
+/// How far the holder of a claim is, for the other people on the project. It
+/// says nothing about who may work: the claim alone decides that.
+///
+/// The Issue is as public as its repository, so this holds no words an agent
+/// wrote, no path and no error text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClaimWork {
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<u64>,
+}
+
+const MAX_WORK_NAME_CHARS: usize = 200;
+
+impl ClaimWork {
+    /// Only plain names come through, so a comment cannot carry a sentence to
+    /// the agent that reads the result.
+    fn plain(self) -> Option<Self> {
+        let name = |text: String| {
+            let plain = !text.is_empty()
+                && text.chars().count() <= MAX_WORK_NAME_CHARS
+                && text
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '#' | '+'));
+            plain.then_some(text)
+        };
+        Some(Self {
+            state: name(self.state)?,
+            tool: self.tool.and_then(name),
+            branch: self.branch.and_then(name),
+            pull_request: self.pull_request,
+        })
+    }
+}
+
+/// A live claim with what its comment says of the person and the work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedWork {
+    pub claim: ClaimComment,
+    /// The account GitHub names as the author of the comment.
+    pub login: Option<String>,
+    pub work: Option<ClaimWork>,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ClaimParseError {
     #[error("claim marker not found")]
@@ -51,6 +100,10 @@ struct ClaimPayload {
     expires_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     launched_work_id: Option<String>,
+    /// Kept apart from the claim: a shape this version cannot read must never
+    /// hide the claim itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work: Option<serde_json::Value>,
 }
 
 impl From<&ClaimComment> for ClaimPayload {
@@ -63,6 +116,7 @@ impl From<&ClaimComment> for ClaimPayload {
             heartbeat_at: value.heartbeat_at.clone(),
             expires_at: value.expires_at.clone(),
             launched_work_id: value.launched_work_id.clone(),
+            work: None,
         }
     }
 }
@@ -83,8 +137,16 @@ impl ClaimPayload {
 }
 
 pub fn render_claim_comment(claim: &ClaimComment) -> String {
-    let payload =
-        serde_json::to_string_pretty(&ClaimPayload::from(claim)).expect("claim payload serializes");
+    render_claim_work_comment(claim, None)
+}
+
+fn render_claim_work_comment(claim: &ClaimComment, work: Option<&ClaimWork>) -> String {
+    let mut payload = ClaimPayload::from(claim);
+    payload.work = work
+        .cloned()
+        .and_then(ClaimWork::plain)
+        .and_then(|work| serde_json::to_value(work).ok());
+    let payload = serde_json::to_string_pretty(&payload).expect("claim payload serializes");
     format!("{CLAIM_BEGIN}\n```json\n{payload}\n```\n{CLAIM_END}\n\nManaged by gwt Issues.")
 }
 
@@ -92,6 +154,10 @@ pub fn parse_claim_comment(
     comment_id: Option<CommentId>,
     body: &str,
 ) -> Result<ClaimComment, ClaimParseError> {
+    parse_claim_payload(body).map(|payload| payload.into_claim(comment_id))
+}
+
+fn parse_claim_payload(body: &str) -> Result<ClaimPayload, ClaimParseError> {
     let Some(start) = body.find(CLAIM_BEGIN) else {
         return Err(ClaimParseError::MissingMarker);
     };
@@ -107,7 +173,6 @@ pub fn parse_claim_comment(
         payload = stripped.trim();
     }
     serde_json::from_str::<ClaimPayload>(payload)
-        .map(|payload| payload.into_claim(comment_id))
         .map_err(|err| ClaimParseError::InvalidPayload(err.to_string()))
 }
 
@@ -158,11 +223,41 @@ pub enum ClaimRenewOutcome {
     },
 }
 
+/// The claims among `comments` written by an account that may decide what gwt
+/// does here. A comment read before gwt kept its author still counts.
 pub fn extract_claim_comments(comments: &[CommentSnapshot]) -> Vec<ClaimComment> {
     comments
         .iter()
+        .filter(|comment| author_may_claim(comment))
         .filter_map(|comment| parse_claim_comment(Some(comment.id), &comment.body).ok())
         .collect()
+}
+
+fn author_may_claim(comment: &CommentSnapshot) -> bool {
+    comment
+        .origin
+        .as_ref()
+        .is_none_or(crate::client::CommentOrigin::may_claim)
+}
+
+/// The live claim that wins on an Issue, with the person and their progress.
+pub fn claimed_work(comments: &[CommentSnapshot], now: &str) -> Option<ClaimedWork> {
+    let claim = select_winning_claim(&extract_claim_comments(comments), now)?.clone();
+    let comment = comments
+        .iter()
+        .find(|comment| Some(comment.id) == claim.comment_id)?;
+    Some(ClaimedWork {
+        login: comment
+            .origin
+            .as_ref()
+            .and_then(|origin| origin.author_login.clone()),
+        work: parse_claim_payload(&comment.body)
+            .ok()
+            .and_then(|payload| payload.work)
+            .and_then(|work| serde_json::from_value::<ClaimWork>(work).ok())
+            .and_then(ClaimWork::plain),
+        claim,
+    })
 }
 
 pub fn acquire_claim<C: IssueClient + ?Sized>(
@@ -177,7 +272,7 @@ pub fn acquire_claim<C: IssueClient + ?Sized>(
             claim.issue_number
         )));
     }
-    let claims = fetch_claims(client, issue_number)?;
+    let claims = fetch_claims(client, issue_number, Some((&claim.claim_id, &claim.owner)))?;
     if !matches!(
         classify_claim_resolution(&claims, &claim, issue_number, now),
         ClaimResolution::NoWinner
@@ -221,7 +316,8 @@ pub fn acquire_claim_mutation<C: IssueClient + ?Sized>(
             ),
         )));
     }
-    let claims = fetch_claims(client, issue_number).map_err(OwnerMutationError::PreSubmit)?;
+    let claims = fetch_claims(client, issue_number, Some((&claim.claim_id, &claim.owner)))
+        .map_err(OwnerMutationError::PreSubmit)?;
     if !matches!(
         classify_claim_resolution(&claims, &claim, issue_number, now),
         ClaimResolution::NoWinner
@@ -256,8 +352,8 @@ pub fn foreign_claim_on<C: IssueClient + ?Sized>(
     now: &str,
 ) -> OwnerMutationResult<Option<ClaimComment>> {
     for &issue in issues {
-        let claims =
-            fetch_claims(client, IssueNumber(issue)).map_err(OwnerMutationError::PreSubmit)?;
+        let claims = fetch_claims(client, IssueNumber(issue), None)
+            .map_err(OwnerMutationError::PreSubmit)?;
         if let Some(claim) = select_winning_claim(&claims, now)
             .filter(|claim| !same_queue_owner(&claim.owner, owner))
         {
@@ -290,8 +386,12 @@ pub fn observe_claim_acquisition<C: IssueClient + ?Sized>(
     requested: &ClaimComment,
     now: &str,
 ) -> OwnerMutationResult<ClaimAcquireOutcome> {
-    let claims =
-        fetch_claims(client, issue_number).map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
+    let claims = fetch_claims(
+        client,
+        issue_number,
+        Some((&requested.claim_id, &requested.owner)),
+    )
+    .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
     match classify_claim_resolution(&claims, requested, issue_number, now) {
         ClaimResolution::Acquired(claim) => Ok(ClaimAcquireOutcome::Acquired(claim)),
         ClaimResolution::Blocked(claim) => Ok(ClaimAcquireOutcome::Blocked(claim)),
@@ -314,6 +414,20 @@ pub fn renew_claim_mutation<C: IssueClient + ?Sized>(
     now: &str,
     expires_at: &str,
 ) -> OwnerMutationResult<ClaimRenewOutcome> {
+    renew_claim_with_work_mutation(client, issue_number, claim_id, owner, now, expires_at, None)
+}
+
+/// [`renew_claim_mutation`] that also says how far the work is, in the write
+/// the renewal makes anyway.
+pub fn renew_claim_with_work_mutation<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+    claim_id: &str,
+    owner: &str,
+    now: &str,
+    expires_at: &str,
+    work: Option<&ClaimWork>,
+) -> OwnerMutationResult<ClaimRenewOutcome> {
     if owner.trim().is_empty() {
         return Err(OwnerMutationError::PreSubmit(ApiError::Unexpected(
             "renew claim owner identity is missing".to_string(),
@@ -329,7 +443,8 @@ pub fn renew_claim_mutation<C: IssueClient + ?Sized>(
             .cloned()
             .collect::<Vec<_>>()
     };
-    let claims = fetch_claims(client, issue_number).map_err(OwnerMutationError::PreSubmit)?;
+    let claims = fetch_claims(client, issue_number, Some((claim_id, owner)))
+        .map_err(OwnerMutationError::PreSubmit)?;
     let conflicting_claims = conflicts(&claims);
     let Some(existing) = claims
         .iter()
@@ -365,9 +480,9 @@ pub fn renew_claim_mutation<C: IssueClient + ?Sized>(
     if renewed.expires_at.as_str() < expires_at {
         renewed.expires_at = expires_at.to_string();
     }
-    client.patch_comment_mutation(comment_id, &render_claim_comment(&renewed))?;
-    let readback =
-        fetch_claims(client, issue_number).map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
+    client.patch_comment_mutation(comment_id, &render_claim_work_comment(&renewed, work))?;
+    let readback = fetch_claims(client, issue_number, Some((claim_id, owner)))
+        .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
     let observed = readback
         .iter()
         .find(|claim| {
@@ -394,8 +509,12 @@ fn resolve_claim_after_mutation<C: IssueClient + ?Sized>(
     own_claim: ClaimComment,
     now: &str,
 ) -> OwnerMutationResult<ClaimAcquireOutcome> {
-    let claims =
-        fetch_claims(client, issue_number).map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
+    let claims = fetch_claims(
+        client,
+        issue_number,
+        Some((&own_claim.claim_id, &own_claim.owner)),
+    )
+    .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
     ensure_submitted_claim_read_back(&claims, &own_claim, issue_number)
         .map_err(OwnerMutationError::RemoteOutcomeUnknown)?;
     resolve_claim_snapshot_mutation(client, issue_number, &claims, &own_claim, now, true)
@@ -407,7 +526,11 @@ fn resolve_claim_after_submission<C: IssueClient + ?Sized>(
     own_claim: ClaimComment,
     now: &str,
 ) -> Result<ClaimAcquireOutcome, ApiError> {
-    let claims = fetch_claims(client, issue_number)?;
+    let claims = fetch_claims(
+        client,
+        issue_number,
+        Some((&own_claim.claim_id, &own_claim.owner)),
+    )?;
     ensure_submitted_claim_read_back(&claims, &own_claim, issue_number)?;
     resolve_claim_snapshot(client, issue_number, &claims, &own_claim, now)
 }
@@ -663,7 +786,7 @@ pub fn release_claim<C: IssueClient + ?Sized>(
             "release claim owner identity is missing".to_string(),
         ));
     }
-    let claims = fetch_claims(client, issue_number)?
+    let claims = fetch_claims(client, issue_number, Some((claim_id, owner)))?
         .into_iter()
         .filter(|claim| {
             claim.claim_id == claim_id
@@ -698,7 +821,7 @@ pub fn release_claim_mutation<C: IssueClient + ?Sized>(
             "release claim owner identity is missing".to_string(),
         )));
     }
-    let claims = fetch_claims(client, issue_number)
+    let claims = fetch_claims(client, issue_number, Some((claim_id, owner)))
         .map_err(OwnerMutationError::PreSubmit)?
         .into_iter()
         .filter(|claim| {
@@ -734,12 +857,34 @@ fn claim_identity_matches(
         && requested.issue_number == issue_number.0
 }
 
+/// `own` is the claim id and owner the caller acts for. A person without write
+/// access who works on their own has a claim nobody else counts, and it is
+/// still theirs to read back, renew and release.
 fn fetch_claims<C: IssueClient + ?Sized>(
     client: &C,
     issue_number: IssueNumber,
+    own: Option<(&str, &str)>,
 ) -> Result<Vec<ClaimComment>, ApiError> {
     match client.fetch(issue_number, None)? {
-        FetchResult::Updated(snapshot) => Ok(extract_claim_comments(&snapshot.comments)),
+        FetchResult::Updated(snapshot) => {
+            let is_own = |claim: &ClaimComment| {
+                own.is_some_and(|(id, owner)| claim.claim_id == id && claim.owner == owner)
+            };
+            let mut claims = extract_claim_comments(&snapshot.comments);
+            if !claims.iter().any(is_own) {
+                claims.extend(
+                    snapshot
+                        .comments
+                        .iter()
+                        .filter(|comment| !author_may_claim(comment))
+                        .filter_map(|comment| {
+                            parse_claim_comment(Some(comment.id), &comment.body).ok()
+                        })
+                        .filter(is_own),
+                );
+            }
+            Ok(claims)
+        }
         FetchResult::NotModified => Ok(Vec::new()),
     }
 }
