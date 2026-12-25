@@ -55,13 +55,6 @@ test.describe("Launch entry points", () => {
 async function installOpenProjectBackend(page: any): Promise<void> {
   await page.addInitScript(() => {
     (window as any).__sentKinds = [];
-    try {
-      // Suppress the first-run briefing overlay so it can't intercept clicks.
-      window.sessionStorage.setItem("gwt:ui:briefing", "1");
-    } catch {
-      /* no-op */
-    }
-
     const workspaceState = {
       kind: "workspace_state",
       workspace: {

@@ -208,14 +208,13 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       // SPEC-2356 Operator Design System — boot the chrome shell as soon as the
       // module loads so the theme toggle, hotkey overlay,
-      // status strip clock, and Mission Briefing intro are wired before the
+      // and status strip clock are wired before the
       // rest of app.js continues bootstrapping the legacy surfaces.
       let __op;
       try {
         __op = initOperatorShell();
       } catch (error) {
         console.error("operator shell failed during startup", error);
-        dismissOperatorBriefing();
         __op = {
           themeManager: null,
           hotkey: null,
@@ -475,14 +474,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           ]),
         }),
       });
-
-      function dismissOperatorBriefing() {
-        const briefing = document.getElementById("op-briefing");
-        if (!briefing) return;
-        briefing.dataset.state = "exiting";
-        briefing.hidden = true;
-        briefing.setAttribute("aria-hidden", "true");
-      }
 
       // Diagnostic counter for intermittent key-input drops (bugfix/input-key).
       // Incremented on every `terminal.onData` firing so layer-by-layer counts
@@ -2017,7 +2008,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       function renderAppState(nextState, incomingRuntimeStatus = false) {
-        dismissOperatorBriefing();
         return traceMeasure(
           UI_TRACE_EVENT.renderAppState,
           { tabs: Array.isArray(nextState?.tabs) ? nextState.tabs.length : 0 },
@@ -2067,7 +2057,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             }
             setVersionState(appState.app_version, versionState.latest);
             const tab = activeProjectTab();
-            document.getElementById("split-view-button").disabled = !tab;
             renderProjectPicker(tab);
             renderProjectOnboarding(tab);
             renderWorkspace(tab?.workspace || emptyWorkspace());
@@ -2082,7 +2071,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let initialSurfaceTabId = null;
       let initialSurfaceSelected = false;
       let requestedSession = null;
-      // Issue #4777: fixed surfaces share the rail and optional split host.
+      // Issue #4777: fixed surfaces share the rail and one host.
       function openSurface(surface) {
         windowCatalogModel.update(state => state.pendingSurface ? { ...state, pendingSurface: null } : state);
         if (splitSurfaces?.show(surface)) {
@@ -2193,7 +2182,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!nextWindowId) {
           return;
         }
-        splitSurfaces?.focusSurface("works");
         openSurface("works");
         if (!worksSurface.openWork(nextWindowId)) return;
         pendingFrameWindowId = null;
@@ -2982,10 +2970,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       function focusWindowLocally(windowId) {
-        if (worksHost && worksSurface?.contains(windowId)) {
-          splitSurfaces?.focusSurface("works");
-          if (!worksSurface.isVisible(windowId)) worksSurface.reveal(windowId);
-        }
+        if (worksHost && worksSurface?.contains(windowId) && !worksSurface.isVisible(windowId)) worksSurface.reveal(windowId);
         splitSurfaces?.focusWindow(windowId);
         openDeferredTerminal(windowId);
         const targetElement = windowMap.get(windowId);
@@ -3030,7 +3015,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       function syncSurfaceRail() {
-        if (splitSurfaces?.hasLayout) {
+        if (splitSurfaces) {
           selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId())?.preset);
           return;
         }
@@ -4395,7 +4380,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           return project?.name || project?.title || project?.project_root?.split(/[\\/]/).pop() || "";
         },
         onOpenAgents: memberId => { openAgents("ledger"); agentsSurface?.openPmSettings(memberId); },
-        onRender: () => agentsSurface?.syncPreview(),
         onOpenMember: memberId => { openSurface("agents"); agentsSurface.selectMember(memberId); },
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
         confirm: (message) => window.confirm(message),
@@ -4426,7 +4410,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           openSurface("notifications");
         },
         hide: () => {
-          splitSurfaces.focusSurface("notifications");
           const pm = surfaceBeforeNotifications === "pm" && (activeWorkspace().windows || []).find(data => data.is_pm);
           if (pm) frameWindow(pm.id);
           else openSurface(surfaceBeforeNotifications && surfaceBeforeNotifications !== "pm" ? surfaceBeforeNotifications : "issues");
@@ -4846,8 +4829,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyMachineSettings,
         applySetupChecks,
         applyIssueSettingsStatus,
-        applySettingsRepositoryLabels,
-        applySettingsLabelsFailure,
         applyExecutionEnvironments,
         applyExecutionEnvironmentError,
         applyAgentBackendsReceiveEvent,
@@ -4871,7 +4852,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         setSettingsStatus,
         supportedAgentsModel,
         customAgentsModel,
-        systemSettingsModel,
       } = createSettingsSurface({
         mountToolNavigation,
         send,
@@ -5317,9 +5297,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       const issueMonitorNotificationModel = createUiStateStore(null);
       issueMonitorNotificationModel.subscribe(event => event, event => {
-        if (event?.level === "error" && event.message?.toLowerCase().includes("allowed labels")) {
-          applySettingsLabelsFailure({ ...event, project_root: activeProjectTab()?.project_root });
-        }
         if (!event) return;
         // Issue #3922: project pages only receive their own Issues notices; host notices stay unattributed.
         const project = event.host_notice ? null : activeProjectTab();
@@ -5649,7 +5626,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             // Issue #3906 AC-12: the update CTA shows the drain progress.
             break;
           case "repository_labels":
-            applySettingsRepositoryLabels(event);
             applyRepositoryLabels(event);
             break;
           case "execution_environments":
@@ -5677,10 +5653,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             applyExecutionEnvironmentError(event);
             failAgentEnvironmentPriority(event.message);
             executionEnvironmentsModel.update(state => ({ ...state, refusal: { message: event.message } }));
-            break;
-          case "issue_monitor_allowed_labels_write_failed":
-            applySettingsLabelsFailure(event);
-            applyKnowledgeReceiveEvent(event);
             break;
           case "issue_monitor_queue_result":
             applyIssueMonitorQueueResult(event);
@@ -5766,8 +5738,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "knowledge_entries":
           case "knowledge_search_results":
           case "knowledge_detail":
-          case "terminal_preview":
             applyKnowledgeReceiveEvent(event);
+            break;
+          // The Monitor draws terminal_output; no desktop view reads the short tail.
+          case "terminal_preview":
             break;
           // SPEC-3064 Phase 3 (E6e): profile state and rendering live in
           // the profile window surface.
@@ -6112,8 +6086,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       if (kanbanDrawerBackdrop) {
         kanbanDrawerBackdrop.addEventListener("click", closeKanbanDrawer);
       }
-      function setWorksHost(host, previewHost = null) {
-        if (worksHost === host) { worksSurface.setPreviewHost(previewHost); return; }
+      function setWorksHost(host) {
+        if (worksHost === host) return;
         worksHost = host;
         const area = document.querySelector(".surface-area");
         area.classList.toggle("is-works", host === area);
@@ -6129,7 +6103,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           }
           cleanupTextPreviews(true);
         }
-        worksSurface.setPreviewHost(previewHost);
         renderedIssuePreviewBodyKeys.clear();
         requestAnimationFrame(() => renderWorkspace(activeWorkspace()));
       }
@@ -6165,7 +6138,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onTalkToPm: () => window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`),
         onOpenHistory: () => { requestAgentRoster(); requestAgentSchedule(); },
         onOpenAgents: () => openAgents("project"),
-        onOpenShell: () => focusOrSpawnPreset("shell"),
+        onOpenShell: openShell,
         onCopyOutput: async id => {
           const copied = await copyTerminalOutput(id);
           alertsToasts.push({ id: "works-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
@@ -6194,7 +6167,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onResume: id => send({ kind: "restart_window", id }),
         onOpenIssues: () => openSurface("issues"),
         projectKey: routeProjectKey,
-        systemSettingsModel,
         summaryModel: projectAgentSummaryModel,
         workProjectionModel: activeWorkProjectionModel,
         onOpenBoard: boardWork => {
@@ -6389,13 +6361,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       function requestAgentSwitch(action = { kind: "read" }) {
         if (beginAgentSwitchRequest(action) && send({ kind: "agent_switch", action }) !== "sent" && action.kind !== "read") clearAgentSwitch();
       }
-      function setRosterHost(host, previewHost = null) {
+      function setRosterHost(host) {
         const changed = rosterHost !== host;
         rosterHost = host;
         agentsSurface.element.hidden = !host;
         const targetHost = host || document.querySelector(".surface-area");
         if (agentsSurface.element.parentElement !== targetHost) targetHost.appendChild(agentsSurface.element);
-        agentsSurface.setPreviewHost(previewHost);
         if (host && changed) { agentsSurface.sync(); requestAgentRoster(); requestAgentSchedule(); requestAgentSwitch();
           send({ kind: "list_supported_agents" }); send({ kind: "list_custom_agents" }); send({ kind: "get_execution_environments" }); }
       }
@@ -6574,8 +6545,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         getElement: (id) => windowMap.get(id),
         onWorksHost: setWorksHost,
         onAgentsHost: setRosterHost,
-        isAgentLedger: () => agentsSurface?.view === "ledger",
-        selectProjectAgents: () => agentsSurface.setView("project"),
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
         onUpdatesHost: setUpdatesHost,
@@ -6600,12 +6569,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           }
         },
       });
-      document.getElementById("split-view-button").addEventListener("click", () => {
-        if (splitSurfaces.isOpen()) splitSurfaces.collapse();
-        else splitSurfaces.open(worksHost ? "works" : surfaceForWindow(windowWithSettingsSection(workspaceWindowById(focusedId))));
-      });
       window.addEventListener("resize", () => {
-        if (!splitSurfaces.hasLayout && !worksHost) return;
         for (const id of windowMap.keys()) {
           if (splitSurfaces.containsWindow(id) || (worksHost && worksSurface.isVisible(id))) scheduleTerminalFit(id, true);
         }
@@ -6629,9 +6593,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         if (notifyFocus) focusWindowRemotely(windowId);
         else focusWindowLocally(windowId);
-      });
-      pmLauncherModel.subscribe(state => state, () => {
-        if (splitSurfaces.activeSurface() === "pm") document.getElementById("split-view-button").disabled = true;
       });
       // Issue #7646 AC-7: the Hub's header opens this page on the ledger. It
       // runs once the surfaces exist, before the initial window is restored,
@@ -6742,9 +6703,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (handleMigrationModalEscape(event)) {
           return;
         }
-        // SPEC #3206 — Esc leaves the Notifications screen. In a split view
-        // the key belongs to the pane in use.
-        if (notificationCenter.isOpen() && splitSurfaces.activeSurface() === "notifications") {
+        // SPEC #3206 — Esc leaves the Notifications screen.
+        if (notificationCenter.isOpen()) {
           notificationCenter.close();
           event.preventDefault();
           return;
@@ -6825,6 +6785,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         focusWindowLocally(windowData.id);
         // Reuse the live view in the fixed layout.
         frameWindow(windowData.id, { animate: false });
+      }
+
+      // Monitor's button returns to a shell that is still running, which no other
+      // entry lists; closing that shell makes the next press start a new one.
+      function openShell() {
+        const running = (activeWorkspace().windows || []).findLast(data => data.preset === "shell" && ["starting", "running"].includes(data.status));
+        if (running) openExistingSurfaceWindow(running);
+        else focusOrSpawnPreset("shell");
       }
 
       function focusOrSpawnPreset(preset, { surfaceOwner = null, boardWork = null } = {}) {
@@ -7018,7 +6986,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // the terminal host from the Issue detail or the Agents screen. Specs of
       // the host itself, including native and managed browsers that cannot
       // install the test bridge before load, open it through the same
-      // openSurface the split view selector reaches.
+      // openSurface.
       window.__gwtSurfaceTestApi = Object.freeze({ open: surface => openSurface(surface) });
       frontendUnits.projectWorkspaceShell.renderAppState(appState);
       installPlaywrightTestBridge();

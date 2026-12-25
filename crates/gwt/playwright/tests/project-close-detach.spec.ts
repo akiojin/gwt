@@ -92,8 +92,8 @@ async function revealTerminal(page: Page, id: string) {
   if (await page.locator(`.workspace-window[data-id="${id}"]`).isVisible()
     || await page.locator(`.works-full .works-terminal[data-window-id="${id}"]`).isVisible()) return;
   await openWorks(page);
-  if (await page.locator('.works-surface:not(.works-surface--preview) .works-full:not([hidden])').isVisible()) {
-    await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+  if (await page.locator('.works-surface .works-full:not([hidden])').isVisible()) {
+    await page.locator('.works-surface [data-action="back"]').click();
   }
   const preset = await page.waitForFunction(id => {
     const state = (window as any).__gwtPlaywrightMessages?.findLast((entry: any) => entry.payload.kind === 'workspace_state');

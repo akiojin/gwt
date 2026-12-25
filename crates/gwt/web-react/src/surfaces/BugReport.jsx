@@ -3,13 +3,13 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
 
-// The "Report a bug" sheet (SPEC bug-report-sheet). The host decides what can
+// The "Report a gwt bug" sheet (SPEC bug-report-sheet). The host decides what can
 // be sent; this only draws the public text it was given.
 const selectState = state => state;
 
 // Every string this sheet shows.
 const COPY = {
-  title: "Report a bug",
+  title: "Report a gwt bug",
   tabs: { new: "New report", history: "History" },
   what: "What happened",
   placeholder: "What you did, and what happened",

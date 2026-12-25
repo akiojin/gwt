@@ -118,7 +118,11 @@ function drawFleet(document, svg, data) {
   }
 }
 
-export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle, systemSettingsModel,
+// Lines of terminal output a row shows; .work-tail in works-agents.css has the
+// height for them.
+const PREVIEW_LINES = 3;
+
+export function createWorksSurface({ projectKey, document, windowCatalogModel, activityModel, rosterModel, windowDisplayTitle,
   summaryModel, workProjectionModel, onOpenBoard, mountTerminal, mountPreview, onRevokeTerminal = () => {}, onReleaseTerminal = () => {}, onLayout = () => {}, onFocus = () => {}, onSelectMember = () => {}, onSelectReview = () => {}, onSelectPm = () => {}, onStop, onResume, onOpenIssues, autonomyControl = null, issueReason = () => "", issueRecord = () => null, getTelemetry = () => null,
   issueQuestion = () => "", issueTitle = () => "", getIssuePanels = () => null, scheduleModel = null, onOpenIssue, onAnswer, onTalkToPm,
   onOpenHistory = () => {}, onOpenAgents, onOpenShell, onLoadResults = null, onCopyOutput, onAttachFiles, onTerminalKey }) {
@@ -157,17 +161,11 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   const navigation = { onBack: () => back(), onStep: stepWork, detailsHost: fullDetails,
     questionHost: full.querySelector(".works-full-question"), keysHost: full.querySelector(".works-full-keys") };
   const fullHeader = mountIsland("work-terminal-header", full.querySelector(".works-full-header"), navigation);
-  let headerProps = navigation, previewHeading = null;
-  function setPreviewHeading(heading) {
-    if (previewHeading === heading) return;
-    previewHeading = heading;
-    fullHeader.update({ ...headerProps, previewHost: heading });
-  }
+  let headerProps = navigation;
   const entries = new Map();
-  let rows = [], previewContent = { previewHost: null, previewList: null, previewKey: null };
-  let selected = null, previewElement = null, previewEntries = [], disposed = false;
+  let rows = [];
+  let selected = null, disposed = false;
   let renderedCatalog, renderedActivity, renderedRoster;
-  const previewLines = () => systemSettingsModel?.read().worksPreviewLines ?? 3;
   const isPresented = () => element.isConnected && !element.hidden;
   const nameFor = work => work.member?.name || work.data.agent_name || (work.assignment.is_pm ? "Project Manager" : "Agent");
   const purposeFor = work => work.assignment.current_task || work.data.dynamic_title || work.data.purpose_title || (work.assignment.is_pm ? "Project Manager" : work.data.title) || "—";
@@ -292,7 +290,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     for (const entry of entries.values()) if (!inSplit(entry.work.data.id)) park(entry);
     updateOverview(renderedActivity); updateView(true);
     if (restore) entries.get(previous?.window_id)?.row.focus({ preventScroll: true });
-    syncPreview(); onLayout();
+    onLayout();
   }
   function exactWork(target, catalog = windowCatalogModel.read().catalog) {
     const requested = typeof target === "string" ? { window_id: target } : target;
@@ -346,7 +344,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     headerProps.onAttach = onAttachFiles ? () => { if (exactWork(target)) onAttachFiles(id); } : null;
     headerProps.onAnswer = () => onAnswer?.();
     headerProps.onKey = onTerminalKey ? data => { if (exactWork(target)) onTerminalKey(id, data); } : null;
-    fullHeader.update({ ...headerProps, previewHost: previewHeading });
+    fullHeader.update(headerProps);
     // Attachment progress may remain after another surface moves the native xterm.
     if ((rehost || !entry.terminal.querySelector(".xterm")) && work.ready && isPresented()) { mountTerminal(work.data.id, entry.terminal, { readOnly: work.retained === true, identity: targetFor(work) }); entry.revoked = false; }
   }
@@ -359,7 +357,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     render(false);
     const work = exactWork(target);
     if (!work) { if (wait) awaited = target; return false; }
-    showFull(work); syncPreview(); onLayout(); onFocus(work.data.id); return true;
+    showFull(work); onLayout(); onFocus(work.data.id); return true;
   }
   function boardWork(work) {
     if (!onOpenBoard || !work?.ready || work.retained || !work.assignment.session_id) return null;
@@ -404,7 +402,7 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       ? work.assignment : null;
     entry.spark = sparkData(entry.spark, t.tokens_per_minute, max);
     return {
-      label, spark: entry.spark, status: work.state, previewKey: outputKey(work, previewLines()),
+      label, spark: entry.spark, status: work.state,
       id: work.data.id, rowKey: entry.rowKey, rowRef: entry.rowRef,
       nameProps: nameProps(work), purpose: purposeFor(work), title: windowDisplayTitle(work.data),
       identity: `${work.assignment.is_pm ? "PM" : work.assignment.issue_number ? `#${work.assignment.issue_number}` : "—"} · ${providerFor(work)}`,
@@ -421,64 +419,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
       pm: work.assignment.is_pm, next: report?.next_trigger ?? "—",
       action: report ? report.user_action ?? "None" : "—",
     };
-  }
-  function outputKey(work, lines) {
-    return JSON.stringify([work.projectKey ?? "", work.hostId ?? "", work.assignment.window_id,
-      work.assignment.session_id, work.assignment.runtime_incarnation, lines ?? null]);
-  }
-  function syncPreview() {
-    if (!previewElement) return;
-    previewElement.style.setProperty("--works-preview-lines", String(previewLines()));
-    const previous = previewEntries; previewEntries = [];
-    const retainOutput = (work, container, options) => {
-      const key = outputKey(work, options?.tailLines);
-      // An unavailable terminal returns a no-op mount; retry it when its
-      // actual output container becomes available, even for the same identity.
-      const entry = previous.find(entry => entry.key === key && entry.container.firstElementChild)
-        || (exactWork(targetFor(work)) ? { key, container, cleanup: mountPreview(work.assignment.window_id, container, options) } : { key, container });
-      previewEntries.push(entry);
-      return entry.container;
-    };
-    if (selected) {
-      const work = displayedWork(selected);
-      setPreviewContent(null, work ? outputKey(work) : null);
-      setPreviewHeading(previewElement.querySelector(".works-full-header"));
-      if (work) retainOutput(work, previewElement.querySelector(".works-preview-output"));
-    } else {
-      setPreviewHeading(null);
-      if (!previewContent.previewList) {
-        const shell = overview.cloneNode(false);
-        const title = heading.cloneNode(false);
-        shell.append(title);
-        setPreviewContent({ overview: shell, heading: title }, null);
-        previewElement.append(shell);
-      }
-      const shell = previewContent.previewList.overview, previewRows = shell.querySelector(".works-list");
-      // Keep the legacy metric snapshots before the React-owned list.
-      for (const selector of [".works-today", ".works-fleet"]) {
-        const snapshot = overview.querySelector(selector).cloneNode(true);
-        const previousMetric = shell.querySelector(selector);
-        if (previousMetric) previousMetric.replaceWith(snapshot);
-        else shell.insertBefore(snapshot, previewRows);
-      }
-      for (const row of previewRows.children) {
-        const previousWork = entries.get(row.dataset.windowId)?.work;
-        const work = previousWork && displayedWork(targetFor(previousWork));
-        if (work) retainOutput(work, row.querySelector(".work-tail"), { tailLines: previewLines() });
-      }
-    }
-    for (const entry of previous) if (!previewEntries.includes(entry)) entry.cleanup?.();
-    previewElement.dataset.catalogVersion = element.dataset.catalogVersion;
-  }
-  function setPreviewHost(host) {
-    if (previewElement?.parentElement === host) return;
-    for (const entry of previewEntries) entry.cleanup?.(); previewEntries = [];
-    setPreviewHeading(null);
-    previewElement?.remove(); previewElement = null;
-    setPreviewContent(null, null);
-    if (!host || disposed) return;
-    previewElement = document.createElement("section"); previewElement.className = "works-surface works-surface--preview";
-    previewElement.setAttribute("aria-label", "Monitor read-only preview"); host.append(previewElement); syncPreview();
   }
   function sameIdentity(left, right) {
     return left.assignment.window_id === right.assignment.window_id
@@ -547,17 +487,10 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
   function reconcileNativeAuthority() {
     prepareWorkspaceReconciliation(windowCatalogModel.read().catalog.appState);
   }
-  function setPreviewContent(previewList, previewKey) {
-    if (previewContent.previewHost === previewElement && previewContent.previewList === previewList
-        && previewContent.previewKey === previewKey) return;
-    previewContent.previewList?.overview.remove();
-    previewContent = { previewHost: previewElement, previewList, previewKey };
-    updateOverview(renderedActivity);
-  }
   function updateOverview(activity) {
     const now = view === "now" && !selected;
     const picked = now && detailId && entries.get(detailId)?.work;
-    overviewIsland.update({ summaryModel, hasResults: Boolean(onLoadResults), onOpenIssues, rows, list, emptyHost, ...previewContent, unavailable: activity.count === null,
+    overviewIsland.update({ summaryModel, hasResults: Boolean(onLoadResults), onOpenIssues, rows, list, emptyHost, unavailable: activity.count === null,
       view, onView: setView, onOpenShell, holdsHost, detailHost, detail: picked ? detailProps(picked, telemetryFor(picked)) : null,
       panelsHost, panels: now ? panelProps() : null });
   }
@@ -695,9 +628,6 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     if (disposed) return;
     const header = selected && isPresented() ? full.querySelector(".works-full-header") : null;
     const previousHeader = header?.textContent;
-    const lines = previewLines();
-    const linesChanged = element.style.getPropertyValue("--works-preview-lines") !== String(lines);
-    element.style.setProperty("--works-preview-lines", String(lines));
     const catalog = windowCatalogModel.read().catalog, activity = activityModel.read(), roster = rosterModel.read();
     const works = displayWorks(catalog, activity, roster), ids = new Set(works.map(work => work.data.id));
     if (!ids.has(detailId)) detailId = (works.find(work => work.state === "waiting") ?? works[0])?.data.id ?? null;
@@ -743,18 +673,15 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
         && entry.work.hostId === selected.hostId ? entry.work : null;
       if (work) showFull(work, rehost || entry.revoked); else back(false);
     }
-    for (const entry of entries.values()) if (linesChanged) {
-      entry.cleanup?.(); entry.cleanup = null; entry.previewMounted = false;
-    }
     if (isPresented()) for (const entry of entries.values()) {
       if (!entry.work.ready) continue;
       if ((!selected || entry.work.data.id !== selected.window_id) && !inSplit(entry.work.data.id)) park(entry, rehost || !entry.previewMounted);
       if (!entry.previewMounted) {
-        entry.cleanup = mountPreview(entry.work.data.id, entry.row.querySelector(".work-tail"), { tailLines: previewLines() });
+        entry.cleanup = mountPreview(entry.work.data.id, entry.row.querySelector(".work-tail"), { tailLines: PREVIEW_LINES });
         entry.previewMounted = true;
       }
     }
-    renderedCatalog = catalog; renderedActivity = activity; renderedRoster = roster; syncPreview();
+    renderedCatalog = catalog; renderedActivity = activity; renderedRoster = roster;
     // A model update can wrap the header while hidden ResizeObservers pause.
     if (changed || rehost || (header && header.textContent !== previousHeader)) onLayout();
     if (awaited && isPresented() && exactWork(awaited)) openWork(awaited);
@@ -774,17 +701,16 @@ export function createWorksSurface({ projectKey, document, windowCatalogModel, a
     activityModel.subscribeFrame(state => state, value => { if (value !== renderedActivity) render(false); }),
     rosterModel.subscribeFrame(state => state, value => { if (value !== renderedRoster) render(false); }),
     scheduleModel?.subscribeFrame(state => state, () => { if (view === "history") updateView(); }),
-    systemSettingsModel?.subscribeFrame(state => state.worksPreviewLines, () => render(false)),
     workProjectionModel?.subscribeFrame(state => state?.projection?.active_works, () => {
       rows = rows.map(row => ({ ...row, hasBoard: Boolean(boardWork(entries.get(row.id).work)) }));
       updateOverview(renderedActivity);
     }),
   ];
   return { element, prepareWorkspaceReconciliation, applyResults,
-    nativeIdentity: (id, root) => { const entry = entries.get(id); return entry?.terminal === root ? targetFor(entry.work) : null; },
+    nativeIdentity: (id, root) => { const entry = entries.get(id); return entry && entry.terminal === root ? targetFor(entry.work) : null; },
     retainsNativeRoot: (id, root, state) => { const entry = entries.get(id); return !!entry && entry.terminal === root && retainedEntry(entry, incomingCatalog(state)); },
-    sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false), setPreviewHost,
+    sync: (rehost = true) => render(rehost), openWork, reveal: openWork, showList: () => back(false),
     contains: id => !!exactWork(id), isVisible: id => !element.hidden && !!exactWork(id),
-    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); setPreviewHost(null); overviewIsland.unmount(); viewIsland.unmount(); fullHeader.unmount(); rows = []; for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
+    dispose() { if (disposed) return; for (const unsubscribe of unsubscribers) unsubscribe?.(); overviewIsland.unmount(); viewIsland.unmount(); fullHeader.unmount(); rows = []; for (const entry of entries.values()) { releaseEntry(entry, "unload"); entry.cleanup?.(); } entries.clear(); disposed = true; },
   };
 }

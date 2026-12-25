@@ -58,13 +58,10 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const status = settings.locator('[data-role="autostart-settings-status"]');
       const toggle = settings.locator('input[id$="-settings-system-autostart"]');
-      const labels = settings.getByLabel("Allowed labels", { exact: true });
       await expect.poll(() => lostReply).toBe(true);
       await expect(status).toHaveText("Checking login launch status…");
       await expect(toggle).toBeDisabled();
       await settings.locator('[data-settings-tab="issues"]').click();
-      await labels.fill("unsaved-label-draft");
-      await labels.evaluate(input => { (window as any).__settingsReconnectDraft = input; });
       reconnectRequested = true;
       await page.evaluate(() => {
         const socket = (window as any).__gwtPlaywrightSockets.findLast((socket: WebSocket) =>
@@ -77,15 +74,12 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(toggle).toBeEnabled();
       expect(await toggle.isChecked()).toBe(replacement!.reply!.enabled);
       await expect(status).toHaveText("");
-      await expect(labels).toHaveValue("unsaved-label-draft");
-      expect(await labels.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectDraft)).toBe(true);
       expect(requests.filter(kind => ["update_system_settings", "update_autostart", "set_auto_apply_updates",
         "update_custom_agent", "delete_custom_agent"].includes(kind))).toEqual([]);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       // Recovery is proven above, even when navigation has parked this live view.
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       await expect(settings).toBeVisible();
-      expect(await labels.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectDraft)).toBe(true);
       await info.attach(`settings-reconnect-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
       await info.attach("Settings reconnect requests", { body: JSON.stringify({ requests, preventedPmOpens }), contentType: "application/json" });
       expect(errors).toEqual([]);

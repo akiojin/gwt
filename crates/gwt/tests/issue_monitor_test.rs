@@ -315,31 +315,6 @@ fn queue_label_removal_retires_an_observation_without_admitting_it() {
 }
 
 #[test]
-fn queue_label_inbox_coverage_keeps_label_exclusions_observable() {
-    let mut monitor = test_monitor(IssueMonitorConfig::default());
-    monitor.set_allowed_labels(vec!["Server".to_string()]);
-    scan_issue_monitor_candidates(
-        &mut monitor,
-        &[issue(42, &["bug", "gwt-queued"])],
-        "2026-10-07T00:00:00Z",
-    );
-    let row = monitor.inbox_item(42).expect("excluded observation");
-    assert_eq!(row.state, MonitorInboxState::Skipped);
-    assert_eq!(
-        row.exclusion_reason.as_deref(),
-        Some("excluded by allowed labels")
-    );
-    assert!(monitor.queued_issue_numbers().is_empty());
-    let status = serde_json::to_value(monitor.agent_status()).unwrap();
-    assert_eq!(status["label_excluded_issues"], serde_json::json!([42]));
-    assert_eq!(
-        status["inbox_coverage"]["missing_issue_numbers"],
-        serde_json::json!([])
-    );
-    assert!(monitor.agent_status().needs_human.is_empty());
-}
-
-#[test]
 fn queue_label_inbox_coverage_keeps_confirmed_closure_observable() {
     let open = issue(42, &["bug", "gwt-queued"]);
     let prefs = IssueMonitorPrefs {

@@ -164,7 +164,7 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
 
   test("PM settings save and restore explicit Codex speed without starting PM", async ({ page }) => {
     await page.locator('[data-destination=agents]').click();
-    const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+    const surface = page.locator(".agents-surface");
     const detail = surface.locator(".roster-detail");
     const projectKey = new URL(page.url()).pathname.slice(3);
     expect(projectKey).toMatch(/^[a-f0-9]+$/);

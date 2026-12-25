@@ -33,7 +33,6 @@ test.describe.serial("Logs window Process facet (live backend)", () => {
     });
     await openLiveGwtProject(page);
     await clearLiveLaunchWizard(page);
-    await expect(page.locator("#op-briefing")).toBeHidden();
     await expect(page.locator("#project-picker")).toBeHidden();
     await expect(page.locator("#wizard-modal")).toBeHidden();
   });

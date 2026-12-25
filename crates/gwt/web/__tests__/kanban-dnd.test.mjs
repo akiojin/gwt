@@ -14,8 +14,13 @@ const appSource = [
   readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8"),
 ].join("\n");
 
-test("Issue 8632: queue drops remain independent of retired lifecycle writes", () => {
+test("Issue 8632: queue moves remain independent of retired lifecycle writes", () => {
   assert.doesNotMatch(appSource, /update_knowledge_bridge_phase|knowledge_bridge_phase_updated/);
   assert.match(appSource, /issue_monitor_queue_push/);
   assert.match(appSource, /issue_monitor_queue_remove/);
+});
+
+test("SPEC issue-window-sole-work-surface FR-048: rows are moved by buttons, not by dragging", () => {
+  const surface = readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8");
+  assert.doesNotMatch(surface, /draggable|dragstart|"drop"/);
 });

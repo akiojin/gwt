@@ -369,12 +369,6 @@ async function keepLaunchWizardModalVisible(page: any): Promise<void> {
 async function installWorkspaceFixture(page: any): Promise<void> {
   await page.addInitScript(() => {
     (window as any).__sent = [];
-    try {
-      window.sessionStorage.setItem("gwt:ui:briefing", "1");
-    } catch {
-      /* no-op */
-    }
-
     const workspaceState = {
       kind: "workspace_state",
       workspace: {
