@@ -4254,3 +4254,56 @@ fn embedded_web_react_bundle_is_self_contained() {
         "the notice surface must mount through the embedded same-origin bundle"
     );
 }
+
+/// The page draws a terminal and the server keeps a copy of it for snapshots.
+/// Both have to give every character the same number of columns.
+#[test]
+fn embedded_web_terminal_widths_match_the_server_terminal() {
+    let source = root_js_module_source("/terminal-widths.js");
+    let listed = |name: &str| -> Vec<String> {
+        let table = source
+            .split_once(&format!("const {name} = `"))
+            .and_then(|(_, rest)| rest.split_once('`'))
+            .unwrap_or_else(|| panic!("terminal-widths.js must hold {name}"))
+            .0;
+        table.split_whitespace().map(str::to_string).collect()
+    };
+
+    let mut parser = vt100::Parser::new(1, 8, 0);
+    let mut counted: std::collections::BTreeMap<u16, Vec<(u32, u32)>> = Default::default();
+    for character in ('\0'..=char::MAX).filter(|character| !character.is_control()) {
+        parser.process(b"\r");
+        parser.process(character.encode_utf8(&mut [0; 4]).as_bytes());
+        let ranges = counted
+            .entry(parser.screen().cursor_position().1)
+            .or_default();
+        let codepoint = u32::from(character);
+        match ranges.last_mut() {
+            Some((_, end)) if *end + 1 == codepoint => *end = codepoint,
+            _ => ranges.push((codepoint, codepoint)),
+        }
+    }
+    counted.remove(&1);
+    assert_eq!(
+        counted.keys().copied().collect::<Vec<_>>(),
+        [0, 2],
+        "terminal-widths.js lists characters of these widths"
+    );
+    for (width, name) in [(0, "NO_COLUMN"), (2, "TWO_COLUMNS")] {
+        let expected: Vec<String> = counted[&width]
+            .iter()
+            .map(|(start, end)| {
+                if start == end {
+                    format!("{start:x}")
+                } else {
+                    format!("{start:x}-{end:x}")
+                }
+            })
+            .collect();
+        assert!(
+            listed(name) == expected,
+            "put these into {name} in terminal-widths.js: {}",
+            expected.join(" ")
+        );
+    }
+}

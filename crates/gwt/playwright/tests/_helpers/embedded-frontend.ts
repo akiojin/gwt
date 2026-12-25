@@ -29,6 +29,7 @@ const ROOT_MODULES = new Set([
   // Monitor: why work does not start, and addresses in terminal output.
   "monitor-issues.js",
   "terminal-links.js",
+  "terminal-widths.js",
   // Issue #7648 — Execution environments island host imported by app.js.
   "execution-environments.js",
   // Issue #7740 — shared header and footer imported by app.js, hub-app.js and frontend-route.js.
