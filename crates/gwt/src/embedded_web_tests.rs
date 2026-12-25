@@ -2730,7 +2730,7 @@ fn embedded_web_sidebar_replaces_retired_window_navigation() {
     }
     for command in ["open-logs", "open-index", "open-profile"] {
         assert!(
-            html.contains(&format!("case \"{command}\":")),
+            app_js().contains(&format!("case \"{command}\":")),
             "the page must answer {command}"
         );
     }

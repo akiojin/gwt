@@ -525,8 +525,7 @@ fn the_logs_screen_lists_the_messages_between_agents() {
         WindowPreset::Logs,
         WindowProcessStatus::Ready,
     );
-    let (mut runtime, recorded) =
-        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     let id = combined_window_id("tab-1", "logs-1");
