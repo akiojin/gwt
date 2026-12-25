@@ -95,7 +95,7 @@ supersedes_issues:
 
 ## 設計
 
-充足の根拠（原典の最終評価、2026-09-22）: AC-001 は `test_hygiene_test.rs::no_new_short_wall_clock_durations_in_test_code`（閾値 100ms、例外宣言 `// test-hygiene: allow-short-duration <理由>`、理由が空なら落ちる）。AC-002 は transport 側で deadline 経過を観測してから応答する形で #4550 の 2 テストを書き換え。AC-003 は `no_new_unlocked_process_env_mutations_in_test_code`（ただし検出は関数スコープの直接呼び出しに限られる既知の限界がある）。AC-004 は #4580 / PR #4585 で着地（`env_lock() -> &'static EnvLock` が深さカウンタで再入可能になり、1,468 箇所の呼び出しは 1 箇所も書き換えていない）。AC-005 は `scripts/ci-check-orphan-processes.sh` を `Test (Rust)` に配線。AC-006 は `scripts/ci-flake-detect.sh` + `flake-detection` ジョブ（N=20 上限／対象は変更された cargo test target／毎 PR）。AC-007 の棚卸し結果は 16 件を実測分類し 6 件 close、9 件を理由つきで open 維持（#4014 は実施前から CLOSED）。
+充足の根拠（原典の最終評価、2026-09-22）: AC-001 は `test_hygiene_test.rs::workspace_sources_pass_every_hygiene_gate`（`short-wall-clock`、閾値 100ms、例外宣言 `// test-hygiene: allow-short-duration <理由>`、理由が空なら落ちる）。AC-002 は transport 側で deadline 経過を観測してから応答する形で #4550 の 2 テストを書き換え。AC-003 は同じテストの `unlocked-process-env`（ただし検出は関数スコープの直接呼び出しに限られる既知の限界がある）。AC-004 は #4580 / PR #4585 で着地（`env_lock() -> &'static EnvLock` が深さカウンタで再入可能になり、1,468 箇所の呼び出しは 1 箇所も書き換えていない）。AC-005 は `scripts/ci-check-orphan-processes.sh` を `Test (Rust)` に配線。AC-006 は `scripts/ci-flake-detect.sh` + `flake-detection` ジョブ（N=20 上限／対象は変更された cargo test target／毎 PR）。AC-007 の棚卸し結果は 16 件を実測分類し 6 件 close、9 件を理由つきで open 維持（#4014 は実施前から CLOSED）。
 
 AC-7 の棚卸しで判明した限界（原典の記録）: (B) ゲートの検出は同一関数内の直接呼び出しに限られ、helper 経由の間接的な process env 依存（#3855 / #3983）は静的走査では原理的に見えない。逆に #3040 のように台帳の行が報告された欠陥とは別事象のこともある。ゲートの反応・無反応はどちらも単独では close の根拠にならない。第 4 の機序の候補は #4367 と `crates/gwt/src/cli/verification_record.rs` で、別 owner が要る残件として PM へ報告済み。
 

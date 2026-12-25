@@ -1,0 +1,39 @@
+name: Spec version notice
+
+# specs/core/spec-management.md FR-040: after a merge raises a spec's version,
+# tell the open Issues that take the spec on. A workflow of its own, so a
+# failure here stops neither the merge nor the release (Issue #9160).
+on:
+  push:
+    branches: [develop]
+    paths: ["specs/**.md"]
+
+# Each push looks at its own changes, so none is dropped; only re-runs of one
+# push wait for each other, so that each sees the notices of the one before.
+concurrency:
+  group: spec-version-notice-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  notify:
+    name: Tell the Issues that take the spec on
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Tell the Issues that take the spec on
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: node scripts/spec_version_notice.mjs --base "$BASE" --head "$HEAD" | tee -a "$GITHUB_STEP_SUMMARY"

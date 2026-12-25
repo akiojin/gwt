@@ -399,6 +399,10 @@ fn consolidated_environment_helpers_use_the_shared_core_lock() {
 }
 
 /// The `test:` job body: from its header up to the next top-level job.
+/// A regression step needs its prebuilt binaries and nothing else, so one run
+/// reports every failure instead of hiding the later ones behind the first.
+const AFTER_BUILD: &str = "${{ !cancelled() && steps.build.outcome == 'success' }}";
+
 /// A module-wide filter must fail when tests disappear or are ignored, but a
 /// new test must not hold back a release candidate.
 fn assert_passed_floor(run: &str, log: &str, floor: u32) {
@@ -516,7 +520,7 @@ fn hosted_windows_startup_selects_only_the_native_command_contract() {
         .expect("Windows startup contract step");
     assert!(step.contains("run: node scripts/ci-windows-tests.mjs run-runtime gwt test startup_tray_performance startup_metric_and_native_command_contract -- --exact --test-threads=1 --nocapture"));
     assert_eq!(timeout_minutes(&step), Some(1));
-    assert!(!step.contains("if:"));
+    assert!(step.contains(&format!("if: {AFTER_BUILD}")));
     assert!(
         !step.contains("--ignored"),
         "the selected test is not ignored"
@@ -544,7 +548,7 @@ fn startup_git_budget_is_required_on_linux_and_windows() {
         .expect("Windows must run the existing 1500-session Git budget test");
     assert!(step.contains("run: node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::workspace_resume_tests::startup_restore_update_marker_1500_sessions_bounds_git_spawns -- --exact --test-threads=1"));
     assert!(!step.contains("continue-on-error:"));
-    assert!(!step.contains("if:"));
+    assert!(step.contains(&format!("if: {AFTER_BUILD}")));
 }
 
 /// Issue #5564: slices must stay independent and their union must remain required.
@@ -1127,6 +1131,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             Some("0")
         );
         assert!(steps[build]["if"].is_null());
+        assert_eq!(steps[build]["id"].as_str(), Some("build"));
         // Issue #1921 T453: exact acceptance precedes each slice's broader
         // regressions and cannot pass with a renamed or ignored test.
         let exact = &steps[build + 1];
@@ -1135,7 +1140,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             .unwrap()
             .starts_with("Run T453 exact Windows"));
         assert_eq!(exact["shell"].as_str(), Some("bash"));
-        assert!(exact["if"].is_null());
+        assert_eq!(exact["if"].as_str(), Some(AFTER_BUILD));
         assert!(exact["continue-on-error"].is_null());
         let exact_run = exact["run"].as_str().unwrap();
         assert!(exact_run.contains("\"$@\" | tee \"$RUNNER_TEMP/t453-exact.log\""));
@@ -1166,7 +1171,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                 "the exact-head library slice must execute the new feedback tests"
             );
             assert_eq!(feedback["shell"].as_str(), Some("bash"));
-            assert!(feedback["if"].is_null());
+            assert_eq!(feedback["if"].as_str(), Some(AFTER_BUILD));
             assert!(feedback["continue-on-error"].is_null());
             let feedback_run = feedback["run"].as_str().unwrap();
             assert!(feedback_run.contains("node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::feedback -- --test-threads=1 --nocapture | tee \"$RUNNER_TEMP/feedback-ownership.log\""));
@@ -1197,7 +1202,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             );
             assert_eq!(issuer["shell"].as_str(), Some("bash"));
             assert_eq!(issuer["timeout-minutes"].as_u64(), Some(5));
-            assert!(issuer["if"].is_null());
+            assert_eq!(issuer["if"].as_str(), Some(AFTER_BUILD));
             assert!(issuer["continue-on-error"].is_null());
             let issuer_run = issuer["run"].as_str().unwrap();
             assert!(issuer_run.contains("node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::actions::diagnostic::tests:: -- --test-threads=1 --nocapture | tee \"$RUNNER_TEMP/diagnostic-issuer.log\""));
@@ -1220,7 +1225,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                     assert!(lib);
                     assert_eq!(
                         step["if"],
-                        "${{ needs.source-sync.outputs.quit_subscriber_changed != 'false' }}"
+                        "${{ !cancelled() && steps.build.outcome == 'success' && needs.source-sync.outputs.quit_subscriber_changed != 'false' }}"
                     );
                     assert!(step["continue-on-error"].is_null());
                     assert_eq!(step["shell"], "bash");
@@ -1229,9 +1234,10 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                         run.contains("grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;'")
                     );
                 } else {
-                    assert!(
-                        step["if"].is_null(),
-                        "all default regression filters run unconditionally"
+                    assert_eq!(
+                        step["if"].as_str(),
+                        Some(AFTER_BUILD),
+                        "every default regression filter runs, whatever failed before it"
                     );
                 }
                 assert_eq!(&capture[1], command);
@@ -1278,7 +1284,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                 .is_some_and(|run| run.contains("verification_driver_cli_test::"))
         })
         .expect("five workers must retain all ten real-artifact repetitions");
-    assert!(driver["if"].is_null());
+    assert_eq!(driver["if"].as_str(), Some(AFTER_BUILD));
     assert!(driver["continue-on-error"].is_null());
     assert_eq!(driver["timeout-minutes"].as_u64(), Some(20));
     let driver_run = driver["run"].as_str().unwrap();
