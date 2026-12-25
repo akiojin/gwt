@@ -57,6 +57,10 @@ pub enum Request {
     Remove {
         record_id: String,
     },
+    /// Only this computer stops using the App.
+    ForgetKey {
+        record_id: String,
+    },
     AdvanceDue,
     Advance {
         record_id: String,
@@ -122,6 +126,7 @@ pub fn run(engine: &Engine<'_>, request: Request) -> Answer {
             .and_then(|()| engine.start_projects(&record_id))
             .map(|()| None),
         Request::Remove { record_id } => engine.remove(&record_id).map(|()| None),
+        Request::ForgetKey { record_id } => engine.forget_key(&record_id).map(|()| None),
         Request::AdvanceDue => engine.advance_due().map(|()| None),
         Request::Advance { record_id } => engine.advance(&record_id).map(|()| None),
         Request::ConfirmDeleted { record_id } => engine.confirm_deleted(&record_id).map(|()| None),

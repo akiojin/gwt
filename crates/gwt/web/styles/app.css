@@ -8715,7 +8715,12 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 /* gwt's GitHub App: the dialogs, its row, what is left on GitHub and whose
    name a project writes with. */
 .modal-backdrop.gwt-ghapp { position: fixed; }
-.gwt-ghapp .modal-body { display: flex; flex-direction: column; gap: var(--space-3); }
+/* The body scrolls between the title and the buttons, however low the window is. */
+.gwt-ghapp .modal-shell { max-height: calc(100dvh - var(--space-8)); overflow: hidden; }
+.gwt-ghapp :is(.modal-header, .modal-footer) { flex: none; }
+.gwt-ghapp .modal-footer { flex-wrap: wrap; gap: var(--space-2) var(--space-3); margin-top: 0; }
+.gwt-ghapp .modal-body { display: flex; flex: 0 1 auto; flex-direction: column; gap: var(--space-3); margin: 0 calc(-1 * var(--space-1)); padding: var(--space-1); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.gwt-ghapp .modal-body > * { flex: none; }
 .gwt-ghapp :is(p, h3, dl, ol, ul) { margin: 0; }
 .gwt-ghapp h3 { margin-bottom: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
 .gwt-ghapp .modal-body > [role="status"]:empty { display: none; }

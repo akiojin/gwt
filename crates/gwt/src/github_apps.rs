@@ -430,6 +430,11 @@ pub enum GithubAppsAction {
     Remove {
         record_id: String,
     },
+    /// Stop using an App on this computer only: its key here goes, and the
+    /// App stays for the others.
+    ForgetKey {
+        record_id: String,
+    },
     RetryRemoval {
         record_id: String,
     },

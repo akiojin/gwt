@@ -138,6 +138,7 @@ fn perform(
             }
         }
         GithubAppsAction::Remove { record_id } => worker::Request::Remove { record_id },
+        GithubAppsAction::ForgetKey { record_id } => worker::Request::ForgetKey { record_id },
         GithubAppsAction::RetryRemoval { record_id } => worker::Request::Advance { record_id },
         GithubAppsAction::ConfirmDeleted { record_id } => {
             worker::Request::ConfirmDeleted { record_id }

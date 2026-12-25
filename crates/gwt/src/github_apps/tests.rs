@@ -655,6 +655,30 @@ fn a_second_computer_uses_the_same_app_before_a_project_is_open() {
     assert!(!second.ledger().set_up());
 }
 
+/// AC-025: one computer stops using the App, and the others go on.
+#[test]
+fn one_computer_stops_using_the_app() {
+    let bench = Bench::new();
+    let record_id = bench.ready();
+    bench.engine().use_app(PROJECT, REPOSITORY).unwrap();
+    bench
+        .engine()
+        .token(REPOSITORY, TokenUse::Operate)
+        .expect("a saved token");
+    bench.engine().forget_key(&record_id).unwrap();
+    assert!(
+        bench.keys.saved.borrow().is_empty(),
+        "neither key nor token"
+    );
+    assert_eq!(bench.status(), SetupStatus::KeyMissing);
+    assert!(!bench.uses_app(), "its projects use the person's login");
+    let ledger = bench.ledger();
+    assert!(ledger.apps[0].removal.is_none() && ledger.apps[0].key_fingerprint.is_none());
+    let world = bench.github.world();
+    assert!(world.registered && world.installed == [5]);
+    assert!(world.gist.is_some(), "the other computers still find it");
+}
+
 /// AC-024: without a login there is no account to make the App under.
 #[test]
 fn the_first_setup_needs_the_github_login() {

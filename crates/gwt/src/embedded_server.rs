@@ -6848,6 +6848,7 @@ mod tests {
             action: "https://github.com/settings/apps/new".into(),
             state: "one-time-value".into(),
             manifest: serde_json::json!({ "name": "gwt-octo" }),
+            repository: None,
         };
         let path = gwt::github_apps::web::open(form).expect("open form");
         let key_path =

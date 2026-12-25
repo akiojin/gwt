@@ -897,6 +897,28 @@ impl Engine<'_> {
         self.advance_locked(record_id)
     }
 
+    /// Stop using the App on this computer (FR-048). The App, and the keys of
+    /// the other computers, stay as they are.
+    pub fn forget_key(&self, record_id: &str) -> Result<(), String> {
+        let _lock = self.exclusive()?;
+        let mut ledger = self.load()?;
+        let record = ledger
+            .record_mut(record_id)
+            .filter(|record| record.removal.is_none() && record.app.is_some())
+            .ok_or("This App is not in use.")?;
+        self.forget_tokens(record)?;
+        self.keys.delete(record.key_name())?;
+        record.key = KeyState::Missing;
+        record.key_fingerprint = None;
+        record.write_stop = None;
+        record.starts.clear();
+        let account = record.account.clone();
+        ledger.projects.retain(|_, project| {
+            !super::owner_of(&project.repository).eq_ignore_ascii_case(&account)
+        });
+        self.save(&ledger)
+    }
+
     fn due(&self, record: &AppRecord) -> bool {
         record.removal.as_ref().is_some_and(|removal| {
             removal.stage < RemovalStage::DeleteRegistration && removal.retry_at <= self.now

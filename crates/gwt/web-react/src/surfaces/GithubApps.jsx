@@ -151,10 +151,17 @@ function Removal({ view, actions }) {
       title={sheet.removeTitle} onClose={keep} data-github-app-sheet="removal"
       actions={<>
         <button type="button" className="wizard-button" data-github-app-keep onClick={keep}>{copy.removal.cancel}</button>
+        {sheet.row.fingerprint ? <button type="button" className="wizard-button" data-github-app-forget disabled={view.busy} onClick={() => actions.forgetKey(sheet.row.key)}>{copy.removal.here}</button> : null}
         <button type="button" className="wizard-button danger" data-github-app-remove-confirm disabled={view.busy} onClick={() => actions.removeApp(sheet.row.key)}>{copy.removal.confirm}</button>
       </>}
     >
       <ul className="gwt-ghapp__notes">{sheet.removeNotes.map(note => <li key={note}>{note}</li>)}</ul>
+      {sheet.row.fingerprint ? (
+        <p className="gwt-ghapp__note">
+          {copy.removal.hereHelp} <code>{sheet.row.fingerprint}</code>{" "}
+          {sheet.row.keysUrl ? <Outside href={sheet.row.keysUrl}>{copy.lostKey[2]}</Outside> : null}
+        </p>
+      ) : null}
       <Problem text={view.error} />
     </Dialog>
   );

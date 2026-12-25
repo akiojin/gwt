@@ -70,7 +70,10 @@ const COPY = {
   openGithub: "Open GitHub", check: "Check again",
   offline: "Not connected to gwt. Try again once the connection is back.",
   lost: "The connection was lost before gwt answered. Check the state below.",
-  removal: { cancel: "Keep it", confirm: "Remove the App" },
+  removal: {
+    cancel: "Keep it", confirm: "Remove the App", here: "Only this computer",
+    hereHelp: "“Only this computer” deletes just the key here, and the App stays for your other computers. Delete that key on GitHub too: it is the one with this fingerprint.",
+  },
   identity: {
     title: "Name on GitHub",
     own: "Your own login", ownHelp: "What gwt writes carries your name too, so you cannot approve its pull requests.",
@@ -325,6 +328,10 @@ export function createGithubApps({ document, window, send, post = postForm }) {
       const id = rowAt(key)?.recordId;
       if (id && act({ kind: "remove", record_id: id })) set({ sheet: null });
     },
+    forgetKey(key) {
+      const id = rowAt(key)?.recordId;
+      if (id && act({ kind: "forget_key", record_id: id })) set({ sheet: null });
+    },
     closeSheet: () => set({ sheet: null, error: "", tab: "" }),
     useApp: () => act({ kind: "set_identity", identity: { kind: "app" } }),
     askLogin: asking => set({ asking, error: "" }),
@@ -428,7 +435,7 @@ export function createGithubApps({ document, window, send, post = postForm }) {
 
 async function postForm(path, fields) {
   const body = new FormData();
-  for (const [name, value] of Object.entries(fields)) body.append(name, value);
+  for (const [name, value] of Object.entries(fields)) body.set(name, value);
   const response = await fetch(path, { method: "POST", body, credentials: "same-origin" });
   if (!response.ok) throw new Error(String(response.status));
   return response.json();

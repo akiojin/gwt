@@ -308,7 +308,7 @@ test("a stopped App is tried again without a new tab", async () => {
 });
 
 test("AC-019: the warning names the App and what cannot be undone, and starts on keeping it", async () => {
-  const answer = own("created", { ...MADE, used_by: ["octo/tool", "octo/other"] });
+  const answer = own("created", { ...MADE, used_by: ["octo/tool", "octo/other"], key_fingerprint: "SHA256:abc=" });
   const at = await openedMine(answer);
   await at.answer(answer);
   await at.press("Remove the App…");
@@ -319,6 +319,14 @@ test("AC-019: the warning names the App and what cannot be undone, and starts on
   assert.deepEqual(at.actions(), [], "the warning asks first");
   await at.press("Keep it");
   assert.ok(at.find('[data-github-app-sheet="created"]'));
+  await at.press("Remove the App…");
+  assert.match(at.find("[role=dialog]").textContent, /App stays for your other computers.*SHA256:abc=/s);
+  await at.press("Only this computer");
+  assert.deepEqual(at.actions(), [{ kind: "forget_key", record_id: "r0" }]);
+  await at.answer(answer);
+  await at.press("Details: gwt's GitHub App");
+  await at.answer(answer);
+  at.actions();
   await at.press("Remove the App…");
   await at.press("Remove the App");
   assert.deepEqual(at.actions(), [{ kind: "remove", record_id: "r0" }]);

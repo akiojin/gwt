@@ -86,6 +86,13 @@ async function openSettings(page: any, info: any) {
         `${name} keeps the page still at ${width}px`).toBe(true);
       expect(await target.evaluate((node: HTMLElement) => node.scrollWidth <= node.clientWidth),
         `${name} does not scroll sideways at ${width}px`).toBe(true);
+      // Low windows: the words scroll away under neither the title nor the buttons.
+      expect(await target.evaluate((node: HTMLElement) => {
+        const [head, body, foot] = [".modal-header", ".modal-body", ".modal-footer"].map(part => node.querySelector(part)?.getBoundingClientRect());
+        if (!head || !body || !foot) return true;
+        const scrolls = getComputedStyle(node.querySelector(".modal-body")!).overflowY === "auto";
+        return scrolls && head.bottom <= body.top + 1 && body.bottom <= foot.top + 1 && foot.bottom <= window.innerHeight;
+      }), `${name} keeps its parts apart at ${width}px`).toBe(true);
       const path = info.outputPath(`github-app-${name}-${width}.png`);
       await page.screenshot({ path });
       await info.attach(`github-app-${name}-${width}`, { path, contentType: "image/png" });
