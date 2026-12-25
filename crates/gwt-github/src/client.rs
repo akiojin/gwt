@@ -180,6 +180,18 @@ pub(crate) fn graphql_author_login(node: &serde_json::Value) -> Option<String> {
     })
 }
 
+/// Whether the author of a GraphQL node may change what gwt does: a person
+/// who can write to the repository, or an App of this computer's agents
+/// (github-identity-separation FR-021).
+pub(crate) fn graphql_author_is_trusted(node: &serde_json::Value) -> bool {
+    matches!(
+        node.get("authorAssociation")
+            .and_then(serde_json::Value::as_str),
+        Some("OWNER" | "MEMBER" | "COLLABORATOR")
+    ) || graphql_author_login(node)
+        .is_some_and(|login| gwt_core::github_identity::is_own_app(&login))
+}
+
 /// Result of a conditional [`IssueClient::fetch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchResult {

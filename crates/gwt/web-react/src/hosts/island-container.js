@@ -14,6 +14,14 @@ export function createDetachedIslandContainer(document) {
   return container;
 }
 
+// Show a surface inside the host the page gives it, or keep it hidden in its
+// parking place. Moving the container keeps the React root alive.
+export function placeIslandContainer(container, host, parking) {
+  const parent = host || parking;
+  if (container.parentElement !== parent) parent.appendChild(container);
+  container.hidden = !host;
+}
+
 export function removeIslandContainer(container) {
   container.remove();
 }

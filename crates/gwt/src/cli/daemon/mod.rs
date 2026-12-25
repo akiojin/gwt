@@ -466,6 +466,7 @@ fn start_daemon<E: CliEnv>(
     out: &mut String,
     startup_intent: gwt_core::daemon::DaemonStartIntent,
 ) -> Result<i32, SpecOpsError> {
+    crate::github_apps::identity::act_as_gwtd();
     let scope = resolve_scope(env)?;
     let gwt_home = gwt_core::paths::gwt_home();
     sweep_past_generation_endpoints(&scope.daemon_dir(&gwt_home));

@@ -2255,6 +2255,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Window not found".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         };
@@ -2266,6 +2267,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Project tab not found".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         };
@@ -2277,6 +2279,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Window not found".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         };
@@ -2288,6 +2291,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Window is not an Index surface".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         }
@@ -2383,12 +2387,21 @@ impl AppRuntime {
                     request_id,
                     results: outcome.results,
                     suggestions: outcome.suggestions,
+                    unavailable_scopes: outcome
+                        .unavailable_scopes
+                        .into_iter()
+                        .map(|entry| entry.scope)
+                        .collect(),
                 },
                 Err(error) => BackendEvent::ProjectIndexSearchError {
                     id: id.clone(),
                     query: query.clone(),
                     request_id,
                     message: error.to_string(),
+                    unavailable_scopes: match error {
+                        gwt::IndexSearchError::NotReady(not_ready) => not_ready.affected_scopes,
+                        _ => Vec::new(),
+                    },
                 },
             };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(

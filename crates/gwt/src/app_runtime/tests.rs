@@ -13278,6 +13278,8 @@ mod profiling_tests;
 #[cfg(test)]
 mod project_navigation_tests;
 #[cfg(test)]
+mod project_specs_tests;
+#[cfg(test)]
 mod registry_sessions_tests;
 #[cfg(test)]
 mod restore_launch_tests;

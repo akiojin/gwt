@@ -104,7 +104,7 @@ test("Issue #7620 shows how to correct an invalid fixed-tool candidate", async (
   await page.getByRole("button", { name: /^Notifications(?: \(|$)/ }).click();
   const notice = page.locator('.notification-center__item[data-error-key^="issue-monitor:"]');
   await expect(notice.getByText(guidance, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+  await page.locator("#op-notifications-button").click();
 
   expect(errors, "zero console/page errors").toEqual([]);
 });

@@ -643,7 +643,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   }
   await root.locator('[data-action="monitor-diagnostics"]').click();
   await expect(page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "Fixture current failure" })).toContainText("Fixture current failure");
-  await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+  await page.locator("#op-notifications-button").click();
   await page.evaluate(() => (window as any).__queueStatus({ state: "idle", last_error: null, active_count: 0, queue_len: 0 }));
   await expect(statusPill).toHaveText("Waiting · Empty");
   await expect(statusPill).toHaveAttribute("data-tone", "idle");
@@ -947,7 +947,7 @@ test("Issue #5287 inbox-first restart, GUI error, load failure and renderer reco
   await loadBadge.click();
   await expect(loadNotice).toBeFocused();
   await expect(loadNotice).toContainText("Issue cache read failed");
-  await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+  await page.locator("#op-notifications-button").click();
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages
     .filter((message: any) => message.kind === "report_knowledge_error").map((message: any) => message.stage))).toContain("load");
   await page.evaluate(() => (window as any).__queueKnowledgeComplete());
@@ -990,7 +990,7 @@ test("Issue #5287 inbox-first restart, GUI error, load failure and renderer reco
   await renderBadge.click();
   await expect(renderNotice).toBeFocused();
   await expect(renderNotice).toContainText("Issue card render failed");
-  await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+  await page.locator("#op-notifications-button").click();
   await expect.poll(() => page.evaluate(() => (window as any).__queueMessages
     .filter((message: any) => message.kind === "report_knowledge_error").map((message: any) => message.stage))).toContain("render");
   await confirm(page, [3, 4]);
@@ -1337,7 +1337,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   const autonomous = page.getByRole("switch", { name: "Autonomous mode" });
   await expect(autonomous).toBeFocused();
   await expect(popup).toBeVisible();
-  await expect(popup).toHaveText("Allow eligible issues to run without waiting for human approval.");
+  await expect(popup).toHaveText(/^Allow eligible issues to run without waiting for human approval\. .*Anyone can read them on GitHub\./);
   await expect(autonomous).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
   await autonomous.hover();
   // Capture can refresh native hover, so finish the keyboard checks first.

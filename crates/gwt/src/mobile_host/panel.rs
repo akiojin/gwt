@@ -16,9 +16,13 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
 
-/// gwt's registered GitHub App. Empty until the owner registered it: the
-/// feature then says so and stays off.
-const REGISTERED_APP: Option<(&str, &str, &str)> = None;
+/// gwt's registered GitHub App: client ID, slug, and the origin of the page the
+/// phone opens. All three are public. gwt holds no secret of the App.
+const REGISTERED_APP: (&str, &str, &str) = (
+    "Iv23liG8AqBIoID32C22",
+    "gwt-mobile-link",
+    "https://gwt-app.github.io",
+);
 
 /// `client_id,slug,page origin` of another App, to try one before a release.
 pub const APP_VARIABLE: &str = "GWT_MOBILE_GITHUB_APP";
@@ -33,7 +37,7 @@ pub fn configured_app(overridden: Option<&str>) -> Option<MobileApp> {
             }
             app
         }
-        None => REGISTERED_APP?,
+        None => REGISTERED_APP,
     };
     let word = |value: &str| {
         !value.is_empty()
@@ -152,5 +156,34 @@ impl MobileHost {
                 Vec::new()
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_registered_app_is_used_unless_another_is_named() {
+        let app = configured_app(None).expect("the registered App");
+        assert_eq!(
+            app.install_url(),
+            "https://github.com/apps/gwt-mobile-link/installations/new"
+        );
+        assert_eq!(app.page_origin, "https://gwt-app.github.io");
+
+        let other = configured_app(Some("Iv1.other, other-app, https://page.example")).unwrap();
+        assert_eq!(
+            (other.client_id.as_str(), other.slug.as_str()),
+            ("Iv1.other", "other-app")
+        );
+        for wrong in [
+            "",
+            "id,slug",
+            "id,slug,https://page.example,more",
+            "id/x,slug,https://page.example",
+        ] {
+            assert!(configured_app(Some(wrong)).is_none(), "{wrong}");
+        }
     }
 }

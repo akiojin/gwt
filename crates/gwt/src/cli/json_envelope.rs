@@ -1521,6 +1521,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "settings.autostart.set"
         | "settings.board_auth.read"
         | "settings.board_provider.set"
+        | "settings.notifications.read"
+        | "settings.notifications.set"
         | "settings.system.read"
         | "settings.system.set"
         | "update.apply_when_idle"

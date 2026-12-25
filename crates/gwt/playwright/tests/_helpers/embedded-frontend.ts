@@ -39,6 +39,7 @@ const ROOT_MODULES = new Set([
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
   "project-execution-environments.js",
+  "project-specs.js",
   "project-themes.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.
   "window-command-error.js",
@@ -56,6 +57,8 @@ const ROOT_MODULES = new Set([
   "toast-host.js",
   // SPEC #3206 v2 — notification center (bell + unread badge + drawer).
   "notification-center.js",
+  "notification-settings.js",
+  "notification-storage.js",
   // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface.
   "board-logs-surface.js",
   "board-surface.js",
@@ -122,6 +125,7 @@ const ROOT_MODULES = new Set([
   "window-runtime-state.js",
   // SPEC #2780 — Release Notes window opened from #app-version label.
   "release-notes-window.js",
+  "bug-report.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",

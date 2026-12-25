@@ -3,7 +3,7 @@ id: auto-feedback-structured-reporting
 title: 自動設定の gwt-feedback を非対話かつ機密を含まない構造化起票にする
 area: core
 version: 2
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -62,7 +62,7 @@ supersedes_issues:
 - エージェントが Auto 引数や環境変数を偽装する、報告元 origin が不明、native 設定変更と worker 実行が競合する。
 - 安全な情報が不足する、任意文字列を含む version/build 値、OS/arch や operation が未知、既存 raw receipt を retry する。
 - desktop/session 不在、認証 expired、network timeout、保存失敗、duplicate、成否不明、同時 worker。
-- 実アプリで選択済みの Auto を正本から読み、追加の feedback 専用 opt-in や各報告の確認を要求しない。設定表示で safe 自動起票の意味を説明し、Manual／不明を Auto に移行しない。
+- 実アプリで選択済みの Auto を正本から読み、追加の feedback 専用 opt-in や各報告の確認を要求しない。設定表示で safe 自動起票の意味を説明し、Manual／不明を Auto に移行しない。説明の文と置く場所は [[bug-report-sheet]] の FR-014 と FR-015 に従う。
 
 ## 機能要件
 
@@ -110,3 +110,4 @@ supersedes_issues:
 
 - v1 r1（2026-12-04）: 初版。Issue #6576（コメント格納型 SPEC）から転記。原典 FR-001〜FR-010 と AC-1〜AC-7 をそのまま対応づけ、確定状態と残境界を明記した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #6576 のコメント 6550709244）と箇条単位で照合し、仕様に無かった成功基準 4 件を AC-008〜AC-011 として原文で足した。差し替え 0 件。
+- v2 r2（2026-12-25）：設定表示での説明の文と置く場所を、[[bug-report-sheet]] で決めたことを書いた。

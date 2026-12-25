@@ -580,11 +580,9 @@ test("Issue #5284: capacity uses a linked badge and Operator tokens without an o
   assert.equal(body.querySelector(".knowledge-monitor-capacity-warning"), null);
   const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
   const block = css.split("/* Issue #5284: linked status only; diagnostics live in notifications. */")[1]?.split(".issue-new-body")[0];
-  assert.ok(block, "linked capacity and center Details styles are present");
+  assert.ok(block, "linked capacity styles are present");
   assert.match(block, /white-space:\s*nowrap/);
   assert.match(block, /var\(--color-state-needs-input\)/);
-  assert.match(block, /var\(--space-/);
-  assert.match(block, /var\(--type-/);
   assert.doesNotMatch(block, /#[\da-f]{3,8}\b|\brgba?\(|\bposition:\s*(?:fixed|absolute)/i);
 });
 
