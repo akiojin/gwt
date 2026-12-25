@@ -23,7 +23,7 @@ import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 
-const KIND_OPTIONS = ["", "gh", "git", "docker", "agent", "runner"];
+const KIND_OPTIONS = ["", "messages", "gh", "git", "docker", "agent", "runner"];
 
 test.describe.serial("Logs window Process facet (live backend)", () => {
   test.skip(!BASE, "GWT_PLAYWRIGHT_BASE_URL is not set; live E2E skipped");

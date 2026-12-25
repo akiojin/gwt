@@ -2163,6 +2163,42 @@ pub struct SideTaskView {
     pub window_id: Option<String>,
 }
 
+/// One message between agents, as the Logs screen lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LogMessageView {
+    pub id: String,
+    pub created_at: gwt_core::timestamp::UtcTimestamp,
+    pub author: String,
+    pub kind: gwt_core::coordination::BoardEntryKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub body: String,
+    /// The task it is about, when the message names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
+}
+
+impl From<&gwt_core::coordination::BoardEntry> for LogMessageView {
+    fn from(entry: &gwt_core::coordination::BoardEntry) -> Self {
+        let author = match &entry.origin_agent_name {
+            Some(name) if !name.trim().is_empty() => format!("{} ({})", name.trim(), entry.author),
+            _ => entry.author.clone(),
+        };
+        Self {
+            id: entry.id.clone(),
+            created_at: entry.created_at,
+            author,
+            kind: entry.kind.clone(),
+            title: entry.title.clone(),
+            body: entry.body.clone(),
+            issue: entry
+                .related_owners
+                .iter()
+                .find_map(|owner| owner.trim().trim_start_matches('#').parse().ok()),
+        }
+    }
+}
+
 /// Issue #7654: one open project's waiting decisions, as its queue counts
 /// them. `None` when the queue could not be read: unknown, never zero.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3887,6 +3923,15 @@ pub enum BackendEvent {
     LogEntryAppended {
         entry: LogEvent,
     },
+    /// What the agents of this project wrote to each other, shown among its
+    /// log records (logs-window FR-025). `error` says that the
+    /// messages could not be read; the ones already shown stay.
+    LogMessages {
+        id: String,
+        messages: Vec<LogMessageView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Issue #5016 AC-14: this client's queue dropped one or more
     /// `log_entry_appended` under pressure. The live Logs slice now has a hole,
     /// so the receiver re-reads it. Produced only by the client queue.
@@ -4989,6 +5034,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "log_messages",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "log_entry_appended",
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
@@ -5455,6 +5505,7 @@ impl BackendEvent {
             BackendEvent::ProjectEnvironmentSet { .. } => "project_environment_set",
             BackendEvent::LogEntries { .. } => "log_entries",
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
+            BackendEvent::LogMessages { .. } => "log_messages",
             BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",

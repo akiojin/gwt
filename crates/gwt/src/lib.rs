@@ -343,7 +343,7 @@ pub use protocol::{
     AppStateView, AttachmentProgressPhase, BackendEvent, BranchEntriesPhase, ContentLimits,
     ContinueWorkOutcomeKind, CustomAgentErrorCode, DecisionCountView, FileAttachment,
     FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView, HomeIssueView,
-    HomeProjectConversationView, HomeSessionView, HubProjectView, HubStateView,
+    HomeProjectConversationView, HomeSessionView, HubProjectView, HubStateView, LogMessageView,
     IndexSearchMatchMode, IndexSearchResult, IndexSearchScope, IndexSearchTarget,
     LocalAgentActivityAgentView, LocalAgentActivityView, LogScopeSelection, ManagedHookHealthView,
     ManagedHookPendingDiscussionView, ManagedHookPendingGoalView, ManagedHookSlowHandlerView,

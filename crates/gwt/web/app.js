@@ -5748,6 +5748,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "board_entries":
           case "board_history_page":
           case "log_entries":
+          case "log_messages":
           case "log_entry_appended":
           case "log_stream_gap":
             applyBoardLogsReceiveEvent(event);

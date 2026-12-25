@@ -499,6 +499,16 @@ fn publish_board_change(_project_root: &std::path::Path, _entries_count: usize) 
     // continues to drive single-instance updates on other platforms.
 }
 
+/// The newest messages one read sends to the Logs screen.
+const LOG_MESSAGES: usize = 200;
+
+pub(super) fn log_messages(entries: &[coordination::BoardEntry]) -> Vec<gwt::LogMessageView> {
+    entries[entries.len().saturating_sub(LOG_MESSAGES)..]
+        .iter()
+        .map(gwt::LogMessageView::from)
+        .collect()
+}
+
 fn board_snapshot_events(
     project_root: &Path,
     client_id: &str,
@@ -762,12 +772,15 @@ impl AppRuntime {
                 continue;
             }
             for window in &tab.workspace.persisted().windows {
-                if window.preset != WindowPreset::Board {
+                let logs = window.preset == WindowPreset::Logs;
+                if window.preset != WindowPreset::Board && !logs {
                     continue;
                 }
                 let window_id = combined_window_id(&tab.id, &window.id);
                 windows.push(BoardRefreshWindow {
-                    all_view: self.board_all_view_windows.contains(&window_id),
+                    logs,
+                    all_view: logs
+                        || self.board_all_view_windows.contains(&window_id),
                     window_id,
                     tab_project_root: tab.project_root.clone(),
                 });
@@ -811,7 +824,7 @@ impl AppRuntime {
         let context = context.as_ref().expect("current Board project context");
         self.queue_board_decision_notifications(context, decision_notifications);
         events.retain(|event| match &event.event {
-            BackendEvent::BoardEntries { id, .. } => {
+            BackendEvent::BoardEntries { id, .. } | BackendEvent::LogMessages { id, .. } => {
                 self.project_key_for_window(id) == Some(&context.project_key)
             }
             _ => false,
@@ -907,6 +920,8 @@ struct BoardRefreshWindow {
     window_id: String,
     tab_project_root: PathBuf,
     all_view: bool,
+    /// The Logs screen: it lists the messages and draws no Board.
+    logs: bool,
 }
 
 /// The outcome of [`run_board_projection_refresh`], applied on the GUI event
@@ -967,13 +982,16 @@ pub(crate) fn run_board_projection_refresh(
                 })
         })
         .collect();
-    let discussion = (!job.windows.is_empty())
+    let discussion = job
+        .windows
+        .iter()
+        .any(|window| !window.logs)
         .then(|| gwt::board_discussion_view::load_for_screen(&job.project_root))
         .flatten();
     for window in job.windows {
         // Sent with every refresh, even when no post is new: a post that just
         // reached GitHub changes only this.
-        if let Some(state) = &discussion {
+        if let Some(state) = discussion.as_ref().filter(|_| !window.logs) {
             refreshed.events.push(OutboundEvent::project(
                 context.project_key.clone(),
                 BackendEvent::BoardDiscussionState {
@@ -1079,10 +1097,18 @@ pub(crate) fn run_board_projection_refresh(
         }
         refreshed.events.push(OutboundEvent::project(
             context.project_key.clone(),
-            BackendEvent::BoardEntries {
-                id: window.window_id,
-                entries,
-                has_more_before,
+            if window.logs {
+                BackendEvent::LogMessages {
+                    id: window.window_id,
+                    messages: log_messages(&entries),
+                    error: None,
+                }
+            } else {
+                BackendEvent::BoardEntries {
+                    id: window.window_id,
+                    entries,
+                    has_more_before,
+                }
             },
         ));
     }

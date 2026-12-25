@@ -4477,6 +4477,7 @@ summary.profile-group-title:focus-visible {
   .logs-choice button,
   .logs-tools button,
   .logs-copy-button,
+  .logs-open-task,
   .logs-process-kind-select,
   .logs-search-input { min-width: 44px; min-height: 44px; }
   .logs-entry-main { min-height: 44px; }

@@ -77,11 +77,16 @@ export function createBoardLogsSurface({
       const maxBoardEntries = 1000;
       const logStateMap = new Map();
       const maxLogEntries = 1000;
+      const maxLogMessages = 200;
       // Retain only the latest plain-data receipt. Request settlement stays
       // synchronous, including stale-scope reloads and equal-valued errors.
       const logResponseModel = createUiStateStore(null);
       logResponseModel.subscribe(response => response, response => {
         if (!response) return;
+        if (response.kind === "log_messages") {
+          applyLogMessages(response);
+          return;
+        }
         if (response.kind === "log_entry_appended") {
           appendLiveLogEntry(response.entry);
           return;
@@ -189,6 +194,9 @@ export function createBoardLogsSurface({
         if (!logStateMap.has(windowId)) {
           logStateMap.set(windowId, {
             entries: [],
+            // What the agents wrote to each other (FR-025), by message.
+            messages: new Map(),
+            messagesError: "",
             loading: false,
             pendingScope: null,
             gapPending: false,
@@ -448,6 +456,8 @@ export function createBoardLogsSurface({
       // Another scope shares neither rows nor read state with the previous one.
       function resetLogSlice(state) {
         state.entries = [];
+        state.messages.clear();
+        state.messagesError = "";
         state.loaded = false;
         state.seenAlerts.clear();
         state.selectedEntryId = null;
@@ -553,6 +563,31 @@ export function createBoardLogsSurface({
         });
       }
 
+      // FR-025: a message between agents as a record of the list. The type is
+      // the Board's own, so both screens name it alike.
+      function messageRecord(message, projectScope) {
+        const { label } = BOARD_POST_TYPES.find((type) => type.id === boardPostType(message));
+        const title = String(message.title || "").trim();
+        const body = String(message.body || "").trim();
+        const line = [title && (/[.!?。]$/.test(title) ? title : `${title}.`), body].filter(Boolean).join(" ").replace(/\s+/g, " ");
+        return {
+          id: `message-${message.id}`, severity: "info", source: message.author, timestamp: message.created_at,
+          message: `${label}: ${line}`, detail: body.includes("\n") || body.length > 120 ? body : "",
+          project_scope: projectScope, fields: { kind: "messages" }, issue: message.issue ?? null,
+        };
+      }
+
+      function applyLogMessages({ windowId, messages, error }) {
+        const state = logStateMap.get(windowId);
+        if (!state) return;
+        state.messagesError = error;
+        for (const message of messages) {
+          state.messages.set(message.id, messageRecord(message, state.projectScope));
+        }
+        while (state.messages.size > maxLogMessages) state.messages.delete(state.messages.keys().next().value);
+        scheduleLiveLogRender(windowId);
+      }
+
       function finishLogRequest(windowId) {
         const state = ensureLogState(windowId);
         const pending = state.pendingScope;
@@ -627,11 +662,19 @@ export function createBoardLogsSurface({
         );
       }
 
+      // The records with the messages in their place in time. A message is no
+      // log record: it is never unread and is not part of gwt's own logs.
+      function listedLogEntries(state) {
+        if (state.scope === "global" || !state.messages.size) return state.entries || [];
+        const time = (entry) => Date.parse(entry.timestamp) || 0;
+        return [...state.entries, ...state.messages.values()].sort((left, right) => time(left) - time(right));
+      }
+
       // Everything but the level, which also counts what each level would show.
       function matchingLogEntries(state) {
         const query = String(state.query || "").trim().toLowerCase();
         const processKind = String(state.processKind || "");
-        return (state.entries || [])
+        return listedLogEntries(state)
           .filter(
             (entry) =>
               logMatchesScope(entry, state) &&
@@ -729,8 +772,9 @@ export function createBoardLogsSurface({
 
         const props = {
           ...state.controls,
-          total: state.entries.length,
+          total: listedLogEntries(state).length,
           error: state.error,
+          messagesError: state.scope === "project" ? state.messagesError : "",
           unreadAlerts: state.unreadAlerts,
           scope: state.scope,
           severity: state.severity,
@@ -1284,6 +1328,7 @@ export function createBoardLogsSurface({
             state.copyResult = { id: entry.id, done: await copyText(text) };
             renderLogs(id);
           }),
+          onOpenIssue: openIssue,
           onSelect(entry) {
             state.selectedEntryId = state.selectedEntryId === entry.id ? null : entry.id;
             if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
@@ -1465,6 +1510,11 @@ export function createBoardLogsSurface({
               entries: (event.entries || []).map(entry => ({ ...entry,
                 content: { type: "markdown_tree", nodes: Array.isArray(entry.body_tree) ? entry.body_tree : [], body: entry.body || "" } })),
             } }));
+            break;
+          }
+          case "log_messages": {
+            logResponseModel.update(() => ({ kind: event.kind, windowId: event.id,
+              messages: event.messages || [], error: event.error || "" }));
             break;
           }
           case "log_entries": {
