@@ -95,6 +95,28 @@ const START_SCREEN = {
   issue_plan: plan(null),
 };
 
+// A launch by hand, without a planned Issue.
+const MANUAL_SETUP = {
+  ...BASE,
+  mode: "launch",
+  linked_issue_number: null,
+  show_linked_issue: false,
+  show_manual_setup: true,
+  show_agent_settings: true,
+  launch_target_options: [
+    { value: "agent", label: "Agent" },
+    { value: "shell", label: "Shell" },
+  ],
+  agent_options: [
+    { value: "claude", label: "Claude Code" },
+    { value: "codex", label: "Codex" },
+  ],
+  model_is_chosen: true,
+  selected_model: "gpt-6.1-sol",
+  selected_reasoning: "medium",
+  primary_action_label: "Continue",
+};
+
 const STAGE_ASSIGNEE = {
   ...BASE,
   show_manual_setup: true,
@@ -268,6 +290,28 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
         ),
       )
       .toBe(submitsBefore + 1);
+    expect(browserErrors).toEqual([]);
+  });
+
+  test("a new launch says which model gwt picked instead of asking for one", async ({
+    page,
+  }, testInfo) => {
+    const browserErrors = collectBrowserErrors(page);
+    const modal = await openFixture(page);
+    await injectWizard(page, MANUAL_SETUP);
+    await expect(modal).toHaveClass(/open/);
+    await expect(modal.getByText("gpt-6.1-sol · medium")).toBeVisible();
+    await expect(
+      modal.getByText("gwt picks the model and reasoning for new work."),
+    ).toBeVisible();
+    for (const name of ["Model", "Reasoning"]) {
+      await expect(modal.getByRole("combobox", { name, exact: true })).toHaveCount(0);
+      await expect(modal.getByRole("textbox", { name, exact: true })).toHaveCount(0);
+    }
+    await testInfo.attach(`wizard-model-chosen-${testInfo.project.name}`, {
+      body: await modal.screenshot(),
+      contentType: "image/png",
+    });
     expect(browserErrors).toEqual([]);
   });
 
