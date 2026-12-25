@@ -239,14 +239,16 @@ fn node_install_command(os: &str) -> Option<&'static str> {
 }
 
 /// Whether the setup can go on to the Project Manager and the agents: GitHub,
-/// Git and at least one tool that can do the work are ready.
-pub fn can_continue(checks: &[SetupCheck]) -> bool {
+/// Git, gwt's GitHub App (`github_app`) and at least one tool that can do the
+/// work are ready.
+pub fn can_continue(checks: &[SetupCheck], github_app: bool) -> bool {
     let ready = |id: &str| {
         checks
             .iter()
             .any(|check| check.id == id && check.is_ready())
     };
-    ready("github")
+    github_app
+        && ready("github")
         && ready("git")
         && checks
             .iter()

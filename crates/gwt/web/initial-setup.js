@@ -1,67 +1,48 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { prepareAvatarUpload } from "./agent-avatar.js";
-import { agentRow, editorView, plainAgent } from "./agent-editor-model.js";
+import { plainAgent } from "./agent-editor-model.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 
-// The first setup in two steps (first-run-setup FR-014 to FR-022),
-// for a machine that uses the overall Project Manager. Rendered by the React
-// surface `InitialSetup`; this host owns the state and every string.
+// The first setup on one screen in two parts (first-run-setup FR-036 to
+// FR-043), for a machine that uses the overall Project Manager. Rendered by
+// the React surface `InitialSetup`; this host owns the state and every string.
 //
-// Step 1 connects what agents need. The checks come from the backend, which
-// tells something missing apart from something it could not check; only the
-// person's press installs or signs in. Step 2 names the Project Manager and
-// the agents. They are a draft here until Start: nothing exists before it.
+// First what every machine needs, then at least one tool. The checks come from
+// the backend, which tells something missing apart from something it could not
+// check; only the person's press installs or signs in. Nobody is asked to name
+// the Project Manager or the agents: Start takes what gwt proposes.
 
 const COPY = {
   brand: "Set up gwt",
-  steps: ["Connect", "Project Manager and agents"],
-  connect: {
-    ready: "Everything is ready",
-    readyLead: "gwt uses what it found on this computer.",
-    missing: "Get this computer ready",
-    missingLead: "Anything missing can be added from here.",
-    checking: "Checking this computer…",
-    tools: "Tools",
-    toolsHint: "One is enough to start",
-    records: "Records of the work",
-    again: "Check again",
-    next: "Next",
-    copy: "Copy",
-    apiKey: {
-      label: service => `${service} API key`,
-      note: service => `${service} bills you for what gwt uses with this key.`,
-      save: "Add", saving: "Checking the key…",
-    },
-    identity: { name: "Name", email: "Email", save: "Save", saving: "Saving…" },
-    needs: list => `You can go on once ${list} ready.`,
+  title: "Get gwt ready",
+  lead: "You can start once the items on top are done and one tool has an account.",
+  checking: "Checking this computer…",
+  required: "Required",
+  requiredHint: "In this order",
+  folder: { title: "Where projects go", hint: "You can start without changing this" },
+  tools: "Tools",
+  toolsHint: "At least one. You can add more later in Settings",
+  again: "Check again",
+  copy: "Copy",
+  addAccount: "Add account",
+  accounts: n => `${n} account${n === 1 ? "" : "s"}`,
+  signedIn: "Signed in",
+  ways: {
+    question: name => `How do you use ${name}?`,
+    signIn: { label: "Sign in", note: "Uses the plan you have with its maker." },
+    apiKey: { label: "API key", note: service => `${service} bills you for what gwt uses with it.` },
   },
-  crew: {
-    title: "Your Project Manager and agents",
-    lead: "You can start as it is and change everything later.",
-    notice: "The Project Manager and the agents change files and run commands without asking each time. What they use comes from the accounts you added.",
-    pm: "Overall Project Manager",
-    pmNote: "gwt picks the model. The Project Manager always runs on the strongest level.",
-    agents: "Agents",
-    count: n => (n === 1 ? "Works on one thing at a time" : `Work on up to ${n} things at a time`),
-    agentsNote: "The number of agents is the number of things worked on at once. The model for each one follows the level the Project Manager gives the work.",
-    alone: " With a single agent, gwt opens a separate session just to check its changes.",
-    environments: "Execution environments",
-    environmentsHint: "A tool and what it connects to",
-    environmentsNote: "Made from the tools you signed in to. You can add more later.",
-    official: "Its own sign-in",
-    edit: "Edit",
-    add: "Add an agent",
-    back: "Back",
-    start: "Start",
-    starting: "Starting…",
-    done: "Go to Home",
-    created: "These already exist on this computer. You can change them in Settings.",
-  },
+  apiKey: { label: service => `${service} API key`, save: "Add", saving: "Checking the key…" },
+  identity: { name: "Name", email: "Email", save: "Save", saving: "Saving…" },
+  about: "The Project Manager and the tasks change files and run commands without asking each time. What they use comes from the accounts you add here.",
+  app: "gwt's GitHub App",
+  left: (count, list) => `${count} left: ${list}.`,
+  start: "Start",
+  starting: "Starting…",
+  done: "Go to Home",
   offline: "The connection to gwt was lost. It continues when the connection is back.",
 };
 
 const NAMES = { claude: "Claude Code", codex: "Codex", github: "GitHub", git: "Git" };
-const OFFICIAL = { claude: "Claude", codex: "ChatGPT" };
 
 const toolName = id => NAMES[id] || id;
 const isTool = id => id !== "github" && id !== "git";
@@ -78,9 +59,25 @@ function planText(plan) {
 // What one check says, and what the person can do about it.
 function rowOf(state, check) {
   const { id, reason, tool } = check;
+  const canAdd = Boolean(tool?.add_account || reason === "not_signed_in");
   const plan = tool?.install;
   const row = { id, name: tool?.name || toolName(id), state: check.state, detail: "", actions: [], error: state.errors[id] || "" };
   const act = (kind, label, primary = true) => row.actions.push({ kind, label, primary });
+  // One button adds an account; where the tool takes an API key as well, the
+  // press asks which of the two it is.
+  const offerAccount = primary => {
+    if (state.ways === id && tool?.api_key) {
+      act("cancelWays", "Cancel", false);
+      row.ways = {
+        question: COPY.ways.question(row.name),
+        choices: [
+          canAdd ? { kind: check.state === "ready" ? "addAccount" : "signIn", ...COPY.ways.signIn } : null,
+          { kind: "apiKey", label: COPY.ways.apiKey.label, note: COPY.ways.apiKey.note(tool.api_key.service) },
+        ].filter(Boolean),
+      };
+    } else if (tool?.api_key) act("ways", COPY.addAccount, primary);
+    else if (canAdd) act(check.state === "ready" ? "addAccount" : "signIn", COPY.addAccount, primary);
+  };
   if (state.login?.target === id) {
     row.busy = "Waiting for you";
     row.detail = "Follow the sign-in below or in the browser it opens.";
@@ -91,8 +88,8 @@ function rowOf(state, check) {
   if (state.key?.target === id && tool?.api_key) {
     const { service, refusal } = tool.api_key;
     const { saving } = state.key;
-    const copy = COPY.connect.apiKey;
-    row.key = refusal ? null : { label: copy.label(service), note: copy.note(service), save: saving ? copy.saving : copy.save, saving: saving || !state.connected };
+    const copy = COPY.apiKey;
+    row.key = refusal ? null : { label: copy.label(service), save: saving ? copy.saving : copy.save, saving: saving || !state.connected };
     row.help = refusal || "";
     if (!saving) act("cancelKey", refusal ? "Close" : "Cancel", false);
     return row;
@@ -103,12 +100,14 @@ function rowOf(state, check) {
     return row;
   }
   if (check.state === "ready") {
-    row.detail = id === "git" ? `Records changes as ${check.account} (${check.email})`
-      : tool?.accounts?.length ? tool.accounts.join(", ")
-        : check.account ? `Signed in as ${check.account}` : "Signed in";
-    if (tool?.runs_work === false) row.detail += ". gwt does not start work with it by itself.";
-    if (tool?.add_account) act("addAccount", "Add account", false);
-    if (tool?.api_key) act("apiKey", "Add API key", false);
+    if (!isTool(id)) {
+      row.detail = id === "git" ? `Records changes as ${check.account} (${check.email})` : `Signed in as ${check.account}`;
+      return row;
+    }
+    const names = tool?.accounts?.length ? tool.accounts : [check.account || COPY.signedIn];
+    row.accounts = { label: COPY.accounts(names.length), open: state.open === id, names };
+    if (tool?.runs_work === false) row.detail = "gwt does not start work with it by itself.";
+    offerAccount(false);
     return row;
   }
   // A tool that is not installed is its name and one button; what stands in
@@ -116,7 +115,7 @@ function rowOf(state, check) {
   if (reason === "not_installed" && isTool(id)) {
     const byHand = check.needs_first === "node" || !plan;
     if (state.plan !== id) {
-      act("plan", row.error ? "Try again" : byHand && !check.needs_first ? "How to install" : "Install");
+      act("plan", row.error ? "Try again" : byHand && !check.needs_first ? "How to install" : "Install", false);
       if (row.error && plan) {
         row.command = check.install_command || "";
         row.help = "To install it yourself, run this in a terminal, then press Check again.";
@@ -145,9 +144,11 @@ function rowOf(state, check) {
       : id === "git" ? "Install Git with your system's package manager, then press Check again."
         : "Install GitHub CLI (gh) as cli.github.com describes, then press Check again.";
   } else if (reason === "not_signed_in") {
-    row.detail = id === "github" ? "Used for issues and for merging changes" : "";
-    act("signIn", "Sign in");
-    if (tool?.api_key) act("apiKey", "Use an API key", false);
+    if (isTool(id)) offerAccount(true);
+    else {
+      row.detail = "Used for issues and for merging changes";
+      act("signIn", "Sign in");
+    }
   } else if (reason === "no_answer") {
     row.detail = tool?.sign_in === "elsewhere" ? "Installed. Sign in to it from its own app or command line."
       : "Installed. It has no way to tell gwt whether it is signed in.";
@@ -174,80 +175,62 @@ function sentence(items) {
   return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-function connectView(state) {
-  const checks = state.checks || [];
-  const ready = id => checks.some(check => check.id === id && check.state === "ready");
-  const missing = [
-    checks.some(check => isTool(check.id) && check.state === "ready" && check.tool?.runs_work !== false) ? "" : "one tool that can do the work",
-    ready("github") ? "" : "GitHub",
+function missingOf({ checks, appReady }) {
+  const ready = id => checks?.find(check => check.id === id)?.state === "ready";
+  return [
     ready("git") ? "" : "Git",
+    ready("github") ? "" : "GitHub",
+    appReady ? "" : COPY.app,
+    checks?.some(check => isTool(check.id) && check.state === "ready" && check.tool?.runs_work !== false) ? "" : "a tool with an account",
   ].filter(Boolean);
-  const can = state.canContinue;
-  const copy = COPY.connect;
-  const rows = checks.map(check => rowOf(state, check));
+}
+
+function setupView(state) {
+  const checks = state.checks || [];
+  const by = id => checks.find(check => check.id === id);
+  const missing = missingOf(state);
+  const can = state.canContinue && state.appReady;
+  // Signing in to GitHub sets up Git too, so it comes after it.
+  const required = ["git", "github"].filter(by).map((id, index) => ({
+    ...rowOf(state, by(id)), order: index + 1, waits: id === "github" && by("git")?.state === "missing",
+  }));
   return {
-    title: !state.checks ? copy.checking : can ? copy.ready : copy.missing,
-    lead: !state.checks ? "" : can ? copy.readyLead : copy.missingLead,
-    groups: !state.checks ? [] : [
-      { title: copy.tools, hint: copy.toolsHint, rows: rows.filter(row => isTool(row.id)) },
-      { title: copy.records, hint: "", rows: rows.filter(row => !isTool(row.id)) },
-    ],
-    again: copy.again,
+    brand: COPY.brand,
+    status: state.connected ? "" : COPY.offline,
+    error: state.error,
+    title: state.checks ? COPY.title : COPY.checking,
+    lead: state.checks ? COPY.lead : "",
+    required: state.checks ? {
+      title: COPY.required, hint: COPY.requiredHint, rows: required,
+      app: { order: required.length + 1, ready: state.appReady },
+    } : null,
+    folder: state.checks ? COPY.folder : null,
+    tools: state.checks ? { title: COPY.tools, hint: COPY.toolsHint, rows: checks.filter(check => isTool(check.id)).map(check => rowOf(state, check)) } : null,
+    again: COPY.again,
     checking: state.checking,
-    showAgain: Boolean(state.checks) && checks.some(check => check.state !== "ready"),
-    next: copy.next,
-    canNext: can && state.connected,
-    reason: state.checks && !can ? copy.needs(`${sentence(missing)} ${missing.length > 1 ? "are" : "is"}`) : "",
-    copyLabel: copy.copy,
+    checkingLabel: "Checking…",
+    showAgain: checks.some(check => check.state !== "ready"),
+    about: COPY.about,
+    reason: !state.checks || can || state.created ? ""
+      : missing.length ? COPY.left(missing.length, sentence(missing)) : state.checking ? COPY.checking : "",
+    start: state.created ? COPY.done : state.starting ? COPY.starting : COPY.start,
+    canStart: state.connected && !state.starting && (state.created || (can && Boolean(state.crew))),
+    copyLabel: COPY.copy,
     identity: {
-      labels: copy.identity,
+      labels: COPY.identity,
       name: state.gitName, email: state.gitEmail, saving: state.savingIdentity,
       canSave: Boolean(state.gitName.trim()) && /^\S+@\S+\.\S+$/.test(state.gitEmail.trim()) && !state.savingIdentity && state.connected,
     },
   };
 }
 
-function crewView(state) {
-  const { pm, agents } = state.crew;
-  const copy = COPY.crew;
-  return {
-    ...copy,
-    count: copy.count(agents.length),
-    agentsNote: copy.agentsNote + (agents.length === 1 ? copy.alone : ""),
-    pmRow: agentRow(pm),
-    rows: agents.map(agentRow),
-    environmentRows: (state.view?.tools || []).filter(tool => tool.installed).map((tool, index) => ({
-      order: index + 1, name: tool.name,
-      detail: OFFICIAL[tool.tool] ? `${toolName(tool.tool)} × ${OFFICIAL[tool.tool]}` : `${toolName(tool.tool)} × ${copy.official}`,
-    })),
-    readOnly: state.created,
-    start: state.created ? copy.done : state.starting ? copy.starting : copy.start,
-    canStart: state.connected && !state.starting,
-  };
-}
-
-function setupView(state) {
-  return {
-    brand: COPY.brand,
-    step: state.step,
-    steps: COPY.steps.map((label, index) => ({
-      label, state: index + 1 < state.step ? "done" : index + 1 === state.step ? "current" : "todo",
-    })),
-    status: state.connected ? "" : COPY.offline,
-    error: state.error,
-    connect: connectView(state),
-    crew: state.crew ? crewView(state) : null,
-    editor: state.crew ? editorView(state.editor, state.crew, { pmNote: COPY.crew.pmNote }) : null,
-  };
-}
-
 const EMPTY = Object.freeze({
-  connected: false, active: false, step: 1, checks: null, canContinue: false, checking: false,
-  installing: {}, plan: null, errors: {}, signingIn: null, adding: false, key: null, login: null, gitName: "", gitEmail: "", savingIdentity: false,
-  view: null, crew: null, created: false, starting: false, error: "", editor: null,
+  connected: false, active: false, checks: null, canContinue: false, appReady: false, checking: false,
+  installing: {}, plan: null, errors: {}, open: null, ways: null, signingIn: null, adding: false, key: null, login: null, gitName: "", gitEmail: "", savingIdentity: false,
+  crew: null, created: false, starting: false, error: "",
 });
 
-export function createInitialSetup({ document, send, events, onHome, openLoginTerminal, createCanvas, copyText = text => document.defaultView.navigator.clipboard?.writeText(text) }) {
+export function createInitialSetup({ document, send, events, onHome, openLoginTerminal, projectsFolder, githubApps, copyText = text => document.defaultView.navigator.clipboard?.writeText(text) }) {
   const state = createUiStateStore(EMPTY);
   const model = createUiStateStore(setupView(EMPTY));
   state.subscribe(current => current, current => model.update(() => setupView(current)));
@@ -259,6 +242,10 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
     if (state.read().checking) return;
     if (send({ kind: "get_setup_checks" }) !== "unavailable") set({ checking: true, error: "" });
   };
+  const load = () => {
+    check();
+    send({ kind: "get_machine_settings" });
+  };
   const closeLogin = () => {
     if (!login) return;
     send({ kind: "close_pool_account_login", login_id: login.id });
@@ -268,22 +255,12 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
   // An added account answers with an id of its own, not with its tool's.
   const startSignIn = (target, message, adding = false) => {
     closeLogin();
-    set(current => ({ errors: { ...current.errors, [target]: "" }, signingIn: target, adding }));
+    set(current => ({ errors: { ...current.errors, [target]: "" }, signingIn: target, adding, ways: null }));
     send(message);
   };
-  const editorDraft = patch => set(current => (current.editor
-    ? { editor: { ...current.editor, draft: { ...current.editor.draft, ...patch }, avatarError: "" } } : {}));
 
   const actions = {
     check,
-    next: () => {
-      if (!model.read().connect.canNext) return;
-      // The tools signed in to on step 1 appear as execution environments.
-      send({ kind: "get_first_run_setup", refresh: true });
-      closeLogin();
-      set({ step: 2, error: "" });
-    },
-    back: () => set({ step: 1, error: "" }),
     row: (kind, id) => {
       if (kind === "plan") {
         set(current => ({ plan: id, errors: { ...current.errors, [id]: "" } }));
@@ -299,7 +276,13 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         startSignIn(id, unfinished ? { kind: "sign_in_pool_account", account_id: unfinished } : { kind: "add_pool_account", tool: id }, true);
       } else if (kind === "apiKey") {
         closeLogin();
-        set(current => ({ key: { target: id, saving: false }, errors: { ...current.errors, [id]: "" } }));
+        set(current => ({ key: { target: id, saving: false }, ways: null, errors: { ...current.errors, [id]: "" } }));
+      } else if (kind === "ways") {
+        set(current => ({ ways: id, key: null, errors: { ...current.errors, [id]: "" } }));
+      } else if (kind === "cancelWays") {
+        set({ ways: null });
+      } else if (kind === "accounts") {
+        set(current => ({ open: current.open === id ? null : id }));
       } else if (kind === "cancelKey") {
         set({ key: null });
       } else if (kind === "addPermission") {
@@ -314,10 +297,20 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
       if (send({ kind: "save_api_key_account", tool, key: key.trim() }) === "unavailable") return;
       set(current => ({ key: { target: tool, saving: true }, errors: { ...current.errors, [tool]: "" } }));
     },
+    // The same value and the same screen as in Settings.
+    mountApp: element => githubApps.mountSetup(element, {
+      onReady: ready => {
+        set({ appReady: ready });
+        // Only the backend says that everything is there.
+        const current = state.read();
+        if (!current.canContinue && !missingOf(current).length) check();
+      },
+    }).unmount,
+    folder: { store: projectsFolder.store, actions: projectsFolder.actions },
     copy: text => copyText(text),
     identity: patch => set(patch),
     saveIdentity: () => {
-      const { identity } = model.read().connect;
+      const { identity } = model.read();
       if (!identity.canSave) return;
       send({ kind: "save_git_identity", name: identity.name.trim(), email: identity.email.trim() });
       set({ savingIdentity: true, error: "" });
@@ -335,42 +328,11 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         current.terminal = null;
       };
     },
-    edit: index => set(({ crew }) => ({
-      editor: { index, draft: { ...(index === "pm" ? crew.pm : crew.agents[index]) } },
-    })),
-    add: () => set(({ crew, spares }) => {
-      const used = new Set([crew.pm, ...crew.agents].map(agent => agent.name.toLowerCase()));
-      const name = (spares || []).find(spare => !used.has(spare.toLowerCase())) || `Agent ${crew.agents.length + 1}`;
-      return { editor: { index: null, draft: { name } } };
-    }),
-    change: editorDraft,
-    chooseImage: async file => {
-      const { avatar, error } = await prepareAvatarUpload(file, { createCanvas });
-      if (avatar) editorDraft({ avatar });
-      else set(current => (current.editor ? { editor: { ...current.editor, avatarError: error } } : {}));
-    },
-    cancelEdit: () => set({ editor: null }),
-    saveEdit: () => {
-      if (!model.read().editor?.canSave) return;
-      set(({ crew, editor }) => {
-        const agent = plainAgent(editor.draft);
-        const agents = editor.index === null ? [...crew.agents, agent]
-          : crew.agents.map((before, at) => (at === editor.index ? agent : before));
-        return { editor: null, crew: editor.index === "pm" ? { ...crew, pm: agent } : { ...crew, agents } };
-      });
-    },
-    remove: () => {
-      if (!model.read().editor?.canRemove) return;
-      set(({ crew, editor }) => ({
-        editor: null, crew: { ...crew, agents: crew.agents.filter((_, at) => at !== editor.index) },
-      }));
-    },
     start: () => {
       const current = state.read();
       if (current.created) return onHome();
-      if (!model.read().crew?.canStart) return undefined;
-      const crew = { pm: plainAgent(current.crew.pm), agents: current.crew.agents.map(plainAgent) };
-      if (send({ kind: "start_first_run_setup", crew }) === "unavailable") return undefined;
+      if (!model.read().canStart) return undefined;
+      if (send({ kind: "start_first_run_setup", crew: current.crew }) === "unavailable") return undefined;
       set({ starting: true, error: "" });
       return undefined;
     },
@@ -380,20 +342,15 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
   mountIsland("initial-setup", element, { store: model, actions });
 
   // The setup view, which other parts of the page read too: nothing is
-  // consumed here. Returns whether this machine uses the setup in two steps.
+  // consumed here. Returns whether this machine uses this setup.
   function applyView(view) {
     const crew = view?.crew;
     if (!crew) return false;
     const { created, pm, agents } = crew;
     const first = !state.read().active;
     const started = state.read().starting && created;
-    set(current => ({
-      active: true, view, created, starting: false,
-      // A proposal is taken once; what the person wrote since then stays.
-      crew: created || !current.crew ? { pm, agents } : current.crew,
-      spares: created || !current.crew ? [] : [...(current.spares || []), pm.name, ...agents.map(agent => agent.name)],
-    }));
-    if (first) check();
+    set({ active: true, created, starting: false, crew: { pm: plainAgent(pm), agents: agents.map(plainAgent) } });
+    if (first) load();
     if (started) onHome();
     return true;
   }
@@ -405,6 +362,7 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
   function apply(event) {
     switch (event.kind) {
       case "setup_checks":
+        githubApps.setSignedIn((event.checks || []).some(({ id, state: found }) => id === "github" && found === "ready"));
         set({ checks: event.checks || [], canContinue: Boolean(event.can_continue), checking: false, savingIdentity: false });
         break;
       case "first_run_setup_error":
@@ -460,17 +418,16 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
   // Answers to requests in flight do not come after a lost connection.
   function connectionLost() {
     login = null;
-    set({ connected: false, checking: false, savingIdentity: false, starting: false, login: null, signingIn: null, key: null, installing: {} });
+    set({ connected: false, checking: false, savingIdentity: false, starting: false, login: null, signingIn: null, ways: null, key: null, installing: {} });
   }
 
   function connected() {
     set({ connected: true });
-    if (state.read().active) check();
+    if (state.read().active) load();
   }
 
   return {
     element, applyView, connected, connectionLost,
-    showStep: step => { if (step === "welcome" || step === "tools") set({ step: 1 }); else if (step === "pm" && model.read().connect.canNext) set({ step: 2 }); },
     leave: closeLogin,
   };
 }

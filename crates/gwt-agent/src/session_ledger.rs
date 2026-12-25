@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -32,7 +33,7 @@ struct CachedSession {
     stamp: FileStamp,
     session: Option<Arc<crate::Session>>,
     /// The newest shared sweep that listed this file.
-    listed_by: u64,
+    listed_by: AtomicU64,
 }
 
 impl FileStamp {
@@ -44,6 +45,11 @@ impl FileStamp {
 }
 
 impl CachedSession {
+    fn listed_in(self: &Arc<Self>, sweep: u64) -> Arc<Self> {
+        self.listed_by.fetch_max(sweep, Ordering::Relaxed);
+        Arc::clone(self)
+    }
+
     /// Whether the listing alone shows that this file is still the one that was
     /// read. Every Session writer renames a new file into place, so a record
     /// that was replaced is listed with another inode. A recent record is
@@ -58,7 +64,13 @@ impl CachedSession {
 pub struct SessionLedgerCache {
     /// Keyed by file name: a ledger is one directory, and comparing whole paths
     /// was a fifth of a sweep over thousands of records.
-    entries: HashMap<OsString, CachedSession>,
+    entries: HashMap<OsString, Arc<CachedSession>>,
+    /// What the last shared sweep listed, in the order of the listing. A
+    /// filesystem lists the names it already listed in the same order, so the
+    /// next sweep walks both together instead of looking up every name.
+    listing: Vec<(OsString, Arc<CachedSession>)>,
+    /// The sweep that listed it.
+    listing_sweep: u64,
     settled: Option<SettledDirectory>,
     /// When a sweep last began that stat'ed every file.
     stated_every_file_at: Option<Instant>,
@@ -175,23 +187,51 @@ impl SessionLedgerCache {
 
     /// The cached answer for a file that `sweep` listed, if it is unchanged.
     fn listed_entry(
-        &mut self,
+        &self,
         name: &OsStr,
         sweep: u64,
         unchanged: impl FnOnce(&CachedSession) -> bool,
-    ) -> Option<(FileStamp, Option<Arc<crate::Session>>)> {
-        let hit = self.entries.get_mut(name)?;
-        if !unchanged(hit) {
-            return None;
-        }
-        hit.listed_by = hit.listed_by.max(sweep);
-        Some((hit.stamp, hit.session.clone()))
+    ) -> Option<Arc<CachedSession>> {
+        self.entries
+            .get(name)
+            .filter(|hit| unchanged(hit))
+            .map(|hit| hit.listed_in(sweep))
+    }
+
+    /// The cached answers that the listing alone vouches for.
+    fn listed_entries(
+        &self,
+        listed: &[(OsString, std::fs::DirEntry)],
+        sweep: u64,
+        now: SystemTime,
+    ) -> Vec<Option<Arc<CachedSession>>> {
+        let mut next = 0;
+        listed
+            .iter()
+            .map(|(name, entry)| {
+                let inode = listed_inode(entry);
+                // One step ahead: the file that was listed here may be gone.
+                let ahead = self.listing[next..]
+                    .iter()
+                    .take(2)
+                    .position(|(known, _)| known == name);
+                let Some(ahead) = ahead else {
+                    return self
+                        .listed_entry(name, sweep, |hit| hit.is_same_listed_file(inode, now));
+                };
+                next += ahead + 1;
+                let (_, hit) = &self.listing[next - 1];
+                hit.is_same_listed_file(inode, now)
+                    .then(|| hit.listed_in(sweep))
+            })
+            .collect()
     }
 
     /// Forget what neither `sweep` nor a later one listed.
     fn retain_listed(&mut self, sweep: u64) {
         let before = self.entries.len();
-        self.entries.retain(|_, entry| entry.listed_by >= sweep);
+        self.entries
+            .retain(|_, entry| entry.listed_by.load(Ordering::Relaxed) >= sweep);
         self.changes += (before - self.entries.len()) as u64;
     }
 
@@ -233,14 +273,17 @@ impl SessionLedgerCache {
             session.clone()
         };
         let name = path.file_name()?;
-        let listed_by = self.entries.get(name).map_or(0, |entry| entry.listed_by);
+        let listed_by = self
+            .entries
+            .get(name)
+            .map_or(0, |entry| entry.listed_by.load(Ordering::Relaxed));
         self.entries.insert(
             name.to_owned(),
-            CachedSession {
+            Arc::new(CachedSession {
                 stamp,
                 session,
-                listed_by,
-            },
+                listed_by: AtomicU64::new(listed_by),
+            }),
         );
         result
     }
@@ -645,6 +688,7 @@ fn sweep_shared(
     let mut own_changes = 0;
     let mut complete = true;
     let mut parse_attempts = 0;
+    let mut listing = Vec::new();
     let result = std::fs::read_dir(sessions_dir).map(|dir| {
         let mut listed = Vec::new();
         for entry in dir {
@@ -662,16 +706,11 @@ fn sweep_shared(
         // for each of them cost as much as the comparison.
         let now = SystemTime::now();
         let (mut known, held, waited, _) = with_ledger(&ledger, |cache| {
-            listed
-                .iter()
-                .map(|(name, entry)| {
-                    if stat_all {
-                        return None;
-                    }
-                    let inode = listed_inode(entry);
-                    cache.listed_entry(name, sweep, |hit| hit.is_same_listed_file(inode, now))
-                })
-                .collect::<Vec<_>>()
+            if stat_all {
+                vec![None; listed.len()]
+            } else {
+                cache.listed_entries(&listed, sweep, now)
+            }
         });
         hold += held;
         wait += waited;
@@ -680,7 +719,7 @@ fn sweep_shared(
             .iter()
             .zip(&known)
             .map(|((_, entry), known)| match known {
-                Some((stamp, _)) => Some(*stamp),
+                Some(known) => Some(known.stamp),
                 None => candidate_metadata(Some(entry), &entry.path()),
             })
             .collect::<Vec<_>>();
@@ -694,30 +733,33 @@ fn sweep_shared(
         hold += held;
         wait += waited;
         let mut sessions = Vec::with_capacity(listed.len());
-        for (((name, entry), stamp), known) in listed.iter().zip(stamps).zip(known) {
+        listing.reserve(listed.len());
+        for (((name, entry), stamp), known) in listed.into_iter().zip(stamps).zip(known) {
             let Some(stamp) = stamp else {
                 complete = false;
                 observe(None);
                 continue;
             };
-            observe(Some((name, stamp)));
-            let session = if let Some((_, session)) = known {
-                session
+            observe(Some((&name, stamp)));
+            let known = if known.is_some() {
+                known
             } else {
                 let path = entry.path();
                 let parsed = SessionLedgerCache::parse_entry(&path, false);
-                let (session, held, waited, attempts) = with_ledger(&ledger, |cache| {
-                    let session = cache.commit_entry(&path, stamp, parsed, false);
-                    cache.listed_entry(name, sweep, |_| true);
-                    session
+                let (committed, held, waited, attempts) = with_ledger(&ledger, |cache| {
+                    cache.commit_entry(&path, stamp, parsed, false);
+                    cache.listed_entry(&name, sweep, |_| true)
                 });
                 hold += held;
                 wait += waited;
                 parse_attempts += attempts;
                 own_changes += 1;
-                session
+                committed
             };
-            sessions.extend(session);
+            if let Some(known) = known {
+                sessions.extend(known.session.clone());
+                listing.push((name, known));
+            }
         }
         sessions
     });
@@ -726,6 +768,10 @@ fn sweep_shared(
         // dropped one that it listed too early to see.
         let alone = cache.changes == changes_before + own_changes;
         cache.retain_listed(sweep);
+        if sweep > cache.listing_sweep && result.is_ok() {
+            cache.listing_sweep = sweep;
+            std::mem::swap(&mut cache.listing, &mut listing);
+        }
         if stat_all && result.is_ok() {
             cache.stated_every_file_at = Some(started);
         }
@@ -867,6 +913,63 @@ mod tests {
     /// An older sweep that listed the directory before a Session existed can
     /// finish during a newer one. Settling then would hide that Session.
     #[cfg(unix)]
+    /// The next sweep walks the last listing along with the directory, so names
+    /// that came, went or were replaced must not shift the answers.
+    #[test]
+    fn a_listing_that_changed_answers_every_record_with_its_own_session() {
+        let tmp = tempdir().unwrap();
+        let old = SystemTime::now() - SETTLED_FILE_AGE * 2;
+        let age = |session: &crate::Session| {
+            std::fs::File::open(tmp.path().join(format!("{}.toml", session.id)))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        };
+        let mut expected = std::collections::BTreeMap::new();
+        for number in 0..40 {
+            let session = write_session(tmp.path(), &format!("start-{number}"));
+            age(&session);
+            expected.insert(session.id.clone(), session.branch.clone());
+        }
+        let load = || {
+            load_sessions_shared(tmp.path())
+                .unwrap()
+                .iter()
+                .map(|session| (session.id.clone(), session.branch.clone()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(load(), expected);
+
+        for round in 0..6 {
+            let ids = expected.keys().cloned().collect::<Vec<_>>();
+            for id in ids.iter().skip(round).step_by(5).take(round) {
+                std::fs::remove_file(tmp.path().join(format!("{id}.toml"))).unwrap();
+                expected.remove(id);
+            }
+            for number in 0..round {
+                let session = write_session(tmp.path(), &format!("round-{round}-{number}"));
+                age(&session);
+                expected.insert(session.id.clone(), session.branch.clone());
+            }
+            let replaced = ids[ids.len() - 1 - round].clone();
+            if expected.contains_key(&replaced) {
+                let path = tmp.path().join(format!("{replaced}.toml"));
+                let mut session = crate::Session::load(&path).unwrap();
+                session.branch = format!("replaced-{round}");
+                session.save(tmp.path()).unwrap();
+                expected.insert(replaced, session.branch);
+            }
+            let before = CANDIDATE_PATH_METADATA_READS.with(std::cell::Cell::get);
+            assert_eq!(load(), expected, "round {round}");
+            let stats = CANDIDATE_PATH_METADATA_READS.with(std::cell::Cell::get) - before;
+            // Only what is new or recent, never the settled records.
+            #[cfg(unix)]
+            assert!(stats <= 2 * round + 2, "round {round} stat'ed {stats}");
+            #[cfg(not(unix))]
+            let _ = stats;
+        }
+    }
+
     #[test]
     fn a_sweep_overlapped_by_an_older_one_does_not_settle_the_directory() {
         let tmp = tempdir().unwrap();

@@ -62,7 +62,7 @@ function loadFunctionWithDeps(name, deps) {
   )();
 }
 
-function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager, createDeveloperMode, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
+function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mountNotificationSettings, mountProjectAgents, getThemeManager, createDeveloperMode, mountProjectsFolder, activeProjectTab = () => ({ project_root: "/projects/A", title: "Project A" }) } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
   if (createDeveloperMode) Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
   // linkedom exposes HTMLSelectElement.value as getter-only.
@@ -82,6 +82,7 @@ function createSettingsHarness({ scheduleFrame, onSend, mountEnvironmentSets, mo
   const developerMode = createDeveloperMode?.({ replies: createUiStateStore(null), send: message => { sent.push(message); return "sent"; } });
   const surface = factory({
     developerMode,
+    mountProjectsFolder,
     scheduleFrame: frameScheduler,
     send: message => { const result = onSend?.(message); sent.push(message); return result; },
     createNode(tag, className, text) {
@@ -1269,6 +1270,19 @@ test("the terminal shell and measurement settings save one field and follow the 
   assert.equal(setting("measurement").checked, true, "a refused change shows the saved state");
 });
 
+test("where new projects go has its row in General and leaves with the window", () => {
+  const mounted = [];
+  const { surface, body } = createSettingsHarness({ mountProjectsFolder: host => {
+    mounted.push(host);
+    return { unmount: () => mounted.pop() };
+  } });
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  assert.equal(mounted.length, 1);
+  assert.ok(mounted[0].closest('[data-settings-panel="general"]'));
+  surface.disposeSettingsBody(body);
+  assert.equal(mounted.length, 0);
+});
+
 test("a saved shell that is gone and a retention set in the config file stay visible", () => {
   const { surface, body } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
@@ -1775,6 +1789,23 @@ test("the number of Monitor output lines is not a setting (settings-and-profiles
   assert.equal(body.querySelector('[aria-label="Monitor output lines"]'), null);
   assert.doesNotMatch(body.textContent, /output lines/i);
   assert.doesNotMatch(settingsSource, /works_preview_lines|worksPreviewLines/);
+});
+
+test("a refused save goes back to the saved values and says why", () => {
+  const { surface, body, window, flush } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  surface.applySystemSettingsEvent({ kind: "system_settings", language: "en",
+    agent_resource: { enabled: true, preset: "custom", priority: "idle", cpu_limit_percent: 35, build_jobs: 2 } });
+  flush();
+  const language = body.querySelector('[id$="-settings-system-language"]');
+  language.value = "ja";
+  language.dispatchEvent(new window.Event("change"));
+  assert.equal(surface.systemSettingsModel.read().language, "ja");
+  surface.applySystemSettingsEvent({ kind: "system_settings_error", message: "Disk full" });
+  flush();
+  assert.equal(surface.systemSettingsModel.read().language, "en");
+  assert.equal(surface.systemSettingsModel.read().agentResource.buildJobs, 2);
+  assert.equal(body.querySelector("[data-role='system-settings-status']").textContent, "Disk full");
 });
 
 test("Developer Mode stands under Measurement and is read only while that tab is shown", () => {

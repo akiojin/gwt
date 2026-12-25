@@ -96,7 +96,7 @@ function fixture({ routeProjectKey = null } = {}) {
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },
     },
-    clearTimeout() {}, clearPickerPending() {},
+    clearTimeout() {}, hubConnectionLost() {},
     cloneSearchResyncs: [], resyncCloneProjectSearch: query => context.cloneSearchResyncs.push(query),
     advisoryResyncs: [], resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
     setConnectionState(connected) { context.showConnectionStatus(connected); },
@@ -507,6 +507,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     tuningController: { disconnectTuning() {} },
     handleLaunchWizardTransportChange() {}, markRunningBranchCleanupsInterrupted() {},
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
+    projectsFolder: { connected() {}, connectionLost() {} },
     requestDecisionCounts() {},
     executionEnvironmentsModel: {
       read: executionEnvironmentsModel.read,

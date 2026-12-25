@@ -1797,6 +1797,11 @@ test("Issue #4783: Related Work closes only an exact backend-approved child Work
   const buttons = card => [...card.querySelectorAll(".workspace-detail-work-actions button")];
   assert.deepEqual(buttons(cards[0]).map(button => button.textContent), ["Done", "Discard"]);
   buttons(cards[0])[0].click();
+  let discard = false;
+  window.confirm = () => discard;
+  buttons(cards[0])[1].click();
+  assert.equal(sent.filter(message => message.close_kind === "discarded").length, 0, "Discard asks first");
+  discard = true;
   buttons(cards[0])[1].click();
   assert.deepEqual(sent.filter(message => message.kind === "close_work"), [
     { kind: "close_work", work_id: "orphan-work", close_kind: "done" },

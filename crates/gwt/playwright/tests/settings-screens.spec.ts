@@ -21,7 +21,7 @@ test.describe("Machine settings", () => {
       localStorage.setItem("gwt:ui:theme", theme);
       const sent: any[] = [];
       (window as any).__settingsSent = sent;
-      const machine: any = { settings_directory: "~/.gwt", terminal_shell: null,
+      const machine: any = { settings_directory: "~/.gwt", projects_folder: "/home/dev/Workspace", projects_folder_chosen: false, terminal_shell: null,
         terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30 };
       let notifications: any = { decision: true, report: true, info: true, sound: true,
         quiet_hours: { enabled: false, start: "22:00", end: "07:00" } };
@@ -66,6 +66,7 @@ test.describe("Machine settings", () => {
         frontend_ready: () => workspace,
         get_system_settings: () => ({ kind: "system_settings", language: "auto", board_provider: "local",
           agent_resource: { enabled: true, preset: "automatic", priority: "below-normal" } }),
+        update_system_settings: () => ({ kind: "system_settings_error", message: "The settings file is read-only." }),
         get_machine_settings: () => ({ kind: "machine_settings", ...machine }),
         update_machine_settings: ({ kind: _kind, ...change }) => {
           Object.assign(machine, change);
@@ -158,10 +159,23 @@ test.describe("Machine settings", () => {
     }
   });
 
-  test("a change is saved, and the row follows what the machine answers", async ({ page }) => {
+  test("a refused save returns to the saved language and says why", async ({ page }, info) => {
+    const language = page.getByLabel("Output Language", { exact: true });
+    const status = page.locator('[data-role="system-settings-status"]');
+    await expect(language).toHaveValue("auto");
+    await language.selectOption("ja");
+    await expect(status).toHaveText("The settings file is read-only.");
+    await expect(status).toHaveAttribute("data-kind", "error");
+    await expect(language).toHaveValue("auto");
+    expect(await sent(page, "update_system_settings")).toEqual([{ kind: "update_system_settings", language: "ja" }]);
+    await page.screenshot({ path: info.outputPath("settings-save-refused.png") });
+  });
+
+  test("a change is saved, and the row follows what the machine answers", async ({ page }, info) => {
     const status = page.locator('[data-role="system-settings-status"]');
     await page.getByLabel("Terminal shell").selectOption({ label: "fish" });
     await expect(status).toHaveText("Saved.");
+    await page.screenshot({ path: info.outputPath("settings-saved.png") });
     expect(await sent(page, "update_machine_settings")).toEqual([
       { kind: "update_machine_settings", terminal_shell: "/opt/homebrew/bin/fish" }]);
 

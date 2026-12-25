@@ -293,15 +293,17 @@ impl LaunchWizardMemoryCache {
         branch_name: &str,
     ) -> Vec<crate::QuickStartEntry> {
         let sessions = self.visible_sessions();
-        crate::launch_wizard::quick_start_entries_from_sessions(repo_path, branch_name, &sessions)
+        crate::launch_wizard::quick_start_entries_from_sessions(repo_path, branch_name, sessions)
     }
 
-    fn visible_sessions(&self) -> Vec<gwt_agent::Session> {
+    /// Lent, not copied: opening the wizard reads them several times on the tao
+    /// thread, and a host keeps tens of thousands of Sessions (Issue #8121).
+    fn visible_sessions(&self) -> &[gwt_agent::Session] {
         // `sessions` is recovery-filtered at every ingest boundary
         // (`load_sessions`, `replace_sessions`, and `record_session`). Keep UI
         // reads cache-only so opening or sorting the wizard never performs one
         // filesystem probe per Session on the tao thread.
-        self.sessions().clone()
+        self.sessions()
     }
 
     pub fn latest_resumable_branch_session(
@@ -356,13 +358,13 @@ impl LaunchWizardMemoryCache {
     }
 
     pub fn agent_preferences(&self) -> crate::LaunchWizardPreviousProfiles {
-        crate::launch_wizard::previous_launch_profiles_from_sessions(&self.visible_sessions())
+        crate::launch_wizard::previous_launch_profiles_from_sessions(self.visible_sessions())
     }
 
     pub fn previous_profiles(&self, repo_path: &Path) -> crate::LaunchWizardPreviousProfiles {
         crate::launch_wizard::previous_launch_profiles_for_repo_from_sessions(
             repo_path,
-            &self.visible_sessions(),
+            self.visible_sessions(),
         )
     }
 

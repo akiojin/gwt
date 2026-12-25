@@ -1226,7 +1226,7 @@ test.describe("Issue Bridge load recovery", () => {
   // monitor pill, and the detail pane order with its state action band.
   test("lays the Issue window out as status/actions/filters, a + New popover and an AC-first detail pane", async ({
     page,
-  }) => {
+  }, testInfo) => {
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     page.on("console", (message) => {
@@ -1396,6 +1396,13 @@ test.describe("Issue Bridge load recovery", () => {
       title: "Ship the popover",
       launch: false,
     });
+    // A registration that failed gives the title back.
+    await page.evaluate(() => window.__issueBridgeFixtureSocket.emit({
+      kind: "issue_monitor_toast", level: "error", message: "The Issue could not be registered.", issue_number: null,
+    }));
+    await issueSurface.locator('[data-action="issue-new"]').press("Enter");
+    await expect(dialog.locator('[data-role="issue-new-title"]')).toHaveValue("Ship the popover");
+    await page.screenshot({ path: testInfo.outputPath("issue-title-returned.png") });
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

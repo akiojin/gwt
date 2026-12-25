@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::{Duration, SystemTime},
 };
 
@@ -14,8 +15,8 @@ use serde_json::Value;
 
 use super::{
     claude, codex,
-    consumption::{self, ConsumptionEvent, ProviderConsumption},
-    incremental::JsonlCache,
+    consumption::{self, ConsumptionEvent, EventSpan, ProviderConsumption},
+    incremental::{JsonlCache, ListedFile},
     model_context, ProviderUsage, SessionUsage, UsageProvider, UsageState,
 };
 
@@ -23,6 +24,8 @@ struct CodexTranscript {
     session: SessionUsage,
     account: Option<(codex::CodexAccount, Option<UtcTimestamp>)>,
     events: Vec<ConsumptionEvent>,
+    /// Of `events`, until the next line.
+    span: OnceLock<EventSpan>,
     last_event_total: Option<Value>,
     observed_at: Option<UtcTimestamp>,
     incomplete: bool,
@@ -34,6 +37,7 @@ impl Default for CodexTranscript {
             session: codex::parse_codex_session("", ""),
             account: None,
             events: Vec::new(),
+            span: OnceLock::new(),
             last_event_total: None,
             observed_at: None,
             incomplete: false,
@@ -42,7 +46,12 @@ impl Default for CodexTranscript {
 }
 
 impl CodexTranscript {
+    fn span(&self) -> EventSpan {
+        *self.span.get_or_init(|| EventSpan::of(&self.events))
+    }
+
     fn apply(&mut self, line: &str) {
+        self.span.take();
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             return;
         };
@@ -94,6 +103,8 @@ impl CodexTranscript {
 struct ClaudeTranscript {
     session: SessionUsage,
     events: Vec<ConsumptionEvent>,
+    /// Of `events`, until the next line.
+    span: OnceLock<EventSpan>,
     /// The answer behind each of `events`. A continued conversation copies
     /// earlier answers into its own transcript.
     event_answers: Vec<Option<u64>>,
@@ -117,6 +128,7 @@ impl Default for ClaudeTranscript {
         Self {
             session: claude::parse_claude_transcript("", ""),
             events: Vec::new(),
+            span: OnceLock::new(),
             event_answers: Vec::new(),
             recent_answers: claude::RecentAnswers::default(),
             observed_at: None,
@@ -126,7 +138,12 @@ impl Default for ClaudeTranscript {
 }
 
 impl ClaudeTranscript {
+    fn span(&self) -> EventSpan {
+        *self.span.get_or_init(|| EventSpan::of(&self.events))
+    }
+
     fn apply(&mut self, line: &str) {
+        self.span.take();
         let next = claude::parse_claude_transcript("", line);
         if next.state != UsageState::Ok {
             return;
@@ -221,21 +238,19 @@ impl ClaudeTranscript {
 
 /// The original ordering selects the newest matching transcript if a session has copies.
 struct TranscriptPaths {
-    ordered: Vec<PathBuf>,
+    ordered: Vec<ListedFile>,
     by_session: HashMap<String, usize>,
 }
 
 impl TranscriptPaths {
     fn list(home: &Path, provider: UsageProvider) -> Self {
         let ordered = match provider {
-            UsageProvider::Codex => codex::recent_rollouts(home, usize::MAX),
-            UsageProvider::ClaudeCode => {
-                claude::transcripts_modified_since(home, SystemTime::UNIX_EPOCH, usize::MAX)
-            }
+            UsageProvider::Codex => codex::listed_rollouts(home),
+            UsageProvider::ClaudeCode => claude::listed_transcripts(home),
             _ => Vec::new(),
         };
         let mut by_session = HashMap::new();
-        for (i, path) in ordered.iter().enumerate() {
+        for (i, ListedFile { path, .. }) in ordered.iter().enumerate() {
             let id = match provider {
                 UsageProvider::Codex => codex::rollout_session_id(path),
                 _ => path
@@ -253,13 +268,13 @@ impl TranscriptPaths {
         }
     }
 
-    fn for_session(&self, provider: UsageProvider, id: &str) -> Option<&PathBuf> {
+    fn for_session(&self, provider: UsageProvider, id: &str) -> Option<&ListedFile> {
         // Older and user-supplied Codex ids can have an arbitrary suffix length.
         if provider == UsageProvider::Codex && id.len() != 36 {
             return self
                 .ordered
                 .iter()
-                .find(|path| codex::rollout_matches_session(path, id));
+                .find(|file| codex::rollout_matches_session(&file.path, id));
         }
         self.by_session.get(id).map(|&index| &self.ordered[index])
     }
@@ -302,14 +317,14 @@ impl UsageCache {
     }
 
     pub fn codex_session(&mut self, home: &Path, session_id: &str) -> Option<SessionUsage> {
-        let path = self
+        let file = self
             .paths(home, UsageProvider::Codex)
             .for_session(UsageProvider::Codex, session_id)?
             .clone();
-        self.active_paths.insert(path.clone());
+        self.active_paths.insert(file.path.clone());
         let mut usage = self
             .codex
-            .read(&path, CodexTranscript::apply)?
+            .read_listed(&file, CodexTranscript::apply)?
             .session
             .clone();
         usage.session_id = session_id.to_owned();
@@ -339,14 +354,14 @@ impl UsageCache {
     }
 
     pub fn claude_session(&mut self, home: &Path, session_id: &str) -> Option<SessionUsage> {
-        let path = self
+        let file = self
             .paths(home, UsageProvider::ClaudeCode)
             .for_session(UsageProvider::ClaudeCode, session_id)?
             .clone();
-        self.active_paths.insert(path.clone());
+        self.active_paths.insert(file.path.clone());
         let mut usage = self
             .claude
-            .read(&path, ClaudeTranscript::apply)?
+            .read_listed(&file, ClaudeTranscript::apply)?
             .session
             .clone();
         usage.session_id = session_id.to_owned();
@@ -381,7 +396,8 @@ impl UsageCache {
             .transcript_paths
             .get(&usage.provider)
             .and_then(|homes| homes.get(home))
-            .and_then(|paths| paths.for_session(usage.provider, session_id));
+            .and_then(|paths| paths.for_session(usage.provider, session_id))
+            .map(|file| &file.path);
         usage.telemetry = match usage.provider {
             UsageProvider::Codex => path
                 .and_then(|path| self.codex.cached(path))
@@ -390,8 +406,10 @@ impl UsageCache {
                     consumption::session_telemetry(
                         usage.provider,
                         &summary.events,
+                        summary.span(),
                         summary.observed_at,
                         summary.incomplete,
+                        usage.active,
                         now,
                     )
                 }),
@@ -402,8 +420,10 @@ impl UsageCache {
                     consumption::session_telemetry(
                         usage.provider,
                         &summary.events,
+                        summary.span(),
                         summary.observed_at,
                         summary.incomplete,
+                        usage.active,
                         now,
                     )
                 }),
@@ -435,16 +455,16 @@ impl UsageCache {
                 .paths(home, UsageProvider::Codex)
                 .ordered
                 .iter()
-                .filter(|path| include(path))
+                .filter(|file| include(&file.path))
                 .take(8)
                 .cloned()
                 .collect();
             paths
                 .iter()
-                .filter_map(|path| {
-                    self.active_paths.insert(path.clone());
+                .filter_map(|file| {
+                    self.active_paths.insert(file.path.clone());
                     self.codex
-                        .read(path, CodexTranscript::apply)?
+                        .read_listed(file, CodexTranscript::apply)?
                         .account
                         .clone()
                 })
@@ -486,27 +506,25 @@ impl UsageCache {
             .paths(home, provider)
             .ordered
             .iter()
-            .filter(|path| {
-                path.metadata()
-                    .and_then(|meta| meta.modified())
-                    .is_ok_and(|mtime| mtime >= cutoff)
-            })
+            .filter(|file| file.modified >= cutoff)
             .take(consumption::MAX_FILES)
             .cloned()
             .collect();
-        self.consumption_paths
-            .insert(provider, paths.iter().cloned().collect());
+        self.consumption_paths.insert(
+            provider,
+            paths.iter().map(|file| file.path.clone()).collect(),
+        );
         let mut events = Vec::new();
         let mut answers = HashSet::new();
-        for path in paths {
+        for file in paths {
             match provider {
                 UsageProvider::Codex => {
-                    if let Some(summary) = self.codex.read(&path, CodexTranscript::apply) {
+                    if let Some(summary) = self.codex.read_listed(&file, CodexTranscript::apply) {
                         events.extend_from_slice(&summary.events);
                     }
                 }
                 UsageProvider::ClaudeCode => {
-                    if let Some(summary) = self.claude.read(&path, ClaudeTranscript::apply) {
+                    if let Some(summary) = self.claude.read_listed(&file, ClaudeTranscript::apply) {
                         events.extend(
                             summary
                                 .events
@@ -672,6 +690,7 @@ mod tests {
         fs::OpenOptions::new().append(true).open(path).unwrap().write_all(
             b"{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n"
         ).unwrap();
+        cache.begin_poll();
         let usage = cache
             .claude_session_at(home.path(), "session", now)
             .unwrap();
@@ -732,6 +751,41 @@ mod tests {
         cache.begin_poll();
         assert!(cache.codex_session(home.path(), "short-id").is_none());
         assert!(codex::read_codex_session(home.path(), "short-id").is_none());
+    }
+
+    /// Issue #8121: a host keeps the transcript of every conversation it ran.
+    #[test]
+    fn a_poll_opens_only_the_transcripts_that_changed() {
+        let home = tempfile::tempdir().unwrap();
+        let codex_dir = home.path().join("sessions/2026/10/15");
+        let claude_dir = home.path().join("projects/project");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::create_dir_all(&claude_dir).unwrap();
+        let codex_file = |id: usize| codex_dir.join(format!("rollout-test-{id:036}.jsonl"));
+        let claude_file = |id: usize| claude_dir.join(format!("{id:036}.jsonl"));
+        for id in 0..5 {
+            fs::write(codex_file(id), "{\"payload\":{\"model\":\"gpt-5\"}}\n").unwrap();
+            fs::write(claude_file(id), "{\"type\":\"assistant\"}\n").unwrap();
+        }
+        let mut cache = UsageCache::default();
+        let mut poll = || {
+            let before = cache.codex.opened + cache.claude.opened;
+            cache.begin_poll();
+            for id in 0..5 {
+                let id = format!("{id:036}");
+                assert!(cache.codex_session(home.path(), &id).is_some());
+                assert!(cache.claude_session(home.path(), &id).is_some());
+            }
+            cache.end_poll();
+            cache.codex.opened + cache.claude.opened - before
+        };
+        assert_eq!(poll(), 10);
+        assert_eq!(poll(), 0);
+        for file in [codex_file(3), claude_file(4)] {
+            let mut file = fs::OpenOptions::new().append(true).open(file).unwrap();
+            file.write_all(b"{\"type\":\"later\"}\n").unwrap();
+        }
+        assert_eq!(poll(), 2);
     }
 
     #[test]

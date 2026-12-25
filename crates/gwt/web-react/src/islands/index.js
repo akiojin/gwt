@@ -61,6 +61,7 @@ import { MonitorView } from "../surfaces/MonitorViews.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { CrewSettings } from "../surfaces/CrewSettings.jsx";
 import { InitialSetup } from "../surfaces/InitialSetup.jsx";
+import { ProjectsFolder } from "../surfaces/ProjectsFolder.jsx";
 import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
@@ -129,6 +130,7 @@ const islands = Object.freeze({
   "first-run-setup": FirstRunSetup,
   "crew-settings": CrewSettings,
   "initial-setup": InitialSetup,
+  "projects-folder": ProjectsFolder,
   "open-project": OpenProject,
   "project-autonomy": ProjectAutonomy,
   "phone-connection": PhoneConnection,

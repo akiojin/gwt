@@ -125,7 +125,7 @@ export function LogsWindow({
         {!error && <span className={loading ? "logs-status info" : "logs-status"} role="status">
           {loading ? "Loading logs..." : `${entries.length} visible / ${total} total`}
         </span>}
-        <span>Newest 1,000 of today (UTC). Records are deleted after 7 days.</span>
+        <span>Newest 1,000 of today (UTC). Records are deleted after 30 days.</span>
       </footer>
     </div>
   );
