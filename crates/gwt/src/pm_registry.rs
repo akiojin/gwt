@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::environment_choice::ProjectManagerPlace;
+pub use crate::environment_choice::ProjectManagerRuns;
 use crate::launch_wizard::model_ranks::{model_for, RankedModel};
 
 /// Bootstrap prompt: invokes the materialized gwt-pm guidance skill.
@@ -272,88 +274,148 @@ pub(crate) fn project_manager_can_use(saved: &str, tool: &str) -> bool {
     })
 }
 
-/// The tool the Project Manager of `project_root` starts on now. `running` is
-/// the one its conversation is on, which it keeps while that has room left.
-pub fn project_manager_tool(project_root: &Path, saved: &str, running: Option<&str>) -> String {
-    let places = project_manager_places(project_root, saved);
-    crate::environment_choice::choose_for_project_manager(&places, running)
-        .map_or_else(|| saved.to_string(), |place| place.tool.clone())
+/// A place for the Project Manager, as its launch needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectManagerSeat {
+    pub tool: String,
+    /// The contract, where gwt keeps the tool's.
+    pub account: Option<String>,
+    /// Percent left there, where it is known.
+    pub left: Option<f32>,
 }
 
-/// The tool the Project Manager goes on with between two replies, once the one
-/// it is `running` on is about to reach its limit. `lowered` says that tool
-/// answers with a smaller model already. `None` while it stays where it is,
-/// also when no other tool has room.
-pub fn project_manager_next_tool(
-    project_root: &Path,
-    saved: &str,
-    running: &str,
-    lowered: bool,
-) -> Option<String> {
-    use crate::environment_choice::PROJECT_MANAGER_MOVES_AT;
-    let mut places = project_manager_places(project_root, saved);
-    if lowered {
-        places.retain(|place| place.tool != running);
+impl From<ProjectManagerPlace> for ProjectManagerSeat {
+    fn from(place: ProjectManagerPlace) -> Self {
+        Self {
+            left: place.room.map(|room| room.left),
+            tool: place.tool,
+            account: place.account,
+        }
     }
-    crate::environment_choice::choose_for_project_manager(&places, Some(running))
-        .filter(|place| {
-            place.tool != running
-                && place
-                    .room
-                    .is_none_or(|room| room.left > PROJECT_MANAGER_MOVES_AT)
-        })
-        .map(|place| place.tool.clone())
 }
 
-fn project_manager_places(
+/// Where the Project Manager of `project_root` starts now. `running` is where
+/// its conversation is, which it keeps while that has room left.
+pub fn project_manager_place(
     project_root: &Path,
     saved: &str,
-) -> Vec<crate::environment_choice::Place> {
-    use crate::environment_choice::{Place, Room, PROJECT_MANAGER_MOVES_AT};
-    let Ok(store) = crate::execution_environments::load() else {
-        return Vec::new();
-    };
+    running: Option<&ProjectManagerRuns>,
+) -> ProjectManagerSeat {
+    project_manager_choice(project_root, saved, running).map_or_else(
+        || ProjectManagerSeat {
+            tool: saved.to_string(),
+            account: None,
+            left: None,
+        },
+        |(place, _)| place.into(),
+    )
+}
+
+/// Where the Project Manager goes on between two replies, because little is
+/// left where it is `running`, and whether that still has room for a reply.
+/// `None` while it stays, also when no other place can take it.
+pub fn project_manager_next_place(
+    project_root: &Path,
+    saved: &str,
+    running: &ProjectManagerRuns,
+) -> Option<(ProjectManagerSeat, bool)> {
+    let (next, places) = project_manager_choice(project_root, saved, Some(running))?;
+    if running.is_on(&next) || next.room.is_some_and(|room| room.left <= 0.0) {
+        return None;
+    }
+    let one_more_reply = !running.lowered
+        && places
+            .iter()
+            .filter(|place| running.is_on(place))
+            .all(crate::environment_choice::has_room_for_a_reply);
+    Some((next.into(), one_more_reply))
+}
+
+fn project_manager_choice(
+    project_root: &Path,
+    saved: &str,
+    running: Option<&ProjectManagerRuns>,
+) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
+    let store = crate::execution_environments::load().ok()?;
     let holds = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
         project_root,
     ))
     .map(|prefs| prefs.provider_quota_holds)
     .unwrap_or_default();
+    let mut places = project_manager_places(&store, saved, &holds);
+    loop {
+        let chosen =
+            crate::environment_choice::choose_for_project_manager(&places, running)?.clone();
+        // Only a move needs its sign-in confirmed; that may ask the tool.
+        let signed_in = running.is_none_or(|running| running.is_on(&chosen))
+            || chosen.account.as_deref().is_none_or(|id| {
+                store
+                    .account(id)
+                    .is_some_and(|account| crate::account_homes::pool_sign_in(account).is_some())
+            });
+        if signed_in || places.len() == 1 {
+            return Some((chosen, places));
+        }
+        places.retain(|place| *place != chosen);
+    }
+}
+
+/// Every contract of the tools the Project Manager can use, in the machine's
+/// order, with what is left for its model.
+pub(crate) fn project_manager_places(
+    store: &crate::execution_environments::Store,
+    saved: &str,
+    holds: &std::collections::BTreeMap<String, String>,
+) -> Vec<ProjectManagerPlace> {
+    use crate::environment_choice::Room;
     let now = gwt_core::timestamp::UtcTimestamp::now();
     let rows = crate::usage_reading::accounts();
-    project_manager_tools(&store, saved)
-        .into_iter()
-        .map(|tool| {
-            // A frontend on the ChatGPT plan runs under the limits of Codex.
-            let limits = crate::frontend_contract::limits_of(&tool);
-            let held = holds
-                .get(limits)
-                .or_else(|| holds.get(&tool))
-                .and_then(|until| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(until))
-                .filter(|until| until.signed_duration_since(now).whole_seconds() > 0)
-                .map(|until| Room {
-                    left: 0.0,
-                    spare: -100.0,
-                    resets_at: Some(until),
-                });
-            let room = held.or_else(|| match model_for(&tool, PM_LEVEL) {
-                RankedModel::Model(model) => {
-                    let least = PROJECT_MANAGER_MOVES_AT;
-                    crate::usage_reading::account_with_room(
-                        &rows, &store, limits, &model, least, now,
-                    )
-                    .1
-                }
-                _ => None,
+    let mut places = Vec::new();
+    for tool in project_manager_tools(store, saved) {
+        // A frontend on the ChatGPT plan runs under the limits of Codex.
+        let limits = crate::frontend_contract::limits_of(&tool);
+        let held = holds
+            .get(limits)
+            .or_else(|| holds.get(&tool))
+            .and_then(|until| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(until))
+            .filter(|until| until.signed_duration_since(now).whole_seconds() > 0)
+            .map(|until| Room {
+                left: 0.0,
+                spare: -100.0,
+                resets_at: Some(until),
             });
-            Place {
+        let model = match model_for(&tool, PM_LEVEL) {
+            RankedModel::Model(model) => Some(model),
+            _ => None,
+        };
+        let accounts = store.accounts_without_extra_charge(&tool);
+        if accounts.is_empty() {
+            let room = held.or_else(|| {
+                // Its own sign-in is not known here, so the contract new work
+                // would take stands for it.
+                let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
+                let model = model.as_deref()?;
+                crate::usage_reading::account_with_room(&rows, store, limits, model, least, now).1
+            });
+            places.push(ProjectManagerPlace {
                 tool,
+                account: None,
                 room,
-                shared_with_project_manager: true,
-                project_manager_is_here: false,
-                gives_the_speed: true,
-            }
-        })
-        .collect()
+            });
+            continue;
+        }
+        for account in accounts {
+            let room = held.or_else(|| {
+                crate::usage_reading::room_of(&rows, limits, account, model.as_deref()?, now)
+            });
+            places.push(ProjectManagerPlace {
+                tool: tool.clone(),
+                account: Some(account.to_string()),
+                room,
+            });
+        }
+    }
+    places
 }
 
 /// What a Project Manager is told when its conversation could not come along
@@ -375,7 +437,8 @@ pub fn pm_handover_prompt(
     };
     format!(
         "{start}{PM_HANDOVER}{before} (gwt Session {session_id}) and whose conversation cannot be continued here. Before you \
-         answer or start anything, read {records}, and go on from what they say. Do not ask \
+         answer or start anything, read {records}, and `handover.read` for what was said there \
+         last, and go on from what they say. Do not ask \
          the user again for what is recorded there."
     )
 }

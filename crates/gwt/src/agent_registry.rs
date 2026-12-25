@@ -3027,7 +3027,7 @@ fn reserve_new_pm_member_inner(
             {
                 draft.agent_id.to_string()
             }
-            _ => crate::pm_registry::project_manager_tool(root, &profile.agent_id, None),
+            _ => crate::pm_registry::project_manager_place(root, &profile.agent_id, None).tool,
         };
         let selected = selected_pm_member(&registry, key.as_str());
         let profile =

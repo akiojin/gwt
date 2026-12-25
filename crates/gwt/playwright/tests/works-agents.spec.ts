@@ -1971,11 +1971,28 @@ test.describe("Works and Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("agents-proficiency-models-400.png") });
   });
 
+  for (const width of [1440, 400]) {
+    test(`Issue #9052 a work names the model that stands in and the requested one at ${width}px`, async ({ page }, info) => {
+      await openRail(page, "works");
+      const models = works(page).locator(".work-row .work-model");
+      await expect(models.filter({ hasText: "instead of" })).toHaveCount(0);
+      await page.evaluate(() => (window as any).__worksAgentsFixture.standIn("claude-opus-5-6", "fable"));
+      const shown = models.filter({ hasText: "claude-opus-5-6 (instead of fable)" }).first();
+      await expect(shown).toBeAttached();
+      await page.setViewportSize({ width, height: 1000 });
+      await shown.scrollIntoViewIfNeeded();
+      await expect(shown).toBeVisible();
+      await expectNoHorizontalOverflow(page, ".works-surface:not([hidden]):not(.works-surface--preview)");
+      await page.screenshot({ path: info.outputPath(`works-stand-in-model-${width}.png`) });
+    });
+  }
+
 });
 
 async function installWorksAgentsBackend(page: Page) {
   await page.addInitScript(({ projectKey }) => {
     (window as any).__gwtPlaywrightTestBridge = true;
+    let standIn: { model: string; requested: string } | null = null;
     const baseWindow = (id: string, overrides: Record<string, unknown>) => ({
       id, title: id, preset: "agent", geometry: { x: 2400, y: 1400, width: 560, height: 340 }, geometry_revision: 0,
       z_index: 1, status: "running", persist: true, minimized: false, maximized: false,
@@ -2366,13 +2383,14 @@ async function installWorksAgentsBackend(page: Page) {
       status(id: string, status: string) { const data = windows.find(data => data.id === id); if (data) data.status = status; socket.emit({ kind: "terminal_status", id, status }); socket.emit(aggregate()); },
       retire(id: string, immediate: boolean) { agents = agents.filter(agent => agent.window_id !== id); const event = activity(); if (immediate) window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: event })); else socket.emit(event); },
       error(message: string) { socket.emit({ kind: "agent_roster_error", project_key: projectKey, message }); },
+      standIn(model: string, requested: string) { standIn = { model, requested }; this.usage(); },
       usage(quality = "measured", inputTokens = 0, fleetTail = [0, 0], immediate = false) {
         const measured = quality === "measured", value = measured ? 0 : null;
         const send = (event: unknown) => immediate ? window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: event })) : socket.emit(event);
         send({ kind: "provider_usage", accounts: [], consumption: [], sessions: agents.map(agent => ({
           session_id: agent.session_id, provider_session_id: `provider-${agent.session_id}`,
           provider: agent.is_pm || agent.session_id === "s-two" ? "claude_code" : "codex", project_path: "/fixture",
-          model: "Fixture model", active: true, input_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0,
+          model: standIn?.model ?? "Fixture model", ...(standIn ? { substituted_for: standIn.requested } : {}), active: true, input_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0,
           output_tokens: 0, total_tokens: 0, reported_context_left_pct: 0, context_used_tokens: null,
           context_limit_tokens: null, context_left_pct: null, limit_reached: false, eligible: true,
           state: quality === "unavailable" ? { kind: "unavailable", reason: "Fixture transcript cannot be read" } : { kind: "ok" },

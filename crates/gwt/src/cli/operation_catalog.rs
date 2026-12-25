@@ -374,6 +374,14 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "handover.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "handover.save",
+        aliases: &[],
+    },
+    Operation {
         name: "hook.doctor",
         aliases: &[],
     },

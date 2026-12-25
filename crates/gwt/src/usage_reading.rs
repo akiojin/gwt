@@ -47,22 +47,13 @@ pub(crate) fn account_with_room<'a>(
     least: f32,
     now: UtcTimestamp,
 ) -> (&'a str, Option<Room>) {
-    let mut pool: Vec<&str> = store
-        .accounts
-        .iter()
-        .filter(|account| account.tool == tool)
-        .map(|account| account.id.as_str())
-        .collect();
+    let mut pool = store.accounts_without_extra_charge(tool);
     if pool.is_empty() {
         pool.push(tool);
     }
     let mut most: Option<(&str, Room)> = None;
     for account in pool {
-        let known = rows
-            .iter()
-            .find(|row| row.provider.agent_command() == tool && row.pool_account() == account)
-            .and_then(|row| room_of_account(row, model, now));
-        match known {
+        match room_of(rows, tool, account, model, now) {
             Some(room) if room.left <= least => {
                 if most.is_none_or(|(_, best)| room.left > best.left) {
                     most = Some((account, room));
@@ -73,6 +64,19 @@ pub(crate) fn account_with_room<'a>(
     }
     let (account, room) = most.expect("a pool is never empty");
     (account, Some(room))
+}
+
+/// The room one account of `tool` has for `model`, or `None` when nothing says.
+pub(crate) fn room_of(
+    rows: &[ProviderUsage],
+    tool: &str,
+    account: &str,
+    model: &str,
+    now: UtcTimestamp,
+) -> Option<Room> {
+    rows.iter()
+        .find(|row| row.provider.agent_command() == tool && row.pool_account() == account)
+        .and_then(|row| room_of_account(row, model, now))
 }
 
 fn room_of_account(row: &ProviderUsage, model: &str, now: UtcTimestamp) -> Option<Room> {

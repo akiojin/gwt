@@ -167,15 +167,10 @@ pub(crate) fn pool_account_for_launch(
     let preferred = resume_account
         .map(|account| account.account_id.as_str())
         .or(config.execution_account_id.as_deref());
-    // New work starts with the first account that has room, and an agent's
-    // leaves the Project Manager its share (Issue #9052).
-    let least = if crate::pm_registry::is_canonical_pm_worktree(
-        config.working_dir.as_deref().unwrap_or(cwd),
-    ) {
-        crate::environment_choice::PROJECT_MANAGER_MOVES_AT
-    } else {
-        crate::environment_choice::PROJECT_MANAGER_SHARE
-    };
+    // New work starts with the first account that has room. An agent's leaves
+    // the Project Manager its share, and the Project Manager itself would go
+    // on from a fuller one right after (Issue #9052).
+    let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
     let (roomy, _) = crate::usage_reading::account_with_room(
         &crate::usage_reading::accounts(),
         &store,

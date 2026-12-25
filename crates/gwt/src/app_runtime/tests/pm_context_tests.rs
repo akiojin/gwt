@@ -3690,7 +3690,8 @@ fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
     let mut profile = gwt::pm_registry::PmLaunchProfile::default_profile();
     profile.agent_id = "codex".into();
     let restart = Some((temp.path(), source.id.as_str()));
-    let (config, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    let (config, reason) =
+        AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart, None);
     assert!(reason.is_none());
     assert!(config
         .args
@@ -3708,7 +3709,8 @@ fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
     assert!(!config.env_vars.contains_key("GWT_AGENT_RESERVATION_ID"));
 
     profile.agent_id = "claude".into();
-    let (changed, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    let (changed, reason) =
+        AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart, None);
     assert!(reason.is_some());
     assert_eq!(changed.session_mode, gwt_agent::SessionMode::Normal);
     assert!(changed.resume_session_id.is_none());

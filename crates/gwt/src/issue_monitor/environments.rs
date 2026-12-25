@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent_names::Proficiency;
-use crate::environment_choice::{self, kept_from_agents, Place, PROJECT_MANAGER_MOVES_AT};
+use crate::environment_choice::{self, kept_from_agents, Place};
 use crate::execution_environments::{self, Store};
 use crate::frontend_contract::limits_of;
 use crate::launch_wizard::model_ranks::{
@@ -261,13 +261,10 @@ impl IssueMonitorPrefs {
             let tool = limits_of(tool);
             crate::usage_reading::account_with_room(&limits, store, tool, model, least, now).1
         };
-        let project_manager = store.pm_list().1.into_iter().find(|environment| {
-            let tool = &environment.via_tool;
-            model_at(tool, Proficiency::Level3).is_some_and(|model| {
-                room(tool, &model, PROJECT_MANAGER_MOVES_AT)
-                    .is_none_or(|room| room.left > PROJECT_MANAGER_MOVES_AT)
-            })
-        });
+        // Where the Project Manager would start; nothing here knows its Session.
+        let its_places =
+            crate::pm_registry::project_manager_places(store, "", &self.provider_quota_holds);
+        let project_manager = environment_choice::choose_for_project_manager(&its_places, None);
         let known = tools.iter().any(|tool| has_levels(tool));
         tools
             .into_iter()
@@ -283,9 +280,8 @@ impl IssueMonitorPrefs {
                     room: model_at(&tool, level)
                         .and_then(|model| room(&tool, &model, kept_from_agents(shared))),
                     shared_with_project_manager: shared,
-                    project_manager_is_here: project_manager.is_some_and(|environment| {
-                        limits_of(&environment.via_tool) == limits_of(&tool)
-                    }),
+                    project_manager_is_here: project_manager
+                        .is_some_and(|place| limits_of(&place.tool) == limits_of(&tool)),
                     // Faster speeds of Claude Code are paid; the plans of the
                     // others include theirs, or they have none.
                     gives_the_speed: !fast || tool == "codex",

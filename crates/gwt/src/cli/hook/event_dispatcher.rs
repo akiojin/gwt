@@ -102,7 +102,11 @@ fn handle_with_observation(
                     })
                 })
                 .flatten();
-            append_additional_context(output, intent_event, context)
+            let output = append_additional_context(output, intent_event, context);
+            let handover = run_value(event, "conversation-handover", || {
+                conversation_handover(intent_event, input, worktree_root, current_session, is_pm)
+            });
+            append_additional_context(output, intent_event, handover)
         }
         None => output,
     });
@@ -1035,6 +1039,33 @@ fn append_pending_discussion_goal_context(
         return output;
     };
     append_additional_context(output, event, Some(pending_discussion_goal_context(&goal)))
+}
+
+/// What a Session has to know from the conversation it goes on from, and what
+/// one that is about to end is asked to write down.
+fn conversation_handover(
+    event: IntentBoundaryEvent,
+    input: &str,
+    worktree_root: &Path,
+    session: Option<&str>,
+    is_pm: bool,
+) -> Option<String> {
+    use crate::conversation_move;
+    let session = session?;
+    match event {
+        // A conversation that is opened again or was shortened knows it.
+        IntentBoundaryEvent::SessionStart => {
+            let input: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+            if matches!(input["source"].as_str(), Some("resume" | "compact")) {
+                return None;
+            }
+            conversation_move::handover_context(session, worktree_root, is_pm)
+        }
+        IntentBoundaryEvent::UserPromptSubmit => {
+            conversation_move::ask_for_notes(session, gwt_core::timestamp::UtcTimestamp::now())
+        }
+        _ => None,
+    }
 }
 
 fn append_pm_standing_context(

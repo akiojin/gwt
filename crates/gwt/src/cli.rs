@@ -32,6 +32,7 @@ mod fleet_disposition;
 mod github_budget;
 pub mod governance;
 pub mod gwtd_resolver;
+mod handover;
 pub mod hook;
 pub mod host_contract;
 mod host_operation;
@@ -114,6 +115,7 @@ pub use discussion::DiscussionCommand;
 pub(crate) use env::ClientRef;
 pub use env::{dispatch, CliEnv, DefaultCliEnv, TargetIssueCreateCall, TestEnv};
 use gwt_github::{ApiError, SpecOpsError};
+pub use handover::HandoverCommand;
 pub use index::{IndexCommand, IndexScope};
 pub use memory::MemoryCommand;
 pub(crate) use pm::session_is_registered_pm;
@@ -152,6 +154,7 @@ pub enum CliCommand {
     /// SPEC-3248 P7A: `intake.outcome.record` JSON operation (FR-012).
     Intake(intake_outcome::IntakeCommand),
     Diagnostics(DiagnosticsCommand),
+    Handover(HandoverCommand),
     Memory(MemoryCommand),
     /// Issue #7742: the gwtd decision queue (`decision.*`).
     Decision(decision::DecisionCommand),
@@ -715,6 +718,7 @@ pub(crate) fn run_collect<E: CliEnv>(
             0
         }
         CliCommand::Diagnostics(inner) => diagnostics::run(env, inner, &mut out)?,
+        CliCommand::Handover(inner) => handover::run(inner, &mut out)?,
         CliCommand::PmAuthorization(inner) => pm_authorization::run(env, inner, &mut out)?,
         CliCommand::HostOperation(inner) => host_operation::run(env, inner, &mut out)?,
         CliCommand::Mobile(inner) => mobile::run(inner, &mut out)?,

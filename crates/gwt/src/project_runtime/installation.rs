@@ -848,7 +848,19 @@ pub(crate) fn prepare_owner_saved_session_restore(
             &mut restore.source,
         )?;
     }
-    *config = crate::session_launch::launch_config_from_persisted_session(&restore.source);
+    // Another contract may not be able to open the conversation itself.
+    let conversation = restore.account_switch.as_ref().map_or(
+        crate::conversation_move::ConversationMove::Resume,
+        |(account_id, _)| {
+            crate::conversation_move::conversation_move(
+                &restore.source,
+                restore.source.agent_id.command(),
+                Some(account_id),
+                None,
+            )
+        },
+    );
+    *config = crate::session_launch::launch_config_to_go_on(&restore.source, &conversation);
     config.automatic_restore = restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore;
     if config.automatic_restore && !restore.source.review_dispatch {
         // Saved Issue links outlive Monitor launches. Re-resolve the owner from
@@ -880,7 +892,7 @@ pub(crate) fn prepare_owner_saved_session_restore(
     if let Some((account_id, reason)) = restore.account_switch.as_ref() {
         config.execution_account_id = Some(account_id.clone());
         config.execution_account_switch_reason = Some(*reason);
-        if is_pm && session.exact_resume_session_id().is_some() {
+        if is_pm && config.session_mode == gwt_agent::SessionMode::Resume {
             let prompt = crate::pm_registry::pm_bootstrap_prompt(&config.agent_id);
             config.remove_initial_prompt(prompt);
         }

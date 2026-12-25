@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use gwt::conversation_move::{conversation_move, ConversationMove};
 use gwt::persistence::WindowProcessStatus;
 // Issue #3632: every prompt this module injects closes with the one canonical
 // reporting clause the Stop-gate continuation also uses; see
@@ -1500,44 +1501,63 @@ impl AppRuntime {
             })
     }
 
-    /// Issue #9052 (launch-resolver FR-022): between two replies, take the
-    /// Project Manager off a tool that is about to reach its limit, or that
-    /// already answers with a smaller model, while another one has room.
+    /// Issue #9052 (launch-resolver FR-026): between two replies, take the
+    /// Project Manager off a contract with little left, or a tool that already
+    /// answers with a smaller model, while another place can take it.
     fn move_pm_off_its_limit(&mut self, project_root: &Path) -> Option<Vec<OutboundEvent>> {
         let prefs =
             pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
                 .ok()?;
         let registration = prefs.registration.as_ref()?;
-        let lowered = gwt_agent::Session::load(
-            &self
-                .sessions_dir
-                .join(format!("{}.toml", registration.session_id)),
-        )
-        .is_ok_and(|session| {
-            session
-                .model_substitution
-                .is_some_and(|substitution| substitution.used.is_some())
-        });
-        let next = pm_registry::project_manager_next_tool(
+        let running = Self::pm_runs_on(&self.sessions_dir, &registration.session_id)?;
+        let (next, one_more_reply) = pm_registry::project_manager_next_place(
             project_root,
             &prefs.settings.launch_profile_or_default().agent_id,
-            &registration.agent_id,
-            lowered,
+            &running,
         )?;
+        // One that starts over there writes down what the next one has to know
+        // while this contract can still answer.
+        let session = Self::saved_session(&self.sessions_dir, &registration.session_id)?;
+        if one_more_reply
+            && conversation_move(&session, &next.tool, next.account.as_deref(), next.left)
+                == ConversationMove::StartOver
+            && !gwt::conversation_move::may_end(
+                &registration.session_id,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            )
+        {
+            return None;
+        }
         let context = self.project_context_for_root(project_root)?;
         tracing::info!(
-            from = %registration.agent_id,
-            to = %next,
-            lowered,
+            from = %running.tool,
+            to = %next.tool,
+            lowered = running.lowered,
             "the Project Manager moves before its usage limit stops it"
         );
         match self.restart_pm(&context, false) {
             Ok(events) => Some(events),
             Err(reason) => {
-                tracing::warn!(reason, "the Project Manager could not move to another tool");
+                tracing::warn!(reason, "the Project Manager could not move");
                 None
             }
         }
+    }
+
+    fn saved_session(sessions: &Path, id: &str) -> Option<gwt_agent::Session> {
+        gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).ok()
+    }
+
+    /// Where the saved Session of a Project Manager ran.
+    fn pm_runs_on(sessions: &Path, session_id: &str) -> Option<pm_registry::ProjectManagerRuns> {
+        let session = Self::saved_session(sessions, session_id)?;
+        Some(pm_registry::ProjectManagerRuns {
+            tool: session.agent_id.command().to_string(),
+            account: session.execution_account.map(|account| account.account_id),
+            lowered: session
+                .model_substitution
+                .is_some_and(|substitution| substitution.used.is_some()),
+        })
     }
 
     fn restart_pm(
@@ -3579,36 +3599,60 @@ impl AppRuntime {
         let profile = prefs
             .settings
             .launch_profile_with_agent_defaults(project_root);
-        // Issue #9052: the first environment in the machine's order that has
-        // Level 3 left. A restarted conversation stays where it is until then.
-        let running = restart.and_then(|(sessions, id)| {
-            let session = gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).ok()?;
-            Some(session.agent_id.command().to_string())
-        });
-        let tool =
-            pm_registry::project_manager_tool(project_root, &profile.agent_id, running.as_deref());
+        // Issue #9052: the first place in the machine's order that has Level 3
+        // left. A restarted conversation stays where it is until then.
+        let running = restart.and_then(|(sessions, id)| Self::pm_runs_on(sessions, id));
+        let place =
+            pm_registry::project_manager_place(project_root, &profile.agent_id, running.as_ref());
+        let tool = place.tool;
         let profile =
             profile.for_project_manager(&tool, member.as_ref().map(|member| &member.traits));
+        let source = restart.and_then(|(sessions, id)| Self::saved_session(sessions, id));
+        let conversation = source
+            .as_ref()
+            .map(|source| conversation_move(source, &tool, place.account.as_deref(), place.left));
+        let copy = match &conversation {
+            Some(ConversationMove::Copy(transcript)) => Some(transcript.clone()),
+            _ => None,
+        };
         // T-052: the `$gwt-pm` bootstrap prompt resolves against the guidance
         // skill that managed-asset materialization writes into this worktree.
         // Writing it here instead would be futile — the launch's own asset
         // refresh prunes unbundled `gwt-*` skills right after.
-        let moved = running.as_deref().filter(|before| *before != tool);
         let (mut config, mut fallback) = Self::pm_launch_config_with_restart(
             worktree,
             &profile,
-            restart.filter(|_| moved.is_none()),
+            restart.filter(|_| conversation == Some(ConversationMove::Resume)),
+            copy.clone(),
         );
-        if let (Some(before), Some((_, session_id))) = (moved, restart) {
+        config.execution_account_id = place.account;
+        // Whatever is not opened again is handed over, also when it was meant
+        // to be opened and cannot.
+        let left_behind = source
+            .as_ref()
+            .filter(|_| config.predecessor_session_id.is_none())
+            .and_then(gwt::conversation_move::conversation_to_hand_over);
+        if let Some(from) = left_behind {
+            config.env_vars.insert(
+                gwt::conversation_move::TOOK_OVER_FROM_ENV.into(),
+                from.into(),
+            );
+        }
+        if let (Some(session_id), None, Some(running)) = (left_behind, &copy, &running) {
             let name = |tool: &str| {
                 gwt_agent::resolve_agent_id(tool)
                     .map_or(tool.to_string(), |agent| agent.display_name().to_string())
             };
-            fallback = Some(format!(
-                "It moves from {} to {}.",
-                name(before),
-                name(&tool)
-            ));
+            let before = &running.tool;
+            if *before != tool {
+                fallback = Some(format!(
+                    "It moves from {} to {}.",
+                    name(before),
+                    name(&tool)
+                ));
+            } else if fallback.is_none() {
+                fallback = Some(format!("It moves to another plan of {}.", name(&tool)));
+            }
             // Hermes Agent takes its first prompt from the environment.
             let start = pm_registry::pm_bootstrap_prompt(&config.agent_id);
             let prompt = pm_registry::pm_handover_prompt(
@@ -3686,7 +3730,7 @@ impl AppRuntime {
         worktree: &Path,
         profile: &pm_registry::PmLaunchProfile,
     ) -> gwt_agent::LaunchConfig {
-        Self::pm_launch_config_with_restart(worktree, profile, None).0
+        Self::pm_launch_config_with_restart(worktree, profile, None, None).0
     }
 
     /// SPEC-3431 FR-026: the launch config for a new PM reservation.
@@ -3707,6 +3751,7 @@ impl AppRuntime {
         worktree: &Path,
         profile: &pm_registry::PmLaunchProfile,
         restart: Option<(&Path, &str)>,
+        copy: Option<PathBuf>,
     ) -> (gwt_agent::LaunchConfig, Option<String>) {
         let profile = profile.clone().normalized();
         let agent_id = gwt_agent::resolve_agent_id(&profile.agent_id)
@@ -3725,6 +3770,9 @@ impl AppRuntime {
             .fast_mode(profile.fast_mode.unwrap_or(false));
         if pm_registry::pm_autonomous_bootstrap_allowed(worktree) {
             builder = builder.initial_prompt(bootstrap);
+        }
+        if let Some(transcript) = copy {
+            builder = builder.copied_conversation(transcript);
         }
         if let Some(model) = profile.model.as_deref() {
             builder = builder.model(model);

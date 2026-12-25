@@ -424,6 +424,18 @@ impl Store {
             .find_map(|&account| usable(account).map(|launch| (account, launch)))
     }
 
+    /// The contracts of `tool` gwt may choose by itself, in their order. One
+    /// that is billed per request is among them only when the user put it
+    /// first: running out of a plan is no permission to pay more.
+    pub(crate) fn accounts_without_extra_charge(&self, tool: &str) -> Vec<&str> {
+        let billed = crate::account_homes::is_billed_by_api_key;
+        let pool = self.accounts.iter().filter(|account| account.tool == tool);
+        let may_bill = pool.clone().next().is_some_and(billed);
+        pool.filter(|account| may_bill || !billed(account))
+            .map(|account| account.id.as_str())
+            .collect()
+    }
+
     /// A managed account can provide credentials even when the CLI's default
     /// account is signed out.
     pub fn has_signed_in_managed_account(&self, tool: &str) -> bool {

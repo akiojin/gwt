@@ -4,7 +4,7 @@
 //! The whole rule is in this file, so that it can be replaced without touching
 //! what asks for a choice. It is given only places that can do the work at the
 //! Issue's level; which level that is, it never decides. The Project Manager
-//! does not come through here: it takes the first place of its own order.
+//! has a rule of its own here (FR-025 to FR-027).
 
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::usage::{UsageWindow, WindowKind};
@@ -153,34 +153,143 @@ pub(crate) fn choose<'a>(places: &'a [Place], wanted: Option<&str>) -> Option<&'
         })
 }
 
-/// What is left, in percent, when the Project Manager moves to its next place.
-/// It moves between two replies, so it goes before the limit stops one.
-pub(crate) const PROJECT_MANAGER_MOVES_AT: f32 = 5.0;
+/// Under this much left, in percent, the Project Manager moves early, to a
+/// place with at least [`PROJECT_MANAGER_MOVES_TO`] left (Issue #9052, FR-026).
+const PROJECT_MANAGER_LOOKS_AT: f32 = 20.0;
+
+/// What a place has to have left for an early move, in percent. It is far
+/// above the point of leaving, so that the Project Manager does not go back
+/// and forth.
+const PROJECT_MANAGER_MOVES_TO: f32 = 50.0;
+
+/// What is left, in percent, when the Project Manager moves to any place with
+/// more. It moves between two replies, so it goes before the limit stops one.
+const PROJECT_MANAGER_MOVES_AT: f32 = 5.0;
+
+/// One contract of one tool the Project Manager can run on.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProjectManagerPlace {
+    pub tool: String,
+    /// `None` where gwt keeps no contracts of the tool.
+    pub account: Option<String>,
+    /// `None` where nothing reports what is left.
+    pub room: Option<Room>,
+}
+
+/// Where the conversation of the Project Manager is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectManagerRuns {
+    pub tool: String,
+    /// The contract its Session recorded.
+    pub account: Option<String>,
+    /// The tool answers with a smaller model already.
+    pub lowered: bool,
+}
+
+impl ProjectManagerRuns {
+    /// Whether `place` is where it runs. A Session without a recorded contract
+    /// chose its own sign-in, which gwt cannot change by starting it again.
+    pub(crate) fn is_on(&self, place: &ProjectManagerPlace) -> bool {
+        self.tool == place.tool && (self.account.is_none() || self.account == place.account)
+    }
+}
+
+/// Whether the Project Manager can still write a reply on `place` before its
+/// limit stops it. One that does not say counts as having room.
+pub(crate) fn has_room_for_a_reply(place: &ProjectManagerPlace) -> bool {
+    place
+        .room
+        .is_none_or(|room| room.left > PROJECT_MANAGER_MOVES_AT)
+}
 
 /// The place the Project Manager runs on, out of `places` in the machine's
-/// order: the one it already runs on while that has room, so that its
-/// conversation goes on, then the first with room. Where every place is used
-/// up, it waits for the one whose limit resets first.
+/// order: the one its conversation is on, otherwise the first with room.
+///
+/// - Under a fifth left, it goes on where at least half is left: on another
+///   contract of the same tool first, then on the next tool in the order.
+/// - Without such a place it stays until almost nothing is left, and then
+///   takes the one with the most room. One that does not say comes last.
+/// - Where every place is used up, it waits for the limit that resets first.
 pub(crate) fn choose_for_project_manager<'a>(
-    places: &'a [Place],
-    running: Option<&str>,
-) -> Option<&'a Place> {
-    let left = |place: &Place| place.room.map_or(100.0, |room| room.left);
-    let with = |least: f32| {
-        let mut open = places.iter().filter(move |place| left(place) > least);
-        let kept = open
-            .clone()
-            .find(|place| Some(place.tool.as_str()) == running);
-        kept.or_else(|| open.next())
-    };
-    with(PROJECT_MANAGER_MOVES_AT)
-        .or_else(|| with(0.0))
-        .or_else(|| {
-            places.iter().min_by_key(|place| {
-                let reset = place.room.and_then(|room| room.resets_at);
-                (reset.is_none(), reset)
+    places: &'a [ProjectManagerPlace],
+    running: Option<&ProjectManagerRuns>,
+) -> Option<&'a ProjectManagerPlace> {
+    let left = |place: &ProjectManagerPlace| place.room.map(|room| room.left);
+    let most = |least: f32, among: &[&'a ProjectManagerPlace]| {
+        among
+            .iter()
+            .copied()
+            .filter(|place| left(place).is_some_and(|left| left > least))
+            .reduce(|best, place| {
+                if left(place) > left(best) {
+                    place
+                } else {
+                    best
+                }
             })
+    };
+    let kept = running.and_then(|running| {
+        // Which contract it is on may not be known: then the one new work
+        // would take stands for the tool.
+        places
+            .iter()
+            .filter(|place| running.is_on(place))
+            .reduce(|best, place| {
+                let room = |place| left(place).unwrap_or(100.0);
+                if room(place) > room(best) {
+                    place
+                } else {
+                    best
+                }
+            })
+    });
+    let here = kept.or_else(|| {
+        places
+            .iter()
+            .find(|place| left(place).is_none_or(|left| left > PROJECT_MANAGER_MOVES_AT))
+    });
+    let lowered = kept.is_some() && running.is_some_and(|running| running.lowered);
+    let mut others: Vec<&ProjectManagerPlace> = places
+        .iter()
+        .filter(|place| match running.filter(|_| kept.is_some()) {
+            Some(running) => !running.is_on(place),
+            None => here != Some(*place),
         })
+        .collect();
+    others.sort_by_key(|place| here.is_none_or(|here| here.tool != place.tool));
+    if let Some(here) = here {
+        let left_here = if lowered { Some(0.0) } else { left(here) };
+        let Some(left_here) = left_here.filter(|left| *left < PROJECT_MANAGER_LOOKS_AT) else {
+            return Some(here);
+        };
+        let roomy = others
+            .iter()
+            .find(|place| left(place).is_some_and(|left| left >= PROJECT_MANAGER_MOVES_TO));
+        if roomy.is_some() {
+            return roomy.copied();
+        }
+        if left_here > PROJECT_MANAGER_MOVES_AT {
+            return Some(here);
+        }
+        let next = most(PROJECT_MANAGER_MOVES_AT, &others)
+            .or_else(|| others.iter().copied().find(|place| place.room.is_none()));
+        if next.is_some() {
+            return next;
+        }
+        if left_here > 0.0 {
+            return Some(here);
+        }
+        let last = most(0.0, &others);
+        if last.is_some() || lowered {
+            return last.or(Some(here));
+        }
+    }
+    most(0.0, &others).or_else(|| {
+        places.iter().min_by_key(|place| {
+            let reset = place.room.and_then(|room| room.resets_at);
+            (reset.is_none(), reset)
+        })
+    })
 }
 
 #[cfg(test)]
@@ -290,40 +399,201 @@ mod tests {
         assert_eq!(chosen(&places, None).as_deref(), Some("claude"));
     }
 
-    #[test]
-    fn the_project_manager_follows_the_order_and_stays_until_its_place_runs_out() {
-        let chosen = |places: &[Place], running| {
-            choose_for_project_manager(places, running).map(|place| place.tool.clone())
-        };
-        let at = |claude: f32, codex: f32| {
-            [
-                place("claude", Some((claude, 0.0))),
-                place("codex", Some((codex, 90.0))),
-            ]
-        };
-        // The order decides, not the room, and the share is its own.
-        assert_eq!(chosen(&at(12.0, 100.0), None).as_deref(), Some("claude"));
-        assert_eq!(
-            chosen(&at(90.0, 12.0), Some("codex")).as_deref(),
-            Some("codex"),
-            "a conversation is not moved back"
-        );
-        assert_eq!(
-            chosen(&at(4.0, 60.0), Some("claude")).as_deref(),
-            Some("codex"),
-            "it moves before the limit stops a reply"
-        );
-        assert_eq!(chosen(&at(4.0, 0.0), None).as_deref(), Some("claude"));
-        // Nothing left anywhere: it waits where the limit resets first.
-        let mut places = at(0.0, 0.0);
-        for (place, reset) in places
-            .iter_mut()
-            .zip(["2026-12-25T05:00:00Z", "2026-12-25T02:00:00Z"])
-        {
-            place.room.as_mut().unwrap().resets_at = UtcTimestamp::parse_rfc3339(reset);
+    /// Places of the Project Manager, as `tool` or `tool/contract`, with what
+    /// is left.
+    fn contracts(rooms: &[(&str, Option<f32>)]) -> Vec<ProjectManagerPlace> {
+        rooms
+            .iter()
+            .map(|(name, left)| {
+                let (tool, account) = named(name);
+                ProjectManagerPlace {
+                    tool,
+                    account,
+                    room: left.map(|left| Room {
+                        left,
+                        spare: 0.0,
+                        resets_at: None,
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    fn named(name: &str) -> (String, Option<String>) {
+        name.split_once('/')
+            .map_or((name.into(), None), |(tool, account)| {
+                (tool.into(), Some(account.into()))
+            })
+    }
+
+    fn runs(name: &str) -> ProjectManagerRuns {
+        let (tool, account) = named(name);
+        ProjectManagerRuns {
+            tool,
+            account,
+            lowered: false,
         }
-        assert_eq!(chosen(&places, Some("claude")).as_deref(), Some("codex"));
-        assert_eq!(chosen(&[], None), None);
+    }
+
+    fn goes_on(
+        places: &[ProjectManagerPlace],
+        running: Option<&ProjectManagerRuns>,
+    ) -> Option<String> {
+        choose_for_project_manager(places, running).map(|place| {
+            let account = place.account.iter().map(|account| format!("/{account}"));
+            place.tool.clone() + &account.collect::<String>()
+        })
+    }
+
+    /// AC-021: under a fifth left it moves early, to where half is left.
+    #[test]
+    fn the_project_manager_moves_early_to_a_place_with_half_left() {
+        let at = |first: f32, second: f32, codex: f32| {
+            contracts(&[
+                ("codex", Some(codex)),
+                ("claude/a", Some(first)),
+                ("claude/b", Some(second)),
+            ])
+        };
+        let on = runs("claude/a");
+        let on = Some(&on);
+        assert_eq!(
+            goes_on(&at(20.0, 90.0, 90.0), on).as_deref(),
+            Some("claude/a")
+        );
+        assert_eq!(
+            goes_on(&at(19.0, 50.0, 100.0), on).as_deref(),
+            Some("claude/b"),
+            "another contract of the same tool comes first"
+        );
+        assert_eq!(
+            goes_on(&at(19.0, 49.0, 60.0), on).as_deref(),
+            Some("codex"),
+            "then another tool"
+        );
+        assert_eq!(
+            goes_on(&at(19.0, 49.0, 49.0), on).as_deref(),
+            Some("claude/a"),
+            "not clearly more is left elsewhere"
+        );
+        // The old limit is back: the conversation is not moved back.
+        let moved = runs("claude/b");
+        assert_eq!(
+            goes_on(&at(100.0, 45.0, 100.0), Some(&moved)).as_deref(),
+            Some("claude/b")
+        );
+        // A new conversation takes the order, by the same rule.
+        assert_eq!(
+            goes_on(&at(90.0, 90.0, 30.0), None).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            goes_on(&at(60.0, 90.0, 12.0), None).as_deref(),
+            Some("claude/a")
+        );
+        assert_eq!(
+            goes_on(&at(3.0, 30.0, 12.0), None).as_deref(),
+            Some("codex")
+        );
+    }
+
+    /// AC-021: with almost nothing left it goes where the most is.
+    #[test]
+    fn the_project_manager_takes_the_place_with_the_most_room_before_it_is_stopped() {
+        let on = runs("claude/a");
+        let on = Some(&on);
+        let at = |first: f32, second: f32, codex: f32| {
+            contracts(&[
+                ("claude/a", Some(first)),
+                ("claude/b", Some(second)),
+                ("codex", Some(codex)),
+            ])
+        };
+        assert_eq!(
+            goes_on(&at(6.0, 30.0, 40.0), on).as_deref(),
+            Some("claude/a")
+        );
+        assert_eq!(goes_on(&at(5.0, 30.0, 40.0), on).as_deref(), Some("codex"));
+        assert_eq!(
+            goes_on(&at(5.0, 30.0, 30.0), on).as_deref(),
+            Some("claude/b")
+        );
+        assert_eq!(
+            goes_on(&at(3.0, 4.0, 5.0), on).as_deref(),
+            Some("claude/a"),
+            "it does not move for the last few percent"
+        );
+        assert_eq!(goes_on(&at(0.0, 4.0, 5.0), on).as_deref(), Some("codex"));
+        // Nothing left anywhere: it waits where the limit resets first.
+        let mut places = at(0.0, 0.0, 0.0);
+        for (place, reset) in places.iter_mut().zip([5, 2, 3]) {
+            place.room.as_mut().unwrap().resets_at =
+                UtcTimestamp::parse_rfc3339(&format!("2026-12-25T0{reset}:00:00Z"));
+        }
+        assert_eq!(goes_on(&places, on).as_deref(), Some("claude/b"));
+        assert_eq!(goes_on(&[], None), None);
+    }
+
+    /// FR-026: a place that does not say what is left is never moved to early.
+    #[test]
+    fn the_project_manager_goes_to_a_silent_place_only_when_its_own_runs_out() {
+        let on = runs("claude");
+        let at = |claude, codex| {
+            contracts(&[("claude", Some(claude)), ("grok", None), ("codex", codex)])
+        };
+        let on = Some(&on);
+        assert_eq!(goes_on(&at(10.0, None), on).as_deref(), Some("claude"));
+        assert_eq!(goes_on(&at(4.0, None), on).as_deref(), Some("grok"));
+        assert_eq!(goes_on(&at(4.0, Some(10.0)), on).as_deref(), Some("codex"));
+        let silent = runs("grok");
+        assert_eq!(
+            goes_on(&at(100.0, Some(100.0)), Some(&silent)).as_deref(),
+            Some("grok")
+        );
+    }
+
+    /// FR-027: a tool that answers with a smaller model counts as used up.
+    #[test]
+    fn a_lowered_model_moves_the_project_manager_while_another_place_has_room() {
+        let mut on = runs("claude/a");
+        on.lowered = true;
+        let at = |second: f32, codex: f32| {
+            contracts(&[
+                ("claude/a", Some(70.0)),
+                ("claude/b", Some(second)),
+                ("codex", Some(codex)),
+            ])
+        };
+        assert_eq!(
+            goes_on(&at(60.0, 90.0), Some(&on)).as_deref(),
+            Some("claude/b")
+        );
+        assert_eq!(goes_on(&at(0.0, 10.0), Some(&on)).as_deref(), Some("codex"));
+        assert_eq!(
+            goes_on(&at(0.0, 0.0), Some(&on)).as_deref(),
+            Some("claude/a")
+        );
+    }
+
+    /// Without a recorded contract, starting the same tool again would change
+    /// nothing, so it is not tried over and over.
+    #[test]
+    fn an_unknown_contract_moves_only_to_another_tool() {
+        let places = contracts(&[
+            ("claude/a", Some(3.0)),
+            ("claude/b", Some(90.0)),
+            ("codex", Some(95.0)),
+        ]);
+        let mut on = runs("claude");
+        let chosen = choose_for_project_manager(&places, Some(&on)).unwrap();
+        assert!(on.is_on(chosen));
+        on.lowered = true;
+        assert_eq!(goes_on(&places, Some(&on)).as_deref(), Some("codex"));
+        assert_eq!(
+            goes_on(&places, Some(&runs("removed"))).as_deref(),
+            Some("claude/b"),
+            "a tool that is no longer listed counts as none"
+        );
     }
 
     /// AC-022: a fast agent goes where its speed costs nothing more, also when

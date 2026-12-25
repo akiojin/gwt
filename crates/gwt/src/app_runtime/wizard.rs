@@ -1125,7 +1125,7 @@ fn append_limit_handover(prompt: String, before: Option<&gwt_agent::Session>) ->
         return prompt;
     };
     format!(
-        "{prompt}\n\nThis session takes over unfinished work. {} reached its usage limit while it was working on this Issue (gwt Session {}), and its conversation cannot be carried over. Before you change anything, read the Issue with its latest comments, the commits on this branch, and `git status` and `git diff` in this worktree. Uncommitted changes there are that session's unfinished work: keep them, check them and go on from them. Do not start over or discard them.",
+        "{prompt}\n\nThis session takes over unfinished work. {} reached its usage limit while it was working on this Issue (gwt Session {}), and its conversation cannot be carried over. Before you change anything, run `handover.read` for that conversation, and read the Issue with its latest comments, the commits on this branch, and `git status` and `git diff` in this worktree. Uncommitted changes there are that session's unfinished work: keep them, check them and go on from them. Do not start over or discard them.",
         before.agent_id.display_name(),
         before.id,
     )
@@ -1351,9 +1351,10 @@ fn prepare_issue_monitor_launch(
         if let (LaunchWizardLaunchRequest::Agent(config), Some(before)) =
             (&mut request, &took_over_from)
         {
-            config
-                .env_vars
-                .insert("GWT_AGENT_TOOK_OVER_FROM".into(), before.id.clone());
+            config.env_vars.insert(
+                gwt::conversation_move::TOOK_OVER_FROM_ENV.into(),
+                before.id.clone(),
+            );
         }
         request
     });

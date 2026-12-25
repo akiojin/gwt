@@ -1002,6 +1002,7 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "daemon.status"
             | "execution.status"
             | "execution.continue"
+            | "handover.read"
             | "hook.health"
             | "fleet.inventory"
             | "fleet.orphans"
