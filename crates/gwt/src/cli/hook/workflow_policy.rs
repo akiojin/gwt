@@ -855,7 +855,7 @@ fn resolved_gwtd_heredoc_body<'a>(command: &'a str, binary: &str) -> Option<&'a 
     let path = quoted_path.unwrap_or(value);
     // Accept a literal resolved path without admitting shell expansions.
     if !path.starts_with('/')
-        || !path.ends_with("/gwtd")
+        || !(path.ends_with("/gwtd") || path.ends_with("/gwtctl"))
         || !path.chars().all(|ch| {
             ch.is_alphanumeric()
                 || matches!(ch, '/' | '.' | '_' | '-')
@@ -1165,11 +1165,11 @@ pub(crate) fn normalize_command_name(token: &str) -> String {
     if matches!(token, "$GWT_BIN" | "${GWT_BIN}") {
         return "gwtd".to_string();
     }
-    Path::new(token)
+    let name = Path::new(token)
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or(token)
-        .to_string()
+        .unwrap_or(token);
+    super::executed_commands::canonical_gwt_command(name).to_string()
 }
 
 fn is_read_only_git_tokens(tokens: &[&str]) -> bool {
@@ -2285,6 +2285,30 @@ mod tests {
             evaluate_title_summary_guard(&event, true).expect("guard output"),
             HookOutput::Silent
         );
+    }
+
+    /// SPEC core/runtime-daemon AC-074.
+    #[test]
+    fn both_names_of_the_command_get_the_same_answer() {
+        let update = envelope_command(
+            "workspace.update",
+            r#"{"purpose":"Title","current_focus":"Fix it"}"#,
+        );
+        let incomplete = envelope_command("workspace.update", r#"{"purpose":"Title"}"#);
+        for command in [&update, &incomplete] {
+            assert!(command.contains("gwtd"), "{command}");
+            let answer = |command: &str| {
+                evaluate_title_summary_guard(&bash_event(command), true).expect("guard output")
+            };
+            for name in ["gwtctl", "/home/me/.gwt/bin/gwtctl"] {
+                assert_eq!(
+                    answer(&command.replacen("gwtd", name, 1)),
+                    answer(command),
+                    "{name}: {command}"
+                );
+            }
+        }
+        assert_eq!(normalize_command_name("gwtctl"), "gwtd");
     }
 
     #[test]

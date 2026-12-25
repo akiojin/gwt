@@ -716,6 +716,7 @@ exits instead of starting a second server.
 This section and its [Japanese counterpart](README.ja.md#gwtd-operations-and-daemon)
 are the canonical user reference for operations, daemon usage and compatibility.
 `gwtd` operations run through stdin JSON envelopes without opening the main gwt window.
+Agents and shells that gwt starts can also call the same command as `gwtctl`.
 Operations requiring consent can show a native OS dialog:
 
 ```bash
