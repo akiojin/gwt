@@ -488,3 +488,48 @@ fn deletes_only_the_merged_remote_branch_of_the_same_name() {
         ["develop", "work/issue-2"]
     );
 }
+
+/// AC-011: the check before the confirmation tells what would stay and
+/// touches nothing. What changed after it still keeps the worktree.
+#[test]
+fn a_check_says_what_stays_and_changes_nothing() {
+    let fixture = Fixture::new();
+    let ready = fixture.worktree("issue-1");
+    std::fs::create_dir_all(ready.join("tasks")).expect("tasks");
+    std::fs::write(ready.join("tasks/todo.md"), "- [x] done\n").expect("record");
+    let dirty = fixture.worktree("issue-2");
+    std::fs::write(dirty.join("notes.txt"), "not committed\n").expect("change");
+    git(&fixture.repo, &["branch", "work/issue-3"]);
+    let check = |branch: &str, active: &[&str]| {
+        let active = active.iter().map(ToString::to_string).collect();
+        check_branch(&fixture.repo, branch, &active)
+    };
+
+    assert_eq!(check("work/issue-1", &[]), Ok(()));
+    assert_eq!(check("work/issue-3", &[]), Ok(()));
+    assert_eq!(
+        check("work/issue-2", &[]),
+        Err("uncommitted changes: notes.txt".to_string())
+    );
+    assert_eq!(
+        check("work/issue-1", &["work/issue-1"]),
+        Err("an agent is working on it".to_string())
+    );
+    assert_eq!(
+        check("develop", &[]),
+        Err("not a gwt work/ branch".to_string())
+    );
+    assert!(ready.join("tasks/todo.md").is_file() && dirty.join("notes.txt").is_file());
+    assert!(["work/issue-1", "work/issue-2", "work/issue-3"]
+        .iter()
+        .all(|branch| fixture.has_branch(branch)));
+    let archive = gwt_core::paths::gwt_project_dir_for_repo_path(&fixture.repo)
+        .join(removal::ARCHIVE_DIR_NAME);
+    assert!(!archive.exists(), "a check copies no records");
+
+    std::fs::write(ready.join("late.txt"), "written after the check\n").expect("change");
+    let results = fixture.remove(&["work/issue-1"], &[]);
+    assert_eq!(results[0].status, BranchCleanupResultStatus::Failed);
+    assert_eq!(results[0].message, "Kept: uncommitted changes: late.txt");
+    assert!(ready.is_dir());
+}

@@ -28,6 +28,7 @@ const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="agents"]', /Agent history/],
   ['[data-surface="board"]', /Board/i],
   ['[data-surface="settings"]', /Settings/i],
+  ['[data-surface="branches"]', /Branches/i],
   ['[data-cmd="open-logs"]', /Logs/i],
   ['[data-cmd="open-index"]', /Search/i],
   ['[data-cmd="open-profile"]', /Environment variables/i],
@@ -270,9 +271,9 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
           await expect(project.locator('.board-root .knowledge-heading')).toHaveCSS('font-size', '20px');
         }
         if (mockScreen === 'g-settings') {
-          await project.getByRole('tab', { name: 'Issues execution settings' }).click();
+          await project.getByRole('tab', { name: 'This project' }).click();
           await expect(project.locator('.settings-heading')).toHaveCSS('font-size', '20px');
-          await expect(project.locator('[data-settings-issues-controls] .settings-section').first())
+          await expect(project.locator('[data-settings-issues-controls] .settings-card').first())
             .toHaveCSS('background-color', surface);
         }
         // The v3 mock has no page of its own for the Monitor entry.
