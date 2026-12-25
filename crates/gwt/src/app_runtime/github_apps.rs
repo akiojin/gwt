@@ -57,11 +57,12 @@ fn github_apps_event(
         .and_then(|root| gwt::issue_monitor_worker::github_remote_owner_and_repo(root).ok())
         .map(|(owner, name)| format!("{owner}/{name}"))
         .unwrap_or_default();
+    let scope = root.map(|root| gwt_core::paths::project_scope_hash(root).to_string());
     let members = apps::known_holders();
     let (open, error) = match members
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|holders| perform(action, &repository, holders))
+        .and_then(|holders| perform(action, &repository, scope.as_deref(), holders))
     {
         Ok(open) => (open, None),
         Err(error) => (None, Some(error)),
@@ -72,6 +73,7 @@ fn github_apps_event(
         Ok(GithubAppsView::build(
             &ledger,
             &repository,
+            scope.as_deref(),
             &holders,
             keys::unavailable(),
             worker::unix_now(),
@@ -93,6 +95,7 @@ fn github_apps_event(
 fn perform(
     action: GithubAppsAction,
     repository: &str,
+    project: Option<&str>,
     holders: &[(AppHolder, String)],
 ) -> Result<Option<String>, String> {
     let request = match action {
@@ -128,6 +131,21 @@ fn perform(
         }
         GithubAppsAction::KeepRegistration { record_id } => {
             worker::Request::KeepRegistration { record_id }
+        }
+        GithubAppsAction::SetIdentity { separate } => {
+            let project_key = project.ok_or("Open the project first.")?.to_string();
+            if separate {
+                if let Some(reason) = keys::unavailable() {
+                    return Err(reason);
+                }
+                worker::Request::Separate {
+                    project_key,
+                    repository: repository.to_string(),
+                    holders: holders.to_vec(),
+                }
+            } else {
+                worker::Request::Rejoin { project_key }
+            }
         }
     };
     let answer = worker::call(&request);

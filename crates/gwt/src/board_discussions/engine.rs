@@ -55,7 +55,19 @@ pub trait Remote {
         title: &str,
         body: &str,
     ) -> Result<CreatedDiscussion, ApiError>;
-    fn comment(&self, topic: &str, reply_to: Option<&str>, body: &str) -> Result<String, ApiError>;
+    /// Whether a post of `speaker` can be sent now. A refusal holds back only
+    /// that agent's posts and does not count as a try.
+    fn can_speak(&self, _speaker: Option<&str>) -> bool {
+        true
+    }
+    /// `speaker` is the session whose agent wrote the post.
+    fn comment(
+        &self,
+        speaker: Option<&str>,
+        topic: &str,
+        reply_to: Option<&str>,
+        body: &str,
+    ) -> Result<String, ApiError>;
 }
 
 impl<T: HttpTransport> Remote for HttpIssueClient<T> {
@@ -85,7 +97,13 @@ impl<T: HttpTransport> Remote for HttpIssueClient<T> {
     ) -> Result<CreatedDiscussion, ApiError> {
         self.create_board_topic(repository_id, category_id, title, body)
     }
-    fn comment(&self, topic: &str, reply_to: Option<&str>, body: &str) -> Result<String, ApiError> {
+    fn comment(
+        &self,
+        _speaker: Option<&str>,
+        topic: &str,
+        reply_to: Option<&str>,
+        body: &str,
+    ) -> Result<String, ApiError> {
         self.add_board_comment(topic, reply_to, body)
     }
 }
@@ -509,6 +527,11 @@ impl<R: Remote> Engine<'_, R> {
                     continue;
                 }
             };
+            if !self.remote.can_speak(entry.origin_session_id.as_deref()) {
+                item.error = Some(Reason::NoPermission.as_str().to_string());
+                self.outbox.update(&item)?;
+                continue;
+            }
             if destination.topic.is_none() {
                 writes += 1;
                 destination.topic =
@@ -521,10 +544,12 @@ impl<R: Remote> Engine<'_, R> {
             item.attempts += 1;
             self.outbox.update(&item)?;
             writes += 1;
-            match self
-                .remote
-                .comment(&topic, destination.thread.as_deref(), &body)
-            {
+            match self.remote.comment(
+                item.entry.origin_session_id.as_deref(),
+                &topic,
+                destination.thread.as_deref(),
+                &body,
+            ) {
                 Ok(comment) => {
                     let id = item.entry.id;
                     ledger.record(vec![Shared {

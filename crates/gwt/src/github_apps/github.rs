@@ -314,6 +314,28 @@ impl GitHubApps {
         Ok(found)
     }
 
+    /// Whether a rule of the repository wants signed commits on its default
+    /// branch or on a branch an agent pushes.
+    pub fn requires_signed_commits(&self, token: &str, repository: &str) -> Result<bool> {
+        let about = self.get(&format!("/repos/{repository}"), Some(token))?;
+        let main = about["default_branch"].as_str().unwrap_or("main");
+        for branch in [main, "work/agent"] {
+            let rules = self.get(
+                &format!("/repos/{repository}/rules/branches/{branch}?per_page={PAGE}"),
+                Some(token),
+            )?;
+            if rules
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|rule| rule["type"] == "required_signatures")
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Open Issues and pull requests of `repository` that `slug` wrote.
     pub fn open_items_by(&self, token: &str, repository: &str, slug: &str) -> Result<Vec<u64>> {
         let mut found = Vec::new();

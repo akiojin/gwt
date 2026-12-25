@@ -35,8 +35,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::client::{
-    graphql_author_login, ApiError, CollectionGeneration, CommentId, CommentOrigin,
-    CommentSnapshot, CommitComparison, CommitComparisonStatus, CompleteCollection,
+    graphql_author_is_trusted, graphql_author_login, ApiError, CollectionGeneration, CommentId,
+    CommentOrigin, CommentSnapshot, CommitComparison, CommitComparisonStatus, CompleteCollection,
     CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason, IssueFieldsPatch,
     IssueNumber, IssueParent, IssuePlacement, IssueSnapshot, IssueState, LabelAssignment,
     MergedPullRequest, OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient,
@@ -919,7 +919,7 @@ impl HttpIssueClient<ReqwestTransport> {
     /// Construct an [`HttpIssueClient`] using `gh auth token` for credentials
     /// and the default [`ReqwestTransport`].
     pub fn from_gh_auth(owner: &str, repo: &str) -> Result<Self, ApiError> {
-        let token = resolve_gh_token(OsStr::new("gh"))?;
+        let token = resolve_gh_token(OsStr::new("gh"), Some(&format!("{owner}/{repo}")))?;
         let transport = ReqwestTransport::new().map_err(|e| ApiError::Network(e.to_string()))?;
         Ok(Self::with_transport(transport, token, owner, repo).with_global_budget())
     }
@@ -930,7 +930,11 @@ impl HttpIssueClient<ReqwestTransport> {
         deadline: &ResolutionDeadline,
     ) -> Result<Self, ApiError> {
         deadline.remaining("owner client construction")?;
-        let token = resolve_gh_token_with_deadline(OsStr::new("gh"), deadline)?;
+        let token = resolve_gh_token_with_deadline(
+            OsStr::new("gh"),
+            Some(&format!("{owner}/{repo}")),
+            deadline,
+        )?;
         let transport =
             ReqwestTransport::new().map_err(|error| ApiError::Network(error.to_string()))?;
         deadline.remaining("owner client construction")?;
@@ -1504,7 +1508,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             r#"query($owner: String!, $repo: String!, $after: String) {
                 repository(owner: $owner, name: $repo) {
                     discussions(first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
-                        nodes { id number body authorAssociation }
+                        nodes { id number body author { login __typename } authorAssociation }
                         pageInfo { endCursor hasNextPage }
                     }
                 }
@@ -1522,12 +1526,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             .ok_or_else(|| invalid("repository.discussions.nodes missing or invalid"))?;
         let discussions = nodes
             .iter()
-            .filter(|node| {
-                matches!(
-                    node.get("authorAssociation").and_then(Value::as_str),
-                    Some("OWNER" | "MEMBER" | "COLLABORATOR")
-                )
-            })
+            .filter(|node| graphql_author_is_trusted(node))
             .map(|node| {
                 let id = required_string(node, "id", operation)?;
                 if id.is_empty() {
@@ -1582,7 +1581,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                     discussion(number: $number) {
                         id
                         comments(first: 100, after: $after) {
-                            nodes { id body author { login } createdAt authorAssociation }
+                            nodes { id body author { login __typename } createdAt authorAssociation }
                             pageInfo { endCursor hasNextPage }
                         }
                     }
@@ -1611,12 +1610,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             .iter()
             // Payload metadata is not proof of authority: importing a blocked
             // or resolving post mutates local escalations and PM wake input.
-            .filter(|node| {
-                matches!(
-                    node.get("authorAssociation").and_then(Value::as_str),
-                    Some("OWNER" | "MEMBER" | "COLLABORATOR")
-                )
-            })
+            .filter(|node| graphql_author_is_trusted(node))
             .map(|node| {
                 let id = required_string(node, "id", operation)?;
                 let author = node
@@ -2874,17 +2868,28 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<(), ApiError> {
 /// The token of the person's signed-in `gh`. Blocking. The caller must not log
 /// it or hand it to anything but GitHub.
 pub fn gh_auth_token() -> Result<String, ApiError> {
-    resolve_gh_token(OsStr::new("gh"))
+    resolve_gh_token(OsStr::new("gh"), None)
 }
 
-fn resolve_gh_token(program: &OsStr) -> Result<String, ApiError> {
+/// `repository` says which project the token is for, because an agent's own
+/// GitHub App has a token for each one.
+fn gh_token_options(repository: Option<&str>) -> gwt_core::process_console::SpawnOptions {
+    let options =
+        gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false);
+    match repository {
+        Some(repository) => options.github_repository(repository),
+        None => options,
+    }
+}
+
+fn resolve_gh_token(program: &OsStr, repository: Option<&str>) -> Result<String, ApiError> {
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
         program,
         &["auth", "token"],
-        gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
+        gh_token_options(repository),
     )
     .map_err(|e| ApiError::Network(format!("gh auth token: {e}")))?;
     if !output.success() {
@@ -2909,6 +2914,7 @@ fn noninteractive_token(
 
 fn resolve_gh_token_with_deadline(
     program: &OsStr,
+    repository: Option<&str>,
     deadline: &ResolutionDeadline,
 ) -> Result<String, ApiError> {
     deadline.remaining("gh auth token")?;
@@ -2918,7 +2924,7 @@ fn resolve_gh_token_with_deadline(
         gwt_core::process_console::ProcessKind::Gh,
         program,
         &["auth", "token"],
-        gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
+        gh_token_options(repository),
         deadline.expires_at(),
     )
     .map_err(|error| {
@@ -3221,7 +3227,7 @@ mod transport_tests {
         let started = Instant::now();
         let deadline =
             ResolutionDeadline::new(Duration::from_millis(100), Duration::from_millis(150));
-        let result = resolve_gh_token_with_deadline(executable.as_os_str(), &deadline);
+        let result = resolve_gh_token_with_deadline(executable.as_os_str(), None, &deadline);
 
         let error = match result {
             Err(error) => error,
@@ -3249,10 +3255,13 @@ mod transport_tests {
         let _ = gwt_core::process_console::set_global(installed_hub);
         let hub = gwt_core::process_console::global();
 
-        assert_eq!(resolve_gh_token(program).expect("normal token"), secret);
+        assert_eq!(
+            resolve_gh_token(program, None).expect("normal token"),
+            secret
+        );
         let deadline = ResolutionDeadline::new(Duration::from_millis(100), Duration::from_secs(1));
         assert_eq!(
-            resolve_gh_token_with_deadline(program, &deadline).expect("deadline token"),
+            resolve_gh_token_with_deadline(program, None, &deadline).expect("deadline token"),
             secret
         );
 
