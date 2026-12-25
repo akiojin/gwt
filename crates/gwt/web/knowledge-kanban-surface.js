@@ -3988,6 +3988,8 @@ export function createKnowledgeKanbanSurface({
           const status = issuePreviewStatusView(target);
           return { tiers, preview: {
             windowId: target.id, number: state.selectedNumber,
+            // The Monitor may hold the terminal while it is open.
+            elsewhere: Boolean(isAgentsSurfaceMounted()),
             title: windowDisplayTitle?.(target) || target.title || target.id,
             meta: windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             status: status.status,
@@ -4678,7 +4680,7 @@ export function createKnowledgeKanbanSurface({
         if (state.error) {
           list.insertBefore(createIssueNoticeBadge("Issue load failed", issueWindowErrorKey(windowId), state.error), other);
         } else if (state.loading && state.loadSlow && knowledgeEntriesAreEmpty(state)) {
-          const progress = createNode("div", "knowledge-empty", knowledgeStatusView(state, true).text);
+          const progress = createNode("div", "knowledge-empty", knowledgeLoadingText(state));
           progress.setAttribute("role", "status");
           list.insertBefore(progress, other);
         }
