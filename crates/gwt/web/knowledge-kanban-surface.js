@@ -5036,7 +5036,11 @@ export function createKnowledgeKanbanSurface({
         for (const host of windowMap.get(windowId)?.querySelectorAll(".issue-queue-items") || []) {
           keyedKnowledgeLists.get(host)?.reveal(state.selectedNumber);
         }
-        windowMap.get(windowId)?.querySelector(`.knowledge-row[data-issue-number="${state.selectedNumber}"] .knowledge-row-select`)?.focus();
+        const row = windowMap.get(windowId)?.querySelector(`.knowledge-row[data-issue-number="${state.selectedNumber}"] .knowledge-row-select`);
+        const explanations = issueControlExplanations.get(windowId);
+        // The operator asked for the list, not for the row's explanation over it.
+        if (row && explanations) explanations.restoreFocus(row, false);
+        else row?.focus();
       }
 
       function focusIssuePreview(windowId, element) {
