@@ -586,7 +586,6 @@ async function settle(page: Page): Promise<void> {
 async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void> {
   await page.addInitScript(() => {
     (window as any).__gwtPlaywrightTestBridge = true;
-    sessionStorage.setItem("gwt:ui:briefing", "1");
     let socket: FixtureWebSocket;
     let connections = 0;
     const windows = [

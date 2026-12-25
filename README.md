@@ -3018,8 +3018,8 @@ window: the version in use, the state of its update and what changed in every
 release. These guardrails are covered by SPEC-2356 and
 the frontend UI contract tests.
 `prefers-reduced-motion: reduce`
-disables the Living Telemetry pulse rim, status strip ticking, and Mission
-Briefing intro reveal so the UI stays usable in motion-sensitive environments.
+disables the Living Telemetry pulse rim and status strip ticking so the UI
+stays usable in motion-sensitive environments.
 `forced-colors: active` (Windows High Contrast / macOS Increase Contrast)
 falls back to system colors so accessibility is preserved.
 

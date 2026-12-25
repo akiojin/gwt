@@ -2750,9 +2750,8 @@ test で検証されます。
 何も送りません（Autonomous がオンでも同じです）。**History** には、自分・担当・自動の
 報告が並びます。届いたか分からない報告は、送り直す前に GitHub で確かめられます。
 `prefers-reduced-motion: reduce` を有効にすると Living Telemetry
-の pulse rim・Status Strip の ticking・Mission Briefing intro が静止表現に
-縮退します。 `forced-colors: active` (Windows High Contrast / macOS Increase
-Contrast) では system colors にフォールバックします。
+の pulse rim・Status Strip の ticking が静止表現に縮退します。
+`forced-colors: active` (Windows High Contrast / macOS Increase Contrast) では system colors にフォールバックします。
 
 ### ホットキー
 

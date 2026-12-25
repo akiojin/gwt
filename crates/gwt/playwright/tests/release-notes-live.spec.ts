@@ -45,7 +45,6 @@ test.describe.serial("gwt updates screen (live backend)", () => {
     await gotoLiveGwt(page, BASE, { enableTestBridge: true });
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await injectReleaseNotesWorkspace(page, CURRENT_VERSION);
-    await expect(page.locator("#op-briefing")).toBeHidden();
     await expect(page.locator("#project-picker")).toBeHidden();
   });
 

@@ -869,7 +869,7 @@ async function nativeLifetimeFixture(outputBatcher = null) {
     pmSettingsPanel: { unmount: noop }, disposeSettingsBody: noop, ensureWindow: noop, recomputeOperatorTelemetry: noop,
     cleanupTextPreviews: noop, resumeKnowledgeEventRefresh: noop, attachTerminalContainerBindings: (_id, _root, _terminal, options) => { events.push(options.readOnly ? "readonly" : "interactive"); return noop; },
     scheduleInitialFitHandshake: noop, requestAnimationFrame: callback => frames.push(callback), scheduleTerminalFit: noop,
-    dismissOperatorBriefing: noop, mergeProjectCatalog: state => state, splitSurfaces: { close: noop }, connectSocket: noop,
+    mergeProjectCatalog: state => state, splitSurfaces: { close: noop }, connectSocket: noop,
     applyStatus: noop, detailMap: new Map(), setVersionState: noop, versionState: {}, activeProjectTab: () => initial.tabs[0],
     renderProjectPicker: noop, renderProjectOnboarding: noop, syncCurrentProjectWorkspaceIds: noop, deriveCurrentProjectWorkspaceIds: () => [],
     requestAgentRoster: noop, activeWorkspace: () => initial.tabs[0].workspace,
