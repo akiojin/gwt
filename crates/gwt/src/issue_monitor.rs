@@ -55829,8 +55829,10 @@ mod tests {
     #[test]
     fn a_scan_queues_nothing_and_keeps_the_settings_of_earlier_versions() {
         let now = "2026-12-25T00:00:00Z";
-        let mut prefs = IssueMonitorPrefs::default();
-        prefs.enabled = true;
+        let mut prefs = IssueMonitorPrefs {
+            enabled: true,
+            ..IssueMonitorPrefs::default()
+        };
         prefs.terminal_queues.insert(
             crate::process::current_hostname(),
             IssueMonitorTerminalQueue {
