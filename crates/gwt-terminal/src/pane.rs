@@ -2585,7 +2585,11 @@ mod tests {
             page.screen_mut().set_scrollback(usize::MAX);
             let oldest = page.screen().contents();
             page.screen_mut().set_scrollback(0);
-            (oldest, page.screen().contents(), page.screen().cursor_position())
+            (
+                oldest,
+                page.screen().contents(),
+                page.screen().cursor_position(),
+            )
         };
 
         let mut full = vt100::Parser::new(6, 20, 100);
