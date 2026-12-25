@@ -43,7 +43,7 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "board-window")).toBeVisible();
     const rail = page.locator(".project-screens");
-    await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Themes", "Monitor", "Agent history", "Board", "Specs", "Search", "Branches", "Logs", "Env vars", "Settings"]);
+    await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Monitor", "Agent history", "Board", "Specs", "Search", "Branches", "Logs", "Env vars", "Settings"]);
     await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
     await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
