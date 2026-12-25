@@ -615,6 +615,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::StartGithubSignIn { .. } => {
             FrontendUserActionLog::new("start_github_sign_in", "first_run_setup")
         }
+        FrontendEvent::GithubApps { .. } => {
+            FrontendUserActionLog::new("github_apps", "agent_settings")
+        }
         FrontendEvent::AddExecutionEnvironment { via_tool, .. } => {
             FrontendUserActionLog::new("add_execution_environment", "execution_environments")
                 .agent(via_tool)

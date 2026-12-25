@@ -1750,6 +1750,14 @@ test("the list groups issues by what they wait for and fits every width", async 
     await expect(row(page, 11)).toBeVisible();
     expect(await page.locator(".issue-bridge-root .knowledge-list-pane").evaluate(node => node.scrollWidth <= node.clientWidth),
       `the list does not scroll sideways at ${width}px`).toBe(true);
+    expect(await page.locator(".issue-queue-column .knowledge-row:visible").evaluateAll(rows => rows.filter(node => {
+      const text = [...node.querySelectorAll(".knowledge-row-title, .issue-card-labels, .knowledge-row-main > *")]
+        .filter(part => part.getClientRects().length).map(part => part.getBoundingClientRect());
+      const buttons = [...node.querySelectorAll(".knowledge-row-actions > *")]
+        .filter(part => part.getClientRects().length).map(part => part.getBoundingClientRect());
+      return buttons.some(button => text.some(part => part.right > button.left + 0.5 && part.left < button.right - 0.5
+        && part.bottom > button.top + 0.5 && part.top < button.bottom - 0.5));
+    }).map(node => (node as HTMLElement).dataset.issueNumber)), `no button covers a row's text at ${width}px`).toEqual([]);
     const listShot = info.outputPath(`issues-list-${width}.png`);
     await page.screenshot({ path: listShot });
     await info.attach(`issues-list-${width}`, { path: listShot, contentType: "image/png" });
