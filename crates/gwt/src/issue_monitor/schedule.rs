@@ -1427,10 +1427,10 @@ impl IssueMonitorState {
             reasons.insert(tools);
         }
         if shared.environment_tools().is_none() {
-            reasons.extend(
-                idle.iter()
-                    .filter_map(|slot| automatic_member_ineligibility(&self.launch_profiles, slot)),
-            );
+            reasons
+                .extend(idle.iter().filter_map(|slot| {
+                    automatic_member_ineligibility(&self.launch_profiles, slot)
+                }));
         }
         Some(format!(
             "no_tool_can_start: no tool can start this Issue now: {}",
@@ -2178,8 +2178,9 @@ mod tests {
             prefs.agent_issue_schedule.reservations.is_empty(),
             "a plan keeps no slot busy any more"
         );
-        let monitor =
-            |prefs: &IssueMonitorPrefs| IssueMonitorState::with_prefs(Default::default(), prefs.clone());
+        let monitor = |prefs: &IssueMonitorPrefs| {
+            IssueMonitorState::with_prefs(Default::default(), prefs.clone())
+        };
         assert_eq!(monitor(&prefs).agent_schedule_launch_exclusion(41), None);
         assert!(monitor(&prefs)
             .agent_schedule_launch_exclusion(43)
@@ -2323,8 +2324,7 @@ mod tests {
             "another project running its Issue 42 does not run this project's Issue 42"
         );
         super::reconcile(&mut prefs, &host).unwrap();
-        let monitor =
-            IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone());
+        let monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone());
         assert_eq!(monitor.agent_schedule_launch_exclusion(42), None);
         assert_eq!(
             monitor.free_slot_for(42).as_ref(),
@@ -3089,8 +3089,9 @@ mod tests {
             serde_json::json!({"session_id": "old-session", "state": "waiting"}),
         )
         .unwrap();
-        let monitor =
-            |prefs: &IssueMonitorPrefs| IssueMonitorState::with_prefs(Default::default(), prefs.clone());
+        let monitor = |prefs: &IssueMonitorPrefs| {
+            IssueMonitorState::with_prefs(Default::default(), prefs.clone())
+        };
         assert!(monitor(&prefs)
             .agent_schedule_launch_exclusion(41)
             .unwrap()

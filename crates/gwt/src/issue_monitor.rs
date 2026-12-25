@@ -40,9 +40,9 @@ mod switch_checkpoint;
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
-    IssueStartDecision, MEMBER_CHOICE_NOT_USED,
     AgentMemberSchedule, AgentQueuedWork, AgentScheduleAction, AgentScheduleReason,
-    AgentScheduleSnapshot, AgentScheduledIssue, ASSIGNMENT_REQUIRED,
+    AgentScheduleSnapshot, AgentScheduledIssue, IssueStartDecision, ASSIGNMENT_REQUIRED,
+    MEMBER_CHOICE_NOT_USED,
 };
 pub use switch::{
     mutate_project_agent_switch, AgentSwitchAction, AgentSwitchCheckpoint, AgentSwitchDisposition,
@@ -23910,7 +23910,8 @@ impl IssueMonitorState {
             .pending_review_dispatches
             .drain(..count)
             .collect::<Vec<_>>();
-        dispatches.extend(above_limit.and_then(|index| self.pending_review_dispatches.remove(index)));
+        dispatches
+            .extend(above_limit.and_then(|index| self.pending_review_dispatches.remove(index)));
         for dispatch in &dispatches {
             if let Some(window) =
                 self.review_windows
@@ -56754,6 +56755,7 @@ mod tests {
         monitor
             .terminal_queue_exclusions
             .insert(host.clone(), BTreeSet::from([7, 8, 99]));
+        let revision = monitor.agent_issue_schedule.revision;
         assert_eq!(monitor.adopt_terminal_queue("old-host", now), 1);
         assert_eq!(
             monitor.terminal_queue_exclusions[&host],
@@ -56763,7 +56765,11 @@ mod tests {
         assert_eq!(monitor.terminal_queues[&host].entries[0].number, 7);
         assert_eq!(monitor.agent_issue_schedule.reservations.len(), 1);
         assert_eq!(monitor.agent_issue_schedule.reservations[0].issue_number, 8);
-        assert_eq!(monitor.agent_issue_schedule.revision, 1);
+        assert_eq!(monitor.agent_issue_schedule.revision, revision + 1);
+        assert!(
+            monitor.start_is_decided(7),
+            "moving the queue here does not ask for the decision again"
+        );
     }
 
     #[test]
@@ -58919,7 +58925,7 @@ mod tests {
         let passed = || crate::issue_monitor_settlement::passed_reviews(repo.path(), 42).unwrap();
         assert!(passed().is_empty());
 
-        // Only the PM's new assignment starts the fix.
+        // Only queueing the Issue again starts the fix.
         let held = |monitor: &IssueMonitorState| {
             monitor
                 .claim_candidate_exclusions(42)
@@ -58932,15 +58938,7 @@ mod tests {
             .unwrap()
             .work_failure
             .is_some());
-        monitor
-            .agent_issue_schedule
-            .reservations
-            .push(AgentIssueReservation {
-                host_id: crate::process::current_hostname(),
-                agent_member_id: "member".into(),
-                issue_number: 42,
-                reason: AgentScheduleReason::AssignedByYou,
-            });
+        monitor.terminal_queue_push(&[42], "operator", "2026-09-01T00:02:00Z");
         assert!(!held(&monitor));
 
         // The fix is another PR, whose ordinary review is not held back.
