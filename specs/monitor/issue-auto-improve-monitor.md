@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 18
+version: 19
 revision: 1
 status: current
 depends_on: []
@@ -277,7 +277,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-106（Explicit criterion identity）: autonomous review の fail-closed coverage のため、machine-checkable item は checklist 内の明示的な `AC-N:` 識別子を要求する。この requirement は gwt-register-issue template と gwt-pm guidance に同じ意味で明記する。
 - FR-107（Typed readiness diagnosis）: classifier は heading の有無、checklist item の有無、valid criterion ID の有無を区別し、eligibility failure は最初に欠けている構造を英語の actionable reason で返す。一律の block 不在 reason を使わない。
 - FR-108（Guidance parity）: gwt-register-issue、generated gwt-pm guidance、README.md、README.ja.md は認識する日英見出しと `- [ ] AC-N:` requirement を同等に説明する。
-- FR-109（Plain Issue body edit operation）: `issue.edit` JSON operation は positive Issue number と non-empty full body を受け取り、既存 Issue client mutation を通じて本文を全置換する。成功時は authoritative snapshot を cache に保存し、issue update outcome / obligation evidence を記録する。SPEC section edit、title/label/state mutation、direct `gh` bypass は行わない。
+- FR-109（Plain Issue body edit operation）: `issue.edit` JSON operation は positive Issue number と non-empty full body を受け取り、既存 Issue client mutation を通じて本文を全置換する。成功時は authoritative snapshot を cache に保存し、issue update outcome / obligation evidence を記録する。SPEC section edit、title/label/state mutation、direct `gh` bypass は行わない。（2026-12-25 追記、#9151）`issue.view` は本文の版（`body_version`）を返す。`issue.edit` に `expected_body_version` を渡すと、いまの本文の版と違うときは何も書かず、`conflict` といまの版を返す。書いた後は、新しい版を返す。本文の一部だけを替える `body_replace`（`old` と `new`）は、`old` がいまの本文にちょうど 1 か所あるときだけ書く。題とラベルだけの変更には版が要らない。
 
 ### 2026-08-25 Corrective Addendum: operator requeue resets exhausted autonomous attempts (Issue #3734)（FR-110〜FR-113）
 
@@ -1051,7 +1051,8 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
-- v18 r1（2026-12-25、#7007、オーナー決定）：意味変更。ラベルで自動の対象を決める所を外した。FR-4158-8・AC-4158-6 を足し、FR-4158-1・2・4〜6、AC-4158-1〜4 に、実装から外したことを書いた。前の版で保存した値は消さない。
+- v19 r1（2026-12-25、#7007、オーナー決定）：意味変更。ラベルで自動の対象を決める所を外した。FR-4158-8・AC-4158-6 を足し、FR-4158-1・2・4〜6、AC-4158-1〜4 に、実装から外したことを書いた。前の版で保存した値は消さない。
+- v18 r1（2026-12-25、#9151）：意味変更。FR-109 に、読んだ後に変わった本文へ書かないこと、一部だけを替える形を足した。
 - v17 r1（2026-12-25、#8526）：意味変更。FR-5080-1 に、読み直し中に書き換えられた 1 件の扱いを足した。FR-226 に、捨てた scan の理由の記録と、起動先の候補が減ったという観測の終わりを足した。
 - v16 r1（2026-12-25、#8526）：意味変更。自動補充を実装から外したのに合わせ、FR-8169-1、AC-8169-1、AC-4158-4、AS-D0910-124 に廃止・置き換えを明記した。
 - v15 r1（2026-12-25、#8526）：意味変更。後の裁定と食い違っていた 2 点を合わせ、2 点を足した。PM が同居として頼んだ担当を重複に数えない（FR-197）。担当が Blocked を宣言して終えた課題を、黙って外したり数えずに起動し直したりせず、PM の割当を待たせる（FR-4446-1・FR-214・AC-8121）。途中で切れた担当の切り替えは、終わったと証明できる時だけ取り消せる（FR-8006-R2）。自動更新の設定の移行は、読めないプロジェクトを警告を残して飛ばす（FR-4271-2、#4271）。

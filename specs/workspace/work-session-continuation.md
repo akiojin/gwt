@@ -2,8 +2,8 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 3
-revision: 2
+version: 4
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -1368,9 +1368,9 @@ Scope: crates/gwt/src/cli/hook/workflow_policy.rs and its embedded tests. No UI,
 
 ### Issue #4624: Relaunch base freshness
 
-Existing Issue worktrees must measure HEAD versus freshly fetched origin/develop at launch, including zero lag, and record the observed ahead/behind and SHAs in launch logs and a branch-targeted Board entry. A clean strict ancestor fast-forwards with merge --ff-only to the observed base SHA before launch. Unique commits, agent uncommitted work, or a live worktree holder preserve the checkout and receive the measured lag and skip reason. Only canonical untracked immutable Work event shards are excluded from agent-change detection; tracked changes and other files remain protected. A failed fetch/inspection/fast-forward reports the failure and preserves ordinary launch availability without claiming freshness. Existing same-name remote-branch synchronization is unchanged. Requeue reason delivery is owned by #4630; #4624 records its absence in the PR.
+Existing Issue worktrees must measure HEAD versus freshly fetched origin/develop at launch, including zero lag, and record the observed ahead/behind and SHAs in launch logs and a branch-targeted Board entry. A clean strict ancestor fast-forwards with merge --ff-only to the observed base SHA before launch. Unique commits, agent uncommitted work, or a live worktree holder preserve the checkout and receive the measured lag and skip reason. Only canonical untracked immutable Work event shards are excluded from agent-change detection; tracked changes and other files remain protected. A failed fetch/inspection/fast-forward reports the failure and preserves ordinary launch availability without claiming freshness. The same inspection also covers the branch's own published ref `origin/<branch>`, which may have moved on GitHub alone (for example by `pr.update_branch`): when it is ahead of HEAD, a clean checkout without a live holder fast-forwards to it before the base is compared, and a checkout that has local commits, uncommitted agent work or a live holder is preserved. Either way the report names the ref, ahead/behind, its SHA and the reason. An unpublished branch, or one that is not behind its published ref, adds nothing to the report. Requeue reason delivery is owned by #4630; #4624 records its absence in the PR.
 
-Acceptance: AC-1/2/3/3b/4/5 in #4624 are normative. Regression coverage must exercise clean strict ancestor (actual HEAD/index/files update), unique commits, dirty work, and gwt-only event shards; preset working directory must not bypass inspection or mutate an unrelated branch.
+Acceptance: AC-1/2/3/3b/4/5 in #4624 are normative. Regression coverage must exercise clean strict ancestor (actual HEAD/index/files update), unique commits, dirty work, and gwt-only event shards; preset working directory must not bypass inspection or mutate an unrelated branch. A branch that moved on GitHub alone must be brought up before the launch, and a dirty checkout must be preserved with the lag reported.
 
 ### Issue #4669: Delivery-generated PR shard settlement
 
@@ -3627,3 +3627,4 @@ Acceptance scenarios:
 - v2 r2（2026-12-24、#5767）：FR-352・FR-464・FR-3447-2 に、完了したタスクの worktree の片付けの正本が specs/workspace/worktree-cleanup.md であることを注記した。条文は変えていない。
 - v3 r1（2026-12-24、#5767）：意味変更。FR-3447-2 の「自動では消さない」に、利用者が `auto` を選んだプロジェクトの完了したタスクという例外を認めた。`propose` では消さない。
 - v3 r2（2026-12-24、#8150）：FR-482 に、取り込みの正本が specs/workspace/work-history-intake.md であることを注記した。条文は変えていない。
+- v4 r1（2026-12-25、#8153）：意味変更。Issue #4624 の起動時の確認に、同じ branch の push 済みの先端からの遅れを加えた。

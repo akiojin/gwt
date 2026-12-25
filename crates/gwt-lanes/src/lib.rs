@@ -10,6 +10,9 @@
 //! * the **storage thread** runs a [`Keeper`]. It is the only thing that reads
 //!   and writes the project's records.
 //!
+//! Work outside the process goes out as an [`Errand`], each on a thread of its
+//! own and with a time limit. The host limits how many are out at once.
+//!
 //! One further thread, shared by all lanes, fires timers and watches for a
 //! lane that stopped moving. It sleeps while nothing is due and nothing is
 //! being handled, so idle lanes cost no wake-ups.
@@ -19,11 +22,13 @@
 
 #![forbid(unsafe_code)]
 
+mod errand;
 mod host;
 mod lane;
 mod reply;
 mod work;
 
+pub use errand::{Backoff, End, Errand, NoErrand};
 pub use host::{Host, OpenError, Settings};
 pub use lane::{Lane, LaneStatus, Phase, Refused};
 pub use reply::{Outcome, Reply};
@@ -52,7 +57,11 @@ pub enum What {
     Panicked(String),
     /// The lane stopped until someone resumes it.
     Halted(String),
-    /// Too many decision threads were given up. They cannot be ended from
+    /// An errand stayed out past its limit and was given up.
+    ErrandLost,
+    /// An errand panicked. The lane itself goes on.
+    ErrandPanicked(String),
+    /// Too many threads were given up. They cannot be ended from
     /// outside, so the process itself should be restarted.
     RestartHost,
 }

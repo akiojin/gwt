@@ -140,6 +140,7 @@ pub(super) fn run_with_data<E: CliEnv>(
     ) {
         return super::issue_spec::run(env, cmd, out);
     }
+    guard_scheduling_authority(env, &cmd)?;
 
     let code = match cmd {
         IssueCommand::View { number, refresh } => {
@@ -151,6 +152,7 @@ pub(super) fn run_with_data<E: CliEnv>(
                 "author_login": snapshot.author_login,
                 "title": snapshot.title,
                 "body": snapshot.body,
+                "body_version": issue_body_version(&snapshot.body),
                 "labels": snapshot.labels,
                 "state": match snapshot.state { IssueState::Open => "open", IssueState::Closed => "closed" },
                 "updated_at": snapshot.updated_at.0,
@@ -256,7 +258,14 @@ pub(super) fn run_with_data<E: CliEnv>(
             title,
             body,
             labels,
-        } => run_issue_edit(env, number, title, body, labels, out)?,
+            expected_body_version,
+        } => run_issue_edit(
+            env,
+            number,
+            (title, body, labels),
+            expected_body_version.as_deref(),
+            out,
+        )?,
         IssueCommand::Close {
             number,
             reason,
@@ -1877,15 +1886,6 @@ fn run_monitor_schedule<E: CliEnv>(
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let root = issue_monitor_project_root(env, project_root)?;
-    match &action {
-        crate::issue_monitor::AgentScheduleAction::Read => {}
-        crate::issue_monitor::AgentScheduleAction::Assign { .. } => {
-            guard_assignment_authority(&root, "issue.monitor.schedule.assign")?;
-        }
-        crate::issue_monitor::AgentScheduleAction::Reassign { .. } => {
-            guard_assignment_authority(&root, "issue.monitor.schedule.reassign")?;
-        }
-    }
     let schedule = crate::issue_monitor::mutate_project_agent_schedule(
         &root,
         &gwt_core::paths::gwt_sessions_dir(),
@@ -1909,23 +1909,16 @@ fn run_monitor_start_gate<E: CliEnv>(
         StartGateAction::Read => serde_json::to_value(
             crate::issue_monitor::read_start_gate(&root).map_err(io_as_api_error)?,
         ),
-        StartGateAction::ProposeFirstOrder { order } => {
-            guard_assignment_authority(&root, "issue.monitor.first_order.propose")?;
-            serde_json::to_value(
-                crate::issue_monitor::propose_first_order(&root, &order)
-                    .map_err(io_as_api_error)?,
-            )
-        }
+        StartGateAction::ProposeFirstOrder { order } => serde_json::to_value(
+            crate::issue_monitor::propose_first_order(&root, &order).map_err(io_as_api_error)?,
+        ),
         StartGateAction::AskAboutOutsideIssue {
             issue_number,
             summary,
-        } => {
-            guard_assignment_authority(&root, "issue.monitor.outside_issue.ask")?;
-            serde_json::to_value(
-                crate::issue_monitor::ask_about_outside_issue(&root, issue_number, &summary)
-                    .map_err(io_as_api_error)?,
-            )
-        }
+        } => serde_json::to_value(
+            crate::issue_monitor::ask_about_outside_issue(&root, issue_number, &summary)
+                .map_err(io_as_api_error)?,
+        ),
     }
     .map_err(super::serde_as_api_error)?;
     out.push_str(&reply.to_string());
@@ -2199,16 +2192,88 @@ fn guard_autonomous_pm_queue_membership(
     Ok(())
 }
 
-/// Issue #8526: an assignment is a decision of the PM or of a person. An agent
-/// Session that is not this project's PM may read plans, not decide them.
-fn guard_assignment_authority(root: &Path, operation: &str) -> Result<(), SpecOpsError> {
-    if super::pm::ambient_session_id().is_some() && !super::pm::caller_is_registered_pm(root) {
-        return Err(SpecOpsError::Validation(format!(
-            "{operation} is refused: only the registered project PM or a person assigns \
-             members to Issues; ask the PM"
-        )));
+/// The operation name of a command that decides what the scheduler runs: who
+/// works on an Issue, in which order, and when a seat starts or stops.
+///
+/// What an agent does for its own Issue (`wait`, `verification.declare`,
+/// `switch.ack`) is not here. Neither is `requeue`, whose recorded reason
+/// covers callers other than the PM (scheduler FR-068).
+fn scheduling_operation(cmd: &IssueCommand) -> Option<(Option<&Path>, &'static str)> {
+    use super::StartGateAction;
+    use crate::issue_monitor::AgentScheduleAction;
+    let (project_root, operation) = match cmd {
+        IssueCommand::MonitorPriorityMove { project_root, .. } => {
+            (project_root, "issue.monitor.priority.move")
+        }
+        IssueCommand::MonitorPrioritySet { project_root, .. } => {
+            (project_root, "issue.monitor.priority.set")
+        }
+        IssueCommand::MonitorQueueAdopt { project_root, .. } => {
+            (project_root, "issue.monitor.queue.adopt")
+        }
+        IssueCommand::MonitorQueuePush { project_root, .. } => {
+            (project_root, "issue.monitor.queue.push")
+        }
+        IssueCommand::MonitorQueueRemove { project_root, .. } => {
+            (project_root, "issue.monitor.queue.remove")
+        }
+        IssueCommand::MonitorQueueMove { project_root, .. } => {
+            (project_root, "issue.monitor.queue.move")
+        }
+        IssueCommand::MonitorQueueDemote { project_root, .. } => {
+            (project_root, "issue.monitor.queue.demote")
+        }
+        IssueCommand::MonitorLaunchNow { project_root, .. } => {
+            (project_root, "issue.monitor.launch_now")
+        }
+        IssueCommand::MonitorStop { project_root, .. } => (project_root, "issue.monitor.stop"),
+        IssueCommand::MonitorFailover { project_root, .. } => {
+            (project_root, "issue.monitor.failover")
+        }
+        IssueCommand::MonitorSchedule {
+            project_root,
+            action,
+        } => match action {
+            AgentScheduleAction::Read => return None,
+            AgentScheduleAction::Assign { .. } => (project_root, "issue.monitor.schedule.assign"),
+            AgentScheduleAction::Reassign { .. } => {
+                (project_root, "issue.monitor.schedule.reassign")
+            }
+        },
+        IssueCommand::MonitorStartGate {
+            project_root,
+            action,
+        } => match action {
+            StartGateAction::Read => return None,
+            StartGateAction::ProposeFirstOrder { .. } => {
+                (project_root, "issue.monitor.first_order.propose")
+            }
+            StartGateAction::AskAboutOutsideIssue { .. } => {
+                (project_root, "issue.monitor.outside_issue.ask")
+            }
+        },
+        _ => return None,
+    };
+    Some((project_root.as_deref(), operation))
+}
+
+/// Issues #8526 and #9149: what runs, and in which order, is decided by this
+/// project's PM or by a person. An agent Session that is not that PM may read
+/// the plan, not change it. The caller is refused before anything is written.
+fn guard_scheduling_authority<E: CliEnv>(env: &E, cmd: &IssueCommand) -> Result<(), SpecOpsError> {
+    let Some((project_root, operation)) = scheduling_operation(cmd) else {
+        return Ok(());
+    };
+    if super::pm::ambient_session_id().is_none() {
+        return Ok(());
     }
-    Ok(())
+    if super::pm::caller_is_registered_pm(&issue_monitor_project_root(env, project_root)?) {
+        return Ok(());
+    }
+    Err(SpecOpsError::Validation(format!(
+        "{operation} is refused: only the registered project PM or a person decides who works on \
+         an Issue, the order, and when a seat starts or stops; ask the PM"
+    )))
 }
 
 /// Push Issues onto this host's terminal queue, naming every number it would
@@ -2248,17 +2313,12 @@ fn run_monitor_queue_push<E: CliEnv>(
     )?;
     let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
     if !settings.is_empty() {
-        guard_assignment_authority(
-            &root,
-            "issue.monitor.queue.push with kind, level, reasoning or tool",
-        )?;
         // Refuse before any GitHub claim is written for the Issues.
         settings
             .check()
             .map_err(|error| io_as_api_error(io::Error::other(error)))?;
     }
     if let Some(member) = agent_member_id {
-        guard_assignment_authority(&root, "issue.monitor.queue.push with agent_member_id")?;
         crate::load_issue_monitor_prefs(&path)
             .and_then(|prefs| {
                 prefs.check_assignable_member(member)?;
@@ -7527,19 +7587,30 @@ fn run_issue_label<E: CliEnv>(
 /// `issue.spec.edit`; title and labels are not section-managed and stay
 /// editable. API failures pass through untouched so the caller can tell a
 /// missing Issue, a permission failure, and a network failure apart.
+/// Names one text of an Issue's body, so that an edit can say which one it was
+/// made from.
+fn issue_body_version(body: &str) -> String {
+    gwt_core::pm_authorization::digest(body.as_bytes())
+}
+
+type IssueEditFields = (
+    Option<String>,
+    Option<super::IssueBodyEdit>,
+    Option<Vec<String>>,
+);
+
 fn run_issue_edit<E: CliEnv>(
     env: &mut E,
     number: u64,
-    title: Option<String>,
-    body: Option<String>,
-    labels: Option<Vec<String>>,
+    (title, body, labels): IssueEditFields,
+    expected_body_version: Option<&str>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     if title.is_none() && body.is_none() && labels.is_none() {
         return Ok(write_issue_edit_refusal(
             out,
             number,
-            "nothing to update: pass at least one of params.title, params.body, params.labels",
+            "nothing to update: pass at least one of params.title, params.body, params.body_replace, params.labels",
         ));
     }
     let issue = IssueNumber(number);
@@ -7568,6 +7639,22 @@ fn run_issue_edit<E: CliEnv>(
             ),
         ));
     }
+
+    // `issue.edit` replaces the whole body, so a change somebody else made after
+    // the caller read it would be lost without a trace.
+    let version = issue_body_version(&current.body);
+    if expected_body_version.is_some_and(|expected| expected != version) {
+        return Ok(write_issue_body_conflict(
+            out,
+            number,
+            &version,
+            "the body changed since you read it; read it again with issue.view and redo your change on that text",
+        ));
+    }
+    let body = match body.map(|edit| edit.apply(&current.body)).transpose() {
+        Ok(body) => body,
+        Err(reason) => return Ok(write_issue_body_conflict(out, number, &version, reason)),
+    };
 
     if let Some(refusal) = body.as_deref().and_then(|body| {
         crate::spec_assignments::refuse_ambiguous_claims(env.repo_path(), body).err()
@@ -7599,10 +7686,11 @@ fn run_issue_edit<E: CliEnv>(
         super::intake_outcome::IntakeOutcomeKind::IssueUpdated,
         number,
     );
-    let _ = refresh_issue_cache(env, issue)?;
+    let entry = refresh_issue_cache(env, issue)?;
     out.push_str(&format!(
-        "updated issue #{number} ({})\n",
-        updated.join(", ")
+        "updated issue #{number} ({})\nbody_version: {}\n",
+        updated.join(", "),
+        issue_body_version(&entry.snapshot.body)
     ));
     Ok(0)
 }
@@ -8065,6 +8153,27 @@ fn write_issue_state_result(
     out.push('\n');
 }
 
+/// Nothing was written: the edit was made from another text than the current
+/// one, which `body_version` names.
+fn write_issue_body_conflict(
+    out: &mut String,
+    number: u64,
+    body_version: &str,
+    reason: &str,
+) -> i32 {
+    out.push_str(
+        &serde_json::json!({
+            "number": number,
+            "status": "conflict",
+            "reason": reason,
+            "body_version": body_version,
+        })
+        .to_string(),
+    );
+    out.push('\n');
+    1
+}
+
 fn write_issue_edit_refusal(out: &mut String, number: u64, reason: &str) -> i32 {
     out.push_str(
         &serde_json::json!({
@@ -8088,7 +8197,11 @@ pub(super) fn render_issue(out: &mut String, snapshot: &IssueSnapshot) {
     if !snapshot.labels.is_empty() {
         out.push_str(&format!("labels: {}\n", snapshot.labels.join(", ")));
     }
-    out.push_str(&format!("updated_at: {}\n\n", snapshot.updated_at.0));
+    out.push_str(&format!("updated_at: {}\n", snapshot.updated_at.0));
+    out.push_str(&format!(
+        "body_version: {}\n\n",
+        issue_body_version(&snapshot.body)
+    ));
     if !snapshot.body.is_empty() {
         out.push_str(snapshot.body.trim_end_matches('\n'));
         out.push('\n');
@@ -10526,8 +10639,9 @@ mod tests {
         IssueCommand::Edit {
             number,
             title: None,
-            body: Some(body.to_string()),
+            body: Some(crate::cli::IssueBodyEdit::Whole(body.to_string())),
             labels: None,
+            expected_body_version: None,
         }
     }
 
@@ -10583,6 +10697,77 @@ mod tests {
         assert!(status["queue"].as_array().unwrap().is_empty());
     }
 
+    /// Issue #9151: a body edit made from an older text writes nothing, and the
+    /// answer names the current one.
+    #[test]
+    fn issue_edit_keeps_a_change_made_since_the_body_was_read() {
+        let (_tmp, mut env) = seeded_edit_env(&["bug"]);
+        let mut data = None;
+        run_with_data(
+            &mut env,
+            IssueCommand::View {
+                number: 7,
+                refresh: true,
+            },
+            &mut String::new(),
+            &mut data,
+        )
+        .unwrap();
+        let read = data.unwrap()["body_version"].as_str().unwrap().to_string();
+        let mut somebody = fetched(&env, 7);
+        somebody.body = "Original body, and a line from somebody else".into();
+        env.client.seed(somebody.clone());
+        let edit = |body: crate::cli::IssueBodyEdit, version: &str| IssueCommand::Edit {
+            number: 7,
+            title: None,
+            body: Some(body),
+            labels: None,
+            expected_body_version: Some(version.into()),
+        };
+        let passage = |old: &str, new: &str| crate::cli::IssueBodyEdit::Passage {
+            old: old.into(),
+            new: new.into(),
+        };
+
+        for body in [
+            crate::cli::IssueBodyEdit::Whole("My body".into()),
+            passage("Original", "My"),
+        ] {
+            let mut out = String::new();
+            assert_eq!(run(&mut env, edit(body, &read), &mut out).unwrap(), 1);
+            let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(answer["status"], "conflict", "{out}");
+            assert_eq!(answer["body_version"], issue_body_version(&somebody.body));
+            assert_eq!(fetched(&env, 7).body, somebody.body);
+        }
+
+        let current = issue_body_version(&somebody.body);
+        // A passage that is missing, or there twice, names no place to change.
+        for old in ["nowhere", "o"] {
+            let mut out = String::new();
+            assert_eq!(
+                run(&mut env, edit(passage(old, "x"), &current), &mut out).unwrap(),
+                1
+            );
+            assert!(out.contains("body_replace.old"), "{out}");
+            assert_eq!(fetched(&env, 7).body, somebody.body);
+        }
+        let mut out = String::new();
+        assert_eq!(
+            run(
+                &mut env,
+                edit(passage("Original", "My"), &current),
+                &mut out
+            )
+            .unwrap(),
+            0,
+            "{out}"
+        );
+        let written = fetched(&env, 7).body;
+        assert!(written.starts_with("My body, and a line from somebody else"));
+        assert!(out.contains(&issue_body_version(&written)), "{out}");
+    }
+
     /// Issue #3865 AC-2: title / body / labels are each optional and only the
     /// supplied fields change; the local cache reflects the write.
     #[test]
@@ -10597,6 +10782,7 @@ mod tests {
                 title: Some("Renamed title".to_string()),
                 body: None,
                 labels: None,
+                expected_body_version: None,
             },
             &mut out,
         )
@@ -10613,8 +10799,11 @@ mod tests {
             IssueCommand::Edit {
                 number: 7,
                 title: None,
-                body: Some("Corrected body".to_string()),
+                body: Some(crate::cli::IssueBodyEdit::Whole(
+                    "Corrected body".to_string(),
+                )),
                 labels: Some(vec!["bug".to_string(), "enhancement".to_string()]),
+                expected_body_version: None,
             },
             &mut out,
         )
@@ -10681,6 +10870,7 @@ mod tests {
                 title: Some("Renamed spec".to_string()),
                 body: None,
                 labels: None,
+                expected_body_version: None,
             },
             &mut out,
         )
@@ -10970,6 +11160,7 @@ mod tests {
                 title: None,
                 body: None,
                 labels: Some(vec!["design".into(), "auto-merge".into(), "bug".into()]),
+                expected_body_version: None,
             },
             &mut out,
         )
@@ -11062,6 +11253,7 @@ mod tests {
                 title: None,
                 body: None,
                 labels: Some(vec!["bug".into()]),
+                expected_body_version: None,
             },
             &mut out,
         )
@@ -11137,6 +11329,7 @@ mod tests {
                 title: None,
                 body: None,
                 labels: Some(vec!["bug".into()]),
+                expected_body_version: None,
             },
             &mut out,
         )
@@ -11161,6 +11354,7 @@ mod tests {
                 title: None,
                 body: None,
                 labels: None,
+                expected_body_version: None,
             },
             &mut out,
         )
@@ -14145,16 +14339,184 @@ mod tests {
         // The same registered PM retains manual admission with autonomous OFF.
         crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
         assert_eq!(run_queue_push(&mut env, vec![42], false).0, 0);
-        // A non-PM/owner caller keeps autonomous admission and removal.
-        let _owner = gwt_core::test_support::ScopedEnvOverride::set(
-            gwt_agent::GWT_SESSION_ID_ENV,
-            "owner-session",
-        );
+        // A person keeps autonomous admission and removal.
+        let _person =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
         assert_eq!(run_queue_push(&mut env, vec![42], false).0, 0);
         assert_eq!(queued_numbers(&repo), vec![42]);
         run_monitor_queue_remove(&env, None, None, &[42], false, &mut String::new()).unwrap();
         assert!(queued_numbers(&repo).is_empty());
+    }
+
+    /// Issue #9149: one rule for every operation that decides what runs. An
+    /// agent that is not this project's PM changes neither settings nor GitHub.
+    #[test]
+    fn issue_9149_only_the_pm_or_a_person_decides_what_runs() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        let other = tmp.path().join("other");
+        for (project, session) in [(&repo, "retired-pm"), (&other, "other-pm")] {
+            std::fs::create_dir_all(project).unwrap();
+            register_test_pm(project, session);
+        }
+        // A new PM took over; the old Session has no say any more.
+        register_test_pm(&repo, "queue-pm");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 42, None);
+        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        crate::save_issue_monitor_prefs(
+            &path,
+            &crate::IssueMonitorPrefs {
+                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                    issue_number: 42,
+                    window_id: "tab-1::agent-1".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let decisions = || {
+            let stop = || (None, None, Some("tab-1::agent-1".to_string()));
+            let (claim_id, delivery_id, window_id) = stop();
+            let failover = stop();
+            [
+                IssueCommand::MonitorPriorityMove {
+                    project_root: None,
+                    expected_priority_order: None,
+                    reason: None,
+                    number: 42,
+                    position: IssueMonitorPriorityPosition::Head,
+                },
+                IssueCommand::MonitorPrioritySet {
+                    project_root: None,
+                    expected_priority_order: None,
+                    reason: None,
+                    issue_numbers: vec![42],
+                },
+                IssueCommand::MonitorQueuePush {
+                    project_root: None,
+                    issue_numbers: vec![42],
+                    position: None,
+                    force: false,
+                    agent_member_id: None,
+                    settings: Default::default(),
+                },
+                IssueCommand::MonitorQueueMove {
+                    project_root: None,
+                    expected_queue_order: None,
+                    number: 42,
+                    position: 0,
+                },
+                IssueCommand::MonitorQueueDemote {
+                    project_root: None,
+                    expected_urgent_queue_token: None,
+                    number: 42,
+                },
+                IssueCommand::MonitorQueueRemove {
+                    project_root: None,
+                    expected_queue_order: None,
+                    issue_numbers: vec![42],
+                    all_terminals: false,
+                },
+                IssueCommand::MonitorQueueAdopt {
+                    project_root: None,
+                    terminal: "other-host".into(),
+                },
+                IssueCommand::MonitorLaunchNow {
+                    project_root: None,
+                    number: 42,
+                    reservation_id: None,
+                    agent_member_id: None,
+                    expected_priority_order: None,
+                    expected_queue_order: None,
+                },
+                IssueCommand::MonitorFailover {
+                    project_root: None,
+                    number: 42,
+                    reason: "switch".into(),
+                    claim_id: failover.0,
+                    delivery_id: failover.1,
+                    window_id: failover.2,
+                },
+                IssueCommand::MonitorStop {
+                    project_root: None,
+                    number: 42,
+                    reason: "stop".into(),
+                    remove_from_queue: false,
+                    claim_id,
+                    delivery_id,
+                    window_id,
+                },
+            ]
+        };
+        let before = std::fs::read(&path).unwrap();
+        let calls = env.client.call_log();
+        for session in ["worker-session", "retired-pm", "other-pm"] {
+            let _agent = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                session,
+            );
+            for command in decisions() {
+                let operation = scheduling_operation(&command).unwrap().1;
+                let error = run(&mut env, command, &mut String::new())
+                    .expect_err("an agent does not decide what runs")
+                    .to_string();
+                assert!(error.contains(operation), "{session}: {error}");
+                assert!(error.contains("ask the PM"), "{session}: {error}");
+            }
+            // Its own Issue is still its own to report on.
+            let own = run(
+                &mut env,
+                IssueCommand::MonitorWait {
+                    project_root: None,
+                    number: Some(7),
+                    reason: Some("CI".into()),
+                    resume_condition: Some("green".into()),
+                    clear: false,
+                },
+                &mut String::new(),
+            );
+            assert!(!format!("{own:?}").contains("ask the PM"));
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(env.client.call_log(), calls);
+
+        for session in [Some("queue-pm"), None] {
+            let _caller = match session {
+                Some(session) => gwt_core::test_support::ScopedEnvOverride::set(
+                    gwt_agent::GWT_SESSION_ID_ENV,
+                    session,
+                ),
+                None => {
+                    gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV)
+                }
+            };
+            for command in decisions() {
+                let answer = run(&mut env, command, &mut String::new());
+                assert!(!format!("{answer:?}").contains("ask the PM"), "{answer:?}");
+            }
+        }
+    }
+
+    fn register_test_pm(project: &Path, session: &str) {
+        crate::pm_registry::try_register_pm(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(project),
+            crate::pm_registry::PmRegistration {
+                session_id: session.into(),
+                agent_id: "codex".into(),
+                worktree_path: project.to_string_lossy().into_owned(),
+                created_at: None,
+                consecutive_crashes: 0,
+                next_not_before: None,
+            },
+            |_| false,
+        )
+        .unwrap();
     }
 
     /// Issue #8526: the PM queues an Issue and names its member in one call. An
@@ -19476,6 +19838,7 @@ command = "my-agent-cli"
         let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "reader-session");
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
+        register_test_pm(&repo, "reader-session");
         let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
         crate::save_issue_monitor_prefs(
             &prefs_path,
@@ -19565,6 +19928,7 @@ command = "my-agent-cli"
             let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "reader-session");
             let repo = tmp.path().join("repo");
             std::fs::create_dir_all(&repo).unwrap();
+            register_test_pm(&repo, "reader-session");
             let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
             crate::save_issue_monitor_prefs(
                 &prefs_path,
@@ -19655,6 +20019,7 @@ command = "my-agent-cli"
         let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "reader-session");
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
+        register_test_pm(&repo, "reader-session");
         let mut reader = gwt_agent::Session::new(&repo, "work/reader", gwt_agent::AgentId::Codex);
         reader.id = "reader-session".into();
         reader.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
