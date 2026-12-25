@@ -119,7 +119,7 @@ test("the navigation lists the projects and tasks; what this page shows opens in
   assert.equal(projects[0].querySelector(".side-row__needs").textContent, "2");
   assert.equal(projects[1].querySelector(".side-row__needs"), null);
   const tasks = [...document.querySelectorAll("[data-side-task]")];
-  assert.deepEqual(tasks.map(row => [row.dataset.sideTask, row.querySelector(".side-mark").dataset.state]), [["there", "waiting"], ["here", "running"]]);
+  assert.deepEqual(tasks.map(row => [row.dataset.sideTask, row.querySelector(".task-mark").dataset.state]), [["there", "waiting"], ["here", "running"]]);
   const press = async (row, more = {}) => {
     const event = Object.assign(new window.Event("click", { bubbles: true, cancelable: true }), { button: 0, ...more });
     row.dispatchEvent(event);
@@ -134,6 +134,21 @@ test("the navigation lists the projects and tasks; what this page shows opens in
   assert.equal(await press(tasks[1], { metaKey: true }), false, "a new tab stays the reader's choice");
   assert.equal(projects[1].getAttribute("target"), null);
   assert.equal(calls.length, 2);
+});
+
+// Akio, 2026-12-25: only what runs turns, slowly, and only while it is seen.
+test("only a running task's mark turns, and the motion moves nothing but transform", async () => {
+  const { document, chrome } = projectPage();
+  chrome.receive(sideList);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const marks = Object.fromEntries([...document.querySelectorAll("[data-side-task]")]
+    .map(row => [row.dataset.sideTask, row.querySelector(".task-mark svg")]));
+  assert.equal(marks.here.dataset.turning, "true");
+  assert.match(marks.here.style.animationDelay, /^-\d+ms$/, "the angle follows the clock");
+  assert.equal(marks.there.dataset.turning, undefined);
+  assert.match(componentsCss, /@keyframes task-mark-turn \{\s*to \{ transform: rotate\(1turn\); \}\s*\}/);
+  assert.match(componentsCss, /:root\[data-page-hidden\] \.task-mark svg \{\s*animation: none;/);
+  assert.match(componentsCss, /@media \(prefers-reduced-motion: reduce\) \{\s*\.task-mark svg\[data-turning="true"\] \{\s*animation: none;/);
 });
 
 test("a project's tabs mark its screen, and More names the screen it leads to", async () => {

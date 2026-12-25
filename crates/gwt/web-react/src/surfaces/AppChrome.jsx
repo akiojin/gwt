@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { useSheet } from "../hosts/useSheet.js";
 import { ThemeToggle } from "./ThemeToggle.jsx";
@@ -133,24 +134,6 @@ function useEntries(store, onChoose) {
   };
 }
 
-// What a project or a task is doing. The shape says it, the colour repeats it.
-const MARKS = {
-  waiting: <><circle cx="8" cy="8" r="6" /><path d="M5.4 8h5.2" /></>,
-  error: <><circle className="side-mark__solid" cx="8" cy="8" r="6.5" /><path className="side-mark__cut" d="M5.9 5.9l4.2 4.2m0-4.2l-4.2 4.2" /></>,
-  running: <><circle className="side-mark__track" cx="8" cy="8" r="6" /><path className="side-mark__turn" d="M8 2a6 6 0 0 1 6 6" /></>,
-  stopped: <><circle cx="8" cy="8" r="6" /><path d="M6.4 5.8v4.4M9.6 5.8v4.4" /></>,
-  idle: <circle cx="8" cy="8" r="6" strokeDasharray="2.4 2.3" />,
-};
-
-function Mark({ state, label }) {
-  return MARKS[state] ? (
-    <span className="side-mark" data-state={state} title={label}>
-      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">{MARKS[state]}</svg>
-      <span className="side-mark__label">{label}</span>
-    </span>
-  ) : null;
-}
-
 const Badge = ({ project }) => project.needs
   ? <span className="app-head__count side-row__needs" title={project.needsLabel} aria-label={project.needsLabel}>{project.needs}</span> : null;
 
@@ -159,9 +142,9 @@ function TaskRow({ task, onFollow }) {
     <li>
       <a className="side-row side-row--task" href={task.url} data-side-task={task.id} title={`${task.project}: ${task.title}`} onClick={event => onFollow(task, event)}>
         <span className="side-row__icon side-row__icon--small" aria-hidden="true">{task.initial}</span>
-        <span className="side-mark__label">{task.project}</span>
+        <span className="task-mark__label">{task.project}</span>
         <span className="side-row__name">{task.title}</span>
-        <Mark state={task.state} label={task.stateLabel} />
+        <TaskMark state={task.state} label={task.stateLabel} />
       </a>
     </li>
   );
@@ -179,7 +162,7 @@ function SideProjects({ store, onFollow }) {
             aria-current={project.current ? "page" : undefined} onClick={event => onFollow(project, event)}>
             <span className="side-row__icon" aria-hidden="true">{project.initial}</span>
             <span className="side-row__name">{project.name}</span>
-            <Mark state={project.mark} label={project.note} />
+            <TaskMark state={project.mark} label={project.note} />
             <Badge project={project} />
           </a>
         </li>

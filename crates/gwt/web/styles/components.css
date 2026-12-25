@@ -827,45 +827,52 @@ body {
   stroke-width: 1.6;
 }
 
-/* What a project or a task is doing: the shape says it, the colour repeats it. */
-.side-mark {
+/* What a task is doing, on every screen (components/TaskMark.jsx): the shape
+   says it, the colour repeats it. */
+.task-mark {
   display: inline-grid;
   flex: none;
   color: var(--color-text-muted);
 }
 
-.side-mark svg {
+.task-mark svg {
   width: 14px;
   height: 14px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.6;
   stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.side-mark[data-state="waiting"] { color: var(--color-state-needs-input); }
-.side-mark[data-state="error"] { color: var(--color-state-blocked); }
-.side-mark[data-state="running"] { color: var(--color-state-active); }
-.side-mark__solid { fill: currentColor; stroke: none; }
-.side-mark__cut { stroke: var(--color-surface); }
-.side-mark__track { opacity: 0.3; }
+.task-mark[data-state="waiting"] { color: var(--color-state-needs-input); }
+.task-mark[data-state="error"] { color: var(--color-state-blocked); }
+.task-mark[data-state="running"] { color: var(--color-state-active); }
+.task-mark .task-mark__solid { fill: currentColor; stroke: none; }
+.task-mark__cut { stroke: var(--color-surface); }
+.task-mark__track { opacity: 0.3; }
 
-/* Only the mark of a running task turns, slowly. */
-.side-mark[data-state="running"] svg {
-  animation: side-mark-turn 4s linear infinite;
+/* Only a running task's mark turns, whole and slowly. useTurningMark.js sets
+   data-turning while the mark is in sight and gives it the angle of the clock. */
+.task-mark svg[data-turning="true"] {
+  animation: task-mark-turn 3.2s linear infinite;
 }
 
-@keyframes side-mark-turn {
+:root[data-page-hidden] .task-mark svg {
+  animation: none;
+}
+
+@keyframes task-mark-turn {
   to { transform: rotate(1turn); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .side-mark[data-state="running"] svg {
+  .task-mark svg[data-turning="true"] {
     animation: none;
   }
 }
 
-.side-mark__label {
+.task-mark__label {
   position: absolute;
   width: 1px;
   height: 1px;
