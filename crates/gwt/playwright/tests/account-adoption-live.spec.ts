@@ -61,20 +61,20 @@ if (process.argv.includes('--version') || process.argv.includes('-V')) {
 
     const surface = page.locator(".exec-env");
     const openEnvironments = () => page.locator('[data-destination="environments"]').click();
-    const grok = surface.locator('[data-environment="grok"]');
+    const grok = surface.locator('[data-account="grok"]');
     await openEnvironments();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(grok.getByRole("button", { name: "Details for Grok Build 1" })).toBeVisible();
-    await expect(surface.locator("[data-environment]")).toHaveCount(1);
-    await info.attach("adopted Grok execution environment", { body: await surface.screenshot(), contentType: "image/png" });
+    await expect(surface.locator("[data-account]")).toHaveCount(1);
+    await info.attach("adopted Grok account", { body: await surface.screenshot(), contentType: "image/png" });
 
-    await surface.getByRole("button", { name: "Add an execution environment" }).click();
-    await expect(surface.getByRole("group", { name: "Tool" }).getByRole("radio", { name: /^Grok Build/ })).toBeVisible();
+    await surface.getByRole("button", { name: "Add account" }).click();
+    await expect(surface.locator('[data-maker="grok"]')).toBeVisible();
 
     await page.reload();
     await openEnvironments();
     await expect(grok).toBeVisible();
-    await expect(surface.locator("[data-environment]")).toHaveCount(1);
+    await expect(surface.locator("[data-account]")).toHaveCount(1);
     expect(await readStore(), "reads keep the adopted account unchanged").toEqual(startupStore);
     expect(errors, "zero console and page errors").toEqual([]);
   } finally {

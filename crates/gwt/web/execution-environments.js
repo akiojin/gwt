@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, mountIsland } from "./react/islands.js";
+import { planText } from "./initial-setup.js";
 
 // Issue #7648 (SPEC #7007 T-030): the Execution environments screen is the
 // one place provider usage, reset times and limit state are shown. This
@@ -232,8 +233,6 @@ export function accountPools(view, usage) {
     pool.accounts.forEach((account, index) => {
       account.inUse = account === first;
       account.canUse = account.signedIn && index > 0;
-      account.canMoveUp = index > 0;
-      account.canMoveDown = index < pool.accounts.length - 1;
     });
   }
   return pools;
@@ -310,7 +309,7 @@ export function connectionRows(view, pools, environments) {
   const accounts = view?.accounts || [];
   const services = new Map(accounts.map(account => [account.id, account.service_name || account.tool_name]));
   const groups = [...environments].sort((left, right) => place(left) - place(right));
-  const rows = groups.flatMap((environment, groupIndex) => {
+  return groups.flatMap(environment => {
     const pool = environment.kind === "set"
       ? pools.find(candidate => candidate.tool === environment.viaTool) : null;
     const listed = order.includes(environment.id);
@@ -320,8 +319,6 @@ export function connectionRows(view, pools, environments) {
       toolName: environment.via,
       hookNote: hookNote(view, environment.viaTool),
       listed,
-      canMoveGroupUp: listed && groupIndex > 0,
-      canMoveGroupDown: listed && groupIndex < order.length - 1,
     };
     if (!pool) {
       const signIn = SIGN_IN.unknown;
@@ -330,73 +327,164 @@ export function connectionRows(view, pools, environments) {
         ...base, id: environment.id, account: null, name: environment.name,
         connection: `${service} plan, set up in ${environment.via}`, signIn, usage: null,
         state: rowState({ environment, signIn, usage: null }),
-        canMoveUp: base.canMoveGroupUp, canMoveDown: base.canMoveGroupDown,
         deleteBlockedReason: environment.deleteBlockedReason, deleteImpact: environment.deleteImpact,
       }];
     }
-    return pool.accounts.map((account, index) => ({
-      ...base, id: account.id, account,
+    return pool.accounts.map(account => ({
+      ...base, id: account.id, account, shares: shareChoices(view, account),
       name: pool.accounts.length === 1 ? environment.name : account.name,
       connection: `${services.get(account.id) || pool.toolName} sign-in`,
       signIn: account.signIn, usage: account.usage,
       state: rowState({ environment, signIn: account.signIn, usage: account.usage }),
-      canMoveUp: index > 0 || base.canMoveGroupUp,
-      canMoveDown: index < pool.accounts.length - 1 || base.canMoveGroupDown,
       deleteBlockedReason: account.deleteBlockedReason, deleteImpact: account.deleteImpact,
     }));
   });
-  return rows.map((row, index) => ({ ...row, place: row.listed ? index + 1 : null }));
 }
 
-// The request that moves a row: inside its tool's sign-ins, or the whole tool.
-export function moveRequest(row, rows, direction) {
-  const step = direction === "up" ? -1 : 1;
-  const neighbor = rows[rows.indexOf(row) + step];
-  if (row.account && neighbor?.account && neighbor.tool === row.tool) {
-    return { kind: "move_pool_account", account_id: row.account.id, direction };
-  }
-  const ids = [...new Set(rows.filter(item => item.listed).map(item => item.environment.id))];
-  const from = ids.indexOf(row.environment.id);
-  if (from < 0 || from + step < 0 || from + step >= ids.length) return null;
-  [ids[from], ids[from + step]] = [ids[from + step], ids[from]];
-  return { kind: "set_pm_execution_environments", environment_ids: ids };
+// Who gives out the accounts of each tool.
+const MAKERS = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", gh: "GitHub", agy: "Google", qwen: "Alibaba", muse: "Meta", zcode: "Z.ai" };
+
+// Every account of this computer in the order of use, one row each, whatever
+// its tool or its maker (tools-and-accounts FR-020). `rows` are the rows of
+// `connectionRows`; a local model has none there.
+export function accountColumn(view, rows) {
+  const accounts = new Map((view?.accounts || []).map(account => [account.id, account]));
+  const servers = new Map((view?.model_servers || []).map(server => [server.id, server]));
+  const off = new Set(view?.accounts_off || []);
+  const order = view?.account_order || [...accounts.keys(), ...servers.keys()];
+  const column = order.flatMap(id => {
+    const server = servers.get(id);
+    if (server) return [serverRow(server)];
+    const account = accounts.get(id);
+    const row = rows.find(item => item.id === id);
+    if (!account || !row) return [];
+    const named = account.given_name || null;
+    const who = account.key_end ? `API key ••••${account.key_end}`
+      : account.email || row.usage?.accountLabel || row.account?.signInIdentity || account.name;
+    const maker = MAKERS[account.tool] || "";
+    const product = account.key_end ? "API" : account.service_name || account.tool_name;
+    return [{
+      id, kind: account.key_end ? "api_key" : "sign_in",
+      maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named, detail: named ? who : "",
+      tools: toolsOf(view, account), usage: row.usage, state: row.state,
+      canSignIn: row.state.kind === "signed_out" && Boolean(row.account?.canSignIn), signInTool: account.tool,
+    }];
+  });
+  const lastOn = column.filter(row => row.kind !== "local" && !off.has(row.id)).length === 1;
+  return column.map((row, index) => ({
+    ...row, place: index + 1, on: !off.has(row.id),
+    onlyOne: lastOn && row.kind !== "local" && !off.has(row.id),
+    canMoveUp: index > 0, canMoveDown: index < column.length - 1,
+  }));
+}
+
+function serverRow(server) {
+  const host = server.address.replace(/^https?:\/\//, "");
+  const named = server.name !== host;
+  const about = [server.model, server.key_end ? `API key ••••${server.key_end}` : ""].filter(Boolean).join(" · ");
+  return {
+    id: server.id, kind: "local", maker: "", product: "Local model", server,
+    name: named ? server.name : host, title: `Local model ${named ? server.name : host}`, detail: named ? [host, about].filter(Boolean).join(" · ") : about,
+    tools: server.tools.map(tool => ({ id: tool.tool, name: tool.name, installed: tool.installed })), usage: null,
+    state: server.not_ready ? { kind: "settings", label: server.not_ready } : { kind: "available", label: "" },
+    canSignIn: false,
+  };
+}
+
+// The tool an account signs in to, and the others that use the same plan.
+function toolsOf(view, account) {
+  const environments = (view?.environments || []).filter(item => item.kind === "set"
+    ? item.via_tool === account.tool : item.account_id === account.id);
+  return environments.map(item => ({ id: item.via_tool, name: item.via_tool_name, installed: Boolean(item.tool_installed) }));
+}
+
+// The request that moves an account: the whole column as it is afterwards.
+export function moveRequest(column, id, to) {
+  const ids = column.map(row => row.id);
+  const from = ids.indexOf(id);
+  if (from < 0 || to < 0 || to >= ids.length || to === from) return null;
+  ids.splice(to, 0, ...ids.splice(from, 1));
+  return { kind: "set_account_order", account_ids: ids };
 }
 
 // Tools gwt's hooks do not reach run without its checks on commands.
 const NO_HOOKS = "gwt cannot stop a forbidden command in this tool.";
 const hookNote = (view, tool) => view?.tools_without_hooks?.includes(tool) ? NO_HOOKS : null;
 
-// What the Add steps offer: each tool, and what it can connect to. A choice
-// that is not available stays listed with its reason.
+// What can be added: every maker's accounts with the ways to use them, and a
+// local model. A choice that is not available stays listed with its reason.
 export function addChoices(view) {
-  const tools = [];
-  const toolOf = (id, name) => {
-    let tool = tools.find(item => item.id === id);
-    if (!tool) tools.push(tool = { id, name, note: hookNote(view, id), connections: [] });
-    return tool;
-  };
-  for (const option of view?.pool_providers || []) {
-    toolOf(option.tool, option.tool_name).connections.push({
-      id: "sign-in", kind: "sign_in", label: `Sign in to ${option.service_name || option.tool_name}`,
-      hint: "Uses the plan you sign in with.", blockedReason: option.blocked_reason || null,
-    });
-  }
-  const accounts = view?.accounts || [];
-  for (const option of view?.via_options || []) {
-    const account = accounts.find(item => item.id === option.account_id);
-    const service = account?.service_name || account?.tool_name || option.account_id;
-    const several = accounts.filter(item => item.tool === account?.tool).length > 1;
-    toolOf(option.via_tool, option.via_tool_name).connections.push({
-      id: `account:${option.account_id}`, kind: "account", accountId: option.account_id,
-      label: `${service} plan${several ? ` (${account.name})` : ""}`,
-      name: `${service} (${option.via_tool_name})`,
-      hint: "Shares what is left of the plan.", blockedReason: option.blocked_reason || null,
-    });
-  }
-  return tools;
+  const choices = (view?.pool_providers || []).map(option => {
+    const maker = MAKERS[option.tool] || "";
+    const product = option.service_name || option.tool_name;
+    return {
+      id: option.tool, maker: product.startsWith(maker) ? "" : maker, product, tool: option.tool, toolName: option.tool_name,
+      note: hookNote(view, option.tool), blockedReason: option.blocked_reason || null,
+      ways: [
+        { kind: option.tool === "gh" ? "token" : "sign_in", label: "Sign in" },
+        ...(option.api_key ? [{ kind: "api_key", label: "API key", service: option.api_key.service, refusal: option.api_key.refusal || null }] : []),
+      ],
+    };
+  });
+  return view ? [...choices, { id: "local", maker: "", product: "Local model", toolName: "", blockedReason: null, ways: [{ kind: "local", label: "Local model" }] }] : [];
 }
 
-const VIEWS = new Set(["environments", "detail", "add"]);
+// The other tools that can use the plan of one account, for its details.
+function shareChoices(view, { id }) {
+  const account = view.accounts.find(item => item.id === id);
+  const used = new Set((view?.environments || []).filter(item => item.account_id === account.id).map(item => item.via_tool));
+  return (view?.via_options || []).filter(option => option.account_id === account.id && !used.has(option.via_tool)).map(option => ({
+    tool: option.via_tool, toolName: option.via_tool_name, name: `${account.service_name || account.tool_name} (${option.via_tool_name})`,
+    blockedReason: option.blocked_reason || null, note: hookNote(view, option.via_tool),
+  }));
+}
+
+// Every tool gwt supports, one row each (tools-and-accounts FR-028): its name
+// and what can be done with it. `tools` is the state of `supported-agents.js`,
+// `column` the rows of `accountColumn`; the row has the shape the first setup
+// draws (`InitialSetup.jsx`).
+export function toolRows(tools, column, choices, shown = {}) {
+  const busy = Object.values(tools?.maintenanceByAgent || {}).some(result => result.pending);
+  return (tools?.agents || []).map(agent => {
+    const result = tools.maintenanceByAgent?.[agent.id];
+    const accounts = column.filter(row => row.tools.some(tool => tool.id === agent.id));
+    const row = {
+      id: agent.id, name: agent.name, state: agent.installed ? "ready" : "missing", detail: "", actions: [],
+      opens: agent.installed, installed: agent.installed, version: agent.installed_version || null, latest: agent.available_version || null,
+      latestError: agent.update_check_error || null, upToDate: agent.up_to_date, updateAvailable: agent.update_available,
+      items: accounts.map(({ id, title, name, state }) => ({ id, title, name, state })),
+      canAdd: choices.some(choice => choice.tool === agent.id && !choice.blockedReason),
+      error: result && !result.pending && result.success === false ? result.message : "",
+    };
+    const act = (kind, label, primary = false, disabled = false) => row.actions.push({ kind, label, primary, disabled });
+    if (result?.pending) return { ...row, busy: agent.installed ? "Updating" : "Installing" };
+    if (agent.installed) {
+      if (agent.update_available) act("update", "Update", false, busy);
+      if (accounts.length) {
+        row.accounts = { label: `${accounts.length} account${accounts.length === 1 ? "" : "s"}`, open: shown.accounts === agent.id, names: row.items };
+      }
+      if (row.canAdd) act("addAccount", "Add account", !accounts.length);
+      return row;
+    }
+    const { install: plan, needs_node: needsNode, install_page: page } = agent;
+    const byHand = needsNode || !plan;
+    if (shown.plan !== agent.id) {
+      act("plan", row.error ? "Try again" : byHand && !needsNode ? "How to install" : "Install");
+      if (row.error && plan) Object.assign(row, { command: plan.command, help: "To install it yourself, run this in a terminal." });
+      return row;
+    }
+    act("cancelPlan", byHand ? "Close" : "Cancel");
+    if (needsNode) row.help = "It needs Node.js, which is not installed. Install Node.js as nodejs.org describes, then open this again.";
+    else if (!plan) Object.assign(row, { command: page || "", help: `Its maker offers no command that installs it. ${page ? "Install it as this page describes." : "Install it yourself."}` });
+    else {
+      Object.assign(row, { command: plan.command, help: planText(plan) });
+      act("install", "Install now", true, busy);
+    }
+    return row;
+  });
+}
+
+const VIEWS = new Set(["environments", "detail", "add", "tools", "tool"]);
 // Links from before sign-ins and environments became one list.
 const FORMER_VIEWS = { accounts: "environments", account: "detail", edit: "detail" };
 
@@ -421,22 +509,37 @@ export function createToolNavigation(parent, actions) {
 // the backend (`execution_environments`); the usage snapshot and the tool
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
-  document, projectUrl = null, usageModel, supportedAgentsModel, getAccountUsage,
-  toolActions, onOpenToolManagement, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, send = () => {}, scheduleFrame,
+  document, projectUrl = null, usageModel, supportedAgents, getAccountUsage,
+  toolActions, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
   let login = null;
   // Whether this screen is waiting for an answer to its own request.
   let pending = false;
+  // The order the person made, shown until every move is answered.
+  let order = null;
+  let moves = 0;
+  // Which tool shows its accounts, or how it is installed.
+  let shown = {};
+  const supportedAgentsModel = supportedAgents?.model;
   const derive = () => {
     const snapshot = usageModel.read();
     const agents = supportedAgentsModel?.read()?.agents ?? null;
     const accounts = accountRows(snapshot);
+    const rows = connectionRows(definitions, accountPools(definitions, accounts), environmentRows(definitions, snapshot, agents));
+    const column = accountColumn(definitions && order ? { ...definitions, account_order: order } : definitions, rows);
+    const choices = addChoices(definitions);
+    const tools = supportedAgentsModel?.read();
     return {
       loaded: definitions != null,
       definitions,
-      rows: connectionRows(definitions, accountPools(definitions, accounts), environmentRows(definitions, snapshot, agents)),
-      choices: addChoices(definitions),
+      rows,
+      column,
+      choices,
+      tools: toolRows(tools, column, choices, shown),
+      toolsLoaded: agents != null,
+      autoUpdate: tools?.autoUpdateDraft ?? tools?.autoUpdate ?? false,
+      toolsError: tools?.maintenanceByAgent?.[""]?.success === false ? tools.maintenanceByAgent[""].message : "",
       laterProjects: (definitions?.later_projects || []).map(project => ({
         id: project.project_key, title: project.title, signInsOnly: Boolean(project.sign_ins_only),
         url: projectUrl ? `${projectUrl(project.project_key)}?view=settings` : null,
@@ -446,11 +549,11 @@ export function createExecutionEnvironments({
     };
   };
   const model = createUiStateStore({
-    ...derive(), view: { name: "environments", key: null }, error: null, saving: false, saved: false,
+    ...derive(), view: { name: "environments", key: null }, error: null, saving: false, saved: false, look: null,
   }, { scheduleFrame });
   const refresh = () => model.update(state => ({ ...state, ...derive() }));
   const releases = [usageModel.subscribe(state => state, refresh)];
-  if (supportedAgentsModel) releases.push(supportedAgentsModel.subscribe(state => state.agents, refresh));
+  if (supportedAgentsModel) releases.push(supportedAgentsModel.subscribe(state => state, refresh));
   // What to show once the pending request is answered.
   let afterSave = null;
   function open(requested = "environments", key = null) {
@@ -458,9 +561,15 @@ export function createExecutionEnvironments({
     if (!VIEWS.has(name)) return;
     closeLogin(false);
     afterSave = null;
+    if (name === "tools" || name === "tool") {
+      if (!["tools", "tool"].includes(model.read().view.name)) {
+        shown = {};
+        send({ kind: "list_supported_agents" });
+      }
+    }
     model.update(state => ({
-      ...state, error: null, saved: false,
-      view: { name, key: name === "detail" ? key : null },
+      ...state, ...derive(), error: null, saved: false, look: null,
+      view: { name, key: name === "environments" || name === "tools" ? null : key },
     }));
   }
   function request(message, next = null) {
@@ -473,6 +582,8 @@ export function createExecutionEnvironments({
   function applyView(view) {
     definitions = view;
     pending = false;
+    moves = Math.max(0, moves - 1);
+    if (!moves) order = null;
     const next = afterSave;
     afterSave = null;
     model.update(state => ({
@@ -487,7 +598,14 @@ export function createExecutionEnvironments({
     if (!pending) return;
     pending = false;
     afterSave = null;
-    model.update(state => ({ ...state, saving: false, saved: false, error: message }));
+    moves = 0;
+    order = null;
+    model.update(state => ({ ...state, ...derive(), saving: false, saved: false, error: message }));
+  }
+  // `model_server_look`: what a server offers, before anything is saved.
+  function applyLook(event) {
+    model.update(state => (state.look?.address === event.address
+      ? { ...state, look: { ...state.look, checking: false, found: event.look || null, error: event.error || null } } : state));
   }
   function applyLoginEvent(event) {
     if (event.kind === "pool_account_login_started") {
@@ -538,13 +656,29 @@ export function createExecutionEnvironments({
   }
   if (definitionsModel) {
     releases.push(definitionsModel.subscribe(state => state.view, view => { if (view) applyView(view); }));
+    releases.push(definitionsModel.subscribe(state => state.look, look => { if (look) applyLook(look); }));
     releases.push(definitionsModel.subscribe(state => state.refusal, refusal => { if (refusal) applyError(refusal.message); }));
   }
   const container = createDetachedIslandContainer(document);
   if (loginEventModel) releases.push(loginEventModel.subscribe(state => state, event => { if (event) applyLoginEvent(event); }));
   const island = mountIsland("execution-environments", container, {
-    store: model, getAccountUsage, onNavigate: open, toolActions, onOpenToolManagement, onSetUsageCollection,
-    onAdd: input => request({ kind: "add_execution_environment", ...input }, { name: "environments", key: null }),
+    store: model, getAccountUsage, onNavigate: open, toolActions, onSetUsageCollection,
+    onTool: (kind, id) => {
+      if (kind === "accounts") shown = { accounts: shown.accounts === id ? null : id };
+      else if (kind === "plan") shown = { plan: id };
+      else if (kind === "cancelPlan") shown = {};
+      else if (kind === "addAccount") { open("add", id); return; }
+      else if (kind === "account") { open("detail", id); return; }
+      else if (kind === "open") { open("tool", id); return; }
+      else {
+        shown = {};
+        supportedAgents.send({ kind: "maintain_supported_agent", agent_id: id, action: kind });
+      }
+      refresh();
+    },
+    onCopy: text => document.defaultView.navigator.clipboard?.writeText(text),
+    onAutoUpdate: enabled => supportedAgents.send({ kind: "set_agent_auto_update", enabled }),
+    onAdd: input => request({ kind: "add_execution_environment", ...input }),
     onCheckAgain: () => request({ kind: "get_execution_environments" }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
@@ -553,12 +687,26 @@ export function createExecutionEnvironments({
     onSetProjectLater: on => request({ kind: "set_project_takes_later", on }),
     onSetProjectSignIn: (id, on) => request({ kind: "set_project_sign_in", account_id: id, on }),
     onSetProjectDocker: (id, docker) => request({ kind: "set_project_environment_docker", environment_id: id, ...docker }),
-    onMove: (id, direction) => {
-      const { rows } = model.read();
-      const row = rows.find(item => item.id === id);
-      const message = row && moveRequest(row, rows, direction);
-      if (message) request(message);
+    onMove: (id, to) => {
+      const message = moveRequest(model.read().column, id, to);
+      if (!message) return;
+      order = message.account_ids;
+      moves += 1;
+      refresh();
+      request(message);
     },
+    onUse: (account_id, on) => request({ kind: "set_account_used", account_id, on }),
+    onSaveApiKey: (tool, key) => request({ kind: "save_api_key_account", tool, key }, { name: "environments", key: null }),
+    // The key is asked for again when the server is added: no state keeps it.
+    onLook: (address, key) => {
+      model.update(state => ({ ...state, error: null, look: { address, checking: true, found: null, error: null } }));
+      if (send({ kind: "model_server", action: { kind: "look", address, ...(key && { key }) } }) === "unavailable") {
+        applyLook({ address, error: "The connection is unavailable. Try again when it reconnects." });
+      }
+    },
+    onForgetLook: () => { if (model.read().look) model.update(state => ({ ...state, look: null })); },
+    onAddServer: input => request({ kind: "model_server", action: { kind: "add", ...input } }, { name: "environments", key: null }),
+    onChangeServer: action => request({ kind: "model_server", action }, action.kind === "delete" ? { name: "environments", key: null } : null),
     onUseForPm: (id, used) => {
       const { rows } = model.read();
       const row = rows.find(item => item.id === id);
@@ -575,7 +723,6 @@ export function createExecutionEnvironments({
     onAddPoolAccount: tool => request({ kind: "add_pool_account", tool }),
     onSignInPoolAccount: account_id => request({ kind: "sign_in_pool_account", account_id }),
     onSaveCopilotAccount: (account_id, login, token) => request({ kind: "save_copilot_account", account_id, login, token }),
-    onUsePoolAccount: account_id => request({ kind: "use_pool_account", account_id }),
     onDeletePoolAccount: account_id => request({ kind: "delete_pool_account", account_id }, { name: "environments", key: null }),
     onResumeNextPoolAccount: id => request({ kind: "resume_next_pool_account", id }),
     onMountLoginTerminal: mountLoginTerminal, onCloseLogin: () => closeLogin(),
@@ -601,7 +748,9 @@ export function createExecutionEnvironments({
       login = null;
       pending = false;
       afterSave = null;
-      model.update(state => ({ ...state, login: null, saving: false, error: message }));
+      moves = 0;
+      order = null;
+      model.update(state => ({ ...state, login: null, saving: false, error: message, look: null }));
     }
   }
   return { element: container, open, reload, refreshVisibleAccounts, closeLogin, connectionLost, dispose };

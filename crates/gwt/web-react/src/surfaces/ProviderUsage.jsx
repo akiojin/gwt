@@ -239,8 +239,8 @@ export function UsageSettings({ openAccounts }) {
   return (
     <div className="settings-section">
       <h3>Usage &amp; Limits</h3>
-      <p className="settings-hint">What is left of each plan, reset times and limits are shown on the execution environments.</p>
-      <button type="button" className="wizard-button" onClick={openAccounts}>Open execution environments</button>
+      <p className="settings-hint">What is left of each plan, reset times and limits are shown on the accounts.</p>
+      <button type="button" className="wizard-button" onClick={openAccounts}>Open accounts</button>
     </div>
   );
 }

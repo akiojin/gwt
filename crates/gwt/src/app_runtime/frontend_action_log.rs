@@ -999,6 +999,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::SignInPoolAccount { .. }
         | FrontendEvent::SaveCopilotAccount { .. }
         | FrontendEvent::SaveApiKeyAccount { .. }
+        | FrontendEvent::ModelServer { .. }
         | FrontendEvent::MovePoolAccount { .. }
         | FrontendEvent::UsePoolAccount { .. }
         | FrontendEvent::SetAccountOrder { .. }

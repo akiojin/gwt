@@ -416,6 +416,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),
     (
+        "ModelServer",
+        "Add or change a local model on gwt's Accounts screen. The user chooses where the work is sent.",
+    ),
+    (
         "OwnMachines",
         "Enter or turn off the address the user's own computers share through in gwt's Settings, under System.",
     ),

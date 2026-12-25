@@ -36,18 +36,46 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
     } });
     const environment = (id: string, account_id: string, via_tool: string, via_tool_name: string, name: string, kind = "set") => ({
       id, name, kind, account_id, account_name: name, via_tool, via_tool_name, runtime: {}, tool_installed: true, projects: [] });
-    const account = (id: string, tool: string, name: string, tool_name: string, service_name: string) => ({ id, tool, name, tool_name, service_name, sign_in: "signed_in" });
+    const account = (id: string, tool: string, tool_name: string, service_name: string, more = {}) => ({
+      id, tool, name: id, tool_name, service_name, sign_in: "signed_in", ...more });
     const environments = {
       model_choices: {}, active_sessions: [], agent_priorities: {}, windows_shell_supported: false, tools_without_hooks: ["gh"],
-      accounts: [account("claude", "claude", "Claude Code 1", "Claude Code", "Claude"), account("claude-2", "claude", "Claude Code 2", "Claude Code", "Claude"),
-        account("codex", "codex", "Codex 1", "Codex", "ChatGPT")],
+      accounts: [account("claude", "claude", "Claude Code", "Claude", { email: "dev@example.com" }),
+        account("claude-2", "claude", "Claude Code", "Claude", { email: "team@example.com", sign_in: "signed_out" }),
+        account("codex", "codex", "Codex", "ChatGPT", { email: "dev@example.com", given_name: "Night work" }),
+        account("claude-3", "claude", "Claude Code", "Claude", { key_end: "4f2a" })],
+      account_order: ["claude", "codex", "claude-2", "claude-3", "local:1"], accounts_off: ["claude-3"],
+      model_servers: [{ id: "local:1", name: "192.168.0.20:1234", address: "http://192.168.0.20:1234", key_end: "9c1d", model: "qwen3-coder",
+        models: ["qwen3-coder", "gpt-oss"], tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] }],
       environments: [environment("claude", "claude", "claude", "Claude Code", "Claude Code"), environment("codex", "codex", "codex", "Codex", "Codex"),
         environment("codex:hermes", "codex", "hermes", "Hermes Agent", "ChatGPT (Hermes Agent)", "via")],
       pm: { saved: true, entries: ["claude", "codex", "codex:hermes"].map(environment_id => ({ environment_id })), available: [] },
-      pool_providers: [{ tool: "claude", tool_name: "Claude Code", service_name: "Claude" }, { tool: "codex", tool_name: "Codex", service_name: "ChatGPT" },
-        { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" }],
+      pool_providers: [{ tool: "claude", tool_name: "Claude Code", service_name: "Claude", api_key: { service: "Anthropic" } },
+        { tool: "codex", tool_name: "Codex", service_name: "ChatGPT", api_key: { service: "OpenAI" } },
+        { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" },
+        { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", blocked_reason: "This tool is not installed. Install it first." }],
       via_options: [{ account_id: "claude", via_tool: "hermes", via_tool_name: "Hermes Agent", blocked_reason: "A Claude plan works only in Claude Code." }],
     };
+    const plan = (command: string, source: string) => ({ command, source, may_edit_shell_startup: source !== "npm" });
+    const supported = (id: string, name: string, more = {}) => ({ id, name, installed: false, update_available: false, up_to_date: false, ...more });
+    const tools = { kind: "supported_agent_list", auto_update: false, maintenance_pending: false, agents: [
+      supported("claude", "Claude Code", { installed: true, installed_version: "2.1.3", available_version: "2.1.3", up_to_date: true }),
+      supported("codex", "Codex", { installed: true, installed_version: "0.164.0", available_version: "0.165.0", update_available: true }),
+      supported("grok", "Grok Build", { install: plan("npm install -g @xai-official/grok", "npm") }),
+      supported("agy", "Antigravity CLI", { install: plan("curl -fsSL https://antigravity.google/cli/install.sh | bash", "antigravity.google") }),
+      supported("gh", "GitHub Copilot", { installed: true, installed_version: "1.0.4", update_check_error: "The npm registry did not answer." }),
+      supported("muse", "Muse Code", { install: plan("curl -fsSL https://dev.meta.ai/install.sh | bash", "dev.meta.ai") }),
+      supported("qwen", "Qwen Code", { install: plan("npm install -g @qwen-code/qwen-code", "npm"), needs_node: true }),
+      supported("zcode", "ZCode", { install_page: "https://zcode.z.ai/en/docs/install" }),
+    ] };
+    const quota = (kind: string, used_percent: number) => ({ kind, used_percent, resets_at: "2030-01-02T03:00:00Z" });
+    const usage = { kind: "provider_usage", sessions: [], providers: [
+      { provider: "claude_code", display_name: "Claude Code", short_label: "CC", default_account_id: "claude" },
+      { provider: "codex", display_name: "Codex", short_label: "CX", default_account_id: "codex" },
+    ], accounts: [
+      { provider: "claude_code", pool_account_id: "claude", state: { kind: "ok" }, windows: [quota("five_hour", 12), quota("weekly", 58)] },
+      { provider: "codex", pool_account_id: "codex", state: { kind: "ok" }, windows: [quota("weekly", 34)] },
+    ] };
     class FixtureWebSocket extends EventTarget {
       static CONNECTING = 0;
       static OPEN = 1;
@@ -67,7 +95,22 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         if (message.kind === "frontend_ready") this.reply({ kind: "hub_state", hub: { app_version: "9.9.9", projects: [], recent_projects: [] } });
         if (message.kind === "get_first_run_setup") this.reply(view({ created: !needsSetup, pm: { member_id: "p", name: "Mio" },
           agents: [{ member_id: "a", name: "Ren", issues: [7] }, { member_id: "b", name: "Sora", speed: "fast" }] }, needsSetup));
-        if (message.kind === "get_execution_environments") this.reply({ kind: "execution_environments", view: environments });
+        if (message.kind === "get_execution_environments") {
+          this.reply(usage);
+          this.reply({ kind: "execution_environments", view: environments });
+        }
+        if (message.kind === "list_supported_agents") this.reply(tools);
+        if (message.kind === "maintain_supported_agent") {
+          this.reply({ kind: "supported_agent_maintenance", agent_id: message.agent_id, pending: true, message: "Agent maintenance is in progress." });
+          setTimeout(() => this.reply({ kind: "supported_agent_maintenance", agent_id: message.agent_id, pending: false, success: false,
+            message: "npm could not write to its folder. Check its permissions, then try again." }), 50);
+        }
+        if (message.kind === "set_account_order") {
+          environments.account_order = message.account_ids;
+          this.reply({ kind: "execution_environments", view: { ...environments } });
+        }
+        if (message.kind === "model_server" && message.action.kind === "look") this.reply({ kind: "model_server_look", address: message.action.address,
+          look: { models: ["qwen3-coder", "gpt-oss"], tools: environments.model_servers[0].tools, sends_in_clear: false } });
         if (message.kind === "get_setup_checks") this.reply({ kind: "setup_checks", checks: found, can_continue: !bare });
         if (message.kind === "github_apps") this.reply({ kind: "github_apps", view: {
           repository: "", identity: { kind: "login" }, others: [], leftovers: [],
@@ -165,7 +208,7 @@ test.describe("Opening a project", () => {
   });
 });
 
-test.describe("Agents and execution environments of this computer", () => {
+test.describe("Agents and accounts of this computer", () => {
   test("agents-and-environments FR-008: agents are changed outside a project", async ({ page }, info) => {
     await openHub(page, info, "?view=agents", false);
     await expect(page.locator("[data-crew-member]")).toHaveCount(3);
@@ -175,14 +218,93 @@ test.describe("Agents and execution environments of this computer", () => {
     await picture(page, info, "agents-edit");
   });
 
-  test("agents-and-environments FR-001: one row for a tool and what it connects to", async ({ page }, info) => {
+  test("tools-and-accounts FR-020: every account in the order of use, one row each", async ({ page }, info) => {
     await openHub(page, info, "?view=environments", false);
-    await expect(page.getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();
-    await expect(page.getByText("Claude Code 2", { exact: true }).first()).toBeVisible();
-    await picture(page, info, "environments-list");
-    await page.getByRole("button", { name: "Add an execution environment" }).click();
-    await expect(page.getByRole("radio", { name: /GitHub Copilot/ })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Accounts", exact: true })).toBeVisible();
+    const rows = page.locator("[data-account]");
+    const order = () => rows.evaluateAll(items => items.map(item => (item as HTMLElement).dataset.account));
+    await expect.poll(order).toEqual(["claude", "codex", "claude-2", "claude-3", "local:1"]);
+    await picture(page, info, "accounts-list");
+    expect(await rows.evaluateAll(items => items.flatMap(item => [...item.querySelectorAll(".op-usage-win")])
+      .filter(item => item.scrollWidth > item.clientWidth).length), "the usage stays inside its row on a phone").toBe(0);
+
+    // The row itself moves, with its buttons or by its handle.
+    await rows.nth(2).getByRole("button", { name: "Use Claude team@example.com earlier" }).click();
+    await expect.poll(order).toEqual(["claude", "claude-2", "codex", "claude-3", "local:1"]);
+    await expect.poll(() => rows.evaluateAll(items => items.some(item => item.getAnimations().length > 0))).toBe(false);
+    const handle = await rows.nth(0).locator(".gwt-account__grip").boundingBox();
+    const below = await rows.nth(1).boundingBox();
+    await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handle!.x + handle!.width / 2, below!.y + below!.height * 0.9, { steps: 6 });
+    await page.mouse.up();
+    await expect.poll(order).toEqual(["claude-2", "claude", "codex", "claude-3", "local:1"]);
+  });
+
+  test("tools-and-accounts FR-005: an account is added as a plan, an API key or a local model", async ({ page }, info) => {
+    await openHub(page, info, "?view=environments", false);
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    await expect(page.locator('[data-maker="agy"]')).toBeDisabled();
+    await picture(page, info, "accounts-add");
+    await page.locator('[data-maker="gh"]').click();
     await expect(page.getByText("gwt cannot stop a forbidden command in this tool.")).toBeVisible();
-    await picture(page, info, "environments-add");
+    await page.getByRole("button", { name: "← Choose another" }).click();
+    await page.locator('[data-maker="claude"]').click();
+    await page.getByRole("button", { name: "API key", exact: true }).click();
+    await expect(page.getByText("Anthropic bills you for what gwt uses with it.")).toBeVisible();
+    await picture(page, info, "accounts-add-api-key");
+    await page.getByRole("button", { name: "← Choose another" }).click();
+    await page.locator('[data-maker="local"]').click();
+    await page.getByLabel("Address").fill("http://localhost:11434");
+    await page.getByRole("button", { name: "Check the connection" }).click();
+    await page.getByLabel("Model").selectOption("gpt-oss");
+    await picture(page, info, "accounts-add-local-model");
+  });
+
+  test("tools-and-accounts FR-018: an account and a local model have their own details", async ({ page }, info) => {
+    await openHub(page, info, "?view=environments", false);
+    await page.locator('[data-account="codex"] .gwt-env__open').click();
+    await expect(page.getByRole("heading", { level: 1, name: "OpenAI ChatGPT" })).toBeVisible();
+    await picture(page, info, "accounts-detail");
+    await page.getByRole("button", { name: "← Accounts" }).click();
+    await page.locator('[data-account="local:1"] .gwt-env__open').click();
+    await expect(page.getByRole("button", { name: "Read the list again" })).toBeVisible();
+    await picture(page, info, "accounts-local-model");
+  });
+
+  test("tools-and-accounts FR-028: a tool is a row with its name and its buttons", async ({ page }, info) => {
+    await openHub(page, info, "?view=environments", false);
+    await page.getByRole("button", { name: "Tools section" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();
+    const list = page.getByRole("list", { name: "Tools", exact: true });
+    const row = (id: string) => list.locator(`[data-setup-check="${id}"]`);
+    await expect(list.locator("[data-setup-check]")).toHaveCount(8);
+    await list.getByRole("button", { name: "4 accounts: Claude Code" }).click();
+    await expect(row("claude").getByRole("button", { name: "dev@example.com" })).toBeVisible();
+    await picture(page, info, "tools-list");
+
+    // What installing does comes first; a failure stays on its own row.
+    const started = () => page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "maintain_supported_agent"));
+    await list.getByRole("button", { name: "Install: Qwen Code" }).click();
+    await expect(row("qwen")).toContainText("It needs Node.js");
+    await list.getByRole("button", { name: "Install: Grok Build" }).click();
+    await expect(row("grok")).toContainText("npm install -g @xai-official/grok");
+    expect(await started()).toEqual([]);
+    await picture(page, info, "tools-install");
+    await list.getByRole("button", { name: "Install now: Grok Build" }).click();
+    await expect(row("grok").getByRole("alert")).toContainText("npm could not write to its folder.");
+    await expect(list.getByRole("alert")).toHaveCount(1);
+    expect(await started()).toEqual([{ kind: "maintain_supported_agent", agent_id: "grok", action: "install" }]);
+    await picture(page, info, "tools-install-failed");
+
+    await page.getByRole("button", { name: "Details for GitHub Copilot" }).click();
+    await expect(page.getByText("The npm registry did not answer.")).toBeVisible();
+    await expect(page.getByText("Up to date")).toHaveCount(0);
+    await page.getByRole("button", { name: "← Tools" }).click();
+    await page.getByRole("button", { name: "Details for Codex" }).click();
+    await expect(page.getByRole("region", { name: "Accounts it uses" })).toContainText("Night work");
+    await picture(page, info, "tools-detail");
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Add an OpenAI ChatGPT account" })).toBeVisible();
   });
 });
