@@ -55,7 +55,7 @@ import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfac
 import { IssueDetail } from "../surfaces/IssueDetail.jsx";
 import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
-import { OpenProjectPathDialog, OpenProjectPathForm } from "../surfaces/OpenProjectPath.jsx";
+import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
@@ -102,7 +102,6 @@ const islands = Object.freeze({
   "hub-projects": HubProjects,
   "issue-other": IssueOther,
   "open-project-path-dialog": OpenProjectPathDialog,
-  "open-project-path-form": OpenProjectPathForm,
   "project-entry": ProjectEntry,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,

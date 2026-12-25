@@ -53,13 +53,6 @@ export function createFolderPickerController({ send, onChange, onSelected }) {
   };
 }
 
-// The element holds a field for a folder's path; the caller places it.
-export function createOpenProjectPathForm(document, onOpen) {
-  const element = createDetachedIslandContainer(document);
-  mountIsland("open-project-path-form", element, { onOpen });
-  return element;
-}
-
 export function createOpenProjectPathDialog(document, { onChoose, onOpen }) {
   const model = createUiStateStore({ open: false, awaitingOpen: null, pending: false, message: "", path: "" });
   const element = createDetachedIslandContainer(document);

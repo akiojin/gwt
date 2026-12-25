@@ -34,10 +34,8 @@ test("Hub open results commit shared state and reject bypass rendering", () => {
   assert.deepEqual(clean.filter(finding => /receive>(showNotice|showError)(>|$)/.test(finding.path)), []);
   const existing = new Set(keys(clean));
   for (const [kind, bypass] of [
-    ['project_opened', 'notice.hidden = false;'],
-    ['project_opened', 'showNotice(event);'],
-    ['project_open_error', 'error.textContent = event.message;'],
-    ['project_open_error', 'showError(event.message);'],
+    ['project_opened', 'doc.body.hidden = false;'],
+    ['project_open_error', 'doc.body.textContent = event.message;'],
   ]) {
     const marker = `if (event.kind === "${kind}") {`;
     const mutated = hub.replace(marker, `${marker} ${bypass}`);
