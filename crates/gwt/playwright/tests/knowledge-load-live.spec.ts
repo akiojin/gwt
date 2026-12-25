@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
@@ -209,7 +210,7 @@ test.describe("Issue cache load (live backend, Issue #5543)", () => {
         for (const name of ["started", "release", "resumed", "completed"]) await rm(join(gateDirectory, name), { force: true });
         await writeFile(join(gateDirectory, "work-items-path"), `${join(state, "works.json")}\n`);
         phase = "first";
-        await page.locator('.op-rail [data-surface="issues"]').click();
+        await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
         const issueWindow = page.locator('.workspace-window[data-preset="issue"]').last();
         await expect(issueWindow).toBeVisible();
         await expect(issueWindow.locator('.settings-root')).toHaveCount(0);

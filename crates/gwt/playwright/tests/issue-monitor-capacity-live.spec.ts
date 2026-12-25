@@ -75,7 +75,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const createdSettings = !(await settings.count());
       const issues = settings.locator('[data-settings-panel="issues"]');
-      const showIssues = () => page.getByRole("button", { name: "Issues", exact: true }).click();
+      const showIssues = () => page.locator('.project-screens [data-surface="issues"]').click();
       const openIssuesSettings = async () => {
         const savedPolicy = await readFile(machinePreferences, "utf8"), writes = capacityWrites.length;
         await showIssues();

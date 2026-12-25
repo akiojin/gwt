@@ -131,8 +131,8 @@ test.describe("Specs", () => {
     await installEmbeddedRoutes(page);
     await installSpecsBackend(page, options);
     await page.goto(APP_URL);
-    await chooseInNavigation(page, '.op-rail__surface[data-surface="specs"]');
-    await expect(page.locator('.op-rail__surface[data-surface="specs"]')).toHaveAttribute("aria-pressed", "true");
+    await chooseInNavigation(page, '.project-screens [data-surface="specs"]');
+    await expect(page.locator('.project-screens [data-surface="specs"]')).toHaveAttribute("aria-current", "page");
     return page.locator(".project-specs");
   }
 

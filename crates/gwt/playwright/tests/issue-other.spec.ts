@@ -401,7 +401,7 @@ test("Other stays authoritative under search and queue columns, with no Workspac
   const other = page.locator("details.issue-other-group");
   await expect(other).not.toHaveAttribute("open");
   await expect(row(page, "other-paused")).toBeHidden();
-  await expect(page.locator("#op-workspace-overview-entry")).toHaveAccessibleName("Issues");
+  await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAccessibleName("Tasks");
   await expect(page.locator(".workspace-window.surface-work")).toHaveCount(0);
   await other.locator("summary").click();
   await expect(row(page, "other-paused")).toBeVisible();

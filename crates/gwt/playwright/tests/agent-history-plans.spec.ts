@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 // Issue #7649 (SPEC #7007 T-031): agent history and planned assignments.
 //
@@ -33,18 +34,18 @@ test.describe("Agent history and planned assignments", () => {
     expect(errors.get(page), "zero console/page errors").toEqual([]);
   });
 
-  const rail = (page: Page) => page.locator('.op-rail__surface[data-surface="agents"]');
+  const rail = (page: Page) => page.locator('.project-screens [data-surface="agents"]');
   const header = (page: Page) => page.locator('[data-destination="agents"]');
   const surface = (page: Page) => page.locator(".split-pane .agents-surface");
 
   test("AC-1/AC-2: the rail's Agent history lists every member's history and the assignment plan", async ({ page }) => {
-    await rail(page).click();
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await expect(surface(page).locator("h2")).toHaveText("Agent history");
     await expect(rail(page)).toHaveText("Agent history");
-    await expect(page.locator("#app-tools [data-surface=pm], #op-pm-settings-button")).toHaveCount(0);
+    await expect(page.locator(".project-screens [data-surface=pm], #op-pm-settings-button")).toHaveCount(0);
     await expect(surface(page).getByText(/Agent roster in the header/)).toBeVisible();
     await expect(surface(page).locator('[data-action=add]:visible, [data-role=pm-project-operations]:visible, .roster-pm-identity:visible, .roster-order:visible, .roster-detail-heading:visible, [data-assignment-project=other]:visible')).toHaveCount(0);
-    await expect(rail(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(rail(page)).toHaveAttribute("aria-current", "page");
     await expect(header(page)).not.toHaveAttribute("aria-current", "page");
 
     const history = surface(page).getByRole("table", { name: "Agent history" });
@@ -79,7 +80,7 @@ test.describe("Agent history and planned assignments", () => {
     await expect(surface(page).locator(".roster-detail-heading")).toBeVisible();
     await expect(surface(page).locator("h2")).toHaveText("Agent roster");
     await expect(header(page)).toHaveAttribute("aria-current", "page");
-    await expect(rail(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(rail(page)).not.toHaveAttribute("aria-current", "page");
     await expect(surface(page).getByRole("list", { name: "Team members" }).locator(".roster-row")).toHaveCount(3);
     const assignment = surface(page).locator('[data-member-id="m2"] [data-assignment-project="other"]');
     await expect(assignment).toBeVisible();
@@ -94,7 +95,7 @@ test.describe("Agent history and planned assignments", () => {
     await expect(surface(page).locator(".roster-saved-settings")).toHaveCount(0);
 
     // The project's screen is one click away and shows them again.
-    await rail(page).click();
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await expect(surface(page).locator("h2")).toHaveText("Agent history");
     await expect(surface(page).getByRole("table", { name: "Agent history" })).toBeVisible();
     await expect(surface(page).getByText("Next planned issues")).toBeVisible();

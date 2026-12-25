@@ -762,8 +762,8 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
 test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280px and 400px", async ({ page }, info) => {
   const issues = page.locator('.workspace-window[data-preset="issue"]');
   const root = issues.locator(".issue-bridge-root");
-  const issuesRail = page.locator('.op-rail [data-surface="issues"]');
-  const settingsTool = page.locator('#app-tools [data-surface="settings"]');
+  const issuesRail = page.locator('.project-screens [data-surface="issues"]');
+  const settingsTool = page.locator('.project-screens [data-surface="settings"]');
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const controls = settings.locator("[data-settings-issues-controls]");
   const environments = settings.locator("[data-settings-environments]");
@@ -773,7 +773,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
     await info.attach(`independent-issues-settings-${name}`, { path, contentType: "image/png" });
   };
   await expect(issues).toBeInViewport({ ratio: 1 });
-  await expect(issuesRail).toHaveAttribute("aria-pressed", "true");
+  await expect(issuesRail).toHaveAttribute("aria-current", "page");
   await expect(issues.locator(".settings-root, .settings-tabs, .settings-heading")).toHaveCount(0);
   await expect(issues.locator(".title-text")).toHaveText("Issues");
   await expect(root.locator(".knowledge-search")).toBeVisible();
@@ -788,7 +788,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   const search = root.locator(".knowledge-search");
   await root.locator('[data-action="monitor-settings"]').click();
   await expect(settings).toBeVisible();
-  await expect(settingsTool).toHaveAttribute("aria-pressed", "true");
+  await expect(settingsTool).toHaveAttribute("aria-current", "page");
   await expect(settings.locator(".issue-bridge-root, .issue-queue-board, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator('[data-settings-tab="issues"]')).toContainText("This project");
@@ -814,11 +814,11 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "issues" } })));
   await expect(executionSettings).toBeFocused();
   await expect(page.locator(".issue-bridge-root")).toHaveCount(1);
-  await chooseInNavigation(page, '.op-rail [data-surface="issues"]');
+  await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
   await expect(root.locator(".knowledge-detail-title")).toHaveText("First backlog issue");
   await expect(search).toHaveValue("First");
   await expect(settings).toBeHidden();
-  await chooseInNavigation(page, '#app-tools [data-surface="settings"]');
+  await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
   await settings.locator('[data-settings-tab="issues"]').click();
   await expect(controls).not.toContainText(/labels/i);
   const autonomous = controls.getByRole("switch", { name: "Autonomous", exact: true });
@@ -826,12 +826,12 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await confirm(page, [3, 4]);
   await expect(autonomous).toBeFocused();
   await page.setViewportSize({ width: 400, height: 900 });
-  await chooseInNavigation(page, '.op-rail [data-surface="issues"]');
+  await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
   await expect(issues).toBeVisible();
   await expect(search).toHaveValue("First");
   await expect(issues.locator(".settings-tabs")).toHaveCount(0);
   await capture("issues-400");
-  await chooseInNavigation(page, '#app-tools [data-surface="settings"]');
+  await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
   await expect(settings).toBeVisible();
   await expect(settings.locator(".issue-bridge-root")).toHaveCount(0);
   await settings.locator('[data-settings-tab="issues"]').click();
@@ -842,7 +842,7 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   }));
   expect(settingsWidth.content, "400px settings controls fit without horizontal scrolling").toBeLessThanOrEqual(settingsWidth.visible + 1);
   await capture("settings-400");
-  await chooseInNavigation(page, '.op-rail [data-surface="issues"]');
+  await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
   await root.locator('[data-action="close-issue-preview"]').click();
   await expect(root).toHaveAttribute("data-preview-hidden", "true");
   await expect(root.locator(".knowledge-detail-pane")).toBeHidden();

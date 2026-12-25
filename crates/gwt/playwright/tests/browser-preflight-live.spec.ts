@@ -168,7 +168,7 @@ test.describe("managed browser preflight from the normal isolated source", () =>
     await gotoLiveGwt(page, fixture!.url, { enableTestBridge: true });
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(page.locator(".project-bar")).toBeVisible();
-    await expect(page.locator(".op-rail")).toBeVisible();
+    await expect(page.locator(".workspace-tools")).toBeVisible();
     const served = await page.request.get(new URL("/styles/tokens.css", fixture!.url).toString());
     expect(served.ok()).toBe(true);
     expect(sha(await served.body())).toBe(sha(await readFile(join(checkout, "crates/gwt/web/styles/tokens.css"))));

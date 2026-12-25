@@ -38,7 +38,7 @@ test.describe("Agent-prioritized focus cycling", () => {
     expect(new URL(page.url()).search).toBe("");
     // A window ID is not a Session ID: nothing similar may open instead.
     await openFixture(page, "?issue=4777&session=agent-waiting");
-    await expect(page.locator('.op-rail__surface[data-surface="issues"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
     await expect(agentTile(page, "agent-waiting")).toBeHidden();
     expect(new URL(page.url()).search).toBe("");
   });
@@ -51,7 +51,7 @@ test.describe("Agent-prioritized focus cycling", () => {
       await expect(agentTile(page, "agent-waiting")).toBeVisible();
     }
     await openFixture(page, "?issue=4777&session=ended-session");
-    await expect(page.locator('.op-rail__surface[data-surface="issues"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
     await expect(agentTile(page, "agent-waiting")).toBeHidden();
   });
 
@@ -118,7 +118,7 @@ test.describe("Agent-prioritized focus cycling", () => {
 
     // Start on another surface: cycling must bring Monitor back with the agent.
     const main = page.getByRole("region", { name: "Main pane", exact: true });
-    await chooseInNavigation(page, '.op-rail__surface[data-surface="issues"]');
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
     await expect(main).toHaveAttribute("data-surface", "issues");
     await settleAndClearMessages(page);
     await pressFocusCycle(page, "ArrowRight", "Control");

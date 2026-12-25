@@ -436,7 +436,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator(".gwt-home__head")).toBeInViewport();
     await expect(home.locator(".gwt-home__composer")).toBeInViewport();
     await expect(home.locator("[data-home-waitjump]")).toHaveText("3 decisions waiting");
-    await expect(page.locator('.app-head [data-destination="decisions"] .app-head__count')).toHaveText("3");
+    await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("3");
     await expect(page.locator('[data-destination="pm"]')).toHaveAttribute("aria-current", "page");
     // Nothing about a project beyond its name is on Home.
     await expect(page.locator("[data-hub-projects]")).toBeHidden();
@@ -492,7 +492,7 @@ test.describe("Home conversation with the Project Manager", () => {
     const resolved = home.locator("[data-home-resolved]");
     await expect(resolved.locator("summary")).toContainText("Fix the mapping and continue the import?");
     await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting");
-    await expect(page.locator('.app-head [data-destination="decisions"] .app-head__count')).toHaveText("2");
+    await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("2");
     expect(await resolved.evaluate(node => node.compareDocumentPosition(document.querySelector("[data-home-greeting]")!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
 
     // A free-form reply goes through the one composer, to the topic it names.
@@ -514,7 +514,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await topics.nth(0).getByRole("button", { name: "Decide later" }).click();
     await expect(topics.nth(0).getByRole("status")).toHaveText("Kept waiting. Nothing was decided.");
     await expect(home.locator("[data-home-waitjump]")).toHaveText("1 decision waiting");
-    await expect(page.locator('.app-head [data-destination="decisions"] .app-head__count')).toHaveText("1");
+    await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("1");
     const deferred = await page.evaluate(() => (window as any).__homeSent);
     expect(deferred).toHaveLength(3);
     expect(deferred[2]).toMatchObject({ kind: "home_defer_decision", project_key: alpha.project_key, decision_id: "d-new" });

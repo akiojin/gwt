@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { startExactRelaunchFixture } from "./_helpers/exact-relaunch";
 import { gotoLiveGwt, openLiveLaunchWizardForBranch, sendLiveGwtEvent } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 test("opens the Launch Wizard while an Issues window is frontmost", async ({ page }, info) => {
   test.skip(process.env.GWT_PLAYWRIGHT_LAUNCH_WIZARD_HELPER !== "1",
@@ -107,7 +108,7 @@ test("opens the Launch Wizard from the Issues window's Workspace row and Launch 
       await page.keyboard.press("Escape");
       await expect(page.locator("#wizard-modal")).toBeHidden();
       // An open wizard moves the view to Works; go back to the Issues window.
-      await page.locator('.op-rail__surface[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(issues).toBeVisible();
     }
     expect(await fixture.launches(), "opening the wizard never spawns a provider").toEqual([]);

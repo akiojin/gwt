@@ -23,7 +23,7 @@ test("UI trace feedback follows live save, repeated errors, and recovery", async
     await dialog.accept();
   });
   await gotoLiveGwt(page, base!, { enableTestBridge: true });
-  await expect(page.locator(".op-rail")).toBeVisible();
+  await expect(page.locator(".workspace-tools")).toBeVisible();
   await expect(page.locator("#op-palette-button")).toHaveCount(0);
 
   await uiTrace(page, "stop");

@@ -13,6 +13,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { installRepositoryBackend, REPOSITORY } from "./_helpers/repository-backend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 type Sent = { kind?: string; action?: string; branches?: string[]; delete_remote?: boolean };
 
@@ -28,9 +29,8 @@ async function open(page: Page) {
   await page.addInitScript(installRepositoryBackend, { fixture: REPOSITORY, appOrigin: new URL(APP_URL).origin, theme: theme() });
   await page.goto(APP_URL);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme());
-  const entry = page.locator('.op-rail__surface[data-surface="branches"]');
-  await entry.click();
-  await expect(entry).toHaveAttribute("aria-pressed", "true");
+  await chooseInNavigation(page, '.project-screens [data-surface="branches"]');
+  await expect(page.locator('.project-screens [data-surface="branches"]')).toHaveAttribute("aria-current", "page");
   const screen = page.locator(".repo-screen");
   await expect(screen.getByRole("heading", { level: 1, name: "Branches" })).toBeVisible();
   await expect(screen.locator("[data-repo-branch]")).toHaveCount(6);
