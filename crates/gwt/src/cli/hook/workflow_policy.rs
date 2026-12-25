@@ -2548,6 +2548,7 @@ JSON"#;
             ("pm.request_tasks.request_change", false),
             ("pm.shared_work.change", false),
             ("pm.team_work", true),
+            ("pm.team_work.change", false),
         ] {
             let event = HookEvent {
                 tool_name: Some("Bash".to_string()),

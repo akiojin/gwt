@@ -61,6 +61,11 @@ pub enum PmCommand {
     },
     /// Who works on which Issue of the repository, on any machine.
     TeamWork,
+    /// Offer the work on an Issue to another person, or answer such an offer.
+    TeamWorkChange {
+        issue: u64,
+        action: crate::request_task_sharing::team::TeamAction,
+    },
     ProjectExecutionStatus {
         operation_id: Option<String>,
     },
@@ -478,16 +483,24 @@ pub(super) fn run<E: CliEnv>(
             RequestTasksCall::RequestChange(&request),
             out,
         ),
-        PmCommand::TeamWork => {
-            let root =
-                crate::issue_cache::issue_cache_root_for_repo_path_or_detached(env.repo_path());
-            let view = crate::request_task_sharing::team::read(
-                &gwt_github::Cache::new(root),
+        PmCommand::TeamWork => team_work(env, out),
+        PmCommand::TeamWorkChange { issue, action } => {
+            let refused =
+                |error: &str| refusal(format!("pm.team_work.change on #{issue}: {error}"));
+            if !caller_is_registered_pm(env.repo_path()) {
+                return Err(refused(
+                    "requires this project's registered PM session; inspect pm.status",
+                ));
+            }
+            crate::request_task_sharing::team::act(
+                env.repo_path(),
                 env.client(),
+                issue,
+                &action,
                 gwt_core::timestamp::UtcTimestamp::now(),
             )
-            .map_err(|error| refusal(format!("pm.team_work: {error}")))?;
-            out.push_str(&serde_json::to_string(&view).map_err(super::serde_as_api_error)?);
+            .map_err(|error| refused(&error))?;
+            out.push_str(&serde_json::json!({"schema_version":1,"ok":true}).to_string());
             out.push('\n');
             Ok(0)
         }
@@ -1081,6 +1094,19 @@ pub(super) fn run<E: CliEnv>(
             Ok(0)
         }
     }
+}
+
+fn team_work<E: CliEnv>(env: &mut E, out: &mut String) -> Result<i32, SpecOpsError> {
+    let root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(env.repo_path());
+    let view = crate::request_task_sharing::team::read(
+        &gwt_github::Cache::new(root),
+        env.client(),
+        gwt_core::timestamp::UtcTimestamp::now(),
+    )
+    .map_err(|error| refusal(format!("pm.team_work: {error}")))?;
+    out.push_str(&serde_json::to_string(&view).map_err(super::serde_as_api_error)?);
+    out.push('\n');
+    Ok(0)
 }
 
 fn add_agent_member(repo: &Path, name: String, agent_id: String) -> io::Result<AgentMember> {

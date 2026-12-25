@@ -16,16 +16,21 @@ use std::{
 
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_github::{
-    issue_auto_claim::{claimed_work, ClaimWork},
+    issue_auto_claim::{
+        claimed_work, decline_hand_over, hand_over_offer, offer_hand_over, withdraw_hand_over,
+        ClaimStatus, ClaimWork, HandOverOffer, HandOverOutcome, NewHandOver,
+    },
     Cache, CommentSnapshot, FetchResult, IssueClient, IssueNumber, IssueState,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::issue_work;
 use crate::IssueMonitorState;
 
 /// How many Issues one read asks GitHub about.
 const MAX_FRESH: usize = 30;
+/// How long an offer keeps an Issue for the person it is made to.
+const OFFER_SECONDS: i64 = 24 * 60 * 60;
 
 type ByClaim = BTreeMap<String, ClaimWork>;
 
@@ -66,6 +71,7 @@ pub(crate) fn progress(project_root: &Path, claim_id: &str) -> Option<ClaimWork>
 pub struct TeamView {
     pub schema_version: u32,
     pub work: Vec<TeamWork>,
+    pub hand_overs: Vec<TeamHandOver>,
     /// Issues whose last state came from this machine's copy because GitHub
     /// was not asked or did not answer.
     pub not_fresh: Vec<u64>,
@@ -87,7 +93,43 @@ pub struct TeamWork {
     pub claimed_until: String,
 }
 
-/// Every open Issue somebody works on. The local copy says where a claim is;
+/// Stopped work one person offers to another. Nobody else starts the Issue
+/// until `reserved_until`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TeamHandOver {
+    pub issue: u64,
+    pub title: String,
+    pub from: Option<String>,
+    pub from_this_machine: bool,
+    pub to: String,
+    pub branch: Option<String>,
+    pub offered_at: String,
+    pub reserved_until: String,
+    /// The person said no. The Issue is open to everyone again.
+    pub declined: bool,
+}
+
+impl TeamHandOver {
+    fn new(issue: u64, title: &str, offer: HandOverOffer) -> Self {
+        Self {
+            issue,
+            title: title.to_string(),
+            from: offer.from,
+            from_this_machine: is_here(&offer.claim.owner),
+            to: offer.to,
+            branch: offer.branch,
+            offered_at: offer.claim.heartbeat_at,
+            reserved_until: offer.claim.expires_at,
+            declined: offer.declined,
+        }
+    }
+}
+
+fn is_here(owner: &str) -> bool {
+    crate::process::same_host_and_user(owner, &crate::process::current_claim_owner())
+}
+
+/// Every open Issue somebody works on or offers. The local copy says where a claim is;
 /// GitHub says how it stands now, since editing a comment need not mark the
 /// Issue as changed.
 pub(crate) fn read<C: IssueClient + ?Sized>(
@@ -99,6 +141,7 @@ pub(crate) fn read<C: IssueClient + ?Sized>(
     let mut view = TeamView {
         schema_version: 1,
         work: Vec::new(),
+        hand_overs: Vec::new(),
         not_fresh: Vec::new(),
     };
     let mut asked = 0;
@@ -138,7 +181,13 @@ pub(crate) fn read<C: IssueClient + ?Sized>(
         if snapshot.state != IssueState::Open {
             continue;
         }
-        let Some(found) = claimed_work(&snapshot.comments, &now.to_rfc3339_seconds()) else {
+        let at = now.to_rfc3339_seconds();
+        let Some(found) = claimed_work(&snapshot.comments, &at) else {
+            // An offer is over once somebody works on the Issue.
+            if let Some(offer) = hand_over_offer(&snapshot.comments, &at) {
+                view.hand_overs
+                    .push(TeamHandOver::new(summary.number, &snapshot.title, offer));
+            }
             continue;
         };
         view.work.push(TeamWork {
@@ -146,10 +195,7 @@ pub(crate) fn read<C: IssueClient + ?Sized>(
             title: snapshot.title,
             person: found.login,
             machine: machine_of(&found.claim.owner),
-            this_machine: crate::process::same_host_and_user(
-                &found.claim.owner,
-                &crate::process::current_claim_owner(),
-            ),
+            this_machine: is_here(&found.claim.owner),
             work: found.work,
             renewed_at: found.claim.heartbeat_at,
             claimed_until: found.claim.expires_at,
@@ -158,18 +204,82 @@ pub(crate) fn read<C: IssueClient + ?Sized>(
     view.work.sort_by(|left, right| {
         (&left.person, &left.machine, left.issue).cmp(&(&right.person, &right.machine, right.issue))
     });
+    view.hand_overs.sort_by_key(|offer| offer.issue);
     Ok(view)
 }
 
-/// Whether a copy of a claim may still run. The copy can be older than the
-/// renewals, so an Active claim counts for a day after it was due.
+/// What a person can do with work on an Issue of the repository.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TeamAction {
+    /// Offer stopped work to a GitHub account. It takes the work by starting
+    /// the Issue.
+    HandOver {
+        to: String,
+        /// The branch to go on from, already on `origin`.
+        #[serde(default)]
+        branch: Option<String>,
+    },
+    /// Take the offer back.
+    Withdraw {},
+    /// Say no to an offer made to this person.
+    Decline {},
+}
+
+/// Write one [`TeamAction`] to the Issue. It starts and stops nothing.
+pub(crate) fn act<C: IssueClient + ?Sized>(
+    project_root: &Path,
+    client: &C,
+    issue: u64,
+    action: &TeamAction,
+    now: UtcTimestamp,
+) -> Result<(), String> {
+    let number = IssueNumber(issue);
+    let owner = crate::process::current_claim_owner();
+    let at = now.to_rfc3339_seconds();
+    let outcome = match action {
+        TeamAction::HandOver { to, branch } => {
+            issue_work::refuse_running(project_root, issue).map_err(|error| error.to_string())?;
+            if let Some(branch) = branch {
+                issue_work::refuse_unsent(project_root, branch)
+                    .map_err(|error| error.to_string())?;
+            }
+            let expires_at = gwt_core::timestamp::shift_rfc3339_seconds(
+                &at,
+                time::Duration::seconds(OFFER_SECONDS),
+            )
+            .ok_or("the end of the offer cannot be written")?;
+            offer_hand_over(
+                client,
+                number,
+                &NewHandOver {
+                    id: &uuid::Uuid::new_v4().to_string(),
+                    owner: &owner,
+                    to,
+                    branch: branch.as_deref(),
+                    expires_at: &expires_at,
+                },
+                &at,
+            )
+        }
+        TeamAction::Withdraw {} => withdraw_hand_over(client, number, &owner, &at),
+        TeamAction::Decline {} => decline_hand_over(client, number, &owner, &at),
+    };
+    match outcome.map_err(|error| error.to_string())? {
+        HandOverOutcome::Done => Ok(()),
+        HandOverOutcome::Refused(reason) => Err(reason),
+    }
+}
+
+/// Whether a copy of a claim may still run or offer the Issue. The copy can be
+/// older than the renewals, so a claim counts for a day after it was due.
 fn may_run(comment: &CommentSnapshot, now: UtcTimestamp) -> bool {
     let Ok(claim) =
         gwt_github::issue_auto_claim::parse_claim_comment(Some(comment.id), &comment.body)
     else {
         return false;
     };
-    claim.status == gwt_github::issue_auto_claim::ClaimStatus::Active
+    matches!(claim.status, ClaimStatus::Active | ClaimStatus::Queued)
         && claim
             .expires_at
             .parse::<UtcTimestamp>()

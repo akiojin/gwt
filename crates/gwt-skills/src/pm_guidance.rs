@@ -886,6 +886,13 @@ the previous status or acting on open work.
   person and the Issue, never an agent. An entry without `work` means that the
   person does not show how far they are, not that nothing happens. Issues under
   `not_fresh` are shown as this machine last saw them: say so.
+- `hand_overs` in the same reply are Issues one person keeps for another. When
+  one is offered `to` this person, say so and ask; to take it, start the Issue
+  the usual way from its `branch`, and to refuse it, call `pm.team_work.change`
+  with `issue` and `action:{kind:"decline"}`. To offer work, only when the
+  person asks: stop the agent with `issue.monitor.stop`, push the branch, then
+  use `action:{kind:"hand_over",to:"<GitHub account>",branch:"<branch>"}`.
+  `withdraw` takes it back. Never guess the account.
 - Pending sources are unclassified: read their original before `decompose`
   or justified `classify_non_task`; questions, chat and automatic ticks are
   not execution tasks. Never use `Capture` or claim an Intake actor to
