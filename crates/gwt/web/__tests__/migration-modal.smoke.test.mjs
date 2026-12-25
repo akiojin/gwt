@@ -47,7 +47,7 @@ function makeState(overrides = {}) {
       projectRoot: "/Users/akiojin/Workbench/gwt",
       branch: "develop",
       hasDirty: false,
-      hasLocked: false,
+      lockedWorktrees: [],
       hasSubmodules: false,
       phase: "confirm",
       percent: 0,
@@ -111,7 +111,7 @@ test("confirm stage disables Migrate when locked worktrees are present", () => {
   renderMigrationModal({
     modalEl,
     dialogEl,
-    state: makeState({ hasLocked: true }),
+    state: makeState({ lockedWorktrees: ["/repo/wt one", "/repo/$b"] }),
     createNode,
     onMigrate: noop,
     onClose: noop,
@@ -121,6 +121,10 @@ test("confirm stage disables Migrate when locked worktrees are present", () => {
   const migrate = buttons.find((b) => b.textContent === "Migrate");
   assert.ok(migrate, "Migrate button must exist");
   assert.equal(migrate.disabled, true);
+  // Which folders, and what to do about them: the dialog has no other way out.
+  assert.equal(dialogEl.querySelector(".migration-modal-locked pre").textContent,
+    'git worktree unlock "/repo/wt one"\ngit worktree unlock "/repo/\\$b"');
+  assert.match(dialogEl.textContent, /2 worktrees are locked.*reload this page/s);
 });
 
 test("running stage shows phase label and progress bar", () => {

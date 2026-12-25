@@ -63,6 +63,25 @@ fn index_path_policy_honors_git_info_exclude() {
     );
 }
 
+/// Git reads `info/exclude` first, so a `.gitignore` can re-include a file.
+#[test]
+fn index_path_policy_lets_gitignore_override_git_info_exclude() {
+    let dir = tempdir().expect("tempdir");
+    gwt_core::process::hidden_command("git")
+        .arg("init")
+        .arg(dir.path())
+        .output()
+        .expect("git init");
+    fs::write(dir.path().join(".git/info/exclude"), "shared.txt\n").expect("write info exclude");
+    fs::write(dir.path().join(".gitignore"), "!shared.txt\n").expect("write gitignore");
+    fs::write(dir.path().join("shared.txt"), "shared").expect("write re-included file");
+
+    let policy = default_index_path_policy();
+    let matcher = build_project_ignore_matcher(dir.path());
+
+    assert!(policy.is_indexable_path(&matcher, dir.path(), &dir.path().join("shared.txt")));
+}
+
 #[test]
 fn index_path_policy_ignores_global_gitignore_files() {
     let dir = tempdir().expect("tempdir");

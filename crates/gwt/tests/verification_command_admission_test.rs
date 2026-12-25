@@ -235,7 +235,6 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn wait_ready(&mut self, worker: &str, command: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
         while !self.arena.marker(worker, command, "ready").exists() {
             if self.child.as_mut().unwrap().try_wait().unwrap().is_some() {
                 panic!(
@@ -243,10 +242,6 @@ impl Run<'_> {
                     collect(self.child.take().unwrap())
                 );
             }
-            assert!(
-                Instant::now() < deadline,
-                "{worker}-{command} did not start"
-            );
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -303,17 +298,12 @@ fn derived_matrices_overlap_light_commands_and_serialize_heavy_commands() {
     };
     // Reaching the queue means the second matrix ran its leading Light command
     // while the first one's Heavy command was active.
-    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let status = collect(arena.spawn(&arena.second, "b", "verify.lease.status", json!({})));
         if status.contains("queue[0]") {
             eprintln!("Heavy contender queue observed: {status}");
             break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "Heavy contender did not queue: {status}"
-        );
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(!arena.marker("b", "clippy", "ready").exists());
@@ -388,7 +378,6 @@ fn dev_host_reservation_to_admission_probe() {
         )),
     };
     let contender_pid = second.child.as_ref().unwrap().id();
-    let deadline = Instant::now() + Duration::from_secs(30);
     let queued = loop {
         let status = collect(arena.spawn(&arena.second, "b", "verify.lease.status", json!({})));
         if let Some(line) = status.lines().find(|line| line.starts_with("queue[0]:")) {
@@ -406,10 +395,6 @@ fn dev_host_reservation_to_admission_probe() {
         if arena.marker("b", "clippy", "ready").exists() {
             break None;
         }
-        assert!(
-            Instant::now() < deadline,
-            "contender neither queued nor started: {status}"
-        );
         std::thread::sleep(Duration::from_millis(100));
     };
     // Release both entire matrices only after observing the admission event.
@@ -669,8 +654,10 @@ fn canonical_four_matrix_throughput_probe() {
             let mut next_target_sample = Instant::now();
             while measuring.load(Ordering::Relaxed) {
                 tmp_peak.fetch_max(bytes(&temporary), Ordering::Relaxed);
+                // test-hygiene: allow-wall-clock-deadline Sampling interval of an opt-in measurement.
                 if Instant::now() >= next_target_sample {
                     target_peak.fetch_max(bytes(&worker.join("target")), Ordering::Relaxed);
+                    // test-hygiene: allow-wall-clock-deadline Sampling interval, as above.
                     next_target_sample = Instant::now() + Duration::from_secs(5);
                 }
                 std::thread::sleep(Duration::from_millis(100));

@@ -604,11 +604,6 @@ async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void
       connections: () => connections,
       emit: (packet: unknown) => socket.emit(packet),
       emitWorkspace: () => socket.emit(workspace()),
-      updateTitle: (id: string, title: string) => {
-        const entry = windows.find(window => window.id === id);
-        if (!entry) throw new Error(`Missing fixture window ${id}`);
-        Object.assign(entry, { dynamic_title: title }); socket.emit(workspace());
-      },
       addColdWindow: () => windows.push({ ...windows[0], id: "cold-retention", title: "Cold agent", preset: "agent", is_pm: false, session_id: "cold-retention-session" }),
       reconnect: () => socket.close(),
     };
@@ -1459,7 +1454,8 @@ test("ready Works terminal follows model header layout while native hidden", asy
   test.setTimeout(60_000);
   await page.goto("about:blank");
   const theme = info.project.name.includes("light") ? "light" : "dark";
-  const title = "Model task update " + "implement shared rendering and recover terminal state ".repeat(6).trim();
+  // The task keeps one line whatever its length; a reason for waiting adds its own.
+  const reason = "Model status update " + "waiting for an answer about shared rendering and terminal state ".repeat(6).trim();
   const result = await withNativeHiddenPage(playwright.chromium, info, async nativePage => {
     await nativePage.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
     await installPmBackend(nativePage);
@@ -1472,12 +1468,12 @@ test("ready Works terminal follows model header layout while native hidden", asy
     await nativePage.evaluate(() => (document.querySelector('.work-row[data-window-id="cold-retention"] .work-open') as HTMLElement).click());
     await expect.poll(() => nativePage.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
     await nativePage.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  }, async title => {
+  }, async reason => {
     const selector = '.works-surface:not(.works-surface--preview) .works-terminal[data-window-id="cold-retention"]';
     const host = document.querySelector(selector)!, xterm = host.querySelector(".xterm");
     const capture = () => ({ ...(window as any).__gwtTerminalTestApi.metrics("cold-retention"),
       hostHeight: host.getBoundingClientRect().height, screenHeight: host.querySelector(".xterm-screen")!.getBoundingClientRect().height,
-      header: document.querySelector('.works-surface:not(.works-surface--preview) .works-full-meta')!.textContent,
+      header: document.querySelector('.works-surface:not(.works-surface--preview) .works-full-header')!.textContent,
       sameHost: document.querySelector(selector) === host, sameXterm: host.querySelector(".xterm") === xterm,
       hidden: document.hidden, focused: document.hasFocus(),
       published: (window as any).__pmTerminalFixture.sent.filter((event: any) => event.kind === "update_terminal_grid" && event.id === "cold-retention").at(-1) });
@@ -1493,22 +1489,22 @@ test("ready Works terminal follows model header layout while native hidden", asy
       };
       const observer = new MutationObserver(() => {
         const after = capture(), cellHeight = before.screenHeight / before.rows;
-        if (after.header?.includes(title) && after.hostHeight < before.hostHeight && after.rows < before.rows
+        if (after.header?.includes(reason) && after.hostHeight < before.hostHeight && after.rows < before.rows
           && after.screenHeight <= after.hostHeight && after.hostHeight - after.screenHeight < cellHeight + 1
           && after.published?.rows === after.rows && after.published?.cols === after.cols) finish(false);
       });
       const timer = setTimeout(() => finish(true), 1000);
       observer.observe(host.closest(".works-full")!, { childList: true, subtree: true, attributes: true, characterData: true });
-      (window as any).__pmTerminalFixture.updateTitle("cold-retention", title);
+      (window as any).__pmTerminalFixture.emit({ kind: "terminal_status", id: "cold-retention", status: "waiting", detail: reason });
     });
-  }, title);
+  }, reason);
   await info.attach("native-ready-model-reflow.json", { contentType: "application/json", body: JSON.stringify(result) });
   expect(result.before.isReady).toBe(true); expect(result.after.isReady).toBe(true);
   expect(result.before.published).toMatchObject({ rows: result.before.rows, cols: result.before.cols });
   expect(result.before.screenHeight).toBeLessThanOrEqual(result.before.hostHeight);
   expect(result.before.hostHeight - result.before.screenHeight).toBeLessThan(result.before.screenHeight / result.before.rows + 1);
   expect(result.after.sameHost).toBe(true); expect(result.after.sameXterm).toBe(true);
-  expect(result.after.header).toContain(title);
+  expect(result.after.header).toContain(reason);
   expect(result.after.hostHeight).toBeGreaterThan(30); expect(result.after.hostHeight).toBeLessThan(result.before.hostHeight);
   expect(result.after.rows).toBeLessThan(result.before.rows);
   expect(result.after.published).toMatchObject({ rows: result.after.rows, cols: result.after.cols });

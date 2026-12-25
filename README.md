@@ -1720,8 +1720,9 @@ run `node scripts/audit-closed-acceptance.mjs OWNER/REPOSITORY` from this checko
 The read-only audit uses `gh` to fetch all closed-Issue pages and prints a JSON
 list with each Issue's number, URL, and unchecked criteria. It excludes pull
 requests and Issues closed as not planned. For comment-resident SPECs it reads
-the referenced `spec` comments, including split sections, and reports unreadable
-sections as errors rather than silently skipping them.
+the referenced `spec` comments, including split sections, and reports an
+unreadable section as that Issue's `error` instead of silently skipping it. The
+audit still covers the remaining Issues, then exits with a failure.
 
 Unattended lifecycle events (merge completed, retry scheduled, gate passed,
 needs-human escalations) surface as toasts and accumulate in a persistent,
@@ -1938,6 +1939,14 @@ private. The PM reads the others with `selector:{kind:"shared"}` and asks for a
 change with `pm.request_tasks.request_change`; the machine that holds the Task
 applies it once, or refuses it if the Task has changed since it was read.
 `pm.request_tasks.sync` exchanges immediately.
+
+The same setting also shows what each machine is doing on which Issue: its
+state, tool, branch and pull request, under `work` in the same reply. The
+claim on the Issue still decides which machine may work. To continue stopped
+work elsewhere, push its branch, offer it with `pm.shared_work.change`
+(`{"issue":123,"action":{"kind":"hand_over","to":"<machine id>"}}`), and answer
+it on the other machine with `accept` or `decline`. The other machine becomes
+the holder when it starts the Issue and takes the claim.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
