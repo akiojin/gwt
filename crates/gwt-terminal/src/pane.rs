@@ -46,6 +46,10 @@ const OWNER_QUERIES: &[&[u8]] = &[
     CURSOR_POSITION_QUERY,
     b"\x1b[c",
     b"\x1b[0c",
+    b"\x1b[>c",
+    b"\x1b[>0c",
+    b"\x1b[5n",
+    b"\x1b[?2026$p",
     b"\x1b]10;?\x07",
     b"\x1b]10;?\x1b\\",
     b"\x1b]11;?\x07",
@@ -53,7 +57,7 @@ const OWNER_QUERIES: &[&[u8]] = &[
 ];
 
 /// Largest unresolved query prefix, used to bound the public output batch.
-pub const OWNER_QUERY_PREFIX_MAX_BYTES: usize = b"\x1b]11;?\x1b".len();
+pub const OWNER_QUERY_PREFIX_MAX_BYTES: usize = b"\x1b[?2026$".len();
 
 fn is_owner_query_prefix(prefix: &[u8]) -> bool {
     OWNER_QUERIES.iter().any(|query| query.starts_with(prefix))
@@ -177,20 +181,19 @@ impl vt100::Callbacks for TerminalCallbacks {
         params: &[&[u16]],
         c: char,
     ) {
-        if i1.is_none() && i2.is_none() {
-            match c {
-                'n' if params == [&[6][..]] => {
-                    let (row, col) = screen.cursor_position();
-                    self.reply = Some(TerminalReply::CursorPosition(
-                        CursorPositionReport::from_screen_position(row, col),
-                    ));
-                }
-                'c' if params == [&[0][..]] => {
-                    self.reply = Some(TerminalReply::PrimaryDeviceAttributes);
-                }
-                _ => {}
+        self.reply = match (i1, i2, c, params) {
+            (None, None, 'n', [[6]]) => {
+                let (row, col) = screen.cursor_position();
+                Some(TerminalReply::CursorPosition(
+                    CursorPositionReport::from_screen_position(row, col),
+                ))
             }
-        }
+            (None, None, 'n', [[5]]) => Some(TerminalReply::DeviceStatus),
+            (None, None, 'c', [[0]]) => Some(TerminalReply::PrimaryDeviceAttributes),
+            (Some(b'>'), None, 'c', [[0]]) => Some(TerminalReply::SecondaryDeviceAttributes),
+            (Some(b'?'), Some(b'$'), 'p', [[2026]]) => Some(TerminalReply::SynchronizedOutputMode),
+            _ => return,
+        };
     }
 
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
@@ -2353,6 +2356,10 @@ mod tests {
         for (query, reply) in [
             (b"\x1b[c".as_slice(), TerminalReply::PrimaryDeviceAttributes),
             (b"\x1b[0c", TerminalReply::PrimaryDeviceAttributes),
+            (b"\x1b[>c", TerminalReply::SecondaryDeviceAttributes),
+            (b"\x1b[>0c", TerminalReply::SecondaryDeviceAttributes),
+            (b"\x1b[5n", TerminalReply::DeviceStatus),
+            (b"\x1b[?2026$p", TerminalReply::SynchronizedOutputMode),
             (b"\x1b]10;?\x07", TerminalReply::ForegroundColor),
             (b"\x1b]11;?\x1b\\", TerminalReply::BackgroundColor),
         ] {
@@ -2368,6 +2375,12 @@ mod tests {
             assert_eq!(output.data, b"\x18", "query {query:?}");
             assert_eq!(output.replies, [reply], "query {query:?}");
         }
+
+        // Setting that mode looks like the query until its last byte.
+        let update = b"\x1b[?2026hX\x1b[?2026l";
+        let output = pane.process_owner_output(update);
+        assert_eq!(output.data, update);
+        assert!(output.replies.is_empty());
 
         // A lone ESC at the end of an OSC may start a new query instead
         // of terminating that OSC with ST.
@@ -2561,6 +2574,43 @@ mod tests {
         pane.resize(100, 40).expect("layout after release");
         assert_eq!(pane.screen().size(), (40, 100));
         let _ = pane.kill();
+    }
+
+    #[test]
+    fn test_a_lower_window_keeps_the_newest_lines_and_the_history() {
+        // Same rows as xterm.js: what is below the cursor goes, then the oldest.
+        let replayed = |parser: &vt100::Parser| {
+            let mut page = vt100::Parser::new(3, 20, 100);
+            page.process(&parser.screen().snapshot_formatted(100));
+            page.screen_mut().set_scrollback(usize::MAX);
+            let oldest = page.screen().contents();
+            page.screen_mut().set_scrollback(0);
+            (oldest, page.screen().contents(), page.screen().cursor_position())
+        };
+
+        let mut full = vt100::Parser::new(6, 20, 100);
+        full.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n$ ");
+        resize_parser_preserving_state(&mut full, 3, 20);
+        assert_eq!(full.screen().contents(), "four\nfive\n$ ");
+        assert_eq!(
+            replayed(&full),
+            ("one\ntwo\nthree".into(), "four\nfive\n$ ".into(), (2, 2))
+        );
+
+        let mut short = vt100::Parser::new(6, 20, 100);
+        short.process(b"one\r\n$ ");
+        resize_parser_preserving_state(&mut short, 3, 20);
+        assert_eq!(short.screen().contents(), "one\n$ ");
+        assert_eq!(short.screen().cursor_position(), (1, 2));
+
+        // A narrower window at the same time must not cut what it moves away.
+        let mut both = vt100::Parser::new(3, 20, 100);
+        both.process(b"a line of 16 col\r\nb\r\n$ ");
+        resize_parser_preserving_state(&mut both, 2, 8);
+        let snapshot = both.screen().snapshot_formatted(100);
+        let mut wide = vt100::Parser::new(4, 8, 100);
+        wide.process(&snapshot);
+        assert_eq!(wide.screen().contents(), "a line of 16 col\nb\n$ ");
     }
 
     #[test]
