@@ -1874,6 +1874,16 @@ export function createKnowledgeKanbanSurface({
       // always-visible quick-register input. One popover serves every Issue
       // window; it is created on first use and reused.
       let issueNewPopover = null;
+      // The title sent and not yet answered, and the one a failure gives back.
+      let registeringTitle = "";
+      let unregisteredTitle = "";
+
+      function applyIssueRegistrationResult({ level, issue_number: number }) {
+        if (!registeringTitle) return;
+        if (number == null && level === "error") unregisteredTitle = registeringTitle;
+        else if (number == null) return;
+        registeringTitle = "";
+      }
 
       function ensureIssueNewPopover() {
         if (issueNewPopover) return issueNewPopover;
@@ -1944,6 +1954,8 @@ export function createKnowledgeKanbanSurface({
             title: value,
             launch,
           });
+          registeringTitle = value;
+          unregisteredTitle = "";
           close();
         };
         backdrop.addEventListener("mousedown", (event) => event.stopPropagation());
@@ -1983,7 +1995,7 @@ export function createKnowledgeKanbanSurface({
 
         issueNewPopover = {
           open() {
-            title.value = "";
+            title.value = unregisteredTitle;
             similar.replaceChildren();
             returnFocus = document.activeElement;
             backdrop.classList.add("open");
@@ -6990,6 +7002,7 @@ export function createKnowledgeKanbanSurface({
         applyKnowledgeReceiveEvent,
         applyKnowledgeCacheRevision,
         applyIssueMonitorStatus,
+        applyIssueRegistrationResult,
         applyRepositoryLabels,
         applyIssueMonitorInbox,
         applyPmDecisions,

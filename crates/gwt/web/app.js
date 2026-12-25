@@ -3964,6 +3964,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyIssueMonitorQueueResult,
         applyKnowledgeCacheRevision,
         applyIssueMonitorStatus: applyKnowledgeIssueMonitorStatus,
+        applyIssueRegistrationResult,
         applyRepositoryLabels,
         applyIssueMonitorInbox: applyKnowledgeIssueMonitorInbox,
         applyPmDecisions,
@@ -5427,6 +5428,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         };
         const id = notificationCenter.record({ kind: "issue-monitor", category: event?.notice_category, ...notice, identity: monitorNoticeIdentity(event?.message) });
         announceMonitorNotice(id, notice);
+      });
+      issueMonitorNotificationModel.subscribe(event => event, event => {
+        if (event) applyIssueRegistrationResult(event);
       });
 
       // SPEC-2356 Anshin Addendum (FR-040): the always-on, in-app counterpart.
