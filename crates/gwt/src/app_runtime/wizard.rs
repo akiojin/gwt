@@ -9716,7 +9716,12 @@ fn issue_monitor_owner_launch_profile_choice(
             .is_some_and(|profile| profile.agent_member_id.is_some())
             && pool.is_empty()
         {
-            return Err("Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable".into());
+            let mut waiting = "Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable".to_string();
+            let models = prefs.unavailable_models_reason();
+            if !models.is_empty() {
+                waiting.push_str(&format!(". {models}"));
+            }
+            return Err(waiting);
         }
         if !pool.is_empty() {
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();

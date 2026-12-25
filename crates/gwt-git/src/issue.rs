@@ -326,6 +326,10 @@ impl From<crate::gh_rest::RestIssueRow> for Issue {
 /// Fetch the comment bodies of one Issue via `gh issue view --json comments`
 /// (Issue #3917 AC-2: delegation records may live in Issue comments).
 pub fn fetch_issue_comment_bodies(owner: &str, repo: &str, number: u64) -> Result<Vec<String>> {
+    // `gh issue view` does not tell a bot from a person of the same name.
+    if gwt_core::github_identity::has_own_apps() {
+        return fetch_trusted_comment_bodies(owner, repo, number, run_gh_api);
+    }
     let repo_slug = format!("{owner}/{repo}");
     let number = number.to_string();
     let hub = gwt_core::process_console::global();
@@ -352,6 +356,50 @@ pub fn fetch_issue_comment_bodies(owner: &str, repo: &str, number: u64) -> Resul
         )));
     }
     parse_gh_issue_comment_bodies(&output.stdout)
+}
+
+fn run_gh_api(path: &str) -> std::result::Result<String, String> {
+    let output = gwt_core::process_console::spawn_logged_blocking(
+        &gwt_core::process_console::global(),
+        gwt_core::process_console::ProcessKind::Gh,
+        "gh",
+        &["api", path, "--include"],
+        gwt_core::process_console::SpawnOptions::new("gh api issue comments"),
+    )
+    .map_err(|error| error.to_string())?;
+    if output.success() {
+        Ok(output.stdout)
+    } else {
+        Err(output.stderr.trim().to_string())
+    }
+}
+
+/// The comments of a repository role or of this computer's own Apps
+/// (github-identity-separation FR-021, FR-022).
+fn fetch_trusted_comment_bodies(
+    owner: &str,
+    repo: &str,
+    number: u64,
+    fetch: impl FnMut(&str) -> std::result::Result<String, String>,
+) -> Result<Vec<String>> {
+    let endpoint = format!("repos/{owner}/{repo}/issues/{number}/comments");
+    let pages = crate::gh_rest::read_complete_pages_with(&endpoint, fetch)
+        .map_err(|error| GwtError::Git(format!("gh api issue comments: {error}")))?;
+    let text = |row: &serde_json::Value, path: &str| {
+        row.pointer(path)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    Ok(pages
+        .rows
+        .iter()
+        .filter(|row| {
+            comment_author_is_trusted(text(row, "/author_association").as_deref())
+                || text(row, "/user/login")
+                    .is_some_and(|login| gwt_core::github_identity::is_own_app(&login))
+        })
+        .filter_map(|row| text(row, "/body"))
+        .collect())
 }
 
 /// Repository roles whose comment may carry a delegation record (Issue #3917
@@ -552,6 +600,30 @@ mod tests {
         assert_eq!(bodies, vec!["first", "残 AC は別 Issue に委譲 (#77)"]);
         assert!(parse_gh_issue_comment_bodies("{}").unwrap().is_empty());
         assert!(parse_gh_issue_comment_bodies("not json").is_err());
+    }
+
+    /// github-identity-separation AC-007: a record of the agent's own App
+    /// counts, one of a similarly named account does not.
+    #[test]
+    fn comments_of_an_agents_own_app_are_trusted() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let record = gwt_core::paths::gwt_home().join("machine-state/github-apps.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(
+            record,
+            r#"{"apps":[{"app":{"slug":"sage-gwt"},"bot_user_id":4242}]}"#,
+        )
+        .unwrap();
+        let page = r#"[{"user":{"login":"sage-gwt[bot]"},"author_association":"NONE","body":"own"},
+            {"user":{"login":"sage-gwt"},"author_association":"NONE","body":"person"},
+            {"user":{"login":"owner"},"author_association":"OWNER","body":"owner"}]"#;
+        let bodies = fetch_trusted_comment_bodies("o", "r", 7, |path| {
+            assert!(path.starts_with("repos/o/r/issues/7/comments?"));
+            Ok(format!("HTTP/2.0 200 OK\n\n{page}"))
+        })
+        .unwrap();
+        assert_eq!(bodies, ["own", "owner"]);
     }
 
     #[test]

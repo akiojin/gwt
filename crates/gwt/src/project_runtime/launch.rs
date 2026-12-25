@@ -504,6 +504,20 @@ pub fn prepare_agent_launch(
         }
 
         install_launch_gwt_bin_env(&mut config.env_vars, config.runtime_target)?;
+        gwt::github_apps::seat::prepare(
+            Path::new(&project_root),
+            if pm_launch {
+                Some(gwt::github_apps::AppHolder::Pm)
+            } else {
+                config.env_vars.get("GWT_AGENT_MEMBER_ID").map(|member_id| {
+                    gwt::github_apps::AppHolder::Member {
+                        member_id: member_id.clone(),
+                    }
+                })
+            },
+            config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker,
+            &mut config.env_vars,
+        )?;
         // SPEC #1921 Phase 86 (#3813): resolve the resource policy and
         // build parallelism before Docker materializes the exec environment
         // so container agents receive the same budget variables.

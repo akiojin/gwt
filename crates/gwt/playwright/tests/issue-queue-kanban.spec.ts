@@ -1748,6 +1748,10 @@ test("the list groups issues by what they wait for and fits every width", async 
   for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
     await page.setViewportSize({ width, height });
     await expect(row(page, 11)).toBeVisible();
+    // The press that closed the last detail left the pointer on a row, whose
+    // explanation would then cover the rows below it in the picture.
+    await page.mouse.move(0, 0);
+    await expect(page.locator(".issue-control-explanation:visible")).toHaveCount(0);
     expect(await page.locator(".issue-bridge-root .knowledge-list-pane").evaluate(node => node.scrollWidth <= node.clientWidth),
       `the list does not scroll sideways at ${width}px`).toBe(true);
     expect(await page.locator(".issue-queue-column .knowledge-row:visible").evaluateAll(rows => rows.filter(node => {
@@ -1758,6 +1762,10 @@ test("the list groups issues by what they wait for and fits every width", async 
       return buttons.some(button => text.some(part => part.right > button.left + 0.5 && part.left < button.right - 0.5
         && part.bottom > button.top + 0.5 && part.top < button.bottom - 0.5));
     }).map(node => (node as HTMLElement).dataset.issueNumber)), `no button covers a row's text at ${width}px`).toEqual([]);
+    if (width > 600) {
+      expect(await row(page, 12).locator(".issue-card-label").evaluate(node => node.scrollWidth <= node.clientWidth),
+        `a label reads in full beside a long title at ${width}px`).toBe(true);
+    }
     const listShot = info.outputPath(`issues-list-${width}.png`);
     await page.screenshot({ path: listShot });
     await info.attach(`issues-list-${width}`, { path: listShot, contentType: "image/png" });

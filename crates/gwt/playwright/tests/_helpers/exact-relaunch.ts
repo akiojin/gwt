@@ -410,6 +410,10 @@ const args = process.argv.slice(2);
 if (args.includes('--version') || args.includes('-V')) {
   console.log('codex-cli 0.116.0'); process.exit(0);
 }
+// The sign-in check is not an interactive provider session.
+if (args.length === 2 && args[0] === 'login' && args[1] === 'status') {
+  console.log('Logged in using ChatGPT'); process.exit(0);
+}
 // Configuration preflight is not an interactive provider session.
 const configOptions = ['--config','-c','--profile','-p','--enable','--disable'];
 let configEnd = 0;

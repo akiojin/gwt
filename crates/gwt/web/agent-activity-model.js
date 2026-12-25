@@ -631,6 +631,8 @@ export function selectWorksTelemetry({ sessions = [], projectRoot, agents = [], 
       elapsed_seconds: null, warning_count: null,
       ...bySession[agent.session_id],
       model: usage?.model ?? bySession[agent.session_id]?.model ?? null,
+      // Issue #9052: known from the launch, before the first measured turn.
+      substituted_for: projectSessions.find(session => session.session_id === agent.session_id && session.active !== false)?.substituted_for ?? null,
     };
   }
   // The last bucket in each observation is still open. Align completed buckets

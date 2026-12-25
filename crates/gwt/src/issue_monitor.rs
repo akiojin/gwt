@@ -6566,7 +6566,9 @@ fn issue_monitor_source_exclusion(
             "source repository identity unavailable; refresh required".to_string(),
         ));
     }
-    if source_repository == IssueMonitorSourceRepository::UpstreamGwt {
+    if source_repository == IssueMonitorSourceRepository::UpstreamGwt
+        && !start_gate::written_by_own_app(issue)
+    {
         let Some(author) = issue
             .author_login
             .as_deref()

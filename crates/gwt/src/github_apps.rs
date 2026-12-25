@@ -13,7 +13,9 @@
 
 pub mod engine;
 pub mod github;
+pub mod identity;
 pub mod keys;
+pub mod seat;
 pub mod web;
 pub mod worker;
 
@@ -47,6 +49,15 @@ pub enum AppHolder {
 }
 
 impl AppHolder {
+    /// A name for messages when no App records the agent's own.
+    fn default_label(&self) -> &'static str {
+        match self {
+            Self::Member { .. } => "this agent",
+            Self::Pm => "the PM",
+            Self::Gwtd => "gwt",
+        }
+    }
+
     /// The repository permissions the App needs (FR-006). Administration is
     /// never asked for here (FR-033).
     pub fn permissions(&self) -> BTreeMap<&'static str, &'static str> {
@@ -166,8 +177,25 @@ pub struct AppRecord {
     pub bot_user_id: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub repositories: BTreeMap<String, RepositoryCheck>,
+    /// GitHub gave no token, so writing with this App stopped (FR-013).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_stop: Option<WriteStop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removal: Option<AppRemoval>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteStop {
+    pub reason: String,
+    /// No new attempt before this time.
+    pub retry_at: u64,
+}
+
+/// A project that writes with one identity for each agent (FR-028).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeparatedProject {
+    /// `owner/name`, where every App was ready when the person switched.
+    pub repository: String,
 }
 
 /// Where the setup of one App stands (FR-038).
@@ -184,6 +212,8 @@ pub enum SetupStatus {
     WrongAccount,
     NotInstalled,
     PermissionsMissing,
+    /// GitHub gives no token right now.
+    WriteStopped,
     Ready,
 }
 
@@ -205,7 +235,10 @@ impl AppRecord {
         }
         match self.repositories.get(repository) {
             Some(check) if check.installed && check.missing_permissions.is_empty() => {
-                SetupStatus::Ready
+                match self.write_stop {
+                    Some(_) => SetupStatus::WriteStopped,
+                    None => SetupStatus::Ready,
+                }
             }
             Some(check) if check.installed => SetupStatus::PermissionsMissing,
             _ => SetupStatus::NotInstalled,
@@ -265,6 +298,10 @@ pub struct AppLedger {
     /// (FR-047). GitHub may show another author once the App is deleted.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub written_by_removed_apps: BTreeMap<String, BTreeSet<u64>>,
+    /// The projects the person switched, by project key. Every other project
+    /// writes with the person's login.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub projects: BTreeMap<String, SeparatedProject>,
 }
 
 impl Default for AppLedger {
@@ -273,6 +310,7 @@ impl Default for AppLedger {
             schema_version: SCHEMA_VERSION,
             apps: Vec::new(),
             written_by_removed_apps: BTreeMap::new(),
+            projects: BTreeMap::new(),
         }
     }
 }
@@ -347,6 +385,11 @@ pub enum GithubAppsAction {
     KeepRegistration {
         record_id: String,
     },
+    /// Choose who this project writes to GitHub as (FR-028).
+    SetIdentity {
+        /// One identity for each agent, or the person's login for all.
+        separate: bool,
+    },
 }
 
 /// Everyone on this computer who writes to GitHub, with the name shown.
@@ -401,6 +444,9 @@ pub struct AppHolderView {
     pub bot_login: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_permissions: Vec<String>,
+    /// Why writing with this App stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_stop: Option<String>,
     /// The GitHub page that repairs the status, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair_url: Option<String>,
@@ -432,6 +478,9 @@ pub struct GithubAppsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
     pub repository: String,
+    /// The project writes with one identity for each agent. Otherwise it
+    /// writes with the person's login.
+    pub separate: bool,
     pub holders: Vec<AppHolderView>,
     pub leftovers: Vec<LeftoverAppView>,
 }
@@ -441,6 +490,7 @@ impl GithubAppsView {
     pub fn build(
         ledger: &AppLedger,
         repository: &str,
+        project_key: Option<&str>,
         holders: &[(AppHolder, String)],
         unavailable: Option<String>,
         now: u64,
@@ -448,6 +498,7 @@ impl GithubAppsView {
         Self {
             unavailable,
             repository: repository.to_string(),
+            separate: project_key.is_some_and(|key| ledger.projects.contains_key(key)),
             holders: holders
                 .iter()
                 .map(|(holder, label)| {
@@ -464,6 +515,9 @@ impl GithubAppsView {
                             .and_then(|record| record.repositories.get(repository))
                             .map(|check| check.missing_permissions.clone())
                             .unwrap_or_default(),
+                        write_stop: record
+                            .and_then(|record| record.write_stop.as_ref())
+                            .map(|stop| stop.reason.clone()),
                         repair_url: record.and_then(|record| record.repair_url(status)),
                     }
                 })

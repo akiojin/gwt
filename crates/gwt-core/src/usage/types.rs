@@ -326,6 +326,9 @@ pub struct SessionUsage {
     pub session_id: String,
     pub provider: UsageProvider,
     pub model: Option<String>,
+    /// The model asked for, when the session runs another one (Issue #9052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substituted_for: Option<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
@@ -633,6 +636,7 @@ mod tests {
                 session_id: "s1".into(),
                 provider: UsageProvider::ClaudeCode,
                 model: Some("claude-opus-4-7".into()),
+                substituted_for: None,
                 input_tokens: 10,
                 output_tokens: 5,
                 total_tokens: 15,

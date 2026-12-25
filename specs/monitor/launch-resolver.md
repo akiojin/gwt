@@ -3,7 +3,7 @@ id: launch-resolver
 title: "起動解決（割当の持ち主・実行環境の並び・格下げのフラグ・上書き不可）"
 area: monitor
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - agent-presets
@@ -27,7 +27,7 @@ supersedes_issues: []
 
 - プリセット、種類、熟練度、推論の既定値、カスタムの扱い：specs/monitor/agent-presets.md の所掌。
 - PM が決めた割当を積む待ち行列、枠が空いたときの起動、依存待ち、復元時の起動順序（PM を先に起動する）、試行予算と失敗の 4 分類、開始待ちの再試行間隔：スケジューラーの仕様の所掌。
-- 熟練度（要求ランク）と推論の段階を、実際のモデルとツール側の段階へ対応付ける表：対応表の仕様の所掌。
+- 熟練度（要求ランク）と推論の段階を、実際のモデルとツール側の段階へ対応付ける表：specs/core/model-capability-mapping.md の所掌。
 - 実行環境の定義、プール、プール内のアカウントの切り替え：specs/core/runtime-environment-model.md と specs/usage/multi-account-pool-proxy.md の所掌。
 
 ## 用語
@@ -137,7 +137,7 @@ supersedes_issues: []
 - specs/monitor/launch-profile-candidate-pool.md の FR-003・FR-004・FR-014、AC-013：起動時に gwt がプールから候補を 1 つ選び、選択基準を設定で変えられる。本仕様は、割当を PM が決め（FR-001）、実行環境はエージェントごとの並びの順で決まる（FR-009）。
 - specs/monitor/launch-profile-candidate-pool.md の FR-004・FR-007・FR-008 の候補は、担当ごとの実行環境を指す（FR-014、#8541 D-4）。
 - specs/core/agent-registry.md の FR-013 の注記と、specs/core/agent-tool-configuration.md の FR-016：起動候補・起動ウィザードでのその場の上書きを、エージェントの設定より優先する。本仕様は上書きを持たない（FR-007）。
-- specs/core/agent-registry.md の FR-040 (c)・FR-041、AC-025・AC-026：格下げは明示フラグがある場合だけ進み、無ければ保留する。移行では辺ごとに扱いを分ける。本仕様は、フラグを候補の追加時に立て（FR-011）、起動時に判定して止めない（FR-012）。フラグの無い下位候補に起動時に当たった場合の扱いは、両者を合わせて読む必要がある。
+- specs/core/agent-registry.md の FR-040 (c)・FR-041、AC-025・AC-026：格下げは明示フラグがある場合だけ進み、無ければ保留する。移行では辺ごとに扱いを分ける。本仕様は、フラグを候補の追加時に立て（FR-011）、起動時に判定して止めない（FR-012）。フラグの無い下位候補に起動時に当たった場合は、その環境を使えない環境として並びの次へ進む（specs/core/model-capability-mapping.md の FR-009・FR-010、2026-12-24）。
 - specs/core/runtime-environment-model.md の FR-014：担当は、PM がエージェントの並び順を既定として、性格文を読んで判断する。本仕様は、種類と担当の並びを推奨候補として示し、判断材料を 4 つ挙げる（FR-003・FR-005）。性格文を材料に数えるかは定めていない。
 - specs/pm/common-pm-per-terminal.md の FR-003・FR-004：レート制限で PM の担当者は替わらず、替わるのはツールの層だけとする。本仕様の FR-013 はこれと同じ向きであり、食い違いは無い。
 - specs/pm/pm-agent.md の FR-026：PM の起動内容をプロジェクト単位で選択・永続化し、未設定でも決定的な既定で起動する。本仕様は、PM の実行環境が使えないときに並びの次へ進める（FR-013）。プロジェクト単位の部分の食い違いは specs/monitor/agent-presets.md の側に挙げた。
@@ -149,3 +149,4 @@ supersedes_issues: []
 - v3 r1（2026-12-14、§3-行24）：FR-007・AC-006 に項目181 の適用と下限の検証例を加え、詳細な実行記録について裁定済みの範囲を F09 に明記した。
 - v4 r1（2026-12-24、#8526）：意味変更。環境を自動で次へ進めたことを PM に報告する規則を FR-014・AC-012 に加えた（2026-12-10 12:52 オーナー裁定）。割当を決める PM がプロジェクトの PM であることを FR-001 に明記した。FR-001〜FR-006 の自動割当の廃止を実装した。
 - v5 r1（2026-12-24、#4777）意味変更。PM 裁定（2026-12-23）により、`prefer_for` の保存値は移行せず無視すると定めた（FR-010・AC-008）。
+- v5 r2（2026-12-25、#9052）：対応表の参照先と、フラグの無い下位候補の扱いの参照先を加えた。

@@ -475,7 +475,9 @@ pub(crate) fn derive_excluding(
 pub fn read_pre_pr_required_contexts(worktree: &Path) -> Result<Vec<String>, String> {
     if worktree.join("crates/gwt/Cargo.toml").is_file() {
         let read = |args: &[&str]| -> Result<String, String> {
-            let output = hidden_command("gh")
+            let mut command = hidden_command("gh");
+            gwt_core::github_identity::apply(&mut command, args)?;
+            let output = command
                 .current_dir(worktree)
                 .args(args)
                 .output()

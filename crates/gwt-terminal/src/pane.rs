@@ -59,6 +59,30 @@ fn is_owner_query_prefix(prefix: &[u8]) -> bool {
     OWNER_QUERIES.iter().any(|query| query.starts_with(prefix))
 }
 
+/// The selected row of Claude Code's active screen: its composer (`❯ text`) or
+/// a numbered choice (`❯ 1. Yes`). The last such row takes the keyboard.
+fn selected_row_is_choice<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
+    rows.rev()
+        .find_map(|row| row.trim_start().strip_prefix('❯'))
+        .is_some_and(|body| matches!(body.trim_start().as_bytes(), [b'0'..=b'9', b'.', ..]))
+}
+
+/// Whether Claude Code waits for a choice that can spend usage credits, such
+/// as its consent to run a model on them (Issue #9052). The official text is
+/// not fixed, so any numbered choice on a screen that names credits counts: a
+/// false match only holds an automated prompt back until the choice closes.
+pub fn usage_credits_choice(screen: &str) -> bool {
+    if !selected_row_is_choice(screen.lines()) {
+        return false;
+    }
+    let text = screen
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-')
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    text.contains("usagecredit") || text.contains("extrausage")
+}
+
 /// Grok's normal root composer owns the visible cursor and advertises its
 /// mode shortcut. Blocking permission/question/edit surfaces replace that
 /// footer, even when they reuse a prompt widget. Pin: xai-org/grok-build
@@ -305,6 +329,8 @@ pub struct Pane {
     /// so a client that resets to the snapshot continues parsing with the
     /// next chunk exactly like the pane's own parser does (Issue #4095).
     incomplete_output_tail: Vec<u8>,
+    /// Claude Code's active screen ends in a numbered choice.
+    choice_open: bool,
     // Keep possible owner queries off the public stream until complete.
     query_prefix: Vec<u8>,
     /// Reconnects frequently request the same idle screen. Serialize it once
@@ -463,6 +489,7 @@ impl Pane {
             last_exit: None,
             output_seq: 0,
             incomplete_output_tail: Vec::new(),
+            choice_open: false,
             query_prefix: Vec::new(),
             snapshot_cache: OnceLock::new(),
             has_completed_resize: false,
@@ -640,6 +667,14 @@ impl Pane {
                         .is_some_and(|tail| tail.chars().all(|c| c == ' ' || c == '/'))
                 }),
         );
+        // A choice opens only by drawing `❯`, whose last byte is 0xAF. The rest
+        // of its screen may arrive later, so keep reading while one is open.
+        if self.choice_open || data.contains(&0xaf) {
+            let screen = self.parser.screen().contents();
+            self.choice_open = selected_row_is_choice(screen.lines());
+            self.pty
+                .set_usage_credits_choice(self.choice_open && usage_credits_choice(&screen));
+        }
         self.output_seq = NEXT_OUTPUT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         self.incomplete_output_tail = if self.incomplete_output_tail.is_empty() {
             incomplete_output_suffix(data).to_vec()
@@ -1285,6 +1320,38 @@ mod tests {
             .write_input(b"notification")
             .expect("normal input");
         drop(reservation);
+        let _ = pane.kill();
+    }
+
+    /// Issue #9052: an automated prompt ends with Enter, which would accept
+    /// the selected choice and could spend usage credits.
+    #[test]
+    fn a_usage_credits_choice_refuses_automated_input_until_a_person_answers() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-credits-choice", sleep_command("60"));
+        let pty = pane.shared_pty();
+        pane.process_bytes("\x1b[2J\x1b[HNotes on usage credits\r\n❯ 1. typed draft".as_bytes());
+        pane.process_bytes("\r\n❯ ".as_bytes());
+        let reservation = pty.reserve_input_transaction().expect("the composer");
+
+        // The credits are named only below the choice, in a later chunk.
+        pane.process_bytes("\x1b[2J\x1b[HUse this model?\r\n❯ 1. Yes, contin".as_bytes());
+        assert!(
+            reservation.write_input(b"").is_ok(),
+            "nothing names credits"
+        );
+        pane.process_bytes(b"ue\r\n     on usage\r\n     credits\r\n  2. No");
+        let error = reservation
+            .write_input(b"continue")
+            .expect_err("an open choice blocks reserved input");
+        assert!(error.to_string().contains("usage credits"), "{error}");
+        drop(reservation);
+        assert!(pty.reserve_input_transaction().is_err());
+        assert!(pty.write_machine_input(b"1").is_err());
+
+        pty.write_input(b"\x1b").expect("a person can answer");
+        pane.process_bytes("\x1b[2J\x1b[HKept the current model\r\n❯ ".as_bytes());
+        assert!(pty.reserve_input_transaction().is_ok());
         let _ = pane.kill();
     }
 
