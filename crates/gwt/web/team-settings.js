@@ -1,6 +1,6 @@
 // Settings a person changes about working with others and with their own
-// computers: Project settings > Team (specs/core/team-work-on-github.md) and
-// Settings > System > My computers (specs/core/request-task-sharing.md).
+// computers: Project settings > Team (SPEC team-work-on-github) and
+// Settings > System > My computers (SPEC request-task-sharing).
 //
 // Nothing polls. gwt is asked when the section opens and on a press.
 
