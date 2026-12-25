@@ -56,6 +56,7 @@ node_check crates/gwt/web/close-project-confirm-modal.js
 node_check crates/gwt/web/release-notes-window.js
 node_check crates/gwt/web/bug-report.js
 node_check crates/gwt/web/developer-mode.js
+node_check crates/gwt/web/team-settings.js
 node_check crates/gwt/web/provider-usage-surface.js
 node_check crates/gwt/web/terminal-attachments.js
 node_check crates/gwt/web/project-index-search-surface.js

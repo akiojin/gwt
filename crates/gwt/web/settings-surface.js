@@ -135,6 +135,7 @@ const TOOL_SETTINGS_TABS = [
 ];
 const PROJECT_SETTINGS_TABS = [
   ["issues", "This project"],
+  ["team", "Team"],
   ["hooks", "Hook Center"],
 ];
 
@@ -840,6 +841,7 @@ export function createSettingsSurface({
   phoneConnection = null,
   // SPEC developer-mode: the detailed records, under Measurement.
   developerMode = null,
+  teamSettings = null,
   scheduleFrame,
 }) {
       // Issue #2698 PR 4 — same guard applied to the System Settings
@@ -1586,6 +1588,8 @@ export function createSettingsSurface({
         body.releasePhoneConnection = null;
         body.releaseDeveloperMode?.();
         body.releaseDeveloperMode = null;
+        body.releaseTeamSettings?.();
+        body.releaseTeamSettings = null;
         body.projectAutonomyControl?.unmount?.();
         body.projectAutonomyControl = null;
         settingsWindowBodies.delete(body);
@@ -1951,6 +1955,13 @@ export function createSettingsSurface({
         panelIssues.dataset.settingsPanel = "issues";
         linkSettingsPanel(panelIssues, windowData.id, "issues");
         bodyEl.appendChild(panelIssues);
+        const panelTeam = document.createElement("section");
+        panelTeam.className = "settings-panel hidden";
+        panelTeam.setAttribute("role", "tabpanel");
+        panelTeam.dataset.settingsPanel = "team";
+        linkSettingsPanel(panelTeam, windowData.id, "team");
+        if (!body.dataset.settingsProjectRoot) panelTeam.appendChild(createNode("p", "settings-help", "Open a project first."));
+        bodyEl.appendChild(panelTeam);
         const panelHooks = document.createElement("section");
         panelHooks.className = "settings-panel hidden";
         panelHooks.setAttribute("role", "tabpanel");
@@ -2024,6 +2035,9 @@ export function createSettingsSurface({
           body.releaseDeveloperMode?.();
           body.releaseDeveloperMode = event.detail.section === "metrics"
             ? developerMode?.mount(developerHost) : null;
+          body.releaseTeamSettings?.();
+          body.releaseTeamSettings = event.detail.section === "team" && body.dataset.settingsProjectRoot
+            ? teamSettings?.mount(panelTeam) : null;
           if (event.detail.section === "hooks") requestHookDoctor(body.dataset.settingsProjectRoot);
           if (event.detail.section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
           if (event.detail.section === "environment" && !machinePanels.environment.firstChild) {

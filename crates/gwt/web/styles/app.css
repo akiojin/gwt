@@ -2879,6 +2879,21 @@ body {
   text-decoration: none;
 }
 
+/* SPEC team-work-on-github: one card for each thing the team shares. */
+.team-settings-section + .team-settings-section {
+  margin-top: var(--space-6);
+}
+
+.team-settings-count {
+  font-weight: 400;
+}
+
+.team-settings-person {
+  color: var(--color-text-muted);
+  font-size: var(--type-sm);
+  overflow-wrap: anywhere;
+}
+
 /* SPEC developer-mode: everything a saved capture will hold. */
 .developer-mode-contents {
   max-height: 320px;

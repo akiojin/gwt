@@ -1322,6 +1322,13 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::perf::developer::Request,
     },
+    /// SPEC team-work-on-github: what the people of this repository see of each
+    /// other, and the person's own switches for it.
+    Team {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::request_task_sharing::panel::Request,
+    },
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
         enabled: bool,
@@ -4269,6 +4276,12 @@ pub enum BackendEvent {
         #[serde(flatten)]
         reply: crate::cli::user_report::BugReportReply,
     },
+    /// The one answer to a [`FrontendEvent::Team`].
+    Team {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::request_task_sharing::panel::Reply>,
+    },
     /// The one answer to a [`FrontendEvent::DeveloperMode`].
     DeveloperMode {
         request_id: u64,
@@ -5463,6 +5476,7 @@ impl BackendEvent {
             BackendEvent::HookDoctor { .. } => "hook_doctor",
             BackendEvent::BugReport { .. } => "bug_report",
             BackendEvent::DeveloperMode { .. } => "developer_mode",
+            BackendEvent::Team { .. } => "team",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",

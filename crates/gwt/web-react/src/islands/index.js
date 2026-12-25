@@ -58,6 +58,7 @@ import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
+import { TeamSettings } from "../surfaces/TeamSettings.jsx";
 
 const islands = Object.freeze({
   "update-modal": UpdateModal,
@@ -116,6 +117,7 @@ const islands = Object.freeze({
   "project-autonomy": ProjectAutonomy,
   "phone-connection": PhoneConnection,
   "developer-mode": DeveloperMode,
+  "team-settings": TeamSettings,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,

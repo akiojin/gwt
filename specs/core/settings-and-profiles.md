@@ -3,7 +3,7 @@ id: settings-and-profiles
 title: 設定とプロファイル — 一般設定・環境プロファイル・AI プロバイダ設定
 area: core
 version: 10
-revision: 1
+revision: 2
 status: current
 depends_on:
   - work-slots
@@ -138,7 +138,7 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 
 オーナーが 2026-12-25 に「この形で作る」とした全体のモックに、アプリ設定の画面を合わせる。FR-007（System タブに Language select を置く）と FR-013（「あなたの PM」「アプリと端末」の2つに分ける）のうち、置き場の部分をここで置き換える。各設定の意味、保存先、既定値は変えない。画面の文言は英語のみ（NF-004）。
 
-- **FR-024**: 端末全体の設定は、上に横並びのタブで分ける。順番と名前は General／PM／Work／Environment variables／Notifications & Board／Measurement／System とし、設定を開いた直後は General を出す。エージェントとツール（Supported Agents、Custom Agents、Agent Backends、Usage & Limits）とプロジェクトの設定（This project、Hook Center）は、専用の画面ができるまで、見出しで分けた同じ並びから開けるままにする。前からあるリンクの行き先（節の名前）は、そのまま使える。
+- **FR-024**: 端末全体の設定は、上に横並びのタブで分ける。順番と名前は General／PM／Work／Environment variables／Notifications & Board／Measurement／System とし、設定を開いた直後は General を出す。エージェントとツール（Supported Agents、Custom Agents、Agent Backends、Usage & Limits）とプロジェクトの設定（This project、Team、Hook Center。Team の中身は specs/core/team-work-on-github.md の FR-024〜FR-029）は、専用の画面ができるまで、見出しで分けた同じ並びから開けるままにする。前からあるリンクの行き先（節の名前）は、そのまま使える。
 - **FR-025**: 設定は1項目を1行とし、左に名前と短い説明、右に操作を置く。同じ対象の行は1つの枠にまとめる。オン／オフはスイッチで出す。狭い幅では、説明と操作を縦に積み、横にはあふれさせない。押せない操作には、理由をその行に書く。
 - **FR-026**: General には、配色（Auto／Light／Dark）、narrative 出力の言語（FR-007〜FR-010）、端末で使うシェル（FR-027）、設定の保存先（FR-028）、gwt の更新（自動で当てる切り替え、今すぐ確かめる操作、待っている理由、前回の結果と失敗の記録）、キーボードの操作の一覧、最初の設定の見直しを置く。配色はヘッダーの切り替えと同じ値を使い、どちらで変えても両方に出る。
 - **FR-027**: 端末で使うシェルは、Automatic（ログインシェル。無ければ端末にあるもの）か、この端末に入っているシェルから選ぶ。保存先は `[terminal].shell`。値は gwt が示した候補の中だけを受け付け、それ以外は保存せずに理由を返す。次に開く端末から効き、動いている端末とエージェントの起動には影響しない。保存したシェルが後で無くなった時は、Automatic と同じ動きをし、見つからないことを画面に出す。
@@ -212,6 +212,7 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 
 ## 変更履歴
 
+- v10 r2（2026-12-25、#7063）：FR-024 のプロジェクトの設定に Team のタブを足した。中身は team-work-on-github が持つ。
 - v10 r1（2026-12-25、#7007、#8149）：意味変更。担当の登録をなくすオーナー決定を、FR-031・FR-033・FR-035・AC-023・AC-025 に反映した。
 - v9 r1（2026-12-25、#7007）：意味変更。FR-034 に、端末に後から足した分を使うかどうかの切り替えを足した。
 - v8 r1（2026-12-25、#7007）：意味変更。FR-034・AC-024 を、同じツールの実行環境を 2 件以上使えること、プロジェクトごとにサインインを 1 つずつ外せることに改めた。FR-035 に、担当の上書きの持ち方（違う項目だけ、全部を戻した時、作業中、読めない時）を足した。

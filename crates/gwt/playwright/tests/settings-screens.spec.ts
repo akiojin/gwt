@@ -52,7 +52,26 @@ test.describe("Machine settings", () => {
       } });
       const developer: any = { enabled: false, capture_next_start: null, capture: null, recorded: 0,
         losses: { thinned: 0, busy: 0, log: { overflowed: 0, write_failed: 0 } }, kept_one_in: 1, cpu_percent_limit: 1 };
+      const team: any = { repository: "octo/app", visibility: "PUBLIC", board_shared: true, share_progress: false,
+        questions_stopped: false, reply_limit: 6, questions: [
+          { id: "q1", issue: 7, from: "mio", to: "octo", to_this_person: true, asked_at: "2026-12-25T01:00:00Z",
+            text: "Which port does the relay use, and may the phone page open a second connection while the first one closes?",
+            replies: [], agent_replies_left: 6, waits_for_this_side: true },
+        ] };
+      const people = { schema_version: 1, not_fresh: [], work: [
+        { issue: 7, title: "Keep the relay open while the network changes", person: "mio", machine: "mio-mac", this_machine: false,
+          work: { state: "working", tool: "claude-code", branch: "work/issue-7-keep-the-relay-open", pull_request: 12 },
+          renewed_at: "2026-12-25T01:20:00Z", claimed_until: "2026-12-25T01:50:00Z" },
+        { issue: 8, title: "Sign in again", person: "octo", machine: "desk", this_machine: true, work: null,
+          renewed_at: "2026-12-25T01:21:00Z", claimed_until: "2026-12-25T01:51:00Z" },
+      ], hand_overs: [{ issue: 9, title: "Write the guide", from: "mio", from_this_machine: false, to: "octo", branch: "work/issue-9",
+        offered_at: "2026-12-25T01:00:00Z", reserved_until: "2026-12-26T01:00:00Z", declined: false }] };
       const answers: Record<string, (message: any) => object> = {
+        team: ({ request_id, action, enabled, stopped }) => {
+          if (action === "share_progress") team.share_progress = enabled;
+          if (action === "stop_questions") team.questions_stopped = stopped;
+          return { kind: "team", request_id, ...structuredClone(team), ...(action === "status" ? { team: people } : {}) };
+        },
         developer_mode: ({ request_id, action, enabled, scope, seconds }) => {
           let document;
           if (action === "set_enabled") developer.enabled = enabled;
@@ -133,13 +152,14 @@ test.describe("Machine settings", () => {
     const settings = page.locator(".settings-root");
     for (const [width, height] of WIDTHS) {
       await page.setViewportSize({ width, height });
-      for (const tab of ["general", "environment", "board", "metrics", "system", "issues"]) {
+      for (const tab of ["general", "environment", "board", "metrics", "system", "issues", "team"]) {
         await settings.locator(`[data-settings-tab="${tab}"]`).click();
         const panel = settings.locator(`[data-settings-panel="${tab}"]`);
         await expect(panel).toBeVisible();
         if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
         if (tab === "issues") await expect(panel.getByRole("switch", { name: "Codex 1", exact: true })).toBeVisible();
+        if (tab === "team") await expect(panel.getByText("#7 Keep the relay open while the network changes")).toBeVisible();
         if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
           `${tab} keeps the page still at ${width}px`).toBe(true);
@@ -178,6 +198,20 @@ test.describe("Machine settings", () => {
     await expect(measurement).not.toBeChecked();
     await expect(page.getByLabel("Keep measurements for")).toBeDisabled();
     await expect(page.getByText("Unavailable while measurement is off.")).toBeVisible();
+  });
+
+  test("the team is read when its tab opens, and the questions stop from there", async ({ page }) => {
+    expect(await sent(page, "team")).toEqual([]);
+    await page.locator('[data-settings-tab="team"]').click();
+    const panel = page.locator('[data-settings-panel="team"]');
+    await expect(panel.getByText(/everybody can read it/)).toBeVisible();
+    await expect(panel.getByText(/^mio asks octo, about #7/)).toBeVisible();
+    const stop = panel.getByRole("switch", { name: "Stop the questions", exact: true });
+    await stop.click();
+    await expect(stop).toBeChecked();
+    await expect(panel.getByText(/^Stopped\./)).toBeVisible();
+    await expect(panel.getByText("#8 Sign in again")).toBeVisible();
+    expect((await sent(page, "team")).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
   });
 
   test("detailed records are turned on, read in full and only then saved", async ({ page }, info) => {

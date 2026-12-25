@@ -1250,6 +1250,7 @@ pub(crate) use launch::LaunchPermissionChecked;
 mod developer_mode;
 mod first_run_setup;
 mod github_apps;
+mod team;
 use first_run_setup::SetupSave;
 mod gui_slice;
 mod home_conversation;
@@ -14407,6 +14408,10 @@ impl AppRuntime {
                 request_id,
                 request,
             } => self.repository_events(client_id, context, request_id, request),
+            FrontendEvent::Team {
+                request_id,
+                request,
+            } => self.team_events(client_id, context, request_id, request),
             FrontendEvent::LoadSpecs { request_id, spec } => {
                 self.project_spec_events(client_id, context, request_id, spec)
             }

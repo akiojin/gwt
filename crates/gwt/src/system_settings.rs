@@ -302,6 +302,11 @@ pub fn write_board_discussions(
     })
 }
 
+/// Persist whether running work says how far it is in its Issue's claim.
+pub fn write_share_progress(path: &Path, enabled: bool) -> Result<(), SystemSettingsError> {
+    update_settings(path, |settings| settings.team.share_progress = enabled)
+}
+
 /// Read the current provider config using the default credentials directory.
 pub fn read_board_provider_config(
     path: &Path,

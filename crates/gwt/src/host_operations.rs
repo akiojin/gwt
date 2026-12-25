@@ -437,6 +437,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Open the project in gwt and choose Migrate in the dialog that shows the backup.",
     ),
     ("StartToolSignIn", SIGN_IN),
+    (
+        "Team",
+        "Stop the questions between PMs or let them go on, and show or hide how far the work is, in gwt's Settings, under Team.",
+    ),
     ("TestAgentBackendConnection", ENTER_KEY),
     ("TestBackendConnection", ENTER_KEY),
     ("UpdateAgentBackend", ENTER_KEY),

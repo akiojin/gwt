@@ -1203,7 +1203,7 @@ test("Settings opens on General with the machine tabs first, then tools and the 
   assert.deepEqual(groups, [
     ["General", "PM", "Work", "Environment variables", "Notifications & Board", "Measurement", "System"],
     ["Supported Agents", "Custom Agents", "Agent Backends", "Usage & Limits"],
-    ["This project", "Hook Center"],
+    ["This project", "Team", "Hook Center"],
   ]);
   assert.match(body.querySelector('[data-settings-scope="project"]').textContent, /Project settings · Project A/);
   const shown = () => [...body.querySelectorAll('[role="tabpanel"]')]

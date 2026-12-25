@@ -1985,6 +1985,10 @@ public repository everybody can read it. After six posts of agents without a
 person, gwt refuses the next one; a comment of a person in that Discussion
 allows six more.
 
+Settings > Project settings > Team shows all of this in one place: who works on
+what, offered work and open questions. There you also switch `share_progress`,
+and stop the questions of a project. Only you can let them go on again.
+
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
 Task, even if the source is marked `standing`. The language

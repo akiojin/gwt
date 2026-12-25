@@ -481,7 +481,10 @@ impl<R: Remote> Engine<'_, R> {
         now: UtcTimestamp,
         round: &mut Round,
     ) -> Result<(), Failure> {
-        let items = self.outbox.load();
+        let mut items = self.outbox.load();
+        if crate::request_task_sharing::questions::is_stopped(self.root) {
+            items.retain(|item| item.entry.person_question.is_none());
+        }
         let mut waiting: Vec<String> = items
             .iter()
             .filter(|item| item.is_sendable())
