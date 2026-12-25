@@ -305,7 +305,7 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       await more.tap();
     }
     await more.tap();
-    await page.getByRole("button", { name: "Logs", exact: true }).tap();
+    await sheet.locator('[data-destination="agents"]').tap();
     await expect(sheet, "choosing a screen closes the sheet").toBeHidden();
     await openWorks(page);
     await expect(agentTile(page, "agent-1")).toBeVisible();
