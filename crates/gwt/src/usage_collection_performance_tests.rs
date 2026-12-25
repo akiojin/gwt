@@ -147,9 +147,9 @@ fn measure(
     let mut total_bytes = 0;
     for repeat in 1..=REPEATS {
         let started = Instant::now();
-        let cpu_started = thread_cpu_time();
+        let cpu_started = gwt_core::test_support::thread_cpu_time();
         let (snapshot, bytes) = work();
-        let cpu = thread_cpu_time() - cpu_started;
+        let cpu = gwt_core::test_support::thread_cpu_time() - cpu_started;
         let wall = started.elapsed();
         assert_eq!(&sorted(snapshot), expected, "{label} snapshot differs");
         total_wall += wall;
@@ -394,50 +394,4 @@ impl Baseline {
             bytes,
         )
     }
-}
-
-#[cfg(windows)]
-fn thread_cpu_time() -> Duration {
-    use windows::Win32::{
-        Foundation::FILETIME,
-        System::Threading::{GetCurrentThread, GetThreadTimes},
-    };
-    let (mut created, mut exited, mut kernel, mut user) = (
-        FILETIME::default(),
-        FILETIME::default(),
-        FILETIME::default(),
-        FILETIME::default(),
-    );
-    // SAFETY: all outputs are valid and this current-thread pseudo handle is borrowed.
-    unsafe {
-        GetThreadTimes(
-            GetCurrentThread(),
-            &mut created,
-            &mut exited,
-            &mut kernel,
-            &mut user,
-        )
-        .unwrap();
-    }
-    let ticks =
-        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
-    // test-hygiene: allow-short-duration converts measured CPU ticks, not a wall-clock wait
-    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
-}
-
-#[cfg(unix)]
-fn thread_cpu_time() -> Duration {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: time is valid output storage for the calling thread's CPU clock.
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
-        0
-    );
-    Duration::new(
-        u64::try_from(time.tv_sec).unwrap(),
-        u32::try_from(time.tv_nsec).unwrap(),
-    )
 }

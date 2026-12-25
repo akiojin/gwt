@@ -236,7 +236,7 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 - **FR-007d**: 明示的コピーショートカット（macOS では `Cmd+C`、非 macOS では `Ctrl+Shift+C`）は、ホストターミナルがそのキーイベントを gwt に配信する場合の互換コピーパスとして残る。
 - **FR-007e**: PTY 転送されたマウス操作はローカル選択コピーをトリガしてはならない。マウスリリース時にクリップボードテキストを書き込めるのはローカル選択パスのみである。
 - **FR-008**: 正規表現パターンマッチング（http/https スキーム）を使用してターミナル出力内の URL を検出する。
-- **FR-009**: 検出された URL 上で Ctrl+クリックまたは Enter によりデフォルトブラウザを `open`（macOS）／`xdg-open`（Linux）経由で開く。
+- **FR-009**: 検出された URL 上で Ctrl+クリックまたは Enter によりデフォルトブラウザを `open`（macOS）／`xdg-open`（Linux）経由で開く。画面（xterm.js）の端末では、Ctrl（macOS は Command も）を押しながらのクリックで、http／https の URL だけを、今の画面を残したままブラウザの新しいタブで開く。ただのクリックでは開かない。折り返した URL は 1 つとして扱い、文末の句読点と閉じ括弧は URL に含めない。
 - **FR-010**: alt-screen バッファサポート：vt100 crate は alternate screen の有効化／無効化のために DECSET 1049 を処理する。
 - **FR-011**: レンダリングはワイド文字（CJK）および複数 codepoint の terminal grapheme cluster を正しいセル幅で処理する。可視右端で trailing cell が収まらない場合は、先頭 codepoint のみを半端に描かず、その glyph を抑止する。wide continuation cell は hidden cell として扱われ、selection／URL overlay は glyph 全体へ反映される。さらに wide glyph が前フレームの trailing cell を上書きする場合、backend diff はその trailing cell を明示的にクリアし、その clear は visible glyph の描画より先に適用される。
 - **FR-011a**: terminal 幅を shrink して vt100 画面を再構築する経路（pane resize、reconnect snapshot 前の整形、geometry 同期を含む）は、右端で continuation cell を失う wide glyph を orphan 状態のまま保持してはならない。収まらない glyph は drop してよく、後続の erase/delete/snapshot で panic してはならない。
@@ -390,4 +390,5 @@ Web terminal の copy contract（2026-04-16 注記）：primary copy path は dr
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目58・185・192 と項目140の是正単位 (e) を統合し、FR-016〜FR-019・AC-052〜AC-055 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1 r3（2026-12-08、#8149）：原典（Issue #1919 の spec コメント）に ID つきの定義行があるのに仕様に ID も文面も無かった 機能要件 7 行・受け入れ基準 5 行（計 12 行：FR-001 系 1、FR-003 系 6、SC-005 系 5）を、原典の ID のまま・原典の文面のまま追記した。同じ系列の並びがあるものはその並びへ、無いものは各節の末尾に原典の節名を小見出しにして置いた。既存の行と ID は変更なし。SC-005a〜SC-005e は原典の ID のまま収録し、AC への付け替えはしていない。
 - v2 r1（2026-12-09、#8149）：原典（Issue #1919 の spec コメント 6858689951／6858690364）の ID なしの規範的な箇条で仕様のどこにも無かった 25 件を、原典の文面のまま追記した（機能要件 FR-020〜FR-032 の 13 行、「振る舞い」へ US-1 の追加受け入れシナリオ 2 件と US-6 の受け入れシナリオ 5 件およびエッジケース 3 項、「対象外」へ 2 項）。既存の行と ID は変更していない（転記注記への追記を除く）。
-- v3 r1（2026-12-25）：browser-terminal で効いた描画の直しから、窓を低くしたときの写し（FR-033）、裏側が答える問い合わせの範囲（FR-034）、複数バイトの文字の削除（FR-035）と、AC-056〜AC-058 を足した。
+- v2 r2（2026-12-25、#7007、抜けの確認 G158）：FR-009 に、画面の端末での URL の開き方（修飾キー付きのクリック、折り返し、句読点の扱い）を加えた。
+- v3 r1（2026-12-25）：意味変更。窓を低くしたときの写し（FR-033）、裏側が答える問い合わせの範囲（FR-034）、複数バイトの文字の削除（FR-035）と、AC-056〜AC-058 を足した。

@@ -49,6 +49,7 @@ import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
 import { MemberRemoval } from "../surfaces/MemberRemoval.jsx";
+import { MonitorView } from "../surfaces/MonitorViews.jsx";
 import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
 import { CrewSettings } from "../surfaces/CrewSettings.jsx";
 import { InitialSetup } from "../surfaces/InitialSetup.jsx";
@@ -80,6 +81,7 @@ const islands = Object.freeze({
   "agent-kanban": AgentKanban,
   "works-overview": WorksOverview,
   "work-terminal-header": WorkTerminalHeader,
+  "monitor-view": MonitorView,
   "board-toolbar": BoardToolbar,
   "board-works": BoardWorks,
   "board-composer": BoardComposer,

@@ -1019,6 +1019,11 @@ impl AppRuntime {
         let Some(runtime) = self.runtimes.get_mut(id) else {
             return self.remote_command_refusal(id, &kind, "no remote pane is installed".into());
         };
+        // An ended program can leave the page reporting the pointer. There is
+        // nobody to tell, and nobody typed anything that was lost.
+        if runtime.exit_confirmed && gwt_terminal::pty::is_terminal_report(data.as_bytes()) {
+            return Vec::new();
+        }
         // A scheduling hint only. The project owner rechecks its physical
         // composer before every wake and repairs this cache after input ACK.
         for byte in data.bytes() {

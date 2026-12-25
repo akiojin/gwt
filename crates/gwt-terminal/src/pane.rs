@@ -779,6 +779,18 @@ impl Pane {
             .clone()
     }
 
+    /// The snapshot of a program that has ended. What it asked the terminal to
+    /// send (the pointer, focus, paste marks, its own key codes) has nobody to
+    /// go to any more, so those are off.
+    pub fn final_snapshot_bytes(&self) -> Vec<u8> {
+        let mut snapshot = self.snapshot_bytes();
+        // CAN first: an escape that was never finished must not swallow these.
+        snapshot.extend_from_slice(
+            b"\x18\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>",
+        );
+        snapshot
+    }
+
     /// Get the current pane status.
     pub fn status(&self) -> &PaneStatus {
         &self.status
@@ -2544,6 +2556,29 @@ mod tests {
             text.contains("pane-input"),
             "Expected 'pane-input' in: {text}"
         );
+    }
+
+    #[test]
+    fn a_final_snapshot_keeps_the_screen_and_drops_what_the_program_asked_for() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("ended-in-mouse-mode", 4, sleep_command("60"));
+        pane.process_bytes(b"\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1h\x1b=last screen");
+        // An escape the program never finished.
+        pane.process_bytes(b"\x1b[3");
+        let mut page = vt100::Parser::new(4, 80, 0);
+        page.process(&pane.final_snapshot_bytes());
+        let screen = page.screen();
+        assert_eq!(screen.contents(), "last screen");
+        assert!(screen.alternate_screen());
+        assert_eq!(screen.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+        assert_eq!(
+            screen.mouse_protocol_encoding(),
+            vt100::MouseProtocolEncoding::Default
+        );
+        assert!(!screen.bracketed_paste());
+        assert!(!screen.application_cursor());
+        assert!(!screen.application_keypad());
+        let _ = pane.kill();
     }
 
     #[test]

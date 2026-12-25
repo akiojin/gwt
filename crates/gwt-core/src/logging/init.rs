@@ -192,6 +192,7 @@ pub fn init(config: LoggingConfig) -> Result<LoggingHandles, String> {
         .with(ui)
         .try_init()
         .map_err(|e| format!("subscriber init failed: {e}"))?;
+    super::panic_record::install(config.log_dir.clone());
 
     if let Some(err) = invalid_directive_error {
         tracing::warn!(

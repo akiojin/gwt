@@ -13830,7 +13830,7 @@ fn default_integration_test_builds_a_guarded_binary() {
 
         fn advance_remote_from_peer(&self) {
             let peer = self._root.path().join("peer");
-            let clone = gwt_core::process::hidden_command("git")
+            let clone = gwt_core::test_support::fixture_git_command(self._root.path())
                 .args(["clone", "-q", "--branch", "main"])
                 .arg(&self.remote)
                 .arg(&peer)
@@ -13846,9 +13846,8 @@ fn default_integration_test_builds_a_guarded_binary() {
                 ["config", "user.name", "Settlement Peer"].as_slice(),
                 ["config", "commit.gpgsign", "false"].as_slice(),
             ] {
-                let output = gwt_core::process::hidden_command("git")
+                let output = gwt_core::test_support::fixture_git_command(&peer)
                     .args(args)
-                    .current_dir(&peer)
                     .output()
                     .expect("configure peer fixture");
                 assert!(output.status.success(), "configure peer: {args:?}");
@@ -13859,9 +13858,8 @@ fn default_integration_test_builds_a_guarded_binary() {
                 ["commit", "-qm", "fix: advance remote source"].as_slice(),
                 ["push", "-q", "origin", "main"].as_slice(),
             ] {
-                let output = gwt_core::process::hidden_command("git")
+                let output = gwt_core::test_support::fixture_git_command(&peer)
                     .args(args)
-                    .current_dir(&peer)
                     .output()
                     .expect("advance peer fixture");
                 assert!(

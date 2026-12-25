@@ -71,6 +71,25 @@ pub(crate) fn dispatch_observed(
     (output, completion)
 }
 
+/// Whether the tool can still go on with the turn this Stop reports.
+///
+/// OpenClaw and Hermes Agent report a turn that failed or was stopped with an
+/// event of its own and ignore the answer. A turn the user stopped is left
+/// alone by all three plugins.
+pub(super) fn stop_can_be_held(input: &str) -> bool {
+    let Ok(payload) = serde_json::from_str::<Value>(input) else {
+        return true;
+    };
+    let interrupted = [&["interrupted"][..], &["extra", "interrupted"]]
+        .into_iter()
+        .any(|path| value_at(&payload, path).and_then(Value::as_bool) == Some(true));
+    let over = matches!(
+        payload.get("native_event").and_then(Value::as_str),
+        Some("agent_end" | "session_end" | "on_session_end")
+    );
+    !interrupted && !over
+}
+
 /// gwt cannot read these tools' own stores, so the PM's conversation on Home
 /// comes from here.
 fn keep_turn(event: &NormalizedProviderEvent, session: Option<&str>) {
@@ -728,6 +747,44 @@ mod tests {
         .payload;
         assert_eq!(other["tool_name"], "web_search");
         assert!(other["tool_input"].get("file_path").is_none());
+    }
+
+    #[test]
+    fn a_turn_that_is_over_cannot_be_held() {
+        for (provider, native, raw, held) in [
+            ("opencode", "session.idle", serde_json::json!({}), true),
+            (
+                "opencode",
+                "session.idle",
+                serde_json::json!({ "interrupted": true }),
+                false,
+            ),
+            (
+                "openclaw",
+                "before_agent_finalize",
+                serde_json::json!({}),
+                true,
+            ),
+            ("openclaw", "agent_end", serde_json::json!({}), false),
+            ("openclaw", "session_end", serde_json::json!({}), false),
+            ("hermes", "post_llm_call", serde_json::json!({}), true),
+            (
+                "hermes",
+                "post_llm_call",
+                serde_json::json!({ "extra": { "interrupted": true } }),
+                false,
+            ),
+            ("hermes", "on_session_end", serde_json::json!({}), false),
+        ] {
+            let event = normalize_provider_payload(provider, native, &raw.to_string()).unwrap();
+            assert_eq!(
+                stop_can_be_held(&event.payload.to_string()),
+                held,
+                "{provider} {native} {raw}"
+            );
+        }
+        // Claude Code and Codex name no native event.
+        assert!(stop_can_be_held(r#"{"hook_event_name":"Stop"}"#));
     }
 
     #[test]
