@@ -3503,7 +3503,10 @@ fn bootstrap_hands_its_worktree_inventory_to_the_startup_ingest() {
     runtime.blocking_tasks = spawner;
     runtime.bootstrap();
 
-    // The startup ingest always completes; its event decides.
+    // The ingest event decides. The guard only ends a run in which the worker
+    // finished without sending it.
+    // test-hygiene: allow-wall-clock-deadline hang guard; the event decides the outcome
+    let hang_guard = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
     let local_branches = loop {
         let carried = events
             .lock()
@@ -3518,6 +3521,11 @@ fn bootstrap_hands_its_worktree_inventory_to_the_startup_ingest() {
         if let Some(carried) = carried {
             break carried;
         }
+        assert!(
+            // test-hygiene: allow-wall-clock-deadline hang guard; the event decides the outcome
+            Instant::now() < hang_guard,
+            "the startup ingest worker finished without its event"
+        );
         // test-hygiene: allow-short-duration polling completed ingest event; event arrival establishes ordering
         thread::sleep(Duration::from_millis(20));
     };
