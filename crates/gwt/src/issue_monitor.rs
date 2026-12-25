@@ -58950,7 +58950,11 @@ mod tests {
             .unwrap()
             .work_failure
             .is_some());
-        monitor.terminal_queue_push(&[42], "operator", "2026-09-01T00:02:00Z");
+        monitor.terminal_queue_push(
+            &[42],
+            "operator",
+            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        );
         assert!(!held(&monitor));
 
         // The fix is another PR, whose ordinary review is not held back.
