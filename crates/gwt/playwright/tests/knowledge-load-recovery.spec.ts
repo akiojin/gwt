@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt, openLiveGwtProject, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { chooseInViewsMenu } from "./_helpers/tasks-screen";
 
 const configuredUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = configuredUrl
@@ -87,7 +88,7 @@ test("ordinary reconnect recovers a lost Knowledge cache reply in the mounted wi
     await expect(input).toHaveValue("KLC");
     expect(await input.evaluate(element => element.isConnected && element === (window as any).__knowledgeReconnectInput)).toBe(true);
     expect(await page.evaluate(() => document === (window as any).__knowledgeReconnectDocument)).toBe(true);
-    await expect(surface.getByRole("button", { name: /^Issue load failed/ })).toHaveCount(0);
+    await expect(surface.locator('[data-action="load-failure"]')).toHaveCount(0);
 
     // Hold the real socket in the CLOSING-before-close observation window.
     // The read stays in the app's real pending queue until forced recovery.
@@ -106,11 +107,10 @@ test("ordinary reconnect recovers a lost Knowledge cache reply in the mounted wi
       }));
     });
     const beforeQueued = requests.filter(request => request.kind === "load_knowledge_bridge").length;
-    const refresh = surface.locator("[data-action='refresh-knowledge']");
     await page.clock.runFor(2000);
     await page.clock.runFor(5000);
     await page.clock.fastForward(56000);
-    await expect(surface.getByRole("button", { name: /^Issue load failed/ })).toHaveCount(0);
+    await expect(surface.locator('[data-action="load-failure"]')).toHaveCount(0);
     expect(requests.filter(request => request.kind === "load_knowledge_bridge")).toHaveLength(beforeQueued);
     replacement = undefined;
     // Controlled inbound frames overflow the actual receive dispatcher and
@@ -130,7 +130,6 @@ test("ordinary reconnect recovers a lost Knowledge cache reply in the mounted wi
     expect(replacement!.reads[0].refresh).toBe(false);
     expect(replacement!.reply.request_id).toBe(replacement!.reads[0].request_id);
     await expect(surface.locator('.knowledge-row[data-issue-number="50160001"]')).toBeVisible();
-    await expect(refresh).toBeEnabled();
     await expect(input).toHaveValue("KLC");
     expect(await input.evaluate(element => element.isConnected && element === (window as any).__knowledgeReconnectInput)).toBe(true);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -156,7 +155,7 @@ test.describe("Issue #5413: cache-backed load recovery", () => {
     await installBackend(page);
     await page.clock.install();
     await page.goto(appUrl);
-    await expect(page.locator(".surface-knowledge .knowledge-list")).toBeVisible();
+    await expect(page.locator(".surface-knowledge .tasks-screen .task-run")).toBeVisible();
     await expect.poll(() => loadRequests(page)).toHaveLength(1);
   });
 
@@ -170,20 +169,19 @@ test.describe("Issue #5413: cache-backed load recovery", () => {
 
   test("one pending request survives the slow hint and late success after the deadline", async ({ page }, info) => {
     const surface = page.locator(".surface-knowledge");
-    const refresh = surface.locator("[data-action='refresh-knowledge']");
-    await refresh.click();
-    await refresh.click();
+    await chooseInViewsMenu(surface, '[data-action="refresh-knowledge"]');
+    await chooseInViewsMenu(surface, '[data-action="refresh-knowledge"]');
     await page.clock.runFor(5100);
-    await expect(surface.locator('.knowledge-empty[role="status"]')).toHaveText(slowMessage);
+    await expect(surface.locator('.task-note[role="status"]')).toHaveText(slowMessage);
     expect(await loadRequests(page)).toHaveLength(1);
-    await expect(surface.getByRole("button", { name: /^Issue load failed/ })).toHaveCount(0);
+    await expect(surface.locator('[data-action="load-failure"]')).toHaveCount(0);
     const slowScreenshot = info.outputPath("slow-load.png");
     await surface.screenshot({ path: slowScreenshot });
     await info.attach("slow-load", { path: slowScreenshot, contentType: "image/png" });
 
     // Skip repeated animation callbacks while advancing to the load deadline.
     await page.clock.fastForward(55_000);
-    await expect(surface.getByRole("button", { name: /^Issue load failed/ })).toBeVisible();
+    await expect(surface.locator('[data-action="load-failure"]')).toBeVisible();
     await expect.poll(() => reports(page)).toContain("Timed out loading cache-backed data");
     expect(await loadRequests(page)).toHaveLength(1);
     const timeoutScreenshot = info.outputPath("timed-out-load.png");
@@ -192,27 +190,25 @@ test.describe("Issue #5413: cache-backed load recovery", () => {
 
     await reply(page, "success");
     await expect(surface.locator(".knowledge-row[data-issue-number='5413']")).toBeVisible();
-    await expect(surface.getByRole("button", { name: /^Issue load failed/ })).toHaveCount(0);
-    await expect(surface.locator('.knowledge-empty[role="status"]')).toHaveCount(0);
+    await expect(surface.locator('[data-action="load-failure"]')).toHaveCount(0);
+    await expect(surface.locator('.task-note[role="status"]')).toHaveCount(0);
     await expect.poll(() => loadRequests(page)).toHaveLength(2);
     const requests = await loadRequests(page);
     expect(requests[1].refresh, "queued clicks produce one follow-up refresh").toBe(true);
     await reply(page, "success");
-    await expect(refresh).not.toHaveAttribute("title", /Timed out/);
   });
 
   test("a backend failure is reported immediately and a successful refresh clears it", async ({ page }) => {
     const surface = page.locator(".surface-knowledge");
     await reply(page, "error");
-    await expect(surface.getByRole("button", { name: /^Issue load failed/ })).toBeVisible();
+    await expect(surface.locator('[data-action="load-failure"]')).toBeVisible();
     await expect.poll(() => reports(page)).toEqual(["Fixture cache read failed"]);
     expect(await loadRequests(page)).toHaveLength(1);
-    await surface.locator("[data-action='refresh-knowledge']").click();
+    await chooseInViewsMenu(surface, '[data-action="refresh-knowledge"]');
     await expect.poll(() => loadRequests(page)).toHaveLength(2);
     await reply(page, "success");
     await expect(surface.locator(".knowledge-row[data-issue-number='5413']")).toBeVisible();
-    await expect(surface.getByRole("button", { name: /^Issue load failed/ })).toHaveCount(0);
-    await expect(surface.locator("[data-action='refresh-knowledge']")).not.toHaveAttribute("title", /failed/i);
+    await expect(surface.locator('[data-action="load-failure"]')).toHaveCount(0);
   });
 });
 

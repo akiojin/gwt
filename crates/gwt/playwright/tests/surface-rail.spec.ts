@@ -538,9 +538,7 @@ test.describe("Surface rail", () => {
     await expect(firstTab).toHaveAttribute("aria-selected", "true");
     await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
     const issueView = page.locator('.workspace-window[data-preset="issue"]');
-    await issueView.locator('[data-action="monitor-autonomous"]').focus();
-    await expect(page.locator('.issue-control-explanation[role="tooltip"]:visible')).toHaveCount(1);
-    await issueView.getByRole("button", {name:"Issues settings",exact:true}).click();
+    await issueView.locator('[data-action="monitor-settings"]').click();
     const issues = settings.locator('[data-settings-panel="issues"]');
     await expect(issues.getByRole("spinbutton", { name: "Max active", exact: true })).toHaveCount(0);
     await clearMessages(page);

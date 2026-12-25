@@ -106,9 +106,7 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     );
 
     // The workspace detail now belongs to the Issues surface, under Other.
-    await expect(page.locator(".issue-bridge-root .knowledge-heading")).toHaveText(
-      "Cached work items",
-    );
+    await expect(page.locator(".issue-bridge-root .tasks-screen")).toHaveCount(1);
     // Producing continuation lives on the Work. A Session-level Resume
     // reopens the conversation with input enabled; producing authority is
     // recovered by the backend continuation coordinator when applicable.

@@ -43,6 +43,8 @@ test("Issue #5500: live sampler renews the machine snapshot and renders capacity
       enabled: false, max_active_agents_override: null,
       agent_capacity: { measurement_complete: true },
     });
+    // A limit that needs no action is in the menu of the Tasks screen.
+    if (!await surface.locator(".knowledge-monitor-capacity-badge").isVisible()) await surface.locator('[data-action="task-views"]').click();
     await expect(surface.locator(".knowledge-monitor-capacity-badge")).toBeVisible();
     await surface.locator(".knowledge-monitor-capacity-badge").click();
     const notice = page.locator('.notification-center__item[data-error-key="issue-monitor:capacity"]');

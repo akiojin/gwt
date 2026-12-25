@@ -62,12 +62,11 @@ test.describe("External feedback intake (isolated live backend)", () => {
         expect(entry.claim_id ?? null).toBeNull();
         expect(entry.delivery_id ?? null).toBeNull();
         expect(entry.launched_window_id ?? null).toBeNull();
-        const card = surface.locator(`.knowledge-row[data-issue-number="${number}"]:visible, .kanban-card[data-issue-number="${number}"]:visible`).first();
+        const card = surface.locator(`.knowledge-row[data-issue-number="${number}"]:visible`).first();
         await expect(card).toBeVisible();
         await expect(card).toContainText(entry.exclusion_reason);
         if (entry.state === "source_excluded") {
-          await expect(card.locator(".knowledge-row-badge")).toHaveText("Needs triage");
-          await expect(card.locator(".knowledge-row-badge")).toHaveAttribute("data-tone", "needs-input");
+          await expect(card.locator(".task-row__state")).toHaveText("Not queued");
         }
       }
       const status = cli();

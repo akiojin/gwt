@@ -69,11 +69,11 @@ test("Issue #4224 reauthentication needs human attention while quota remains que
     }, items);
     const auth = surface.locator('.knowledge-row[data-group="needs"][data-issue-number="422401"]');
     await expect(auth).toBeVisible();
-    await expect(auth.locator(".knowledge-row-badge")).toHaveText("Needs your attention");
+    await expect(auth.locator(".task-row__state")).toHaveText("Needs you");
     await expect(auth.locator('[data-key="reason"]')).toHaveText(authReason);
     const quota = surface.locator('.knowledge-row[data-group="queued"][data-issue-number="422402"]');
     await expect(quota).toBeVisible();
-    await expect(quota.locator(".knowledge-row-badge")).toHaveText("Queued");
+    await expect(quota.locator(".task-row__state")).toHaveText("Queued · 1");
     await expect(quota).not.toContainText("re-authenticate");
     await info.attach(`provider-auth-notice-${theme}`, { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
     await info.attach("provider-auth-inbox-projections", { body: JSON.stringify({ theme, items,

@@ -1,9 +1,9 @@
-/* Issue #7643 (SPEC #7007 T-025) — the Themes screen of a project.
+/* Issue #7643 (SPEC #7007 T-025) — the themes of a project.
  *
- * AC-1: theme list → theme detail → the issues under it, and an issue opens
- *       in the Issues screen.
- * AC-2: "Issues completed today" is the number the backend counted.
- * AC-3: a project with no themes says what a theme is.
+ * AC-1: the Tasks screen lists the themes → theme detail → the issues under
+ *       it, and an issue opens on the Tasks screen.
+ * AC-2: "Done today" is the number the backend counted.
+ * AC-3: a project with no themes shows its tasks without theme headings.
  * A-23: deleting a theme asks first and says what happens: its GitHub Issue
  *       is closed, the issues under it stay, and it can be reopened.
  * Issue #7644: a theme the PM recorded from the conversation on Home is listed
@@ -62,7 +62,10 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
         tabs: [{
           id: "tab-1", title: "Themes Fixture", project_root: "/fixture",
           project_key: location.pathname.split("/")[2], kind: "git",
-          workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] },
+          workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{
+            id: "tab-1::issue", title: "Tasks", preset: "issue", status: "running", persist: true,
+            geometry: { x: 0, y: 0, width: 1200, height: 800 }, z_index: 1, tab_group_id: null, tab_group_active: false,
+          }] },
         }],
         active_tab_id: "tab-1",
         recent_projects: [],
@@ -104,6 +107,14 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
             conversation: { messages },
           }] });
         }
+        if (message.kind === "load_knowledge_bridge") this.emit({
+          kind: "knowledge_entries", id: message.id, knowledge_kind: message.knowledge_kind, request_id: message.request_id,
+          entries: [
+            { number: 7015, title: "Shared status bar", state: "open", labels: [], is_spec: false },
+            { number: 7016, title: "End-to-end regression check", state: "open", labels: [], is_spec: false },
+            { number: 7900, title: "Task of its own", state: "open", labels: [], is_spec: false },
+          ], selected_number: null, refresh_enabled: true,
+        });
         if (message.kind === "load_themes") this.emit({ kind: "themes", request_id: message.request_id, view: view() });
         if (message.kind === "delete_theme") {
           if (refuseDelete) {
@@ -140,34 +151,31 @@ test.describe("Themes", () => {
     await installThemesBackend(page, themes, options);
     await page.goto(APP_URL);
     await expect(page.locator("html")).toHaveAttribute("data-theme", test.info().project.name.includes("light") ? "light" : "dark");
-    await chooseInNavigation(page, '.project-screens [data-surface="themes"]');
-    await expect(page.locator('.project-screens [data-surface="themes"]')).toHaveAttribute("aria-current", "page");
-    return page.locator(".project-themes");
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await expect(page.locator(".knowledge-row").first()).toBeVisible();
+    return { tasks: page.locator(".tasks-screen"), screen: page.locator(".project-themes") };
   }
+  const section = (page: Page, number: number | "none") => page.locator(`[data-task-section="${number}"]`);
 
-  test("a theme opens from the list and an issue under it opens in Issues (AC-1, AC-2)", async ({ page }, info) => {
+  test("a theme opens from the Tasks screen and an issue under it opens there (AC-1, AC-2)", async ({ page }, info) => {
     const errors = captureErrors(page);
-    const screen = await open(page, THEMES);
+    const { tasks, screen } = await open(page, THEMES);
 
-    await expect(screen.getByRole("heading", { level: 1, name: "Themes" })).toBeVisible();
-    const rows = screen.locator("[data-themes-list] [data-theme-number]");
-    await expect(rows).toHaveCount(2);
-    await expect(rows.nth(0)).toContainText("Full screen refresh (#7007)");
-    await expect(rows.nth(0)).toContainText("4 issues under it · 1 completed");
-    await expect(rows.nth(0)).toContainText("In progress");
-    await expect(rows.nth(1)).toContainText("Almost done");
-    // AC-2: the number the backend counted, next to the theme counts.
-    await expect(screen.locator('[data-themes-stat="completed_today"]')).toHaveText("5");
-    await expect(screen.locator('[data-themes-stat="in_progress"]')).toHaveText("1");
-    await expect(screen.locator('[data-themes-stat="almost_done"]')).toHaveText("1");
-    await expect(screen).not.toContainText("Unknown");
+    await expect(tasks.locator(".task-section h2")).toHaveText(["Full screen refresh", "Daemon shutdown fix", "No theme"]);
+    await expect(section(page, 7007).locator(".knowledge-row-title")).toHaveText(["End-to-end regression check", "Shared status bar"]);
+    await expect(section(page, 7007).locator(".task-progress")).toHaveText("1 / 4");
+    await expect(section(page, 7541)).toContainText("Almost done");
+    await expect(section(page, "none").locator(".knowledge-row-title")).toHaveText(["Task of its own"]);
+    // AC-2: the number the backend counted.
+    await expect(tasks.locator('[data-count="done-today"]')).toHaveText("5");
     // The bar is drawn: a quarter of its track for one of four issues.
-    const bar = rows.nth(0).getByRole("progressbar");
+    const bar = section(page, 7007).locator(".task-progress__bar");
     const [track, fill] = await Promise.all([bar.boundingBox(), bar.locator("i").boundingBox()]);
     expect(Math.round((fill!.width / track!.width) * 100)).toBe(25);
     await page.screenshot({ path: info.outputPath("themes-list.png"), fullPage: true });
 
-    await rows.nth(0).click();
+    await section(page, 7007).getByRole("button", { name: "View theme" }).click();
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
     await expect(screen).toHaveAttribute("data-themes-view", "theme");
     await expect(screen.getByRole("heading", { level: 1, name: "Full screen refresh (#7007)" })).toBeFocused();
     await expect(screen).toContainText("This theme is a GitHub Issue: #7007");
@@ -181,38 +189,36 @@ test.describe("Themes", () => {
 
     // A completed issue opens the same way as an open one.
     await issues.nth(2).click();
-    await expect.poll(() => sentOf(page, "create_window")).toEqual([{ kind: "create_window", preset: "issue" }]);
+    await expect(screen).toBeHidden();
+    await expect.poll(async () => (await sentOf(page, "select_knowledge_bridge_entry")).at(-1)?.number).toBe(7021);
 
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("a project without themes says what a theme is (AC-3)", async ({ page }, info) => {
+  test("a project without themes shows its tasks without theme headings (AC-3)", async ({ page }, info) => {
     const errors = captureErrors(page);
-    const screen = await open(page, []);
+    const { tasks } = await open(page, []);
 
-    const empty = screen.locator("[data-themes-empty]");
-    await expect(empty.getByRole("heading", { name: "No themes yet" })).toBeVisible();
-    await expect(empty).toContainText("The PM records a theme when you ask for something or decide something in the conversation on Home.");
-    await expect(screen.locator("[data-themes-list]")).toHaveCount(0);
-    await expect(screen.locator('[data-themes-stat="completed_today"]')).toHaveText("5");
+    await expect(tasks.locator(".task-section h2")).toHaveText(["Tasks"]);
+    await expect(tasks.locator(".knowledge-row")).toHaveCount(3);
+    await expect(tasks.locator("[data-open-theme]")).toHaveCount(0);
+    await expect(tasks.locator('[data-count="done-today"]')).toHaveText("5");
     await page.screenshot({ path: info.outputPath("themes-empty.png"), fullPage: true });
-
-    await screen.getByRole("button", { name: "Refresh" }).click();
-    await expect.poll(async () => (await sentOf(page, "load_themes")).length).toBe(2);
+    expect(await sentOf(page, "load_themes"), "the screen reads the themes once").toHaveLength(1);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
   test("deleting a theme asks first and names what happens to its issues (A-23)", async ({ page }, info) => {
     const errors = captureErrors(page);
-    const screen = await open(page, THEMES);
-    await screen.locator('[data-theme-number="7007"]').click();
+    const { tasks, screen } = await open(page, THEMES);
+    await tasks.locator('[data-open-theme="7007"]').click();
 
     const trigger = screen.getByRole("button", { name: "Delete theme" });
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: "Delete this theme?" });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-    await expect(dialog).toContainText('"Full screen refresh" leaves this list: GitHub Issue #7007 is closed on GitHub as not planned.');
+    await expect(dialog).toContainText('"Full screen refresh" leaves the Tasks screen: GitHub Issue #7007 is closed on GitHub as not planned.');
     await expect(dialog).toContainText("The 4 issues under it stay as they are.");
     await expect(dialog).toContainText("Nothing is erased. Reopen the Issue on GitHub to bring the theme back.");
     await page.screenshot({ path: info.outputPath("theme-delete-dialog.png") });
@@ -226,9 +232,11 @@ test.describe("Themes", () => {
     await trigger.click();
     await dialog.getByRole("button", { name: "Delete theme" }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(screen).toHaveAttribute("data-themes-view", "themes");
-    await expect(screen).toContainText("Theme #7007 was deleted.");
-    await expect(screen.locator("[data-themes-list] [data-theme-number]")).toHaveCount(1);
+    await expect(screen).toBeHidden();
+    await expect(page.getByText("Theme #7007 was deleted", { exact: true })).toBeVisible();
+    // Its tasks stay, under no theme.
+    await expect(section(page, 7007)).toHaveCount(0);
+    await expect(section(page, "none").locator(".knowledge-row")).toHaveCount(3);
     const deletes = await sentOf(page, "delete_theme");
     expect(deletes.map(message => message.number)).toEqual([7007]);
     expect(errors, "zero console/page errors").toEqual([]);
@@ -241,15 +249,15 @@ test.describe("Themes", () => {
       url: "https://github.com/example/repo/issues/7800", issues_total: 0, issues_completed: 0, issues: [],
       recorded_from: { session_id: "pm-session", message_id: "native-turn", recorded_at: "2026-11-23T10:00:00Z" },
     };
-    const screen = await open(page, [recorded, ...THEMES]);
+    const { tasks, screen } = await open(page, [recorded, ...THEMES]);
     // A theme made on GitHub has no conversation to open.
-    await screen.locator('[data-theme-number="7007"]').click();
+    await tasks.locator('[data-open-theme="7007"]').click();
+    await expect(screen.locator("[data-theme-issues]")).toBeVisible();
     await expect(screen.locator("[data-theme-origin]")).toHaveCount(0);
     await screen.locator("[data-themes-back]").click();
 
-    const row = screen.locator('[data-theme-number="7800"]');
-    await expect(row).toContainText("0 issues under it · 0 completed");
-    await row.click();
+    await expect(section(page, 7800)).toContainText("No tasks are left here.");
+    await tasks.locator('[data-open-theme="7800"]').click();
     const origin = screen.locator("[data-theme-origin]");
     await expect(origin.getByRole("heading", { name: "Source of this theme" })).toBeVisible();
     await expect(origin).toContainText("Recorded automatically from the conversation on Home");
@@ -266,8 +274,8 @@ test.describe("Themes", () => {
 
   test("a refused delete stays in the dialog with the reason", async ({ page }) => {
     const errors = captureErrors(page);
-    const screen = await open(page, THEMES, { refuseDelete: "GitHub did not close Issue #7007. Closing an Issue needs write access to the repository." });
-    await screen.locator('[data-theme-number="7007"]').click();
+    const { tasks, screen } = await open(page, THEMES, { refuseDelete: "GitHub did not close Issue #7007. Closing an Issue needs write access to the repository." });
+    await tasks.locator('[data-open-theme="7007"]').click();
     await screen.getByRole("button", { name: "Delete theme" }).click();
     const dialog = page.getByRole("dialog", { name: "Delete this theme?" });
     await dialog.getByRole("button", { name: "Delete theme" }).click();
