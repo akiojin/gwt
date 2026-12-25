@@ -743,6 +743,18 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   assert.equal(popup.hidden, false, "a monitor redraw keeps a hovered explanation readable");
   heading = root.querySelector('[data-queue-column="queued"] .issue-queue-heading');
   assert.equal(heading.getAttribute("aria-describedby"), popup.id, "the redrawn heading owns the visible explanation");
+  const at = bottom => { heading.getBoundingClientRect = () => ({ left: 20, right: 220, top: bottom - 30, bottom, width: 200, height: 30 }); };
+  at(130);
+  event(heading, "mouseover");
+  assert.equal(popup.style.top, "129px");
+  event(popup, "mouseenter");
+  at(168);
+  surface.applyIssueMonitorStatus({ ...STATUS, queue_len: 9 });
+  assert.equal(popup.style.top, "129px", "an explanation stays under the pointer that reads it");
+  event(popup, "mouseleave");
+  event(heading, "mouseover");
+  assert.equal(popup.style.top, "167px", "it follows the heading again afterwards");
+  event(heading, "mouseout");
   event(popup, "mouseleave");
   assert.equal(popup.hidden, true);
   event(heading, "focusin");
