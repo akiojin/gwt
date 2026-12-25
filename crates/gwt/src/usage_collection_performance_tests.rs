@@ -5,7 +5,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gwt_core::{
@@ -359,7 +359,7 @@ impl Baseline {
             bytes += fixture.transcript_bytes;
         }
         let dir = gwt_core::paths::gwt_sessions_dir();
-        let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load(&dir);
+        let sessions = gwt_agent::session_ledger::load_sessions(&dir).unwrap();
         let mut out = Vec::new();
         for session in sessions {
             if !is_active_status(session.status) {
