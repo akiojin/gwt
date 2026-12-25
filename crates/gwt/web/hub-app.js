@@ -379,7 +379,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function autonomyControl(project) {
     const control = createProjectAutonomyControl({
       document: doc, projectTitle: projectDisplayName(project), onForceStopResult: showError,
-      send: (running, force_stop) => send({ kind: "set_project_autonomy", project_key: project.project_key, running, ...(force_stop && { force_stop }) }),
+      send: (running, force_stop, automatic) => send({ kind: "set_project_autonomy", project_key: project.project_key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
     });
     control.element.dataset.projectAutonomy = project.project_key;
     control.update(project.autonomy);

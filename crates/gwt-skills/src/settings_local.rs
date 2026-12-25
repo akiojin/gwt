@@ -511,7 +511,7 @@ pub fn is_generated_hook_command(command: &str, event: &str) -> bool {
             && !fallback.contains(['"', '$', '`', '}', '\n', '\r'])
             && matches!(
                 fallback.rsplit(['/', '\\']).next(),
-                Some("gwt" | "gwtd" | "gwt.exe" | "gwtd.exe")
+                Some("gwt" | "gwtd" | "gwtctl" | "gwt.exe" | "gwtd.exe")
             );
     }
     if command.starts_with("gwt_bin=\"${GWT_BIN_PATH:-}\";") {
@@ -537,7 +537,7 @@ pub fn is_generated_hook_command(command: &str, event: &str) -> bool {
         return false;
     };
     let name = program.trim_matches('\'').rsplit(['/', '\\']).next();
-    matches!(name, Some("gwt" | "gwtd" | "gwt.exe" | "gwtd.exe"))
+    matches!(name, Some("gwt" | "gwtd" | "gwtctl" | "gwt.exe" | "gwtd.exe"))
         && !args.contains(['\'', '"', ';', '|', '&'])
         && contains_gwt_hook_subcmd(invocation)
 }

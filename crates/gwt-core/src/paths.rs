@@ -83,6 +83,11 @@ pub fn gwt_seats_dir() -> PathBuf {
     gwt_home().join("seats")
 }
 
+/// Return the directory of the commands gwt offers to agents (`~/.gwt/bin/`).
+pub fn gwt_command_dir() -> PathBuf {
+    gwt_home().join("bin")
+}
+
 /// Return the cache directory (`~/.gwt/cache/`).
 pub fn gwt_cache_dir() -> PathBuf {
     gwt_home().join("cache")

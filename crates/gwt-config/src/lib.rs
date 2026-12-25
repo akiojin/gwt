@@ -15,6 +15,7 @@ pub mod home;
 pub mod locale;
 pub mod profile;
 pub mod settings;
+pub mod task_sharing_config;
 pub mod usage_config;
 pub mod voice_config;
 pub mod work_history_config;
@@ -37,6 +38,7 @@ pub use locale::{
 };
 pub use profile::{Profile, ProfilesConfig};
 pub use settings::{PerfBudgetOverrides, PerfConfig, ServerConfig, Settings};
+pub use task_sharing_config::TaskSharingConfig;
 pub use usage_config::UsageConfig;
 pub use voice_config::VoiceConfig;
 pub use work_history_config::{WorkHistoryConfig, WorkHistoryEngine};

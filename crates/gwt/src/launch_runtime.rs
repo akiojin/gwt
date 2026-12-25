@@ -1347,6 +1347,10 @@ pub fn install_launch_gwt_bin_env(
     runtime_target: gwt_agent::LaunchRuntimeTarget,
 ) -> Result<(), String> {
     let current_exe = std::env::current_exe().map_err(|error| format!("current_exe: {error}"))?;
+    // First, so that the directory of gwtd stays in front of it.
+    if runtime_target == gwt_agent::LaunchRuntimeTarget::Host {
+        crate::gwtctl::offer(env_vars);
+    }
     install_launch_gwt_bin_env_with_lookup(env_vars, runtime_target, &current_exe, |command| {
         which::which(command).ok()
     })

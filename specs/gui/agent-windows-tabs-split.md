@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 24
+version: 25
 revision: 1
 status: current
 depends_on:
@@ -171,7 +171,7 @@ supersedes_issues:
 - **AC-042**: 保存設定の変更は次の NEW launch から適用し、live Work/実プロセスを即時変更しない。旧 Session 再開は元 tool を保持し、利用不能時の理由と回復導線を示して別 tool へ黙って切替しない（検証方法：原典 AC-42）。
 - **AC-043**: 既存名簿/profileから保存設定へ冪等移行。名前/設定/選択/履歴を失わず再読込・再起動して保持。旧固定providerを実装済みとした証跡は歴史として残し、本改訂の新受入は未完了に戻す。（検証方法：原典 AC-43。原典では未チェック）。
 - **AC-044**（T-24）: 左レールの Issues は独立した Issues host を開き、見出し・選択状態・実際の内容が Issues で一致する。Settings 見出しや Settings sidebar を伴わない（検証方法：原典 AC-44、2026-10-26 の T-24）。
-- **AC-045**（T-24）: Project Settings は設定内容を表示し、Issue 一覧・Kanban・Issue 詳細本体を含めない。Monitor/capacity/refill/labels/registered-agent 設定は、設定用と分かる入口から引き続き操作できる（検証方法：原典 AC-45）。
+- **AC-045**（T-24）: Project Settings は設定内容を表示し、Issue 一覧・Kanban・Issue 詳細本体を含めない。Monitor/capacity/refill/labels/registered-agent 設定は、設定用と分かる入口から引き続き操作できる（検証方法：原典 AC-45）。（v25 で一部を置き換え、2026-12-25：自動補充の設定と操作は無くなった。後継は specs/gui/issue-kanban-queue-surface.md FR-018）
 - **AC-046**（T-24）: Issues と Settings を同時 split しても各 host・選択 section・入力・focus を奪い合わず、一方の navigation が他方の内容を切り替えない（検証方法：原典 AC-46）。
 - **AC-047**（T-24）: Issues の検索/filter/selection/scroll/preview と Settings の編集中入力・focus を既存保持契約に従い維持する。共通状態モデルと既存 Kanban・設定制御を再利用し、重複 store や polling を追加しない（検証方法：原典 AC-47）。
 - **AC-048**（T-24）: rail/keyboard/command/Issue リンク/設定 deep-link/reload/アプリ restore の各入口が正しい面へ到達する。旧 settingsSection:issues と旧 split 保存状態は、独立 Issues と Settings 設定欄へ互換移行できる（検証方法：原典 AC-48）。
@@ -181,7 +181,7 @@ supersedes_issues:
 - **AC-052**（T-25）: stable member ID / 保存 config revision / live Session actual launch config / immutable historical snapshot を区別し表示する。current Work と対応履歴/Past 表を分け、Issue・role・結果・開始/終了・当時 name/provider/model を保持する。取得不能は「—/不明」で埋め、捏造や実測 0 への置換をしない（検証方法：原典 AC-52）。
 - **AC-053**（T-25）: 登録/inline編集に「PMとして利用可能」を設け、eligible=trueからPM担当1名を選択。現在PMにもPMとPM可を別factで併記。選択PMは実装担当と同時選択できず、PMは実装slot外。登録人数変更でもmachine上限は維持。（検証方法：原典 AC-53。原典では未チェック）。（2026-12-10 のオーナー裁定で置き換え：PM は専用に固定し、選択式にしない。PM は端末に 1 人で、設定はプロジェクト単位にしない。PM のモデルは熟練度で持つ。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-021〜FR-024。削除せず明記して残す）
 - **AC-054**（T-25）: PM交代はsingletonを保ち、currentstatus/reports/decisions/pending asksのdurable briefを新PMへ引継ぐ。provider変更時は新native会話で開始し、異providerへ元native会話を移植するとは約束しない。途中失敗で依頼/責任が消えず、既存PM回復/再試行に到達できる。（検証方法：原典 AC-54。原典では未チェック）。（2026-12-10 のオーナー裁定で置き換え：PM は専用に固定し、選択式にしない。PM は端末に 1 人で、設定はプロジェクト単位にしない。PM のモデルは熟練度で持つ。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-021〜FR-024。削除せず明記して残す）
-- **AC-055**（T-25）: Issue Settingsは上部PM担当、enabled実装候補、queue/対象ラベル/自動登録/同時実行ポリシーをまとめる。人物固有の設定はAgents、install/authはToolsに集約。Issueヘッダーの既存自動実行・補充隣接操作とqueue正本を維持。（検証方法：原典 AC-55。原典では未チェック。2026-11-09 追補で Issue Settings で担当者や優先度を選ぶ部分は廃止された）。
+- **AC-055**（T-25）: Issue Settingsは上部PM担当、enabled実装候補、queue/対象ラベル/自動登録/同時実行ポリシーをまとめる。人物固有の設定はAgents、install/authはToolsに集約。Issueヘッダーの既存自動実行・補充隣接操作とqueue正本を維持。（検証方法：原典 AC-55。原典では未チェック。2026-11-09 追補で Issue Settings で担当者や優先度を選ぶ部分は廃止された）。（v25 で一部を置き換え、2026-12-25：自動補充の設定と操作は無くなった。後継は specs/gui/issue-kanban-queue-surface.md FR-018）
 - **AC-056**（T-25）: Worksの既存RUNNING/WAITING/IDLE/ERROR/Active、Today total/input/cache/output/cost/landedPR、Fleet/各行30分tokens/min graphを1項目も削除しない。未取得graphはunknownのまま。PMは同じ一人一行一覧の先頭に名前/PM role/現在作業/次の動き/user actionを追加し、別巨大カードで既存情報を縮小しない。（検証方法：原典 AC-56。原典では未チェック）。
 - **AC-057**（T-25）: Works各行の名前/役割/目的/Issue/provider/model/経過/警告、実際のターミナル原文の抜粋（Settingsの整数3〜10行・既定3・即時反映/永続）、Input/Cache/Output、Context remaining、Branch/Ahead、Verification、Last actionを保持。Open terminal/戻る/前後Work/入力と既存リンクの意味を保つ。per-PR一覧へ置換しない。（検証方法：原典 AC-57。原典では未チェック）。
 - **AC-058**（T-25）: 全体刷新せず現行tokens/spacing/radii/共通部品とMona Sans/Hubot Sans/JetBrains Monoを再利用。承認mockの情報階層/操作/項目を実装基準とし、実データ・共通部品との接続に必要な調整でも既存情報を削らない。dark/light・PC/mobile・狭幅で到達可能。（検証方法：原典 AC-58。原典では未チェック）。
@@ -364,3 +364,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v20 r1（2026-12-24、#8526）意味変更。自動の割当が無くなったことに合わせ、AC-080 に、担当の決まっていない課題の表示と、人による割当を加えた。
 - v21 r1（2026-12-24、#7007、モック v4 の反映）：Works 面の画面での名前を、モック v4 に合わせて「Monitor」にした。レールの入口もこの名前で置く。表示する内容は変えていない。
 - v22 r1（2026-12-24、#7007、モック v4 の反映）：AC-120 を加え、止まっている理由、Blocked の内訳、プロジェクトの開始・停止、開いた端末からの停止と再開を Monitor に置いた。AC-030 の時刻を UTC から見る人の時計の時刻に改め、課題番号から課題を開けるようにした。
+- v25 r1（2026-12-25、#8526）：意味変更。AC-045（T-24）と AC-055（T-25）のうち、自動補充に関わる部分に置き換えを明記した。

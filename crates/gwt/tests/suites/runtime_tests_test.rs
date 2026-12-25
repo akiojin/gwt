@@ -78,6 +78,8 @@ mod seat_host_test;
 mod start_work_test;
 #[path = "../startup_failure_observability.rs"]
 mod startup_failure_observability;
+#[path = "../terminal_gwtd_test.rs"]
+mod terminal_gwtd_test;
 #[path = "../window_controls_protocol_test.rs"]
 mod window_controls_protocol_test;
 #[path = "../windows_agent_launch_smoke_contract.rs"]

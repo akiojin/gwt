@@ -289,9 +289,6 @@ fn backend_issue_monitor_status_serializes_for_monitor_card() {
             queue_len: 2,
             terminal_queue_len: 0,
             terminal_queue: Vec::new(),
-            terminal_queue_auto_refill: false,
-            terminal_queue_auto_refill_limit: 0,
-            terminal_queue_refill_hold: None,
             allowed_labels: Vec::new(),
             label_excluded_count: 0,
             label_excluded_issues: Vec::new(),
@@ -308,6 +305,7 @@ fn backend_issue_monitor_status_serializes_for_monitor_card() {
             launch_profile_source: gwt::IssueMonitorLaunchProfileSource::LastSettings,
             launch_profile_summary: "codex / gpt-5.5 / high / host".to_string(),
             autonomous_mode: false,
+            automatic_start_notice: false,
             quota_hold: None,
             github_budget: None,
             update_drain: None,
@@ -589,11 +587,7 @@ fn knowledge_list_item_monitor_projection_is_backward_compatible() {
 }
 
 #[test]
-fn kanban_queue_move_and_refill_events_decode() {
-    for payload in [
-        r#"{"kind":"issue_monitor_queue_move","issue_number":42,"position":0}"#,
-        r#"{"kind":"set_issue_monitor_auto_refill","enabled":true,"limit":5}"#,
-    ] {
-        let _: FrontendEvent = serde_json::from_str(payload).expect("Kanban control decodes");
-    }
+fn kanban_queue_move_event_decodes() {
+    let payload = r#"{"kind":"issue_monitor_queue_move","issue_number":42,"position":0}"#;
+    let _: FrontendEvent = serde_json::from_str(payload).expect("Kanban control decodes");
 }
