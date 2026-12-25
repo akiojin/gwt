@@ -1853,6 +1853,37 @@ impl AgentRosterRefreshPacer {
     }
 }
 
+/// Issue #8121: only a project's own page shows its roster, but every open
+/// project rebuilt one each interval. A project that no page shows is noted
+/// here instead, and refreshes as soon as a page opens.
+#[derive(Default)]
+struct UnwatchedRosters(HashSet<PathBuf>);
+
+impl UnwatchedRosters {
+    /// Whether the refresh waits because no page shows the project.
+    fn hold(&mut self, project_root: &Path, watched: bool) -> bool {
+        !watched && {
+            self.0.insert(project_root.to_path_buf());
+            true
+        }
+    }
+
+    /// The projects whose refresh is due now. `watched` answers `None` for a
+    /// project that was closed.
+    fn resume(&mut self, watched: impl Fn(&Path) -> Option<bool>) -> Vec<PathBuf> {
+        let mut due = Vec::new();
+        self.0.retain(|root| match watched(root) {
+            Some(false) => true,
+            Some(true) => {
+                due.push(root.clone());
+                false
+            }
+            None => false,
+        });
+        due
+    }
+}
+
 /// Issue #8121: the event loop recomputed every project's agent aggregate,
 /// tray snapshot and worker membership after each batch of events. That walks
 /// every stored window, so a working agent's terminal output alone kept the
@@ -2448,6 +2479,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
@@ -3370,7 +3402,11 @@ mod tests {
             assert_eq!(drawn_row(line), inside, "row {line}");
             assert_eq!(drawn_column(line), inside, "column {line}");
         }
-        assert_eq!(alpha(&normal, 12, 10), 0, "the app-icon plate is not filled");
+        assert_eq!(
+            alpha(&normal, 12, 10),
+            0,
+            "the app-icon plate is not filled"
+        );
         // The badge is a disc with the mark and a surrounding gap cut out.
         assert_eq!(alpha(&error, 26, 24), 0, "exclamation mark");
         assert_eq!(alpha(&error, 23, 27), 255, "disc");
@@ -3666,6 +3702,7 @@ mod tests {
         assert!(hub_frontend_event_allowed(&FrontendEvent::GithubApps {
             action: gwt::github_apps::GithubAppsAction::Read,
             project_key: None,
+            person: true,
         }));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
@@ -5306,6 +5343,26 @@ mod tests {
         // The deferred request arrives when the interval ends and runs.
         assert_eq!(pacer.admit(&root, start + interval), Now);
         assert_eq!(pacer.admit(&root, start + interval), Defer(interval));
+    }
+
+    /// Issue #8121: a roster nobody looks at waits for the first page.
+    #[test]
+    fn an_unwatched_roster_refreshes_once_a_page_opens() {
+        let [shown, hidden, closed] = ["/shown", "/hidden", "/closed"].map(Path::new);
+        let mut rosters = crate::UnwatchedRosters::default();
+        assert!(!rosters.hold(shown, true), "a page shows it");
+        assert!(rosters.hold(hidden, false));
+        assert!(rosters.hold(hidden, false));
+        assert!(rosters.hold(closed, false));
+        let nobody = |root: &Path| (root != closed).then_some(false);
+        assert!(rosters.resume(nobody).is_empty(), "still no page");
+        let opened = |_: &Path| Some(true);
+        assert_eq!(
+            rosters.resume(opened),
+            [hidden],
+            "a closed project is forgotten"
+        );
+        assert!(rosters.resume(opened).is_empty(), "one refresh is enough");
     }
 
     #[test]
@@ -11929,6 +11986,7 @@ fn main() -> std::io::Result<()> {
     // Reuse the context-aware queue; roster refreshes do not retain Board views.
     let mut agent_roster_refresh_queue = BoardRefreshQueue::default();
     let mut agent_roster_refresh_pacer = AgentRosterRefreshPacer::default();
+    let mut unwatched_rosters = UnwatchedRosters::default();
     let mut project_aggregate_refresh_pacer = ProjectAggregateRefreshPacer::default();
 
     let mut dispatch_watchdog = dispatch_watchdog::DispatchWatchdog::start();
@@ -12024,9 +12082,7 @@ fn main() -> std::io::Result<()> {
                     ready.set_usage_refresh(usage_refresh.clone());
                     gwt::github_apps::identity::install_for_window();
                     // A removal that the last run did not finish goes on.
-                    let _ = std::thread::Builder::new()
-                        .name("gwt-github-app-startup".into())
-                        .spawn(gwt::github_apps::follow_deleted_agents);
+                    gwt::github_apps::worker::continue_removals();
                     if let Ok(mut roots) = capacity_projects.write() {
                         *roots = ready.capacity_observation_contexts();
                     }
@@ -12409,7 +12465,15 @@ fn main() -> std::io::Result<()> {
                 app.refresh_active_work_projection_for_pm_status_file(&project_root);
             }
             Event::UserEvent(UserEvent::AgentRosterChanged { project_root }) => {
-                match agent_roster_refresh_pacer.admit(&project_root, std::time::Instant::now()) {
+                let watched = app
+                    .project_context_for_root(&project_root)
+                    .is_none_or(|context| clients.has_project_browser_clients(&context.project_key));
+                let admission = if unwatched_rosters.hold(&project_root, watched) {
+                    AgentRosterRefreshAdmission::Covered
+                } else {
+                    agent_roster_refresh_pacer.admit(&project_root, std::time::Instant::now())
+                };
+                match admission {
                     AgentRosterRefreshAdmission::Now => {
                         if let Some(context) = app.project_context_for_root(&project_root)
                             .filter(|context| app.project_state(context).is_some()) {
@@ -13388,6 +13452,12 @@ fn main() -> std::io::Result<()> {
             }
             Event::MainEventsCleared => {
                 clients.dispatch(app.reconcile_project_view_connections(&clients));
+                for project_root in unwatched_rosters.resume(|root| {
+                    app.project_context_for_root(root)
+                        .map(|context| clients.has_project_browser_clients(&context.project_key))
+                }) {
+                    let _ = proxy.send_event(UserEvent::AgentRosterChanged { project_root });
+                }
                 if project_aggregate_refresh_pacer.admit(std::time::Instant::now()) {
                 if let Ok(mut roots) = capacity_projects.write() {
                     *roots = app.capacity_observation_contexts();

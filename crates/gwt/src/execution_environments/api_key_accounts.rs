@@ -1,0 +1,259 @@
+//! Accounts of a tool that pay by use with an API key of its maker (the
+//! tools-and-accounts specification, FR-023).
+//!
+//! The person chooses "API key" when adding the account, and that is the
+//! consent to pay: from then on the account stands in the order like any
+//! other. An API key gwt merely finds on the computer never becomes one.
+
+use std::{io, path::Path};
+
+use gwt_ai::{check_api_key, EndpointProblem, KeyService};
+
+use super::{adopt_default_accounts, load, mutate, tool_command, Account};
+use crate::{
+    account_homes,
+    github_apps::keys::{self, SecretStore},
+};
+
+/// The service whose API keys `tool` takes.
+pub fn service_for(tool: &str) -> Option<KeyService> {
+    match tool_command(tool)?.as_str() {
+        "claude" => Some(KeyService::Anthropic),
+        "codex" => Some(KeyService::OpenAi),
+        _ => None,
+    }
+}
+
+/// Why no API key can be added for `tool` on this computer, if so.
+pub fn refusal(tool: &str) -> Option<String> {
+    if service_for(tool).is_none() {
+        return Some("This tool does not take an API key in gwt.".into());
+    }
+    keys::unavailable().map(|_| {
+        "This computer has no credential store that gwt can use, so an API key cannot be saved here."
+            .into()
+    })
+}
+
+/// Adds an account that uses `key`, after the service took the key.
+pub fn add(keys: &dyn SecretStore, tool: &str, key: &str) -> io::Result<Account> {
+    add_checked(keys, tool, key, check_api_key)
+}
+
+fn add_checked(
+    keys: &dyn SecretStore,
+    tool: &str,
+    key: &str,
+    check: impl FnOnce(KeyService, &str) -> Result<(), EndpointProblem>,
+) -> io::Result<Account> {
+    let (tool, service) = tool_command(tool)
+        .zip(service_for(tool))
+        .ok_or_else(|| io::Error::other("This tool does not take an API key in gwt."))?;
+    let key = key.trim();
+    check(service, key).map_err(io::Error::other)?;
+    let end: String = key[key.len().saturating_sub(4)..].to_owned();
+    for account in load()?.accounts {
+        if account.tool == tool
+            && account.api_key_end.as_deref() == Some(end.as_str())
+            && key_of(keys, &account.id).is_ok_and(|saved| saved.as_deref() == Some(key))
+        {
+            return Err(io::Error::other(format!(
+                "This key is already added as {}.",
+                account.name
+            )));
+        }
+    }
+    // A sign-in the tool already has comes first in the order.
+    adopt_default_accounts(&[&tool])?;
+    let mut created = None;
+    let result = mutate(|store| {
+        let added = store.add_pool_account(&tool)?;
+        created = Some(added.id.clone());
+        let home = added.credential_home.as_deref().unwrap_or_default();
+        account_homes::note_api_key(Path::new(home))?;
+        keys.put(&stored_as(&added.id), key)
+            .map_err(io::Error::other)?;
+        let account = store
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == added.id)
+            .expect("just added account");
+        account.name = format!("{} …{end}", service.name());
+        account.api_key_end = Some(end.clone());
+        let account = account.clone();
+        // A plan goes before the keys; a key goes last.
+        store.use_last(&account.id);
+        Ok(account)
+    });
+    if let (Err(_), Some(id)) = (&result, &created) {
+        let _ = remove_key(keys, id);
+        let _ = account_homes::remove(&tool, id);
+    }
+    result.map(|(_, account)| account)
+}
+
+/// The key of an account, for the start of a session.
+pub fn key_of(keys: &dyn SecretStore, account_id: &str) -> Result<Option<String>, String> {
+    keys.get(&stored_as(account_id))
+}
+
+/// Forgets the key of a deleted account.
+pub(crate) fn remove_key(keys: &dyn SecretStore, account_id: &str) -> Result<(), String> {
+    keys.delete(&stored_as(account_id))
+}
+
+/// Model servers keep their keys in the same place, under other names.
+fn stored_as(account_id: &str) -> String {
+    format!("account-{account_id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, collections::HashMap};
+
+    use super::*;
+    use crate::execution_environments::Store;
+
+    const KEY: &str = "sk-ant-fixture-000000001234";
+
+    #[derive(Default)]
+    pub(super) struct Keys {
+        saved: RefCell<HashMap<String, String>>,
+        broken: bool,
+    }
+
+    impl SecretStore for Keys {
+        fn put(&self, name: &str, secret: &str) -> Result<(), String> {
+            if self.broken {
+                return Err("The credential store is locked.".into());
+            }
+            self.saved.borrow_mut().insert(name.into(), secret.into());
+            Ok(())
+        }
+        fn get(&self, name: &str) -> Result<Option<String>, String> {
+            Ok(self.saved.borrow().get(name).cloned())
+        }
+        fn delete(&self, name: &str) -> Result<(), String> {
+            self.saved.borrow_mut().remove(name);
+            Ok(())
+        }
+    }
+
+    fn taken(_: KeyService, _: &str) -> Result<(), EndpointProblem> {
+        Ok(())
+    }
+
+    fn order(store: &Store, tool: &str) -> Vec<String> {
+        store
+            .accounts
+            .iter()
+            .filter(|account| account.tool == tool)
+            .map(|account| account.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn an_added_key_is_an_account_whose_key_is_only_in_the_credential_store() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let keys = Keys::default();
+        let account = add_checked(&keys, "claude", &format!(" {KEY}\n"), taken).unwrap();
+        assert_eq!(account.name, "Anthropic …1234");
+        assert!(account.has_given_name());
+        assert_eq!(key_of(&keys, &account.id).unwrap().as_deref(), Some(KEY));
+        assert!(account_homes::pool_sign_in(&account).is_some());
+        assert!(account_homes::pool_login_refusal(&account).is_some());
+        let store = load().unwrap();
+        assert!(store.has_signed_in_managed_account("claude"));
+        assert_eq!(
+            store.accounts_without_extra_charge("claude"),
+            [account.id.as_str()],
+            "adding it was the consent"
+        );
+        let mut folders = vec![home.path().to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                } else if let Ok(text) = std::fs::read(entry.path()) {
+                    assert!(!String::from_utf8_lossy(&text).contains(KEY));
+                }
+            }
+        }
+        let again = add_checked(&keys, "claude", KEY, taken).unwrap_err();
+        assert!(again.to_string().contains("Anthropic …1234"));
+    }
+
+    #[test]
+    fn a_plan_added_later_is_used_before_the_key_unless_the_person_moved_the_key_up() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let keys = Keys::default();
+        let key = add_checked(&keys, "codex", KEY, taken).unwrap().id;
+        let plan = mutate(|store| store.add_pool_account("codex"))
+            .unwrap()
+            .1
+            .id;
+        let (store, ()) = mutate(|store| {
+            store.register_account("claude");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(order(&store, "codex"), [plan.as_str(), key.as_str()]);
+        let (store, ()) = mutate(|store| {
+            store.move_pool_account(&key, true)?;
+            store.add_pool_account("codex")?;
+            Ok(())
+        })
+        .unwrap();
+        let after = order(&store, "codex");
+        assert_eq!(after[..2], [key, plan]);
+        assert_eq!(after.len(), 3);
+    }
+
+    #[test]
+    fn a_plan_added_later_goes_before_the_keys_in_the_order_across_tools_too() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let keys = Keys::default();
+        let (_, first) = mutate(|store| store.add_pool_account("claude")).unwrap();
+        mutate(|store| Ok(store.set_account_order(std::slice::from_ref(&first.id), &[])?)).unwrap();
+        let key = add_checked(&keys, "claude", KEY, taken).unwrap().id;
+        let (store, plan) = mutate(|store| store.add_pool_account("codex")).unwrap();
+        assert_eq!(
+            store.account_order(&[]),
+            [first.id, plan.id, key.clone()],
+            "whatever is billed comes last"
+        );
+        let mut moved = store.account_order(&[]);
+        moved.rotate_right(1);
+        let (store, _) = mutate(|store| {
+            store.set_account_order(&moved, &[])?;
+            store.add_pool_account("codex")
+        })
+        .unwrap();
+        assert_eq!(store.account_order(&[])[0], key, "the person put it first");
+    }
+
+    #[test]
+    fn a_key_that_is_refused_or_cannot_be_saved_leaves_nothing_behind() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let keys = Keys::default();
+        let refused = add_checked(&keys, "claude", KEY, |_, _| {
+            Err(EndpointProblem::KeyRefused)
+        })
+        .unwrap_err();
+        assert_eq!(refused.to_string(), EndpointProblem::KeyRefused.to_string());
+        let broken = Keys {
+            broken: true,
+            ..Keys::default()
+        };
+        assert!(add_checked(&broken, "claude", KEY, taken).is_err());
+        assert!(add_checked(&keys, "grok", KEY, taken).is_err());
+        assert!(load().unwrap().accounts.is_empty());
+        assert!(!account_homes::managed_home_exists("claude", "claude-2").unwrap());
+        assert!(keys.saved.borrow().is_empty());
+    }
+}

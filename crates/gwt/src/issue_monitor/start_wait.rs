@@ -284,7 +284,8 @@ impl IssueMonitorState {
                     "The last attempt failed. Waiting for the PM to decide what to do."
                 }
             };
-            waits.push(IssueStartWait::new(Code::Unassigned, message).detail(Some(wait.describe())));
+            waits
+                .push(IssueStartWait::new(Code::Unassigned, message).detail(Some(wait.describe())));
         } else if let Some(reason) = self
             .agent_schedule_launch_exclusion_in(prefs, number)
             // A full project is named last, when nothing else holds the Issue.

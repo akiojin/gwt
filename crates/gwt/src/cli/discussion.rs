@@ -475,9 +475,8 @@ mod tests {
         };
         let open = update(Some("2026-09-16"), "active", "session-a");
         let title = "Proposal survival across updates";
-        let continued = |session| {
-            crate::discussion_resume::open_entry_date(&open, title, Some(session))
-        };
+        let continued =
+            |session| crate::discussion_resume::open_entry_date(&open, title, Some(session));
         assert_eq!(continued("session-a").as_deref(), Some("2026-09-16"));
         assert_eq!(continued("session-b"), None, "another session's entry");
 
