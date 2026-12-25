@@ -601,7 +601,20 @@ jobs:
             echo "notarization result for ${submission_id} was not retrieved" >&2
             exit 1
           fi
-          xcrun stapler staple dist/${{ matrix.dmg_name }}
+          # Apple can accept a submission before its ticket can be downloaded:
+          # stapler failed two seconds after "Accepted" (release run
+          # 51777197184). Only that download is repeated, for up to five
+          # minutes; validate below still decides whether the ticket is there.
+          for attempt in {1..11}; do
+            if xcrun stapler staple dist/${{ matrix.dmg_name }}; then
+              break
+            fi
+            echo "the notarization ticket is not available (attempt ${attempt} of 11)" >&2
+            if [[ "$attempt" == 11 ]]; then
+              exit 1
+            fi
+            sleep 30
+          done
           xcrun stapler validate dist/${{ matrix.dmg_name }}
           spctl --assess --type execute --verbose=4 dist/GWT.app
           spctl --assess --type open --context context:primary-signature --verbose=4 \
