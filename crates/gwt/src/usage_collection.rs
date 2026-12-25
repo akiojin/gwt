@@ -449,7 +449,15 @@ impl Poller {
             .collect::<HashSet<_>>();
         self.transcripts
             .note_open_conversations(open_conversations.clone());
-        if force {
+        // What is added up over all transcripts starts from a look at each of
+        // them, or it would show one listing's age on top of its own.
+        let look_again = force
+            || self.consumption_due(now)
+            || self
+                .known_past
+                .as_ref()
+                .is_none_or(|known| known.looked_at.elapsed() >= PAST_SESSIONS_INTERVAL);
+        if look_again {
             self.transcripts.look_at_every_transcript();
         }
         // The registry borrows the poller for this poll only.
@@ -486,8 +494,7 @@ impl Poller {
         );
         let consumption = self.consumption(&config, &accounts, now, force);
         let known_past = self.known_past.take().filter(|known| {
-            !force
-                && known.looked_at.elapsed() < PAST_SESSIONS_INTERVAL
+            !look_again
                 && known.open_conversations == open_conversations
                 && known.codex_enabled == config.codex_enabled
         });
@@ -596,6 +603,12 @@ impl Poller {
         rows
     }
 
+    fn consumption_due(&self, now: UtcTimestamp) -> bool {
+        self.last_consumption_at.is_none_or(|at| {
+            now.signed_duration_since(at) >= SignedDuration::seconds(CONSUMPTION_CACHE_SECS)
+        })
+    }
+
     /// Daily/weekly consumption rollups. Heavy (scans many files), so it is
     /// cached for [`CONSUMPTION_CACHE_SECS`] unless `force` is set. The weekly
     /// window start per provider comes from the account snapshot's weekly
@@ -607,14 +620,7 @@ impl Poller {
         now: UtcTimestamp,
         force: bool,
     ) -> Vec<ProviderConsumption> {
-        let due = force
-            || match self.last_consumption_at {
-                None => true,
-                Some(at) => {
-                    now.signed_duration_since(at) >= SignedDuration::seconds(CONSUMPTION_CACHE_SECS)
-                }
-            };
-        if !due {
+        if !force && !self.consumption_due(now) {
             return self.cached_consumption.clone();
         }
         let mut out = Vec::new();
@@ -1881,8 +1887,10 @@ mod tests {
         let mut open = session("open", AgentStatus::Running);
 
         let mut poller = Poller::default();
-        let mut poll = async |force| {
-            let snapshot = poller.poll_once(now(), force).await;
+        let start = now();
+        let mut poll_after = async |seconds, force| {
+            let at = start + SignedDuration::seconds(seconds);
+            let snapshot = poller.poll_once(at, force).await;
             let input = |active: bool| {
                 snapshot
                     .sessions
@@ -1893,17 +1901,24 @@ mod tests {
             };
             (input(true), input(false))
         };
-        assert_eq!(poll(false).await, (vec![10], vec![10]));
+        assert_eq!(poll_after(0, false).await, (vec![10], vec![10]));
 
         // gwt runs neither, so only the open one is expected to go on.
         answer("open");
         answer("ended");
-        assert_eq!(poll(false).await, (vec![20], vec![10]));
-        assert_eq!(poll(true).await, (vec![20], vec![20]), "a refresh");
+        assert_eq!(poll_after(30, false).await, (vec![20], vec![10]));
+        let refreshed = poll_after(60, true).await;
+        assert_eq!(refreshed, (vec![20], vec![20]), "a refresh");
+
+        // Consumption and past Sessions are read from the same look.
+        answer("ended");
+        assert_eq!(poll_after(90, false).await, (vec![20], vec![20]));
+        let due = 60 + CONSUMPTION_CACHE_SECS;
+        assert_eq!(poll_after(due, false).await, (vec![20], vec![30]));
 
         open.status = AgentStatus::Stopped;
         open.save(&sessions_dir).unwrap();
-        assert_eq!(poll(false).await, (vec![], vec![40]));
+        assert_eq!(poll_after(due + 30, false).await, (vec![], vec![50]));
     }
 
     #[tokio::test]

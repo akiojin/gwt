@@ -32,6 +32,8 @@ pub(crate) struct ListedFile {
     pub(crate) path: PathBuf,
     pub(crate) modified: SystemTime,
     pub(crate) len: u64,
+    /// Which file this is, where a listing can tell.
+    identity: Option<(u64, u64)>,
 }
 
 impl ListedFile {
@@ -40,11 +42,20 @@ impl ListedFile {
             path,
             modified: metadata.modified().ok()?,
             len: metadata.len(),
+            #[cfg(unix)]
+            identity: Some(unix_identity(metadata)),
+            #[cfg(not(unix))]
+            identity: None,
         })
     }
 
     pub(crate) fn of(path: PathBuf, entry: &DirEntry) -> Option<Self> {
-        Self::new(path, &entry.metadata().ok()?)
+        // The entry of a link tells about the link, not about the transcript.
+        let metadata = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => entry.metadata(),
+            _ => std::fs::metadata(&path),
+        };
+        Self::new(path, &metadata.ok()?)
     }
 }
 
@@ -53,7 +64,7 @@ impl ListedFile {
 /// than reading the few that grew (Issue #8121).
 #[derive(Default)]
 pub(crate) struct ListingMemory {
-    known: HashMap<PathBuf, (SystemTime, u64)>,
+    known: HashMap<PathBuf, ListedFile>,
     stated_all_at: Option<Instant>,
 }
 
@@ -82,25 +93,21 @@ impl ListingMemory {
         }
         let known = std::mem::take(&mut self.known);
         let files = list(&mut |path, entry| {
-            let settled = known.get(&path).filter(|(modified, _)| {
+            let settled = known.get(&path).filter(|known| {
                 !stat_all
                     && now
-                        .duration_since(*modified)
+                        .duration_since(known.modified)
                         .is_ok_and(|age| age >= SETTLED_TRANSCRIPT_AGE)
                     && !may_grow(&path)
             });
             match settled {
-                Some(&(modified, len)) => Some(ListedFile {
-                    path,
-                    modified,
-                    len,
-                }),
+                Some(known) => Some(known.clone()),
                 None => ListedFile::of(path, entry),
             }
         });
         self.known = files
             .iter()
-            .map(|file| (file.path.clone(), (file.modified, file.len)))
+            .map(|file| (file.path.clone(), file.clone()))
             .collect();
         files
     }
@@ -121,7 +128,11 @@ impl<T: Default> JsonlCache<T> {
         apply: impl FnMut(&mut T, &str),
     ) -> Option<&T> {
         let unchanged = self.files.get(&file.path).is_some_and(|cached| {
-            cached.version.modified == Some(file.modified) && cached.version.len == file.len
+            cached.version.modified == Some(file.modified)
+                && cached.version.len == file.len
+                && file
+                    .identity
+                    .is_none_or(|identity| identity == cached.version.identity)
         });
         if unchanged {
             return self.cached(&file.path);
@@ -212,9 +223,14 @@ impl FileVersion {
 }
 
 #[cfg(unix)]
-fn file_identity(_file: &File, metadata: &Metadata) -> io::Result<(u64, u64)> {
+fn unix_identity(metadata: &Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
-    Ok((metadata.dev(), metadata.ino()))
+    (metadata.dev(), metadata.ino())
+}
+
+#[cfg(unix)]
+fn file_identity(_file: &File, metadata: &Metadata) -> io::Result<(u64, u64)> {
+    Ok(unix_identity(metadata))
 }
 
 #[cfg(windows)]
@@ -486,6 +502,55 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::rename(replacement, &path).unwrap();
         assert_eq!(read(&mut cache, &path), Some(vec![5]));
+    }
+
+    fn list(path: &Path) -> ListedFile {
+        fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.path() == path)
+            .and_then(|entry| ListedFile::of(entry.path(), &entry))
+            .unwrap()
+    }
+
+    fn write_at(path: &Path, text: &str, modified: SystemTime) {
+        fs::write(path, text).unwrap();
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_modified(modified).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_transcript_of_the_same_time_and_length_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let replacement = dir.path().join("replacement.jsonl");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        write_at(&path, "1\n", modified);
+        write_at(&replacement, "2\n", modified);
+        let mut cache = JsonlCache::<Vec<u64>>::default();
+        let mut read = |file: &ListedFile| {
+            let values = cache.read_listed(file, |values, line| values.push(line.parse().unwrap()));
+            (values.cloned(), cache.opened)
+        };
+        assert_eq!(read(&list(&path)), (Some(vec![1]), 1));
+        assert_eq!(read(&list(&path)), (Some(vec![1]), 1));
+
+        fs::rename(&replacement, &path).unwrap();
+        assert_eq!(read(&list(&path)), (Some(vec![2]), 2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_transcript_is_listed_as_the_file_it_points_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.jsonl");
+        let link = dir.path().join("link.jsonl");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        write_at(&target, "1\n2\n", modified);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let listed = list(&link);
+        assert_eq!((listed.modified, listed.len), (modified, 4));
     }
 
     #[test]

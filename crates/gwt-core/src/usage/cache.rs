@@ -258,8 +258,17 @@ impl TranscriptPaths {
                 .map(str::to_owned),
         };
         // A name without an id says nothing, so it is looked at each time.
-        let may_grow =
-            |path: &Path| conversation(path).is_none_or(|id| open_conversations.contains(&id));
+        // An id of another length is matched as `for_session` does it.
+        let open_by_suffix = open_conversations
+            .iter()
+            .filter(|id| provider == UsageProvider::Codex && id.len() != 36)
+            .collect::<Vec<_>>();
+        let may_grow = |path: &Path| {
+            conversation(path).is_none_or(|id| open_conversations.contains(&id))
+                || open_by_suffix
+                    .iter()
+                    .any(|id| codex::rollout_matches_session(path, id))
+        };
         let now = (SystemTime::now(), Instant::now());
         let ordered = memory.list(now, may_grow, |mut list| match provider {
             UsageProvider::Codex => codex::rollouts_listed_by(home, &mut list),
@@ -582,6 +591,35 @@ mod tests {
     use super::*;
     use crate::usage::{claude, codex, consumption};
     use std::{fs, io::Write};
+
+    /// Issue #8121: Codex ids of another length are found by their suffix.
+    #[test]
+    fn an_open_codex_conversation_with_an_old_style_id_is_looked_at_on_every_poll() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("sessions/2026/06/02");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let write = |id: &str, text: &str| {
+            let path = dir.join(format!("rollout-2026-06-02T08-00-00-{id}.jsonl"));
+            std::fs::write(&path, text).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(old).unwrap();
+        };
+        let mut memory = ListingMemory::default();
+        let open = HashSet::from(["legacy-session01".to_owned()]);
+        let mut lengths = || {
+            let provider = UsageProvider::Codex;
+            let paths = TranscriptPaths::list(home.path(), provider, &mut memory, &open);
+            ["legacy-session01", "legacy-session02"]
+                .map(|id| paths.for_session(provider, id).unwrap().len)
+        };
+        write("legacy-session01", "1");
+        write("legacy-session02", "1");
+        assert_eq!(lengths(), [1, 1]);
+        write("legacy-session01", "22");
+        write("legacy-session02", "22");
+        assert_eq!(lengths(), [2, 1]);
+    }
 
     #[test]
     fn session_telemetry_keeps_thirty_minutes_and_does_not_mix_transcripts() {
