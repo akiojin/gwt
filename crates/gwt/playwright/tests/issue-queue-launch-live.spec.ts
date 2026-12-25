@@ -161,7 +161,7 @@ test.describe("Issue queue real backend launch", () => {
       expect(fixture.ownedPid).not.toBe(previousPid);
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await chooseInNavigation(page, '[data-surface="issues"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: issueNumbers });
       await setRunAutomatically(page, true);
       await expect.poll(async () => (await fixture.launchIssues()).sort((a, b) => a - b),
@@ -2477,7 +2477,7 @@ request.catch(() => {});
     try {
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await chooseInNavigation(page, '[data-surface="issues"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
@@ -2606,7 +2606,7 @@ request.catch(() => {});
         "issue_monitor_profiles");
       expect(profileReply.profiles).toEqual(profiles);
       await expect.poll(async () => (await preferences()).launch_profiles).toEqual(profiles);
-      await chooseInNavigation(page, '[data-surface="issues"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [43, 44] });
       await setRunAutomatically(page, true);
@@ -2644,7 +2644,7 @@ request.catch(() => {});
       const fixed = await reservation();
       await agents.locator(`.roster-row[data-member-id="${selected.agent_member_id}"]`).click();
       await expect(agents.locator('.roster-plan[data-issue-number="45"] .roster-plan-reason')).toHaveText("Assigned by you");
-      await chooseInNavigation(page, '[data-surface="issues"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
 
       const otherWindow = (await activity()).agents.find((agent: any) => agent.session_id === otherLaunch.gwt_session_id).window_id;
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: otherWindow, data: "GWT_FIXTURE_EXIT\r" });
@@ -2731,7 +2731,7 @@ request.catch(() => {});
     try {
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await chooseInNavigation(page, '[data-surface="issues"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
@@ -2824,7 +2824,7 @@ request.catch(() => {});
     try {
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await chooseInNavigation(page, '[data-surface="issues"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
@@ -2923,7 +2923,7 @@ request.catch(() => {});
     try {
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await chooseInNavigation(page, '[data-surface="issues"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
@@ -3393,12 +3393,12 @@ request.catch(() => {});
       expect(fixture.second.key).toBeTruthy();
       expect(fixture.second.key).not.toBe(firstKey);
       await gotoLiveGwt(page, liveGwtProjectUrl(fixture.url, firstKey), { enableTestBridge: true });
-      await chooseInNavigation(page, '[data-surface="issues"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
       await expect.poll(() => machine("agent-settings.json")).toMatchObject({ mode: "manual", manual_limit: 1 });
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(fixture.url, fixture.second.key), { enableTestBridge: true });
-      await chooseInNavigation(secondPage, '[data-surface="issues"]');
+      await chooseInNavigation(secondPage, '.project-screens [data-surface="issues"]');
       await expect(secondPage.locator("html")).toHaveAttribute("data-theme", theme);
 
       // 1. The original owner takes the only machine slot.
@@ -3729,7 +3729,7 @@ request.catch(() => {});
 
       // The restored orphan must have a guarded close action even though its
       // Issue-linked branch is intentionally absent from Other.
-      await chooseInNavigation(restored, '[data-surface="issues"]');
+      await chooseInNavigation(restored, '.project-screens [data-surface="issues"]');
       await restored.locator(`.knowledge-row[data-issue-number="${fixture.issueNumber}"] .knowledge-row-select`).click();
       const orphanCard = restored.locator(`.knowledge-related-work[data-work-id="${seed.successorId}"]`);
       await expect(orphanCard).toBeVisible();

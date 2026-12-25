@@ -180,7 +180,7 @@ test.describe("Operator chrome reduced-motion", () => {
 
   test("the frame renders identically under prefers-reduced-motion", async ({ page }) => {
     await expect(page.locator(".workspace-tools")).toBeVisible();
-    await expect(page.locator('[data-surface="issues"]')).toBeVisible();
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toBeVisible();
     await expect(page.locator("[data-project-more]")).toBeVisible();
   });
 });

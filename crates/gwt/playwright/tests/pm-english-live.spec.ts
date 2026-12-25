@@ -36,7 +36,7 @@ test.describe('English application UI', () => {
 
       await gotoLiveGwt(page, target.url, { enableTestBridge: true });
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      await page.locator('[data-surface="issues"]').click();
+      await page.locator('.project-screens [data-surface="issues"]').click();
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const issues = page.locator('.workspace-window[data-preset="issue"]');
       await expect(issues.locator('.settings-root')).toHaveCount(0);

@@ -121,7 +121,7 @@ test("Work projection snapshots and patches update Other while retaining session
   await expect(blockCell).toHaveAttribute("title", attention.replaceAll("Await token", "Await review"));
   await expect(page.locator("#op-strip-waiting")).toHaveText("7");
   await page.screenshot({ path: info.outputPath("workspace-attention-shared-state.png"), fullPage: true });
-  await page.locator('[data-surface="issues"]').click();
+  await page.locator('.project-screens [data-surface="issues"]').click();
   await page.evaluate(() => {
     const fixture = window as any;
     const projection = structuredClone(fixture.__otherProjection);
