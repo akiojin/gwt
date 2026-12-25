@@ -2024,8 +2024,9 @@ fn app_runtime_issue_monitor_auto_same_tier_override_starts_fresh() {
     );
     let session = pane.session.as_ref().unwrap();
     assert_eq!(session.session_mode, gwt_agent::SessionMode::Normal);
-    assert_eq!(session.model.as_deref(), Some("gpt-6-astra"));
-    assert_eq!(session.reasoning_level.as_deref(), Some("high"));
+    // The Issue decides the model and the reasoning, not the tier.
+    assert_eq!(session.model.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(session.reasoning_level.as_deref(), Some("medium"));
     assert!(session.agent_session_id.is_none());
     authenticate_monitor_owner_readiness(&owner, &pane);
     close_test_owner_runtime(&mut fixture.runtime, &window_id);

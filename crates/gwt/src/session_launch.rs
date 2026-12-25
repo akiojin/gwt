@@ -65,6 +65,16 @@ pub fn resume_handle_unavailable_reason(session: &gwt_agent::Session) -> Option<
 pub fn launch_config_from_persisted_session(
     session: &gwt_agent::Session,
 ) -> gwt_agent::LaunchConfig {
+    launch_config_to_go_on(session, &crate::conversation_move::ConversationMove::Resume)
+}
+
+/// The launch that goes on with the work of `session`, whose conversation
+/// moves on as `conversation` says. One it cannot open is handed over.
+pub fn launch_config_to_go_on(
+    session: &gwt_agent::Session,
+    conversation: &crate::conversation_move::ConversationMove,
+) -> gwt_agent::LaunchConfig {
+    use crate::conversation_move::ConversationMove;
     let agent_id = session.agent_id.clone();
     let pm_scratch = crate::pm_registry::pm_scratch_dir_for_pm_worktree(&session.worktree_path);
     let mut builder = gwt_agent::AgentLaunchBuilder::new(agent_id);
@@ -126,12 +136,23 @@ pub fn launch_config_from_persisted_session(
             builder.initial_prompt(crate::pm_registry::pm_bootstrap_prompt(&session.agent_id));
     }
 
-    if let Some(resume_id) = session.exact_resume_session_id() {
+    let resumed = session
+        .exact_resume_session_id()
+        .filter(|_| *conversation == ConversationMove::Resume);
+    if resumed.is_none() {
+        if let Some(from) = crate::conversation_move::conversation_to_hand_over(session) {
+            builder = builder.env(crate::conversation_move::TOOK_OVER_FROM_ENV, from);
+        }
+    }
+    if let ConversationMove::Copy(transcript) = conversation {
+        builder = builder.copied_conversation(transcript.clone());
+    }
+    if let Some(resume_id) = resumed {
         builder = builder
             .session_mode(gwt_agent::SessionMode::Resume)
             .resume_session_id(resume_id.to_string())
             .predecessor_session_id(session.id.clone());
-    } else {
+    } else if *conversation == ConversationMove::Resume {
         // SPEC-3966 AC-4: restoring without a resume handle silently started a
         // brand-new conversation, which is how the resident PM lost its whole
         // decision history on every gwt restart without anyone noticing. Say so
@@ -671,6 +692,12 @@ pub fn apply_resume_identity_to_session(
             .get("GWT_AGENT_NAME")
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
+    }
+    if session.took_over_from.is_none() {
+        session.took_over_from = config
+            .env_vars
+            .get(crate::conversation_move::TOOK_OVER_FROM_ENV)
+            .cloned();
     }
     if session.model_rank.is_none() {
         session.model_rank = config.env_vars.get("GWT_AGENT_MODEL_RANK").cloned();

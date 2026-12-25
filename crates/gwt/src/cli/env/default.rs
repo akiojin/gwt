@@ -60,6 +60,10 @@ impl LazyIssueClient {
 }
 
 impl IssueClient for LazyIssueClient {
+    fn authenticated_login(&self) -> Result<Option<String>, gwt_github::client::ApiError> {
+        self.resolve()?.authenticated_login()
+    }
+
     fn fetch_label_assignment(
         &self,
         number: IssueNumber,

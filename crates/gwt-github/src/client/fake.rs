@@ -17,7 +17,7 @@ use std::{
 use time::{format_description::well_known::Rfc3339, macros::datetime, Duration};
 
 use crate::client::{
-    ApiError, CollectionGeneration, CommentId, CommentSnapshot, CommitComparison,
+    ApiError, CollectionGeneration, CommentId, CommentOrigin, CommentSnapshot, CommitComparison,
     CompleteCollection, CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason,
     IssueFieldsPatch, IssueNumber, IssueParent, IssuePlacement, IssueSnapshot, IssueState,
     LabelAssignment, MergedPullRequest, OwnerMutationError, OwnerMutationResult,
@@ -57,6 +57,8 @@ pub struct FakeIssueClient {
 struct FakeState {
     issues: HashMap<IssueNumber, IssueSnapshot>,
     label_assignments: HashMap<(IssueNumber, String), LabelAssignment>,
+    /// The account the client writes as. Its comments name it as their author.
+    login: Option<String>,
     /// Recorded call log for tests (operation + target).
     pub call_log: Vec<String>,
     themes: Vec<ThemeIssue>,
@@ -124,6 +126,7 @@ impl FakeIssueClient {
     pub fn new() -> Self {
         FakeIssueClient {
             inner: Arc::new(Mutex::new(FakeState {
+                login: None,
                 issues: HashMap::new(),
                 label_assignments: HashMap::new(),
                 call_log: Vec::new(),
@@ -266,6 +269,14 @@ impl FakeIssueClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .call_log
             .clone()
+    }
+
+    /// Act as `login` from now on.
+    pub fn sign_in(&self, login: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .login = Some(login.to_string());
     }
 
     /// Seed the themes `list_themes` answers with (Issue #7643).
@@ -623,6 +634,15 @@ fn listed_themes(state: &FakeState) -> Vec<ThemeIssue> {
 }
 
 impl IssueClient for FakeIssueClient {
+    fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .login
+            .clone())
+    }
+
     fn fetch_label_assignment(
         &self,
         number: IssueNumber,
@@ -795,6 +815,11 @@ impl IssueClient for FakeIssueClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.record(&mut state, "create_comment", &number.to_string());
+        let origin = state.login.clone().map(|login| CommentOrigin {
+            author_login: Some(login),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            author_association: Some("COLLABORATOR".to_string()),
+        });
         let issue = state
             .issues
             .get_mut(&number)
@@ -803,7 +828,7 @@ impl IssueClient for FakeIssueClient {
             id: new_id,
             body: stored_body,
             updated_at: self.tick(),
-            origin: None,
+            origin,
         };
         issue.comments.push(snapshot.clone());
         issue.updated_at = snapshot.updated_at.clone();

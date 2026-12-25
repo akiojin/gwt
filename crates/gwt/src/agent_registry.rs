@@ -3027,11 +3027,22 @@ fn reserve_new_pm_member_inner(
             ));
         }
         confirm_durable()?;
-        // Issue #7647: the selected agent's traits decide reasoning and speed.
-        let profile = match selected_pm_member(&registry, key.as_str()) {
-            Some(member) => profile.with_traits(&member.traits),
-            None => profile,
+        // The draft's tool was chosen by the room left then; what matters here
+        // is that the Project Manager may still use it (Issue #9052).
+        let tool = match draft {
+            Some(draft)
+                if crate::pm_registry::project_manager_can_use(
+                    &profile.agent_id,
+                    draft.agent_id,
+                ) =>
+            {
+                draft.agent_id.to_string()
+            }
+            _ => crate::pm_registry::project_manager_place(root, &profile.agent_id, None).tool,
         };
+        let selected = selected_pm_member(&registry, key.as_str());
+        let profile =
+            profile.for_project_manager(&tool, selected.as_ref().map(|member| &member.traits));
         let restart = predecessor
             .filter(|_| dedicated_member(&registry).is_some())
             .map(|id| dedicated_pm::restart_member(&registry, &key, sessions, id))
@@ -3806,12 +3817,9 @@ pub(crate) fn bind_prepared_pm_member_session(
                     ));
                 }
             }
-            let profile = match dedicated_member(&registry) {
-                Some(pm) => launch_profile
-                    .expect("new PM profile")
-                    .with_traits(&pm.traits),
-                None => prefs.settings.launch_profile_or_default(),
-            };
+            let profile = launch_profile
+                .expect("new PM profile")
+                .for_project_manager(candidate.agent_id.command(), Some(&member.traits));
             if expected.session_id.is_some()
                 || prefs.registration.is_some()
                 || !member.pm_eligible
@@ -6822,7 +6830,7 @@ mod tests {
         let profile = prefs
             .settings
             .launch_profile_with_agent_defaults(&root)
-            .with_traits(&pm.traits);
+            .for_project_manager("claude", Some(&pm.traits));
         let draft = PmLaunchDraft {
             predecessor_session_id: Some(&session.id),
             member_id: Some(&owner),
@@ -6891,7 +6899,7 @@ mod tests {
 
     #[test]
     fn dedicated_pm_prefers_existing_traits_and_does_not_restore_cleared_reasoning() {
-        use crate::agent_names::{AgentTraits, TraitReasoningLevel};
+        use crate::agent_names::TraitReasoningLevel;
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let (root, _, _) = orphaned_current_pm_fixture();
@@ -6930,13 +6938,14 @@ mod tests {
             reasoning: Some("low".into()),
             ..Default::default()
         };
-        assert!(profile
-            .with_traits(&AgentTraits {
-                dedicated_pm: true,
-                ..Default::default()
-            })
-            .reasoning
-            .is_none());
+        assert_eq!(
+            profile
+                .for_project_manager("claude", snapshot.dedicated_pm().map(|pm| &pm.traits))
+                .reasoning
+                .as_deref(),
+            Some("high"),
+            "what is saved stays saved; gwt chooses the reasoning"
+        );
     }
 
     #[test]
@@ -7262,7 +7271,7 @@ mod tests {
         .unwrap());
         let fresh = reserve_new_pm_member(&root, &sessions, &worktree, "fresh-pm-attempt").unwrap();
         assert_eq!(fresh.member.agent_member_id, member_id);
-        assert_eq!(fresh.profile.model.as_deref(), Some("next-new-model"));
+        assert_eq!(fresh.profile.model.as_deref(), Some("fable"));
         let before = fs::read(path()).unwrap();
         assert!(!cancel_unspawned_pm_member(
             &root,
@@ -7403,8 +7412,8 @@ mod tests {
             member_id: None,
             profile_revision: &revision,
             agent_id: "claude",
-            model: None,
-            reasoning: None,
+            model: Some("fable"),
+            reasoning: Some("high"),
             codex_speed: gwt_agent::CodexSpeed::Off,
             fast_mode: false,
         };
@@ -7562,20 +7571,20 @@ mod tests {
                     .map(|member| member.agent_member_id.as_str()),
                 profile_revision: &revision,
                 agent_id: "codex",
-                model: Some("gpt-6-astra"),
+                model: Some("gpt-6.3-astra"),
                 reasoning: Some("high"),
                 codex_speed: gwt_agent::CodexSpeed::Ultrafast,
                 fast_mode: false,
             },
         )
         .expect("owner admission must resolve the same inherited defaults as its NEW draft");
-        assert_eq!(inherited.profile.model.as_deref(), Some("gpt-6-astra"));
+        assert_eq!(inherited.profile.model.as_deref(), Some("gpt-6.3-astra"));
         assert_eq!(
             inherited.profile.codex_speed,
             Some(gwt_agent::CodexSpeed::Ultrafast)
         );
-        // Issue #7647 AC-1: the Project Manager's own traits decide its
-        // reasoning and speed, over its launch profile.
+        // Issue #7647 AC-1: the Project Manager's own speed wins over its
+        // launch profile. Its reasoning is gwt's (Issue #9052).
         let traits = crate::agent_names::AgentTraits {
             reasoning_level: Some(crate::agent_names::TraitReasoningLevel::Low),
             speed: Some(crate::agent_names::TraitSpeed::Normal),
@@ -7596,23 +7605,20 @@ mod tests {
             ),
         )
         .unwrap();
-        let with_traits = effective.clone().with_traits(&traits);
-        assert_eq!(with_traits.reasoning.as_deref(), Some("low"));
+        let with_traits = effective
+            .clone()
+            .for_project_manager("codex", Some(&traits));
+        assert_eq!(with_traits.reasoning.as_deref(), Some("high"));
         assert_eq!(with_traits.codex_speed, Some(gwt_agent::CodexSpeed::Off));
-        assert_eq!(with_traits.model, effective.model);
-        // Issue #9052: the PM's proficiency chooses its model where the user
-        // saved none, and the PM starts even when the tool lists no such model.
-        let level_3 = crate::agent_names::AgentTraits {
-            proficiency: Some(crate::agent_names::Proficiency::Level3),
-            ..traits.clone()
+        // It works at Level 3 whatever model is saved, and it starts even when
+        // its tool lists no such model.
+        let model_on = |tool: &str| {
+            let profile = effective.clone().for_project_manager(tool, Some(&traits));
+            assert_eq!(profile.agent_id, tool);
+            profile.model
         };
-        let model_of = |saved: Option<&str>| {
-            let mut profile = effective.clone();
-            profile.model = saved.map(str::to_string);
-            profile.with_traits(&level_3).model
-        };
-        assert_eq!(model_of(None).as_deref(), Some("gpt-6.3-astra"));
-        assert_eq!(model_of(Some("gpt-6-sol")).as_deref(), Some("gpt-6-sol"));
+        assert_eq!(model_on("codex").as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(model_on("claude").as_deref(), Some("fable"));
         let catalog = home.path().join("models_cache.json");
         fs::write(
             &catalog,
@@ -7620,15 +7626,15 @@ mod tests {
         )
         .unwrap();
         let listed = crate::launch_wizard::codex_models::test_override::set(catalog);
-        assert_eq!(model_of(None), None);
+        assert_eq!(model_on("codex"), None);
         drop(listed);
-        let draft = |reasoning, codex_speed| PmLaunchDraft {
+        let draft = |codex_speed| PmLaunchDraft {
             predecessor_session_id: None,
             member_id: Some(inherited.member.agent_member_id.as_str()),
             profile_revision: &revision,
             agent_id: "codex",
-            model: Some("gpt-6-astra"),
-            reasoning: Some(reasoning),
+            model: Some("gpt-6.3-astra"),
+            reasoning: Some("high"),
             codex_speed,
             fast_mode: false,
         };
@@ -7642,10 +7648,10 @@ mod tests {
             )
         };
         assert!(
-            reserve(&draft("high", gwt_agent::CodexSpeed::Ultrafast)).is_err(),
+            reserve(&draft(gwt_agent::CodexSpeed::Ultrafast)).is_err(),
             "a draft prepared before the traits is refused"
         );
-        let prepared = reserve(&draft("low", gwt_agent::CodexSpeed::Off))
+        let prepared = reserve(&draft(gwt_agent::CodexSpeed::Off))
             .expect("the draft prepared with the traits is admitted");
         assert_eq!(prepared.profile, with_traits);
     }
@@ -8760,21 +8766,19 @@ mod tests {
         assert_eq!(of(&saved), expected);
         assert_eq!(of(&read()), expected, "traits survive a reload");
 
-        // A session started for this agent runs with its traits.
+        // A session started for this agent runs at its speed.
         let prefs =
             crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
                 .unwrap();
         let mut candidate = member_profile(&prefs, &birch).unwrap();
         assert_eq!(candidate.agent_id, "codex");
-        candidate.model = Some("unlisted-model".into());
-        crate::agent_names::apply_member_traits(&prefs, &mut candidate);
-        assert_eq!(candidate.reasoning.as_deref(), Some("xhigh"));
+        crate::agent_names::apply_member_speed(&prefs, &mut candidate);
         assert_eq!(candidate.codex_speed, gwt_agent::CodexSpeed::Fast);
         let mut unregistered = candidate.clone();
         unregistered.agent_member_id = None;
-        unregistered.reasoning = Some("low".into());
+        unregistered.codex_speed = Default::default();
         let before = unregistered.clone();
-        crate::agent_names::apply_member_traits(&prefs, &mut unregistered);
+        crate::agent_names::apply_member_speed(&prefs, &mut unregistered);
         assert_eq!(unregistered, before, "only a registered agent has traits");
 
         let stale = crate::agent_names::mutate_project_roster(

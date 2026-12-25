@@ -172,6 +172,33 @@ pub(super) fn observe(monitor: &IssueMonitorState, known: &[Record]) -> Vec<Loca
         .collect()
 }
 
+/// The work of this machine by the claim that covers it, for the claim's own
+/// comment. Only plain facts: the title is on the Issue already.
+pub(super) fn by_claim(
+    monitor: &IssueMonitorState,
+) -> std::collections::BTreeMap<String, gwt_github::issue_auto_claim::ClaimWork> {
+    observe(monitor, &[])
+        .into_iter()
+        .filter_map(|work| {
+            let state = serde_json::to_value(work.state).ok()?;
+            Some((
+                work.claim_id?,
+                gwt_github::issue_auto_claim::ClaimWork {
+                    state: state.as_str()?.to_string(),
+                    tool: None,
+                    branch: work.branch,
+                    pull_request: work.pull_request,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The tool that works on `branch`.
+pub(super) fn tool_on(project_root: &Path, branch: &str) -> Option<String> {
+    agent_on(project_root, branch).map(|(tool, _)| tool)
+}
+
 fn running_state(monitor: &IssueMonitorState, issue: u64) -> WorkState {
     let phase = monitor
         .autonomous_record(issue)
@@ -531,7 +558,7 @@ pub fn act(
 
 /// The claim must be gone before the work is offered, or two machines would
 /// hold it at once. Stopping an agent ends its claim.
-fn refuse_running(project_root: &Path, issue: u64) -> Result<(), SharingError> {
+pub(super) fn refuse_running(project_root: &Path, issue: u64) -> Result<(), SharingError> {
     let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
         project_root,
     ))?;
@@ -546,7 +573,7 @@ fn refuse_running(project_root: &Path, issue: u64) -> Result<(), SharingError> {
 
 /// The other machine continues from the branch on `origin`. What is only here
 /// would be missing there, so it has to be committed and pushed first.
-fn refuse_unsent(project_root: &Path, branch: &str) -> Result<(), SharingError> {
+pub(super) fn refuse_unsent(project_root: &Path, branch: &str) -> Result<(), SharingError> {
     let unknown = |error: gwt_core::GwtError| {
         SharingError::Invalid(format!("the state of {branch} is not known: {error}"))
     };
