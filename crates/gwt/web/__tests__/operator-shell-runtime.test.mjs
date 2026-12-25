@@ -1088,7 +1088,7 @@ test("Issue #7519: all four running counters read the same server aggregate", as
   const dependencies = { window: { __operatorShell: { applyTelemetryCounts: () => {} } },
     projectAgentSummaryModel: metadata.summary, projectAgentSummary: () => null,
     agentActivityModel: { read: () => activity }, windowCatalogModel: { read: () => ({ catalog }) },
-    presetSupportsWaitingStatus: () => true, activeWorkItemsFromProjection: () => [],
+    presetSupportsWaitingStatus: () => true, activeWorkProjection: null, activeWorkItemsFromProjection: () => [],
     applyOperatorTelemetryCounts: counts => applyTelemetryCounts(document, counts) };
   const recomputeStrip = Function(...Object.keys(dependencies), `${definition}; return recomputeOperatorTelemetry;`)(...Object.values(dependencies));
   const surfaces = () => {

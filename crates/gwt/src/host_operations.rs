@@ -278,12 +278,13 @@ pub const TABLE: &[HostOperation] = &[
         reach: Reach::Machine,
         params: &[
             "terminal_shell",
+            "projects_folder",
             "measurement_enabled",
             "measurement_retention_days",
         ],
         replies: MACHINE_SETTINGS,
         snapshot: Some("settings.machine.read"),
-        effect: "Changes the shell of new terminals, or whether gwt measures itself and how long it keeps the results.",
+        effect: "Changes the shell of new terminals, where new projects are put, or whether gwt measures itself and how long it keeps the results.",
     },
     read(
         "settings.notifications.read",

@@ -3736,8 +3736,8 @@ pub enum BackendEvent {
         inspection: Option<Box<crate::project_inspection::ProjectInspection>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-        /// Where a repository from GitHub would be put: next to the project
-        /// used last. The person can change it.
+        /// Where a repository from GitHub would be put: where this computer
+        /// puts new projects. The person can change it.
         #[serde(skip_serializing_if = "Option::is_none")]
         clone_parent: Option<String>,
         /// Something with the repository's name is already in `clone_parent`.
@@ -4385,6 +4385,12 @@ pub enum BackendEvent {
     MachineSettings {
         /// Where gwt keeps its settings, with the home directory as `~`.
         settings_directory: String,
+        /// Where a new project is put now.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        projects_folder: Option<String>,
+        /// What to know about that folder, when it can cause trouble later.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        projects_folder_note: Option<String>,
         /// None is Automatic: the login shell.
         terminal_shell: Option<String>,
         terminal_shells: Vec<String>,

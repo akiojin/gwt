@@ -251,7 +251,7 @@ body {
 
 .update-cta.is-ready {
   border-color: var(--color-accent, var(--color-focus-ring));
-  color: var(--color-accent, var(--color-text-primary));
+  color: var(--color-accent, var(--color-text));
 }
 
 /* Issue #3906 AC-12: staged update waiting for the host to drain. */
@@ -2327,7 +2327,7 @@ kbd.op-kbd {
   color: var(--color-text);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-window);
+  box-shadow: var(--shadow-2);
   overflow: hidden;
 }
 
@@ -4955,11 +4955,11 @@ button.workspace-board-ref:focus-visible {
 }
 
 :root[data-theme] .settings-status[data-kind="success"] {
-  color: color-mix(in oklab, var(--color-state-positive) 80%, var(--color-text));
+  color: color-mix(in oklab, var(--color-state-active) 80%, var(--color-text));
 }
 
 :root[data-theme] .settings-status[data-kind="error"] {
-  color: var(--color-state-negative);
+  color: var(--color-state-blocked);
 }
 
 :root[data-theme] .custom-agent-env-editor {
@@ -5041,7 +5041,7 @@ button.workspace-board-ref:focus-visible {
 
 :root[data-theme] .workspace-resume-picker-subtitle {
   margin: 0;
-  color: var(--color-text-subtle);
+  color: var(--color-text-muted);
   font-size: var(--type-sm);
 }
 
@@ -5127,7 +5127,7 @@ button.workspace-board-ref:focus-visible {
   grid-template-columns: max-content 1fr;
   gap: 2px var(--space-2);
   font-size: var(--type-2xs);
-  color: var(--color-text-subtle);
+  color: var(--color-text-muted);
   font-family: var(--font-mono);
 }
 
@@ -5137,7 +5137,7 @@ button.workspace-board-ref:focus-visible {
 
 :root[data-theme] .workspace-resume-picker-row-meta-label {
   letter-spacing: 0.06em;
-  color: var(--color-text-subtle);
+  color: var(--color-text-muted);
 }
 
 :root[data-theme] .workspace-resume-picker-row-meta-value {
@@ -5148,7 +5148,7 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .workspace-resume-picker-empty {
   padding: var(--space-3);
   text-align: center;
-  color: var(--color-text-subtle);
+  color: var(--color-text-muted);
 }
 
 :root[data-theme] .workspace-resume-picker-error {

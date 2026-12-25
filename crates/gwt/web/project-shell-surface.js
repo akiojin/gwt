@@ -133,9 +133,18 @@ export function createProjectShellSurface({
         onOpen: (path, request_id) => send({ kind: "reopen_recent_project", path, request_id }),
       });
 
+      // What a screen other than the clone dialog does with the folder.
+      let folderChosen = null;
+      function chooseFolder(onChosen) {
+        const begun = folderPicker.begin("clone_parent");
+        if (begun) folderChosen = onChosen;
+        return begun;
+      }
+
       const folderPicker = createFolderPickerController({
         send,
         onChange: (pending, message) => {
+          if (!pending) folderChosen?.(null, message);
           openPathDialog.update(pending, message);
           for (const button of [pickerOpenProjectButton, onboardingOpenProjectButton]) {
             button.textContent = pending ? "Choosing folder…" : "Open Folder…";
@@ -147,7 +156,10 @@ export function createProjectShellSurface({
         },
         onSelected: (event) => {
           if (event.purpose === "open") openPathDialog.waitForOpen(event.path, `picker:${event.request_id}`);
-          if (event.purpose === "clone_parent") {
+          if (event.purpose === "clone_parent" && folderChosen) {
+            folderChosen(event.path);
+            folderChosen = null;
+          } else if (event.purpose === "clone_parent") {
             cloneProjectModel.update(current => ({
               form: { ...current.form, parentPath: event.path },
               modal: { ...current.modal, error: "" },
@@ -158,12 +170,28 @@ export function createProjectShellSurface({
 
       function applyPickerReceiveEvent(event) { return folderPicker.receive(event); }
       function applyProjectOpenReceiveEvent(event) { openPathDialog.receive(event); }
-      function clearPickerPending() { folderPicker.connectionLost(); }
+      function hubConnectionLost() {
+        folderPicker.connectionLost();
+        // The answer to a running clone went to the connection that closed.
+        if (!cloneProjectModel.read().modal.cloning) return;
+        cloneProjectModel.update(current => ({ ...current,
+          modal: { ...current.modal, cloning: false, progress: "",
+            error: "Connection lost while cloning. Check the project list before retrying." },
+        }));
+      }
 
       function openCloneProjectModal() {
         cloneProjectModel.update(current => ({ ...current,
           modal: { ...current.modal, open: true, error: "", progress: "" },
         }));
+        if (!cloneProjectModel.read().form.parentPath) send({ kind: "get_machine_settings" });
+      }
+
+      // Where this computer puts new projects is where a clone starts from.
+      function proposeCloneParent(folder) {
+        const { form, modal } = cloneProjectModel.read();
+        if (!modal.open || modal.cloning || form.parentPath || !folder) return;
+        cloneProjectModel.update(current => ({ ...current, form: { ...current.form, parentPath: folder } }));
       }
 
       function closeCloneProjectModal() {
@@ -200,7 +228,7 @@ export function createProjectShellSurface({
           onUrlChange: (url) => {
             cloneProjectModel.update(current => ({ ...current, form: { ...current.form, url } }));
           },
-          onParentSelect: () => { folderPicker.begin("clone_parent"); },
+          onParentSelect: () => { if (folderPicker.begin("clone_parent")) folderChosen = null; },
           onParentChange: (parentPath) => {
             cloneProjectModel.update(current => ({ ...current, form: { ...current.form, parentPath } }));
           },
@@ -547,8 +575,10 @@ export function createProjectShellSurface({
         renderProjectOnboarding,
         applyCloneProjectReceiveEvent,
         applyPickerReceiveEvent,
+        chooseFolder,
+        proposeCloneParent,
         applyProjectOpenReceiveEvent,
-        clearPickerPending,
+        hubConnectionLost,
         applyMigrationReceiveEvent,
         handleMigrationModalEscape,
         installProjectShellChrome,
