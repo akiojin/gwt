@@ -20,22 +20,20 @@ function filesUnder(root) {
 
 function javascriptCopy(source, path) {
   const violations = [];
-  const visit = (node, parent, grandparent) => {
+  const visit = (node, parent) => {
     if (!node || typeof node !== 'object') return;
     const value = node.type === 'Literal' ? node.value
       : node.type === 'TemplateElement' ? node.value.cooked ?? node.value.raw : null;
     // The language picker displays a language's own name, not translated chrome.
-    const endonym = path === 'settings-surface.js' && value === '日本語'
-      && parent?.type === 'Property' && parent.key.name === 'text'
-      && grandparent?.type === 'ObjectExpression'
-      && grandparent.properties.some(property => property.key?.name === 'value' && property.value.value === 'ja');
+    const endonym = path === 'react/islands.js' && value === '日本語'
+      && parent?.type === 'ArrayExpression' && parent.elements[0].value === 'ja';
     if (typeof value === 'string' && cjk.test(value) && !endonym) {
       violations.push(`${path}:${node.loc.start.line}: ${JSON.stringify(value)}`);
     }
     for (const [key, child] of Object.entries(node)) {
       if (key !== 'loc') {
-        if (Array.isArray(child)) child.forEach(item => visit(item, node, parent));
-        else if (child && typeof child === 'object') visit(child, node, parent);
+        if (Array.isArray(child)) child.forEach(item => visit(item, node));
+        else if (child && typeof child === 'object') visit(child, node);
       }
     }
   };

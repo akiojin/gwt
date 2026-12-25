@@ -15,12 +15,9 @@ import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
 import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { NotificationOffer, NotificationSettings } from "../surfaces/NotificationSettings.jsx";
-import { CustomAgentEnvEditor } from "../surfaces/CustomAgentEnvEditor.jsx";
 import { ProjectScripts } from "../surfaces/ProjectScripts.jsx";
-import { IndexSettings } from "../surfaces/IndexSettings.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
-import { ProjectExecutionStatus } from "../surfaces/ProjectExecutionStatus.jsx";
 import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
 import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
 export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
@@ -62,6 +59,7 @@ import { IssueOther } from "../surfaces/IssueOther.jsx";
 import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
+import { SettingsWindow } from "../surfaces/SettingsWindow.jsx";
 import { StatusStrip } from "../surfaces/StatusStrip.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
@@ -94,9 +92,8 @@ const islands = Object.freeze({
   "notification-settings": NotificationSettings,
   "notification-offer": NotificationOffer,
   "pm-settings": PmSettingsPanel,
-  "custom-agent-env-editor": CustomAgentEnvEditor,
   "project-scripts": ProjectScripts,
-  "index-settings": IndexSettings,
+  "settings-window": SettingsWindow,
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
   "issue-window": IssueWindow,
@@ -114,7 +111,6 @@ const islands = Object.freeze({
   "terminal-context-menu": TerminalContextMenu,
   "terminal-text-preview": TerminalTextPreview,
   "terminal-host": TerminalHost,
-  "project-execution-status": ProjectExecutionStatus,
   "route-not-found": RouteNotFound,
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,

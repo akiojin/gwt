@@ -53,11 +53,9 @@ node_check crates/gwt/web/update-cta.js
 node_check crates/gwt/web/terminal-context-menu.js
 node_check crates/gwt/web/terminal-wheel-scroll.js
 node_check crates/gwt/web/terminal-output-buffer.js
-node_check crates/gwt/web/custom-agent-env-editor.js
 node_check crates/gwt/web/socket-receive-dispatcher.js
 node_check crates/gwt/web/issue-render-sync.js
 node_check crates/gwt/web/render-degradation-banner.js
-node_check crates/gwt/web/interaction-guard.js
 node_check crates/gwt/web/clone-modal-focus-guard.js
 node_check crates/gwt/web/ui-trace-profiler.js
 node_check crates/gwt/web/ui-trace-wiring.js
