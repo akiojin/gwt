@@ -254,23 +254,7 @@ fn read_board(repo: &Path) -> io::Result<gwt_config::ProjectBoardConfig> {
     }
 }
 fn board_snapshot(config: &gwt_config::ProjectBoardConfig) -> Value {
-    json!({"provider":config.provider.unwrap_or_else(crate::board_provider::current_kind).as_str(),"github_discussion":config.github_discussion})
-}
-
-fn require_local_board(
-    config: &gwt_config::ProjectBoardConfig,
-    switch_to_local: bool,
-) -> io::Result<()> {
-    if !switch_to_local
-        && config
-            .provider
-            .unwrap_or_else(crate::board_provider::current_kind)
-            != gwt_config::board_config::BoardProviderKind::Local
-    {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput,
-            "GitHub Discussion sync requires Local Board provider; retry discussion.create with sync_board:true,board_provider:local or board.config.set with provider:local under matching scoped authority"));
-    }
-    Ok(())
+    json!({"provider":"local","github_discussion":config.github_discussion})
 }
 
 fn bind_board(
@@ -279,7 +263,6 @@ fn bind_board(
     name: String,
     number: u64,
     category: Option<String>,
-    switch_to_local: bool,
 ) -> io::Result<Value> {
     let work_dir = gwt_core::paths::gwt_repo_local_work_dir(repo);
     let lock_path = gwt_core::paths::gwt_project_dir_for_repo_path(repo)
@@ -288,10 +271,6 @@ fn bind_board(
     std::fs::create_dir_all(&work_dir)?;
     let _lock = gwt_core::operation_deadline::NamedFileLock::acquire(&lock_path, "Board binding")?;
     let mut config = read_board(repo)?;
-    require_local_board(&config, switch_to_local)?;
-    if switch_to_local {
-        config.provider = Some(gwt_config::board_config::BoardProviderKind::Local);
-    }
     config.github_discussion = Some(gwt_config::board_config::GitHubDiscussionConfig {
         owner,
         repo: name,
@@ -466,21 +445,7 @@ fn execute<E: CliEnv>(
         | "repository.branch_protection.update" => {
             env.pm_settings_snapshot(&intent.operation, &intent.params)?
         }
-        "discussion.create" | "board.config.set" => {
-            let config = read_board(repo)?;
-            if intent.operation == "board.config.set" {
-                require_local_board(
-                    &config,
-                    decode::<BindingInput>(&intent.params)?.provider.is_some(),
-                )?;
-            } else {
-                let p: DiscussionInput = decode(&intent.params)?;
-                if p.sync_board {
-                    require_local_board(&config, p.board_provider.is_some())?;
-                }
-            }
-            board_snapshot(&config)
-        }
+        "discussion.create" | "board.config.set" => board_snapshot(&read_board(repo)?),
         _ => unreachable!(),
     };
     if intent.operation == "pr.auto_merge.enable" {
@@ -503,14 +468,7 @@ fn execute<E: CliEnv>(
         "board.config.set" => {
             let p: BindingInput = decode(&intent.params)?;
             let (owner, name) = coordinates.clone().expect("repo preflight");
-            bind_board(
-                repo,
-                owner,
-                name,
-                p.github_discussion,
-                p.category,
-                p.provider.is_some(),
-            )
+            bind_board(repo, owner, name, p.github_discussion, p.category)
         }
         "discussion.create" => {
             let p: DiscussionInput = decode(&intent.params)?;
@@ -519,14 +477,7 @@ fn execute<E: CliEnv>(
                 json!({"id":discussion.id,"number":discussion.number,"url":discussion.url});
             let binding = if p.sync_board {
                 let (owner, name) = coordinates.clone().expect("repo preflight");
-                match bind_board(
-                    repo,
-                    owner,
-                    name,
-                    discussion.number,
-                    Some(p.category),
-                    p.board_provider.is_some(),
-                ) {
+                match bind_board(repo, owner, name, discussion.number, Some(p.category)) {
                     Ok(binding) => json!({"status":"bound","binding":binding}),
                     Err(error) => {
                         json!({"status":"failed","reason":error.to_string(),"recovery_operation":"board.config.set","github_discussion":discussion.number})
@@ -938,7 +889,7 @@ mod tests {
     }
 
     #[test]
-    fn board_sync_requires_local_provider_before_creating_a_discussion() {
+    fn a_saved_teams_choice_does_not_stop_the_discussion_sync() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let _env_lock = crate::env_test_lock()
@@ -954,7 +905,7 @@ mod tests {
         )
         .unwrap();
         let mut env = crate::cli::TestEnv::new(repo.clone());
-        let mut intent = OperationIntent {
+        let intent = OperationIntent {
             operation: "discussion.create".into(),
             params: json!({"title":"Coordination","body":"Board updates","category":"General","sync_board":true}),
         };
@@ -964,20 +915,6 @@ mod tests {
         env.stdin = json!({"operation":intent.operation,"params":{
             "title":"Coordination","body":"Board updates","category":"General","sync_board":true,"approval_id":approval.id
         }}).to_string();
-        assert_ne!(crate::cli::json_envelope::dispatch(&mut env, "gwtd"), 0);
-        assert!(env.discussion_create_call_log.is_empty());
-        intent.params["board_provider"] = "local".into();
-        let approval = pm_authorization::record_approval(
-            &repo,
-            &intent,
-            "Switch project Board to Local",
-            "Restore Teams",
-            false,
-        )
-        .unwrap();
-        let mut params = intent.params.clone();
-        params["approval_id"] = approval.id.into();
-        env.stdin = json!({"operation":intent.operation,"params":params}).to_string();
         assert_eq!(
             crate::cli::json_envelope::dispatch(&mut env, "gwtd"),
             0,
@@ -987,7 +924,8 @@ mod tests {
         let config = gwt_config::ProjectBoardConfig::load_from_work_dir(&work);
         assert_eq!(
             config.provider,
-            Some(gwt_config::board_config::BoardProviderKind::Local)
+            Some(gwt_config::board_config::BoardProviderKind::Teams),
+            "the saved choice stays as it was"
         );
         assert_eq!(config.channel.as_deref(), Some("existing"));
         assert_eq!(config.github_discussion.unwrap().number, 17);
