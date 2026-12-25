@@ -1,9 +1,8 @@
 // #8713: the v4 tool sections are destinations, not settings tab IDs.
 const sections = [
-  ["agents", "Agents"],
+  ["envs", "Accounts"],
   ["tools", "Tools"],
-  ["envs", "Execution environments"],
-  ["dist", "Distribution"],
+  ["agents", "Agents"],
   ["hooks", "Hooks"],
 ];
 
@@ -13,8 +12,7 @@ export function ToolNavigation({ current, actions, detail = false }) {
     <nav className="tool-navigation" aria-label="Tool sections">
       {sections.map(([id, label]) => {
         const open = actions[id];
-        const reason = id === "dist" ? "Distribution status is not available in this version."
-          : !open ? "Open a project to use this section." : undefined;
+        const reason = open ? undefined : "Open a project to use this section.";
         return (
           <button type="button" key={id} data-tool-section={id}
             aria-label={`${label} section`}

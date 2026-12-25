@@ -769,9 +769,9 @@ test.describe("shared header and footer", () => {
     expect(errors).toEqual([]);
   });
 
-  // Issue #7648 AC-7: the start page reaches the execution environments
+  // Issue #7648 AC-7: the start page reaches the accounts
   // screen from its header, without a project.
-  test("the Hub opens the execution environments screen from its header", async ({ page }, testInfo) => {
+  test("the Hub opens the accounts from its header", async ({ page }, testInfo) => {
     const errors = await openRoute(page, testInfo, "/");
     await page.evaluate(() => {
       const socket = (window as any).__gwtRouteSockets.find((candidate: any) => !candidate.projectKey);
@@ -797,15 +797,14 @@ test.describe("shared header and footer", () => {
     });
     await expect(entry(page, "environments")).not.toHaveAttribute("aria-disabled", "true");
     await entry(page, "environments").click();
-    const screen = page.locator('[data-hub] .exec-env[aria-label="Execution environments"]');
-    await expect(screen.getByRole("heading", { level: 1, name: "Execution environments" })).toBeVisible();
+    const screen = page.locator('[data-hub] .exec-env[aria-label="Accounts"]');
+    await expect(screen.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
     await expect(entry(page, "environments")).toHaveAttribute("aria-current", "page");
     const sections = screen.getByRole("navigation", { name: "Tool sections" });
     await expect(sections.getByText("Hooks")).toBeDisabled();
     await expect(sections.getByText("Hooks")).toHaveAttribute("title", /project/i);
-    await expect(sections.getByText("Distribution")).toBeDisabled();
-    const card = screen.locator('[data-environment="codex"]');
-    await expect(card).toContainText("Codex × ChatGPT sign-in");
+    const card = screen.locator('[data-account="codex"]');
+    await expect(card).toContainText(/OpenAI ChatGPT.*Codex/);
     await expect(card).toContainText(/Weekly\s*42%/);
     // Without a project there is no project priority list to edit here.
     await expect(screen.locator('[data-environment-list="project"]')).toHaveCount(0);

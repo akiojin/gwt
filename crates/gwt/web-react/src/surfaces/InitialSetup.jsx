@@ -54,21 +54,23 @@ function Ways({ id, ways, onPick }) {
   );
 }
 
-function CheckRow({ row, identity, copyLabel, actions }) {
+// One thing the setup checks, or one tool of the Tools screen
+// (tools-and-accounts FR-028), which has nothing to sign in to in its row.
+export function CheckRow({ row, identity, copyLabel, actions }) {
   const ready = row.state === "ready" && !row.busy;
   const accounts = `gwt-initial-accounts-${row.id}`;
   return (
     <li className="gwt-initial__check" data-setup-check={row.id} data-state={row.busy ? "busy" : row.state}>
       <div className="gwt-initial__row">
         {row.order ? <span className="gwt-initial__mark" aria-hidden="true">{ready ? "✓" : row.order}</span> : null}
-        <span className="gwt-initial__text"><b>{row.name}</b>{row.detail ? <span>{row.detail}</span> : null}</span>
+        <span className="gwt-initial__text">{row.opens ? <button type="button" className="gwt-initial__open" aria-label={`Details for ${row.name}`} onClick={() => actions.row("open", row.id)}><b>{row.name}</b></button> : <b>{row.name}</b>}{row.detail ? <span>{row.detail}</span> : null}</span>
         <span className="gwt-initial__controls">
           {row.busy ? <span className="gwt-initial__busy" role="status">{row.busy}</span> : null}
           {row.accounts ? (
             <button type="button" className="gwt-initial__count" data-setup-action="accounts" aria-expanded={row.accounts.open} aria-controls={row.accounts.open ? accounts : undefined} aria-label={`${row.accounts.label}: ${row.name}`} onClick={() => actions.row("accounts", row.id)}>{row.accounts.label}</button>
           ) : null}
           {row.actions.map(action => (
-            <button key={action.kind} type="button" className={`wizard-button${action.primary && !row.waits ? " primary" : ""}`} data-setup-action={action.kind} aria-label={`${action.label}: ${row.name}`} disabled={row.waits} onClick={() => actions.row(action.kind, row.id)}>
+            <button key={action.kind} type="button" className={`wizard-button${action.primary && !row.waits ? " primary" : ""}`} data-setup-action={action.kind} aria-label={`${action.label}: ${row.name}`} disabled={row.waits || action.disabled} onClick={() => actions.row(action.kind, row.id)}>
               {action.label}
             </button>
           ))}
@@ -76,7 +78,9 @@ function CheckRow({ row, identity, copyLabel, actions }) {
       </div>
       {row.accounts?.open || row.ways || row.error || row.help || row.identity || row.login || row.key ? (
         <div className="gwt-initial__more">
-          {row.accounts?.open ? <ul className="gwt-initial__accounts" id={accounts}>{row.accounts.names.map(name => <li key={name}>{name}</li>)}</ul> : null}
+          {row.accounts?.open ? <ul className="gwt-initial__accounts" id={accounts}>{row.accounts.names.map(item => item.id ? (
+            <li key={item.id}><button type="button" onClick={() => actions.row("account", item.id)}>{item.title}</button>{item.state.kind === "signed_out" ? ` · ${item.state.label}` : ""}</li>
+          ) : <li key={item}>{item}</li>)}</ul> : null}
           {row.error ? <p className="gwt-initial__error" role="alert">{row.error}</p> : null}
           {row.help ? <p>{row.help}</p> : null}
           {row.command ? (

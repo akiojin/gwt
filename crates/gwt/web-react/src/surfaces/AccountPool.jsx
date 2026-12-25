@@ -65,7 +65,7 @@ export function submitCopilot(form, callback) {
 export function CopilotSignIn({ row, saving, onSave, onDismiss }) {
   const login = row.account.signInIdentity?.split("/")[1];
   return (
-    <AccountDialog title={`Sign in to ${row.name}`} initialFocus={login ? '[name="token"]' : '[name="login"]'} onDismiss={onDismiss}>
+    <AccountDialog title={`Sign in to ${row.title}`} initialFocus={login ? '[name="token"]' : '[name="login"]'} onDismiss={onDismiss}>
       <form onSubmit={event => {
         event.preventDefault();
         if (!saving) submitCopilot(event.currentTarget, (login, token) => onSave(row.id, login, token));
@@ -106,7 +106,7 @@ export function DeleteRow({ row, onDelete, onDismiss }) {
   // The projects keep the tool while another sign-in of it remains.
   const listed = projects.length > 0 && !(row.account && row.name !== row.environment.name);
   return (
-    <AccountDialog title={`Delete ${row.name}?`} initialFocus="[data-account-cancel]" onDismiss={onDismiss}>
+    <AccountDialog title={`Delete ${row.title}?`} initialFocus="[data-account-cancel]" onDismiss={onDismiss}>
       <div className="modal-body">
         <p>{row.account ? "gwt stops using this sign-in. Environments that use the same plan are deleted too." : `The sign-in inside ${row.toolName} stays.`}</p>
         {listed ? <p>{`Taken off the list of ${projects.map(project => project.title).join(", ")}.`}</p> : null}
@@ -130,7 +130,7 @@ export function AccountLogin({ login, row, error, onMount, onClose }) {
         : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
   return (
-    <AccountDialog title={row ? `Sign in to ${row.name}` : "Sign in"} terminal
+    <AccountDialog title={row ? `Sign in to ${row.title}` : "Sign in"} terminal
       initialFocus="[data-account-close-login]" onDismiss={onClose}>
       <div className="modal-body">
         <div className="exec-env__login-terminal" data-account-login-terminal ref={terminal} />
@@ -147,7 +147,7 @@ export function AccountLogin({ login, row, error, onMount, onClose }) {
 export function AccountSessions({ sessions, rows, saving, onResume }) {
   const usingAccounts = sessions.filter(session => session.execution_account?.account_id);
   if (!usingAccounts.length) return null;
-  const name = id => rows.find(row => row.id === id)?.name || id;
+  const name = id => rows.find(row => row.id === id)?.title || id;
   return (
     <section className="exec-env__manage" aria-label="Active sessions">
       <h2>Active sessions</h2>

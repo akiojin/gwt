@@ -101,6 +101,21 @@ pub struct ApiKeyWay {
     pub refusal: Option<String>,
 }
 
+impl ApiKeyWay {
+    /// `None` for a tool that takes no API key.
+    pub fn of(tool: &str) -> Option<Self> {
+        api_key_accounts::service_for(tool).map(|service| Self {
+            service: service.name().to_owned(),
+            refusal: api_key_accounts::refusal(tool),
+        })
+    }
+}
+
+/// The vendor's page, for a tool gwt cannot install.
+pub(crate) fn install_page(tool: &str) -> Option<&'static str> {
+    (tool == "zcode").then_some("https://zcode.z.ai/en/docs/install")
+}
+
 /// What the setup says about one tool beside its state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SetupTool {
@@ -140,14 +155,8 @@ impl SetupTool {
             runs_work: crate::pm_registry::pm_agent_is_supported(tool),
             accounts: Vec::new(),
             add_account: None,
-            api_key: api_key_accounts::service_for(tool)
-                .filter(|_| installed)
-                .map(|service| ApiKeyWay {
-                    service: service.name().to_owned(),
-                    refusal: api_key_accounts::refusal(tool),
-                }),
-            install_page: (tool == "zcode" && !installed)
-                .then(|| "https://zcode.z.ai/en/docs/install".to_owned()),
+            api_key: ApiKeyWay::of(tool).filter(|_| installed),
+            install_page: install_page(tool).filter(|_| !installed).map(str::to_owned),
             install,
         })
     }

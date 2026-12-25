@@ -81,6 +81,9 @@ impl Account {
     /// Whether the person named it, instead of gwt: the tool's name, with a
     /// number from the second account on.
     pub fn has_given_name(&self) -> bool {
+        if let Some(end) = &self.api_key_end {
+            return api_key_accounts::default_name(&self.tool, end) != self.name;
+        }
         let tool = tool_name(&self.tool);
         self.name
             .strip_prefix(tool.as_str())
@@ -500,6 +503,11 @@ impl Store {
                         .map(|account| &account.id),
                 );
             }
+            // Before the person ordered them, what is billed comes last.
+            order.sort_by_key(|id| {
+                self.account(id)
+                    .is_some_and(|account| account.uses_api_key())
+            });
         }
         order.extend(&known);
         let mut seen = BTreeSet::new();
@@ -1233,7 +1241,7 @@ pub fn enroll_pool_account(tool: &str) -> io::Result<Account> {
     let tool = tool_command(tool).expect("supported pool tool");
     if tool == "gh" {
         return Err(io::Error::other(
-            "Enter a fine-grained token in Execution environments to add a Copilot sign-in.",
+            "Enter a fine-grained token in Accounts to add a Copilot sign-in.",
         ));
     }
     adopt_default_accounts(&[&tool])?;

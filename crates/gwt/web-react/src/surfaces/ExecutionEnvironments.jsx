@@ -2,17 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
-import { ProviderUsage as ProviderUsageCard, UsageWindow } from "./ProviderUsage.jsx";
+import { ProviderUsage as ProviderUsageCard } from "./ProviderUsage.jsx";
 import { localTimeLabel } from "./time-labels.js";
-import { AddEnvironment, EnvironmentName, EnvironmentRuntime, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
+import { AddAccount } from "./AddAccount.jsx";
+import { AccountColumn } from "./AccountColumn.jsx";
+import { Tool, Tools } from "./Tools.jsx";
+import { LocalModel } from "./LocalModel.jsx";
+import { EnvironmentName, EnvironmentRuntime, SharedTools, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
 import { ProjectPriorityList } from "./ProjectExecutionEnvironments.jsx";
 import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow } from "./AccountPool.jsx";
 
-// Execution environments (Issue #7648, SPEC #7007 T-030; Issue #7741). One row
-// is one tool and what it connects to; its sign-in, what is left of its plan
-// and its limits are on the row. The store carries rows the host derived from
-// the definitions, the usage snapshot and the tool catalog — nothing is
-// invented here.
+// The accounts of this computer (tools-and-accounts FR-004 and FR-020). One
+// column in the order of use, one row each; what is left of its plan and its
+// limits are on the row. The store carries rows the host derived from the
+// definitions, the usage snapshot and the tool catalog — nothing is invented
+// here.
 const selectModel = state => state;
 
 // SPEC #7347 AC-1 / AC-2: every provider the backend lists, with its label and
@@ -65,84 +69,37 @@ function LastLimit({ usage }) {
   );
 }
 
-// The windows of the plan, each with its own bar. A row whose usage cannot be
-// read says so instead of looking unused.
-function RowUsage({ row }) {
-  const { usage, state } = row;
-  const windows = usage?.windows || [];
-  return (
-    <div className="gwt-env__usage">
-      {state.label ? <span className="gwt-env__state" data-state={state.kind}>{state.label}</span> : null}
-      {windows.length ? (
-        <div className="op-usage-wins">{windows.map((window, index) => <UsageWindow key={index} window={window} />)}</div>
-      ) : null}
-      {!windows.length && usage?.credits && !usage.usingCredits ? <span>{usage.credits}</span> : null}
-    </div>
-  );
-}
-
-function Row({ row, model, onNavigate, onSignIn, onMove }) {
-  const needsSignIn = row.state.kind === "signed_out" && row.account?.canSignIn;
-  return (
-    <li className="gwt-env__row" data-environment={row.id} data-tool={row.tool} data-state={row.state.kind}>
-      <span className="gwt-env__place">{row.place || ""}</span>
-      <button type="button" className="gwt-env__open" aria-label={`Details for ${row.name}`} onClick={() => onNavigate("detail", row.id)}>
-        <b>{row.name}</b>
-        <span>{row.toolName}<span aria-hidden="true"> × </span>{row.connection}</span>
-        {row.listed ? null : <span>The Project Manager does not use this one.</span>}
-      </button>
-      <RowUsage row={row} />
-      <span className="gwt-env__controls">
-        {needsSignIn ? (
-          <button type="button" className="exec-env__primary" aria-label={`Sign in to ${row.name}`} disabled={model.saving} onClick={() => onSignIn(row)}>Sign in</button>
-        ) : null}
-        <button type="button" aria-label={`Move ${row.name} up`} title="Move up" disabled={!row.canMoveUp || model.saving} onClick={() => onMove(row.id, "up")}>↑</button>
-        <button type="button" aria-label={`Move ${row.name} down`} title="Move down" disabled={!row.canMoveDown || model.saving} onClick={() => onMove(row.id, "down")}>↓</button>
-      </span>
-    </li>
-  );
-}
-
-function Environments({ model, headingRef, onNavigate, onSignIn, onMove, onOpenToolManagement, onResumeNextPoolAccount, onSetProjectEnvironments, onSetProjectSignIn, onSetProjectLater, onUseComputerEnvironments, onSetProjectDocker }) {
-  const rows = model.rows || [];
-  const shared = rows.some((row, index) => rows[index + 1]?.tool === row.tool && row.account);
+function Accounts({ model, headingRef, actions }) {
+  const { onNavigate, onSignIn, onMove, onUse, onResumeNextPoolAccount, project } = actions;
+  const column = model.column || [];
   return (
     <>
       <div className="gwt-env__top">
         <div className="exec-env__header">
-          <h1 ref={headingRef} tabIndex={-1}>Execution environments</h1>
+          <h1 ref={headingRef} tabIndex={-1}>Accounts</h1>
           <p className="exec-env__lead">
-            A tool and what it connects to. The Project Manager uses them from the top and moves to the next when one runs out.
+            The Project Manager uses them from the top. For tasks, gwt picks one that has enough left.
           </p>
         </div>
-        <button type="button" className="exec-env__primary" onClick={() => onNavigate("add")}>Add an execution environment</button>
+        <button type="button" className="exec-env__primary" onClick={() => onNavigate("add")}>Add account</button>
       </div>
       {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
-      {rows.length === 0 ? (
+      {column.length === 0 ? (
         <div className="exec-env__empty">
-          <h2>{model.loaded ? "No execution environments yet" : "Loading execution environments…"}</h2>
-          {model.loaded ? <p>The Project Manager and your agents need at least one to work.</p> : null}
+          <h2>{model.loaded ? "No accounts yet" : "Loading accounts…"}</h2>
+          {model.loaded ? <p>The Project Manager and the tasks need at least one to work.</p> : null}
         </div>
       ) : (
-        <ol className="gwt-env__list" aria-label="Execution environments">
-          {rows.map(row => <Row key={row.id} row={row} model={model} onNavigate={onNavigate} onSignIn={onSignIn} onMove={onMove} />)}
-        </ol>
+        <AccountColumn column={column} saving={model.saving} onOpen={id => onNavigate("detail", id)} onSignIn={onSignIn} onMove={onMove} onUse={onUse} />
       )}
-      {shared ? <p className="exec-env__hint">Sign-ins of the same tool stay next to each other. When one reaches its limit, gwt tries the next one of that tool first.</p> : null}
-      <AccountSessions sessions={model.activeSessions || []} rows={rows} saving={model.saving} onResume={onResumeNextPoolAccount} />
-      {/* Issue #7648 AC-6: the open project's priority list. A page without a project (the Hub) has none. */}
+      <AccountSessions sessions={model.activeSessions || []} rows={actions.rows} saving={model.saving} onResume={onResumeNextPoolAccount} />
+      {/* Issue #7648 AC-6: the open project's list. A page without a project (the Hub) has none. */}
       {model.definitions?.project ? (
-        <section className="exec-env__priority" aria-label="This project's priority">
-          <ProjectPriorityList view={model.definitions} onSave={onSetProjectEnvironments} onSaveDocker={onSetProjectDocker} onSignIn={onSetProjectSignIn} onLater={onSetProjectLater} onSameAsComputer={onUseComputerEnvironments} />
+        <section className="exec-env__priority" aria-label="What this project uses">
+          <ProjectPriorityList view={model.definitions} {...project} />
         </section>
       ) : null}
       <ProviderUsage rows={model.providerUsage} />
-      <section className="exec-env__manage" aria-label="Manage">
-        <div className="exec-env__manage-row">
-          <button type="button" onClick={onOpenToolManagement}>Tool management</button>
-          <p>Install and update the tools themselves in Settings.</p>
-        </div>
-      </section>
     </>
   );
 }
@@ -163,21 +120,24 @@ function SettingsProblem({ tool, problem, saving, onCheckAgain }) {
 }
 
 function Detail({ model, row, headingRef, actions }) {
-  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUsePoolAccount, onUseForPm, onOpenToolManagement, getAccountUsage, onSetUsageCollection } = actions;
-  const back = <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Execution environments</button>;
+  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
+  const back = <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Accounts</button>;
   if (!row) {
     return (
       <div className="exec-env__header">
         {back}
-        <h1 ref={headingRef} tabIndex={-1}>Execution environment</h1>
-        <p className="exec-env__lead">{model.loaded ? "This execution environment no longer exists." : "Loading execution environment…"}</p>
+        <h1 ref={headingRef} tabIndex={-1}>Account</h1>
+        <p className="exec-env__lead">{model.loaded ? "This account no longer exists." : "Loading account…"}</p>
       </div>
     );
   }
   const { environment, account, usage } = row;
+  // An account is used or not as a whole; another tool on its plan is left to
+  // the Project Manager's own list.
+  const place = (model.column || []).find(item => item.id === row.id);
   const onlyForPm = row.listed && new Set((model.rows || []).filter(item => item.listed).map(item => item.environment.id)).size === 1;
   const planOf = item => item.account?.id || item.environment.accountId;
-  const sharing = (model.rows || []).filter(item => item !== row && planOf(item) === planOf(row));
+  const sharing = (model.rows || []).filter(item => item.id !== row.id && planOf(item) === planOf(row));
   const usageKnown = usage && usage.status.kind !== "unknown";
   const save = change => {
     const runtime = environment.runtime || {};
@@ -187,13 +147,13 @@ function Detail({ model, row, headingRef, actions }) {
     <>
       <div className="exec-env__header">
         {back}
-        <h1 ref={headingRef} tabIndex={-1}>{row.name}</h1>
-        {row.state.label ? <p className="exec-env__lead" data-state={row.state.kind}>{row.state.label}</p> : null}
+        <h1 ref={headingRef} tabIndex={-1}>{place ? [place.maker, place.product].filter(Boolean).join(" ") : row.name}</h1>
+        {place || row.state.label ? <p className="exec-env__lead" data-state={row.state.kind}>{[place?.who, row.state.label].filter(Boolean).join(" · ")}</p> : null}
       </div>
       {environment.settingsProblem ? (
         <SettingsProblem tool={row.toolName} problem={environment.settingsProblem} saving={model.saving} onCheckAgain={onCheckAgain} />
       ) : null}
-      <EnvironmentName key={`${row.id}:${row.name}`} name={row.name} onSave={name => onRename(row.id, name)} />
+      <EnvironmentName key={`${row.id}:${place ? place.named : row.name}`} name={place ? place.named || "" : row.name} automatic={place?.who} onSave={name => onRename(row.id, name)} />
       <section className="exec-env__detail" aria-label="Tool and connection">
         <dl className="exec-env__facts">
           <div>
@@ -201,32 +161,40 @@ function Detail({ model, row, headingRef, actions }) {
             <dd>
               {[row.toolName, environment.toolVersion].filter(Boolean).join(" ")}
               {environment.updateAvailable || row.state.kind === "not_installed" ? (
-                <> <button type="button" onClick={onOpenToolManagement}>{environment.updateAvailable ? "Tool update available" : "Install the tool"}</button></>
+                <> <button type="button" onClick={() => onNavigate(row.state.kind === "not_installed" ? "tools" : "tool", row.tool)}>{environment.updateAvailable ? "Tool update available" : "Install the tool"}</button></>
               ) : null}
             </dd>
           </div>
           {row.hookNote ? <div data-without-hooks><dt>Safety checks</dt><dd>{row.hookNote}</dd></div> : null}
           <div><dt>Connects to</dt><dd>{row.connection}</dd></div>
           {account ? <div><dt>Sign-in</dt><dd>{[account.signIn.label, account.signInIdentity || usage?.accountLabel, usage?.plan].filter(Boolean).join(" · ")}</dd></div> : null}
-          <div>
-            <dt>Used by</dt>
-            <dd data-used-by>
-              {environment.projects.length ? environment.projects.map(project => `${project.title} (number ${project.priority})`).join(", ") : "No project's list"}
-            </dd>
-          </div>
+          {environment.projects.length ? (
+            <div><dt>Used by</dt><dd data-used-by>{environment.projects.map(project => project.title).join(", ")}</dd></div>
+          ) : null}
         </dl>
-        {sharing.length ? <p className="exec-env__hint">{`${sharing.map(item => item.name).join(", ")} uses the same plan. What is left goes down together.`}</p> : null}
+        {sharing.length ? <p className="exec-env__hint">{`${sharing.map(item => item.toolName).join(", ")} ${sharing.length > 1 ? "use" : "uses"} the same plan. What is left goes down together.`}</p> : null}
         {account ? (
           <div className="exec-env__actions">
             {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.signedIn ? "Sign in again" : "Sign in"}</button> : null}
-            {account.canUse ? <button type="button" disabled={model.saving} onClick={() => onUsePoolAccount(account.id)}>Use this sign-in first</button> : null}
           </div>
         ) : null}
-        <label className="settings-toggle">
-          <input type="checkbox" checked={row.listed} disabled={onlyForPm || model.saving} onChange={() => onUseForPm(row.id, !row.listed)} />
-          <span>The Project Manager uses {account && row.name !== environment.name ? `every ${row.toolName} sign-in` : "this"}</span>
-        </label>
-        {onlyForPm ? <p className="exec-env__hint">The Project Manager needs at least one execution environment.</p> : null}
+        {place ? (
+          <>
+            <label className="settings-toggle">
+              <input type="checkbox" className="settings-checkbox settings-switch" checked={place.on} disabled={place.onlyOne || model.saving} onChange={() => onUse(place.id, !place.on)} />
+              <span>Use this account on this computer</span>
+            </label>
+            {place.onlyOne ? <p className="exec-env__hint">Keep at least one account on. Nothing could start without it.</p> : null}
+          </>
+        ) : (
+          <>
+            <label className="settings-toggle">
+              <input type="checkbox" className="settings-checkbox settings-switch" checked={row.listed} disabled={onlyForPm || model.saving} onChange={() => onUseForPm(row.id, !row.listed)} />
+              <span>The Project Manager uses this</span>
+            </label>
+            {onlyForPm ? <p className="exec-env__hint">The Project Manager needs at least one tool.</p> : null}
+          </>
+        )}
       </section>
       {account ? (
         <section className="exec-env__detail" aria-label="Usage and limits">
@@ -240,7 +208,7 @@ function Detail({ model, row, headingRef, actions }) {
           {usage?.provider === "claude_code" ? (
             <>
               <label className="settings-toggle">
-                <input type="checkbox" checked={usage.collectionEnabled} onChange={() => onSetUsageCollection(usage.provider, !usage.collectionEnabled)} />
+                <input type="checkbox" className="settings-checkbox settings-switch" checked={usage.collectionEnabled} onChange={() => onSetUsageCollection(usage.provider, !usage.collectionEnabled)} />
                 <span>Read how much of the Claude plan is left</span>
               </label>
               <p className="exec-env__hint">
@@ -253,6 +221,7 @@ function Detail({ model, row, headingRef, actions }) {
           ) : null}
         </section>
       ) : null}
+      {account ? <SharedTools account={place} choices={row.shares} sharing={sharing} saving={model.saving} onOpen={id => onNavigate("detail", id)} onAdd={onAdd} /> : null}
       {environment.readOnlyReason ? <ToolSettings environment={environment} /> : null}
       <details className="exec-env__detail">
         <summary>Advanced</summary>
@@ -275,10 +244,12 @@ function Detail({ model, row, headingRef, actions }) {
 const nothing = () => {};
 
 export function ExecutionEnvironments({
-  store, toolActions, getAccountUsage = nothing, onNavigate = nothing, onOpenToolManagement = nothing, onSetUsageCollection = nothing,
+  store, toolActions, getAccountUsage = nothing, onNavigate = nothing, onSetUsageCollection = nothing,
+  onTool = nothing, onCopy = nothing, onAutoUpdate = nothing,
   onAdd = nothing, onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
   onSetProjectEnvironments = nothing, onSetProjectDocker = nothing, onSetProjectSignIn = nothing, onSetProjectLater = nothing, onUseComputerEnvironments = nothing,
-  onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onUsePoolAccount = nothing,
+  onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onSaveApiKey = nothing, onUse = nothing,
+  onLook = nothing, onForgetLook = nothing, onAddServer = nothing, onChangeServer = nothing,
   onDeletePoolAccount = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
 }) {
   const model = useStoreSelector(store, selectModel, { frame: true }) || {};
@@ -286,6 +257,7 @@ export function ExecutionEnvironments({
   const [dialog, setDialog] = useState(null);
   const headingRef = useRef(null);
   const shownRef = useRef(null);
+  const inTools = view.name === "tools" || view.name === "tool";
   const viewKey = `${view.name}:${view.key || ""}`;
   // Moving between views replaces the whole body, so keyboard focus follows
   // to the new heading. The first render leaves focus where the user had it.
@@ -295,27 +267,39 @@ export function ExecutionEnvironments({
   }, [viewKey]);
   const { login } = model;
   useEffect(() => { if (login) setDialog(null); }, [login]);
-  const rows = model.rows || [];
+  // A dialog or a session names an account as the list does.
+  const titles = new Map((model.column || []).map(item => [item.id, item.title]));
+  const rows = (model.rows || []).map(item => ({ ...item, title: titles.get(item.id) || item.name }));
   const row = rows.find(item => item.id === view.key) || rows.find(item => item.environment.id === view.key) || null;
+  const server = view.name === "detail" ? (model.column || []).find(item => item.id === view.key && item.kind === "local") : null;
   const target = rows.find(item => item.id === dialog?.id);
   const closeDialog = () => setDialog(null);
   // Copilot has no sign-in command to run here; it takes a token instead.
   const signIn = item => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id }) : onSignInPoolAccount(item.id);
   return (
-    <section className="exec-env" aria-label="Execution environments" data-view={view.name}>
-      <ToolNavigation current="envs" detail={view.name !== "environments"}
-        actions={{ ...toolActions, tools: onOpenToolManagement, envs: () => onNavigate("environments") }} />
+    <section className="exec-env" aria-label={inTools ? "Tools" : "Accounts"} data-view={view.name}>
+      <ToolNavigation current={inTools ? "tools" : "envs"} detail={!["environments", "tools"].includes(view.name)}
+        actions={{ ...toolActions, tools: () => onNavigate("tools"), envs: () => onNavigate("environments") }} />
       {view.name === "add" ? (
-        <AddEnvironment model={model} headingRef={headingRef} onNavigate={onNavigate} onAdd={onAdd} onSignIn={onAddPoolAccount} onSaveCopilot={onSaveCopilotAccount} />
+        <AddAccount key={view.key || ""} tool={view.key} model={model} headingRef={headingRef} actions={{ onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer }} />
+      ) : view.name === "tools" ? (
+        <Tools model={model} headingRef={headingRef} actions={{ onTool, onCopy, onAutoUpdate }} />
+      ) : view.name === "tool" ? (
+        <Tool model={model} tool={(model.tools || []).find(item => item.id === view.key)} headingRef={headingRef} actions={{ onNavigate, onTool, onAutoUpdate }} />
+      ) : server ? (
+        <LocalModel key={server.id} row={server} model={model} headingRef={headingRef} onNavigate={onNavigate} onUse={onUse} onChange={onChangeServer} />
       ) : view.name === "detail" ? (
         <Detail model={model} row={row} headingRef={headingRef} actions={{
-          onNavigate, onCheckAgain, onRename, onUpdate, onUsePoolAccount, onUseForPm, onOpenToolManagement, getAccountUsage, onSetUsageCollection,
+          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection,
           onSignIn: signIn, onDelete: item => setDialog({ kind: "delete", id: item.id }),
         }} />
       ) : (
-        <Environments model={model} headingRef={headingRef} onNavigate={onNavigate} onSignIn={signIn} onMove={onMove}
-          onOpenToolManagement={onOpenToolManagement} onResumeNextPoolAccount={onResumeNextPoolAccount}
-          onSetProjectEnvironments={onSetProjectEnvironments} onSetProjectDocker={onSetProjectDocker} onSetProjectSignIn={onSetProjectSignIn} onSetProjectLater={onSetProjectLater} onUseComputerEnvironments={onUseComputerEnvironments} />
+        <Accounts model={model} headingRef={headingRef} actions={{
+          onNavigate, onMove, onUse, onResumeNextPoolAccount,
+          onSignIn: id => signIn(rows.find(item => item.id === id)),
+          rows,
+          project: { onSave: onSetProjectEnvironments, onSaveDocker: onSetProjectDocker, onSignIn: onSetProjectSignIn, onLater: onSetProjectLater, onSameAsComputer: onUseComputerEnvironments },
+        }} />
       )}
       {login ? (
         <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />

@@ -524,7 +524,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const landedReplyModel = createUiStateStore(null);
       const landedMetric = createLandedMetricModel({ projectKey: () => activeProjectKey(), send });
       // Issue #7741: the execution environment definitions and the last refusal.
-      const executionEnvironmentsModel = createUiStateStore({ view: null, refusal: null });
+      const executionEnvironmentsModel = createUiStateStore({ view: null, refusal: null, look: null });
       const poolLoginEventModel = createUiStateStore(null);
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
@@ -4834,7 +4834,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         new CustomEvent("settings:open", { detail: { target } }));
       const toolActions = {
         agents: () => openAgents("ledger"),
-        tools: () => openToolSettings("supported-agents"),
+        tools: () => openExecutionEnvironments("tools"),
         envs: () => openExecutionEnvironments(),
         hooks: () => openToolSettings("hooks"),
       };
@@ -4876,6 +4876,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         requestFullIndexStatusRefresh,
         setSettingsStatus,
         supportedAgentsModel,
+        supportedAgents,
         customAgentsModel,
       } = createSettingsSurface({
         mountToolNavigation,
@@ -5665,6 +5666,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "execution_environments":
             applyExecutionEnvironments(event.view);
             executionEnvironmentsModel.update(state => ({ ...state, view: event.view, agentPriorityPending: null, agentPriorityError: null }));
+            break;
+          case "model_server_look":
+            executionEnvironmentsModel.update(state => ({ ...state, look: event }));
             break;
           case "pool_account_login_started":
           case "pool_account_login_output":
@@ -6462,7 +6466,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
         toolActions,
-        document, projectUrl: projectUrlPath, usageModel, supportedAgentsModel, getAccountUsage, send,
+        document, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
         openLoginTerminal: (element, onData) => {
@@ -6478,7 +6482,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             dispose: () => { input.dispose(); terminal.dispose(); },
           };
         },
-        onOpenToolManagement: toolActions.tools,
         onSetUsageCollection: (provider, enabled) => {
           if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
         },
