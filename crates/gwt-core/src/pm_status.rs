@@ -199,6 +199,32 @@ pub fn latest_status_from_path(status_file: &Path) -> Result<Option<PmCurrentSta
     Ok(status)
 }
 
+/// The line number of a status a killed writer left unfinished. The statuses
+/// before it stay readable; the next update moves its bytes aside (FR-209).
+pub fn unfinished_line_from_path(status_file: &Path) -> Result<Option<usize>> {
+    let mut file = match File::open(status_file) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    FileExt::lock_shared(&file)?;
+    let (complete, Some(_)) = crate::torn_tail::find(&mut file)? else {
+        return Ok(None);
+    };
+    file.seek(SeekFrom::Start(0))?;
+    let mut lines = 1;
+    let mut reader = BufReader::new(Read::take(&mut file, complete));
+    loop {
+        let bytes = reader.fill_buf()?;
+        if bytes.is_empty() {
+            return Ok(Some(lines));
+        }
+        lines += bytes.iter().filter(|byte| **byte == b'\n').count();
+        let read = bytes.len();
+        reader.consume(read);
+    }
+}
+
 type LatestStatus = (
     (u64, std::time::SystemTime, FileIdentity),
     Option<PmCurrentStatus>,
@@ -259,7 +285,7 @@ fn append_status(
         encoded.push(b'\n');
         append(file, &encoded)?;
         file.sync_all()?;
-        sync_status_parent(path)?;
+        crate::torn_tail::sync_parent(path)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut persisted = String::new();
         file.read_to_string(&mut persisted)?;
@@ -283,16 +309,6 @@ fn append_status(
         }
         return Err(error);
     }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn sync_status_parent(path: &Path) -> io::Result<()> {
-    File::open(path.parent().expect("status store has a parent"))?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_status_parent(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -408,6 +424,22 @@ mod tests {
         assert!(latest_status_from_path(&path).is_err());
         std::fs::remove_file(&path).unwrap();
         assert_eq!(latest_status_from_path(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn an_unfinished_status_is_shown_beside_the_one_before_it() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("pm-status.jsonl");
+        assert_eq!(unfinished_line_from_path(&path).unwrap(), None);
+        let first = set_status_from_path(&path, input(), Some("one".into())).unwrap();
+        assert_eq!(unfinished_line_from_path(&path).unwrap(), None);
+        let mut stopped = std::fs::read(&path).unwrap();
+        stopped.extend_from_slice(b"{\"items\":[");
+        std::fs::write(&path, stopped).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), Some(first));
+        assert_eq!(unfinished_line_from_path(&path).unwrap(), Some(2));
+        set_status_from_path(&path, input(), Some("two".into())).unwrap();
+        assert_eq!(unfinished_line_from_path(&path).unwrap(), None);
     }
 
     #[test]
