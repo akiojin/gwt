@@ -994,6 +994,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::MovePoolAccount { .. }
         | FrontendEvent::UsePoolAccount { .. }
         | FrontendEvent::SetAccountOrder { .. }
+        | FrontendEvent::SetAccountUsed { .. }
         | FrontendEvent::RenamePoolAccount { .. }
         | FrontendEvent::DeletePoolAccount { .. }
         | FrontendEvent::ResumeNextPoolAccount { .. }

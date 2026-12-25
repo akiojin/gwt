@@ -1244,13 +1244,11 @@ guard 省略時は従来互換で、`null`・空文字・異なる型は拒否�
 `issue.monitor.status` からも理由と観測済みの GitHub ラベル付与者・時刻を確認できます。
 未取得の履歴は不明として表示します。
 
-キューの Issue を誰がどの順で担当するかは PM が決めます。Issues は決まったとおりに
-実行するだけで、担当が決まっていない Issue は待ち、理由と時刻を `assignment_waits` に
-出します。PM が動いていないときは、Agents の画面で自分で割り当てられます。
-`issue.monitor.schedule.read` でメンバー、予定、候補を読み、
-`issue.monitor.schedule.assign` を呼ぶか、`issue.monitor.queue.push` に
-`agent_member_id` を渡します。実行環境の失敗と消えたウィンドウは同じメンバーで自動的に
-やり直し、作業自体の失敗は PM の判断を待ちます。3 回で止まり、人の対応を待ちます。
+どの Issue をどの順で始めるかは PM が決めます。PM か人がキューに入れた Issue は、
+枠が空くと、その順に始まります。だれが作業するかを選ぶ操作はありません。作業自体が失敗した
+Issue は PM の判断を待ち、理由と時刻を `assignment_waits` に出します。もう一度
+`issue.monitor.queue.push` でキューに入れると、また始まります。実行環境の失敗と消えた
+ウィンドウは、自動でやり直します。3 回で止まり、人の対応を待ちます。
 
 Agent や自動化からは `issue.monitor.status` で確認し、`issue.monitor.queue.push`、
 `issue.monitor.queue.remove`、`issue.monitor.queue.move` で所属と順序を変更できます。

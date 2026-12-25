@@ -104,6 +104,43 @@ test("AC-040: a closed issue opens in the detail, and a list of only closed issu
   assert.match(page.openDetail(closed).textContent, /This issue is closed\. It is shown because you opened it\./);
 });
 
+test("AC-052: a search that lost its rows by meaning does not pass for a complete one", async t => {
+  const page = await mount();
+  t.after(page.close);
+  page.show([issue(1), issue(2)]);
+  const search = page.body.querySelector(".knowledge-search");
+  const state = page.surface.knowledgeBridgeStateMap.get("win-1");
+  const answer = (query, entries, extra) => {
+    search.value = query;
+    search.dispatchEvent(new window.Event("input", { bubbles: true }));
+    clearTimeout(state.pendingSearchTimer);
+    state.pendingSearchTimer = null;
+    state.inFlightSearchIntent = { requestId: 77, kind: "issue", query, generation: state.searchGeneration,
+      selectionGeneration: state.selectionGeneration };
+    page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_search_results", id: "win-1", knowledge_kind: "issue",
+      request_id: 77, query, entries, selected_number: null, refresh_enabled: true, ...extra });
+  };
+  const empty = () => page.body.querySelector(".issue-list-empty p")?.textContent ?? null;
+  const gap = () => page.body.querySelector(".issue-search-gap")?.textContent ?? null;
+
+  answer("slow start", [], { semantic_unavailable: true });
+  assert.match(empty(), /Nothing matches “slow start” here\. Searching by meaning is not working/);
+  assert.equal(gap(), null, "the reason is said once");
+
+  answer("Issue 1", [issue(1)], { semantic_unavailable: true });
+  assert.equal(empty(), null);
+  assert.match(gap(), /only an exact number, title or label is found/);
+
+  answer("slow start", [], { semantic_retry: { error_code: "INDEX_NOT_READY", retryable: true, retry_after_ms: 5000 } });
+  assert.match(empty(), /not ready yet.*updates by itself/);
+  assert.equal(gap(), null);
+
+  answer("Issue 1", [issue(1)], {});
+  assert.equal(gap(), null);
+  answer("slow start", [], {});
+  assert.equal(empty(), "No issues match “slow start” here.");
+});
+
 test("AC-039: the detail names the state like the list, with the cause beside it", async t => {
   const page = await mount();
   t.after(page.close);

@@ -102,6 +102,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createPhoneConnection } from "/phone-connection.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
+      import { createIslandContainer, mountIsland, removeIslandContainer, setPageIcon } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
@@ -2900,7 +2901,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             }
             const chip = element.querySelector(".status-chip");
             const label = element.querySelector(".status-label");
-            const overlay = element.querySelector(".terminal-overlay");
             const runtimeChip = chip;
             runtimeChip.hidden = !shouldShowRuntimeStatus(windowData);
             chip.classList.remove(
@@ -2935,28 +2935,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               ? statusTitle
               : `${windowRuntimeLabel(runtimeState)}: ${statusTitle}`);
             label.title = statusTitle;
-            if (overlay) {
-              const messageEl = overlay.querySelector(".overlay-message");
-              if (messageEl) {
-                messageEl.textContent = effectiveDetail || "";
-              } else {
-                overlay.textContent = effectiveDetail || "";
-              }
-              updateTerminalOverlayCopyState(overlay);
-              const shouldShowOverlay = false;
-              const shouldSpin = false;
-              const spinner = overlay.querySelector(".overlay-spinner");
-              if (spinner) {
-                spinner.hidden = !shouldSpin;
-              }
-              overlay.classList.toggle("visible", shouldShowOverlay);
-              if (shouldSpin) {
-                startSpinnerAnimation(overlay);
-              } else {
-                stopSpinnerAnimation(overlay);
-              }
-            }
-
           },
         );
       }
@@ -2982,37 +2960,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           return;
         }
         restartButton.hidden = !STOPPED_RUNTIME_STATES.has(runtimeState);
-      }
-
-      function stopSpinnerAnimation(overlay) {
-        if (overlay.__spinnerIntervalId) {
-          clearInterval(overlay.__spinnerIntervalId);
-          overlay.__spinnerIntervalId = null;
-        }
-        if (overlay.__spinnerObserver) {
-          overlay.__spinnerObserver.disconnect();
-          overlay.__spinnerObserver = null;
-        }
-      }
-
-      function startSpinnerAnimation(overlay) {
-        const spinner = overlay.querySelector(".overlay-spinner");
-        if (!spinner) return;
-        if (overlay.__spinnerIntervalId) return;
-        const chars = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
-        let index = 0;
-        spinner.textContent = chars[0];
-        overlay.__spinnerIntervalId = setInterval(() => {
-          spinner.textContent = chars[index % chars.length];
-          index++;
-        }, 100);
-        const observer = new MutationObserver(() => {
-          if (!overlay.classList.contains("visible")) {
-            stopSpinnerAnimation(overlay);
-          }
-        });
-        observer.observe(overlay, { attributes: true });
-        overlay.__spinnerObserver = observer;
       }
 
       function focusWindowLocally(windowId) {
@@ -3125,9 +3072,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       const {
         writeClipboardText,
-        updateTerminalOverlayCopyState,
         copyTerminalOutput,
-        copyTerminalOverlayMessage,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
         installTerminalFileDropHandlers,
@@ -3445,7 +3390,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             queueMicrotask(cleanupTextPreviews);
             textPreviews.get(terminalContainer)?.();
             textPreviews.set(terminalContainer, createTerminalTextPreview({
-              document, terminal: runtime.terminal, container: terminalContainer,
+              terminal: runtime.terminal, container: terminalContainer,
             }));
             return runtime;
           }
@@ -4707,9 +4652,19 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
       window.setInterval(requestVisiblePmReports, 5000);
 
+      const terminalBodies = new WeakMap();
+      function disposeTerminalBody(body) {
+        const mounted = terminalBodies.get(body);
+        if (!mounted) return;
+        terminalBodies.delete(body);
+        mounted.island.unmount();
+        removeIslandContainer(mounted.container);
+      }
+
       function mountWindowBody(windowData, element) {
         const body = element.querySelector(".window-body");
         const surface = presetSurface(windowData.preset);
+        disposeTerminalBody(body);
         if (surface !== "agent-kanban") {
           agentKanbanSurface.dispose(body);
           body.innerHTML = "";
@@ -4735,51 +4690,24 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
 
         if (surface === "terminal") {
-          body.innerHTML = `
-            <div class="terminal-root"></div>
-            <div class="terminal-overlay"></div>
-          `;
-          const terminalRoot = body.querySelector(".terminal-root");
-          const overlay = body.querySelector(".terminal-overlay");
-          const spinner = document.createElement("div");
-          spinner.className = "overlay-spinner";
-          spinner.textContent = "⣾";
-          const message = document.createElement("div");
-          message.className = "overlay-message";
-          message.textContent = "Launching...";
-          const copyButton = document.createElement("button");
-          copyButton.type = "button";
-          copyButton.className = "overlay-copy-button";
-          copyButton.textContent = "Copy";
-          copyButton.addEventListener("click", (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            void copyTerminalOverlayMessage(windowData.id);
-          });
-          // Overlay interaction focuses the same live terminal.
-          overlay.addEventListener("mousedown", () => {
-            focusWindowRemotely(windowData.id);
-          });
-          overlay.appendChild(spinner);
-          overlay.appendChild(message);
-          overlay.appendChild(copyButton);
-          updateTerminalOverlayCopyState(overlay);
-          terminalRoot.addEventListener("mousedown", () => {
-            focusWindowRemotely(windowData.id);
-          });
-          terminalRoot.addEventListener("click", () => {
-            const runtime = terminalMap.get(windowData.id);
-            runtime?.terminal.focus();
-          });
+          const { id } = windowData;
+          const container = createIslandContainer(body);
+          let terminalRoot = null;
+          terminalBodies.set(body, { container, island: mountIsland("terminal-host", container, {
+            id,
+            onPress: () => focusWindowRemotely(id),
+            onSelect: () => terminalMap.get(id)?.terminal.focus(),
+            open: (_id, root) => { terminalRoot = root; },
+          }) });
           // SPEC-3671 FR-004: a contained window's terminal belongs to the
           // surface that hosts it (Agent Kanban card / Issue preview pane), not to
           // this inactive surface body. Mounting it here would steal the live terminal
           // away from the visible host.
           if (!isContainedPlacement(windowData)) {
-            if (splitSurfaces?.containsWindow(windowData.id)) {
+            if (splitSurfaces?.containsWindow(id)) {
               mountWindowTerminal(windowData, terminalRoot);
             } else {
-              deferredTerminalSessions.set(windowData.id, windowData.session_id);
+              deferredTerminalSessions.set(id, windowData.session_id);
             }
           }
           // SPEC #3885 FR-011: an Issue-bound agent gets its Issue header above the
@@ -5214,6 +5142,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     clearBranchCleanupForWindow(windowId);
 
                     agentKanbanSurface.dispose(element.querySelector(".window-body"));
+                    disposeTerminalBody(element.querySelector(".window-body"));
                     disposeSettingsBody(element.querySelector(".window-body"));
                     element.remove();
                     windowMap.delete(windowId);
@@ -5278,7 +5207,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderAppState,
       });
 
-      const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({ document, window, send });
+      const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({
+        document, window, send, showIcon: (href, data) => setPageIcon(document, href, data),
+      });
       projectAgentSummaryModel = projectPageMetadata.summary;
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
       // the one derived operator summary; the strip, the tab title and the Works
@@ -5346,17 +5277,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           target: { type: "window", id: event.id } });
         // A failure stays until it is read or dismissed (notification-toast-center FR-030).
         showNoticeCard({ id: presentation.key, level: "error", title: presentation.title, message: presentation.message, timeoutMs: 0 });
-      });
-
-      const launchProgressModel = createUiStateStore(null);
-      launchProgressModel.subscribe(progress => progress, progress => {
-        if (!progress) return;
-        const element = windowMap.get(progress.id);
-        const messageEl = element?.querySelector(".terminal-overlay .overlay-message");
-        if (messageEl) {
-          messageEl.textContent = progress.message;
-          updateTerminalOverlayCopyState(messageEl.closest(".terminal-overlay"));
-        }
       });
 
       const runtimeHookModel = createUiStateStore(null);
@@ -5755,10 +5675,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
               kind: event.kind, id: event.window_id, status: event.state,
             }));
             break;
-          case "launch_progress": {
-            launchProgressModel.update(() => ({ id: event.id, message: event.message }));
-            break;
-          }
           case "project_index_status":
             setIndexStatus(event.project_root, event.status);
             break;
@@ -6248,7 +6164,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         },
         mountPreview: (id, root, options = {}) => {
           const terminal = terminalMap.get(id)?.terminal;
-          return terminal ? createTerminalTextPreview({ document, terminal, container: root, ...options }) : () => {};
+          return terminal ? createTerminalTextPreview({ terminal, container: root, ...options }) : () => {};
         },
         onSelectMember: (memberId) => {
           openAgents("project");

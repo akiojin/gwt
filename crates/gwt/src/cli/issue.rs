@@ -1868,7 +1868,12 @@ fn run_monitor_schedule<E: CliEnv>(
         action,
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
-    out.push_str(&serde_json::to_string(&schedule).map_err(super::serde_as_api_error)?);
+    let mut reply = serde_json::to_value(&schedule).map_err(super::serde_as_api_error)?;
+    // The slots have no meaning outside the scheduler, so nobody is shown one.
+    if let Some(reply) = reply.as_object_mut() {
+        reply.remove("members");
+    }
+    out.push_str(&reply.to_string());
     out.push('\n');
     Ok(0)
 }
@@ -2285,8 +2290,8 @@ fn guard_scheduling_authority<E: CliEnv>(env: &E, cmd: &IssueCommand) -> Result<
         return Ok(());
     }
     Err(SpecOpsError::Validation(format!(
-        "{operation} is refused: only the registered project PM or a person decides who works on \
-         an Issue, the order, and when a seat starts or stops; ask the PM"
+        "{operation} is refused: only the registered project PM or a person decides which \
+         Issues start, the order, and when a seat starts or stops; ask the PM"
     )))
 }
 
@@ -2331,20 +2336,6 @@ fn run_monitor_queue_push<E: CliEnv>(
         settings
             .check()
             .map_err(|error| io_as_api_error(io::Error::other(error)))?;
-    }
-    if let Some(member) = agent_member_id {
-        crate::load_issue_monitor_prefs(&path)
-            .and_then(|prefs| {
-                prefs.check_assignable_member(member)?;
-                // Refuse before any GitHub claim is written for the Issues.
-                let host = crate::process::current_hostname();
-                numbers.iter().try_for_each(|number| {
-                    prefs
-                        .check_issue_assignment(&host, *number, member)
-                        .map(|_| ())
-                })
-            })
-            .map_err(io_as_api_error)?;
     }
     let decided_by = if super::pm::caller_is_registered_pm(&root) {
         crate::issue_monitor::AgentAssignmentDecider::Pm
@@ -2555,7 +2546,12 @@ fn run_monitor_queue_push<E: CliEnv>(
                     });
                 }
             }
-            monitor.terminal_queue_push(&accepted_numbers, "operation", &now);
+            monitor.terminal_queue_push_decided(
+                &accepted_numbers,
+                "operation",
+                Some(decided_by),
+                &now,
+            );
         }
         for (snapshot, assignment) in &urgent_observations {
             let observed = crate::IssueMonitorIssue {
@@ -2610,14 +2606,6 @@ fn run_monitor_queue_push<E: CliEnv>(
             monitor.set_priority_order(priority);
         }
         *prefs = monitor.prefs();
-        // Issue #8526: queueing and assigning are one decision, saved together
-        // or not at all.
-        if let Some(member) = agent_member_id {
-            let host = crate::process::current_hostname();
-            for number in &accepted_numbers {
-                prefs.assign_queued_issue(&host, *number, member, decided_by)?;
-            }
-        }
         for number in &accepted_numbers {
             prefs
                 .decide_work_settings(*number, &settings, decided_by)
@@ -2662,7 +2650,7 @@ fn run_monitor_queue_push<E: CliEnv>(
         .iter()
         .map(|(host, queue)| (host.clone(), prefs.urgent_projection(queue)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "terminal_queues": projected,
         "results": outcomes,
         "accepted": outcomes
@@ -2672,6 +2660,9 @@ fn run_monitor_queue_push<E: CliEnv>(
             .collect::<Vec<_>>(),
         "refused": refused,
     });
+    if agent_member_id.is_some() {
+        payload["member_choice"] = crate::issue_monitor::MEMBER_CHOICE_NOT_USED.into();
+    }
     out.push_str(&serde_json::to_string(&payload).expect("queue push result serializes"));
     out.push('\n');
     // Issue #4819 AC-3: one refused number means the call did not do what it
@@ -14566,10 +14557,10 @@ mod tests {
         .unwrap();
     }
 
-    /// Issue #8526: the PM queues an Issue and names its member in one call. An
-    /// agent Session that is not the PM may read plans, not decide them.
+    /// Issue #8526: the PM starts an Issue by queueing it. An agent Session that
+    /// is not the PM may read plans, not decide them.
     #[test]
-    fn issue_8526_only_the_pm_or_a_person_assigns_members() {
+    fn issue_8526_only_the_pm_or_a_person_starts_issues() {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -14600,12 +14591,12 @@ mod tests {
             |_| false,
         )
         .unwrap();
-        let push = |agent_member_id: &str| IssueCommand::MonitorQueuePush {
+        let push = |agent_member_id: Option<&str>| IssueCommand::MonitorQueuePush {
             project_root: None,
             issue_numbers: vec![42],
             position: None,
             force: false,
-            agent_member_id: Some(agent_member_id.into()),
+            agent_member_id: agent_member_id.map(str::to_owned),
             settings: serde_json::from_value(
                 serde_json::json!({"kind": "bug_fix", "level": "level_1"}),
             )
@@ -14617,7 +14608,7 @@ mod tests {
                 gwt_agent::GWT_SESSION_ID_ENV,
                 "worker-session",
             );
-            let error = run(&mut env, push(&member), &mut String::new()).unwrap_err();
+            let error = run(&mut env, push(None), &mut String::new()).unwrap_err();
             assert!(error.to_string().contains("only the registered project PM"));
             let error = run(
                 &mut env,
@@ -14642,40 +14633,42 @@ mod tests {
             gwt_agent::GWT_SESSION_ID_ENV,
             "queue-pm",
         );
-        let calls = env.client.call_log();
-        assert!(run(&mut env, push("nobody"), &mut String::new()).is_err());
+        let mut answer = String::new();
+        assert_eq!(run(&mut env, push(None), &mut answer).unwrap(), 0);
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert!(answer.get("member_choice").is_none());
+        // An older request names a member, here one that never existed.
+        let mut older = String::new();
+        assert_eq!(run(&mut env, push(Some("nobody")), &mut older).unwrap(), 0);
+        let older: serde_json::Value = serde_json::from_str(&older).unwrap();
+        assert_eq!(older["accepted"], serde_json::json!([42]));
         assert_eq!(
-            env.client.call_log(),
-            calls,
-            "an unknown member is refused before a claim is published"
+            older["member_choice"],
+            crate::issue_monitor::MEMBER_CHOICE_NOT_USED
         );
-        assert_eq!(run(&mut env, push(&member), &mut String::new()).unwrap(), 0);
+        let mut read = String::new();
+        run(
+            &mut env,
+            IssueCommand::MonitorSchedule {
+                project_root: None,
+                action: crate::issue_monitor::AgentScheduleAction::Read,
+            },
+            &mut read,
+        )
+        .unwrap();
+        assert!(read.contains("queued_work"), "{read}");
+        assert!(
+            !read.contains(&member),
+            "a slot is never shown outside the scheduler: {read}"
+        );
         let saved = crate::load_issue_monitor_prefs(&path).unwrap();
-        // An Issue that cannot be assigned now is refused before a claim too.
-        let mut running = saved.clone();
-        running
-            .launching_issues
-            .push(crate::IssueMonitorLaunchingIssue {
-                issue_number: 42,
-                claimed_at: None,
-            });
-        crate::save_issue_monitor_prefs(&path, &running).unwrap();
         let calls = env.client.call_log();
-        assert!(run(&mut env, push(&member), &mut String::new()).is_err());
-        assert_eq!(env.client.call_log(), calls);
-        crate::save_issue_monitor_prefs(&path, &saved).unwrap();
-        // So is a tool that does not exist.
-        let mut unknown_tool = push(&member);
-        let IssueCommand::MonitorQueuePush {
-            settings,
-            agent_member_id,
-            ..
-        } = &mut unknown_tool
-        else {
+        // A tool that does not exist is refused before a claim is published.
+        let mut unknown_tool = push(None);
+        let IssueCommand::MonitorQueuePush { settings, .. } = &mut unknown_tool else {
             unreachable!()
         };
         settings.tool = Some("no-such-tool".into());
-        *agent_member_id = None;
         assert!(run(&mut env, unknown_tool, &mut String::new()).is_err());
         assert_eq!(env.client.call_log(), calls);
         assert_eq!(
@@ -14695,19 +14688,11 @@ mod tests {
         assert_eq!(
             saved
                 .agent_issue_schedule
-                .decisions
+                .starts
                 .iter()
-                .map(|decision| (
-                    decision.issue_number,
-                    decision.agent_member_id.as_str(),
-                    decision.decided_by
-                ))
+                .map(|start| (start.issue_number, start.decided_by))
                 .collect::<Vec<_>>(),
-            vec![(
-                42,
-                member.as_str(),
-                crate::issue_monitor::AgentAssignmentDecider::Pm
-            )]
+            vec![(42, crate::issue_monitor::AgentAssignmentDecider::Pm)]
         );
     }
 

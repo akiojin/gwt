@@ -465,28 +465,6 @@ fn embedded_web_terminal_clipboard_async_path_restores_focus() {
 }
 
 #[test]
-fn embedded_web_terminal_overlay_text_is_copyable() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("className = \"overlay-copy-button\"")
-            && html.contains("Copy")
-            && html.contains("copyTerminalOverlayMessage"),
-        "expected terminal overlay to expose an explicit copy button wired to the overlay message",
-    );
-    assert!(
-        html.contains(".terminal-overlay.visible")
-            && html.contains("user-select: text")
-            && html.contains("pointer-events: auto"),
-        "expected visible terminal overlays to allow normal text selection",
-    );
-    assert!(
-        html.contains("writeClipboardText(messageEl.textContent"),
-        "expected overlay copy to reuse the shared clipboard writer",
-    );
-}
-
-#[test]
 fn embedded_web_terminal_image_paste_sends_backend_event_without_text_fallback() {
     let html = frontend_bundle_source();
 
@@ -621,7 +599,7 @@ fn embedded_web_terminal_context_menu_pastes_text_and_images() {
         "expected Paste to use async clipboard text and item APIs",
     );
     assert!(
-        context_menu_source.contains("textContent = \"Paste\""),
+        include_str!("../web-react/src/surfaces/TerminalParts.jsx").contains(">Paste</MenuItem>"),
         "terminal context menu user-facing action must be English",
     );
     assert!(
@@ -2415,16 +2393,22 @@ fn embedded_web_board_surface_does_not_render_workspace_or_planning_cards() {
         .and_then(|tail| tail.split("function mountLogsWindow(").next())
         .expect("board render block");
 
+    let frame = include_str!("../web-react/src/surfaces/BoardFrame.jsx");
     assert!(
-        board_block.contains("board-chat-shell")
-            && board_block.contains("board-timeline")
-            && board_block.contains("board-composer"),
+        board_block.contains("mountIsland(\"board-frame\"")
+            && frame.contains("board-chat-shell")
+            && frame.contains("board-timeline")
+            && frame.contains("board-composer"),
         "expected Board surface to remain a chat/event log",
     );
     assert!(
-        !board_block.contains("Planning Session")
-            && !board_block.contains("workspace-card")
-            && !board_block.contains("active_work_projection"),
+        [
+            "Planning Session",
+            "workspace-card",
+            "active_work_projection"
+        ]
+        .iter()
+        .all(|retired| !board_block.contains(retired) && !frame.contains(retired)),
         "expected Board surface not to render Workspace or Planning Session cards",
     );
 }
@@ -3368,7 +3352,7 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
             "knowledge-detail-scroll workspace-scroll",
         ),
         (
-            js,
+            include_str!("../web-react/src/surfaces/BoardFrame.jsx"),
             "board-timeline-scroll board-scroll-surface workspace-scroll",
         ),
     ];
