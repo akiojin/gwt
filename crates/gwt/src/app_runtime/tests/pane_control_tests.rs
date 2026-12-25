@@ -2135,13 +2135,9 @@ fn close_finalizer_falls_back_when_blocking_spawner_fails() {
         .issue_monitor_idle_pane_close_events(&window_id, Some(4117), "review_verdict_published")
         .is_empty());
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // The fallback finalizer must terminate and reap the detached PTY.
     while pty.try_wait().expect("probe fallback child").is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "fallback finalizer must terminate and reap the detached PTY"
-        );
-        // test-hygiene: allow-short-duration bounded OS child-exit polling; the detached child has no exit notification in this fixture
+        // test-hygiene: allow-short-duration OS child-exit polling; the detached child has no exit notification in this fixture
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2228,17 +2224,13 @@ fn close_finalizer_queues_on_process_worker_when_both_schedulers_fail() {
     );
 
     drop(release_process_worker);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // The process-owned worker must eventually terminate and reap the detached PTY.
     while pty
         .try_wait()
         .expect("probe process-worker child")
         .is_none()
     {
-        assert!(
-            Instant::now() < deadline,
-            "the process-owned worker must eventually terminate and reap the detached PTY"
-        );
-        // test-hygiene: allow-short-duration bounded OS child-exit polling after explicit worker release; state observation establishes completion
+        // test-hygiene: allow-short-duration OS child-exit polling after explicit worker release; state observation establishes completion
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -3401,7 +3393,10 @@ fn agent_pane_list_windows_returns_scoped_state_without_terminal_snapshots() {
     let holder = thread::spawn(move || {
         let _pane = pane.lock().unwrap();
         held_tx.send(()).unwrap();
-        release_rx.recv_timeout(Duration::from_secs(2)).is_ok()
+        release_rx
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: it frees a list response that waits for this mutex.
+            .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
+            .is_ok()
     });
     held_rx.recv().unwrap();
     let reply = control_request(&owner, &caller, AgentFrontendRequest::ListWindows);

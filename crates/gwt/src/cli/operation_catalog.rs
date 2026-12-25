@@ -517,10 +517,6 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
-        name: "issue.monitor.queue.auto_refill",
-        aliases: &[],
-    },
-    Operation {
         name: "issue.monitor.queue.demote",
         aliases: &[],
     },
@@ -538,10 +534,6 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "issue.monitor.queue.remove",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.queue.urgent_limit",
         aliases: &[],
     },
     Operation {
@@ -861,6 +853,14 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "pm.request_tasks.capture",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.request_tasks.sync",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.request_tasks.request_change",
         aliases: &[],
     },
     Operation {

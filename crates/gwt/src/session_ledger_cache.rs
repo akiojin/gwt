@@ -23,15 +23,6 @@ impl SessionLedgerCache {
         gwt_agent::session_ledger::load_sessions(sessions_dir).unwrap_or_default()
     }
 
-    pub(crate) fn read_for_usage(
-        &mut self,
-        sessions_dir: &Path,
-    ) -> Option<gwt_agent::session_ledger::SessionLedgerRead> {
-        #[cfg(not(test))]
-        schedule_retention(sessions_dir);
-        gwt_agent::session_ledger::SessionLedgerRead::load(sessions_dir).ok()
-    }
-
     pub(crate) fn load_shared(
         &mut self,
         sessions_dir: &Path,
@@ -43,7 +34,7 @@ impl SessionLedgerCache {
 }
 
 #[cfg(not(test))]
-fn schedule_retention(sessions_dir: &Path) {
+pub(crate) fn schedule_retention(sessions_dir: &Path) {
     static LAST_SWEEPS: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
     let mut sweeps = LAST_SWEEPS
         .get_or_init(Mutex::default)

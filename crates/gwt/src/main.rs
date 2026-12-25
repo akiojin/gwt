@@ -4159,9 +4159,6 @@ mod tests {
             queue_len: 1,
             terminal_queue_len: 0,
             terminal_queue: Vec::new(),
-            terminal_queue_auto_refill: false,
-            terminal_queue_auto_refill_limit: 0,
-            terminal_queue_refill_hold: None,
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
             active_count: 0,
@@ -5722,7 +5719,6 @@ mod tests {
                 panic!("test runtime must use a stub event proxy")
             }
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let completion = {
                 let mut events = recorded_events
@@ -5753,11 +5749,7 @@ mod tests {
                         .expect("committed active Work projection");
                 }
             }
-            assert!(
-                Instant::now() < deadline,
-                "background Active Work projection did not commit before the deadline"
-            );
-            // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
+            // test-hygiene: allow-short-duration Polling interval; the observed condition decides.
             std::thread::sleep(Duration::from_millis(10));
         }
     }

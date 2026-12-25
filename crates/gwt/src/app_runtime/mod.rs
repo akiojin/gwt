@@ -5030,6 +5030,7 @@ fn run_scheduled_issue_monitor_scan_with_budgets(
     #[cfg(test)]
     run_scheduled_scan_after_lease_before_commit_test_hook();
     let prepare = |latest: &mut gwt::IssueMonitorState| {
+        latest.set_aside_unreadable_effects(now);
         latest.set_source_repository(
             local_repo_identity
                 .as_ref()
@@ -12483,7 +12484,6 @@ impl AppRuntime {
             | FrontendEvent::IssueMonitorQueuePush { .. }
             | FrontendEvent::IssueMonitorQueueRemove { .. }
             | FrontendEvent::IssueMonitorQueueMove { .. }
-            | FrontendEvent::SetIssueMonitorAutoRefill { .. }
             | FrontendEvent::SetIssueMonitorTier { .. }
             | FrontendEvent::SetIssueMonitorAllowedLabels { .. }
             | FrontendEvent::GetRepositoryLabels { .. }
@@ -13003,7 +13003,6 @@ impl AppRuntime {
                 | FrontendEvent::IssueMonitorQueuePush { .. }
                 | FrontendEvent::IssueMonitorQueueRemove { .. }
                 | FrontendEvent::IssueMonitorQueueMove { .. }
-                | FrontendEvent::SetIssueMonitorAutoRefill { .. }
                 | FrontendEvent::SetIssueMonitorTier { .. }
                 | FrontendEvent::IssueMonitorLaunchNow { .. }
                 | FrontendEvent::IssueMonitorRequeue { .. }
@@ -14043,21 +14042,6 @@ impl AppRuntime {
                     now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 },
             ),
-            FrontendEvent::SetIssueMonitorAutoRefill { enabled, limit } => {
-                let publication = self.publish_project_issue_monitor_control(
-                    context,
-                    serde_json::json!({"terminal_queue_auto_refill": {"enabled": enabled, "limit": limit}}),
-                );
-                self.issue_monitor_control_result_events(
-                    context,
-                    &client_id,
-                    publication,
-                    "auto-refill",
-                    |monitor| {
-                        monitor.set_terminal_queue_auto_refill(enabled, limit);
-                    },
-                )
-            }
             FrontendEvent::SetIssueMonitorTier {
                 issue_number,
                 tier,

@@ -205,6 +205,9 @@ pub struct ProjectOwnerConfig {
     /// Own each new agent PTY in a separate seat host process (Issue #9051).
     /// Seats that already run keep the owner they were started with.
     pub seat_host: bool,
+    /// Collect provider usage in the gwtd of the whole terminal instead of the
+    /// gwt process (Issue #9051). Read when gwt starts.
+    pub terminal_gwtd: bool,
 }
 
 /// Optional overrides for the built-in performance budgets.
@@ -435,6 +438,8 @@ pub struct Settings {
     pub notifications: crate::NotificationsConfig,
     /// How the Work history is taken in (Issue #8150).
     pub work_history: crate::WorkHistoryConfig,
+    /// Request tasks shared between one person's machines (Issue #7063).
+    pub task_sharing: crate::TaskSharingConfig,
     /// Canonical verification capacity and disk reservation override.
     pub verification: VerificationConfig,
     /// Automatic exact cleanup recovery (`[project_owner]`).
@@ -471,6 +476,7 @@ impl Default for Settings {
             worktree_cleanup: crate::WorktreeCleanupConfig::default(),
             notifications: crate::NotificationsConfig::default(),
             work_history: crate::WorkHistoryConfig::default(),
+            task_sharing: crate::TaskSharingConfig::default(),
             verification: VerificationConfig::default(),
             project_owner: ProjectOwnerConfig::default(),
         }
@@ -887,6 +893,7 @@ mod tests {
         assert!(!Settings::default().project_owner.seat_host);
         let settings: Settings = toml::from_str("[project_owner]\nseat_host = true\n").unwrap();
         assert!(settings.project_owner.seat_host);
+        assert!(!settings.project_owner.terminal_gwtd);
         assert_eq!(settings.project_owner.reconciliation_timeout_secs, None);
     }
 

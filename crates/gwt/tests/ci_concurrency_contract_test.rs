@@ -1568,9 +1568,15 @@ fn every_workflow_takes_the_specs_only_decision_from_one_script() {
             .get(SPECS_GATE_JOB)
             .unwrap_or_else(|| panic!("{file} must declare the `{SPECS_GATE_JOB}` job"));
         let condition = condition(gate);
+        // build.yml has no job left to skip on a develop pull request.
+        let admission = if *file == "build.yml" {
+            format!("{NOT_A_DEVELOP_PULL_REQUEST} && ({SPECS_GATE_ADMISSION})")
+        } else {
+            SPECS_GATE_ADMISSION.to_string()
+        };
         assert_eq!(
             condition,
-            format!("${{{{ {SPECS_GATE_ADMISSION} }}}}"),
+            format!("${{{{ {admission} }}}}"),
             "{file}: `{SPECS_GATE_JOB}` must take a runner only for a develop push or a spec-titled pull request"
         );
         assert_eq!(

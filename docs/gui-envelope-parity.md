@@ -198,7 +198,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `IssueMonitorQueuePush` | 対応 | `issue.monitor.queue.push` | 明示した Issue をキューに登録する。 |
 | `IssueMonitorQueueRemove` | 対応 | `issue.monitor.queue.remove` | 指定 Issue をキューから除外する。 |
 | `IssueMonitorQueueMove` | 対応 | `issue.monitor.queue.move` | 指定 Issue をキュー内で移動する。 |
-| `SetIssueMonitorAutoRefill` | 対応 | `issue.monitor.queue.auto_refill` | キューの自動補充と上限を変更する。 |
 | `SetIssueMonitorTier` | 対応 | `issue.monitor.tier.set` | 設定トークンで現在の revision を確認し、指定 Issue の tier を更新する。 |
 | `OpenIssueMonitor` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
 | `ListIssueMonitor` | 対応 | `issue.monitor.status` | Issues の実行状態を取得する。 |
