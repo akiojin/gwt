@@ -6068,8 +6068,16 @@ impl AppRuntime {
 
     /// An agent began or ended work on a branch, so what the last scan said
     /// about it is old. The scan answers from its memo when nothing moved, and
-    /// it leaves the PR titles, which cost network, to the project open.
+    /// it leaves the PR titles, which cost network, to the project open. That
+    /// open also runs the first scan, so before it there is nothing to renew.
     fn rescan_work_branches(&self, project_root: &Path) {
+        if !self
+            .work_merge_status_cache
+            .borrow()
+            .contains_key(project_root)
+        {
+            return;
+        }
         self.spawn_work_merge_status_scan_with_pr_titles(project_root.to_path_buf(), false);
     }
 

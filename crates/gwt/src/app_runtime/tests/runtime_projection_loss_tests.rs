@@ -75,6 +75,57 @@ fn hook_keeps_what_the_background_scans_found() {
     );
 }
 
+/// An agent that starts work makes the last answer about its branch old.
+#[test]
+fn agent_start_renews_an_earlier_branch_scan() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    let context = runtime.test_context();
+    let identity = gwt::daemon_subscriber::ProjectOwnerIdentity {
+        pid: std::process::id(),
+        host_started_at: gwt::process::host_process_start_time(std::process::id()).unwrap(),
+        host_instance_id: "fixture-owner".into(),
+    };
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.project_owner_connection_id = 1;
+    state.project_owner_identity = Some(identity.clone());
+    runtime
+        .work_merge_status_cache
+        .borrow_mut()
+        .entry(repo.clone())
+        .or_default();
+
+    runtime.handle_project_owner_event(
+        &context,
+        1,
+        &identity,
+        gwt::project_runtime::events::OwnerEvent::AgentStarted {
+            id: "pane".to_string(),
+            incarnation: 1,
+            session_id: "session".to_string(),
+            awaiting_readiness: false,
+        },
+    );
+
+    wait_for_recorded_event("renewed branch scan", &events, |events| {
+        events.iter().any(|event| {
+            matches!(
+                recorded_project_payload(event),
+                UserEvent::WorkMergeStatus { project_root, .. } if project_root == &repo
+            )
+        })
+    });
+}
+
 /// A failure the scheduler could not store is offered again later. It must
 /// still say which kind of launch failed: a failed resume is not an attempt.
 #[test]
