@@ -2,8 +2,6 @@
   "crates/gwt/web/agents-surface.js",
   "crates/gwt/web/app.js",
   "crates/gwt/web/control-explanations.js",
-  "crates/gwt/web/frontend-bootstrap.js",
-  "crates/gwt/web/hub-app.js",
   "crates/gwt/web/knowledge-kanban-surface.js",
   "crates/gwt/web/operator-shell.js",
   "crates/gwt/web/settings-surface.js",

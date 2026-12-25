@@ -6738,9 +6738,9 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
   overflow: auto;
 }
 
-.gwt-hub-page > .gwt-hub__notice,
-.gwt-hub-page > .gwt-hub__offline,
-.gwt-hub-page > .gwt-hub__error {
+.gwt-hub-page > .react-island > .gwt-hub__notice,
+.gwt-hub-page > .react-island > .gwt-hub__offline,
+.gwt-hub-page > .react-island > .gwt-hub__error {
   width: min(760px, calc(100vw - 2 * var(--space-4)));
   margin: var(--space-3) auto 0;
 }

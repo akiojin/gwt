@@ -29,7 +29,7 @@ export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/f
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
 export { focusTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyThroughSelection } from "../hosts/clipboard.js";
-export { focusPage, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
+export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
@@ -53,6 +53,7 @@ import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { IssueDetail } from "../surfaces/IssueDetail.jsx";
+import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
 import { OpenProjectPathDialog, OpenProjectPathForm } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
@@ -97,6 +98,8 @@ const islands = Object.freeze({
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
   "issue-detail": IssueDetail,
+  "hub-notices": HubNotices,
+  "hub-projects": HubProjects,
   "issue-other": IssueOther,
   "open-project-path-dialog": OpenProjectPathDialog,
   "open-project-path-form": OpenProjectPathForm,
