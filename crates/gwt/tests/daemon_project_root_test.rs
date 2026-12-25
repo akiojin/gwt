@@ -31,9 +31,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
-const SERVER_TIMEOUT: Duration = Duration::from_secs(10);
-const IO_TIMEOUT: Duration = Duration::from_secs(3);
+// Just under nextest's 120-second limit, so a hang still fails here with the
+// child's output. Nothing passes or fails by how fast the host is.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(100);
+const SERVER_TIMEOUT: Duration = gwt_core::deadline_budget::HANG_GUARD;
+const IO_TIMEOUT: Duration = gwt_core::deadline_budget::HANG_GUARD;
 // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -123,10 +125,12 @@ fn run_envelope(command: &mut Command, envelope: &Value) -> CommandOutput {
         stdin.write_all(b"\n").expect("terminate JSON envelope");
     }
 
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the exit of the process decides.
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
+            // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -188,7 +192,9 @@ impl FakeDaemon {
         let thread = thread::Builder::new()
             .name(format!("fake-daemon-{label}"))
             .spawn(move || {
+                // test-hygiene: allow-wall-clock-deadline Hang guard only: the stop flag ends the fake daemon.
                 let deadline = Instant::now() + SERVER_TIMEOUT;
+                // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
                 while !server_stop.load(Ordering::Acquire) && Instant::now() < deadline {
                     match listener.accept() {
                         Ok((stream, _)) => {
