@@ -46,8 +46,10 @@ export function flip(input) {
   input.click();
 }
 
-// Outside a browser React waits a turn before it draws what a press changed.
-export const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+// Outside a browser React waits some turns before it draws what a press changed.
+export async function settle() {
+  for (let turn = 0; turn < 10; turn += 1) await new Promise(resolve => setTimeout(resolve, 3));
+}
 
 // A number counts once its field is left.
 export function enterNumber(input, value) {
