@@ -1947,6 +1947,18 @@ work elsewhere, push its branch, offer it with `pm.shared_work.change`
 it on the other machine with `accept` or `decline`. The other machine becomes
 the holder when it starts the Issue and takes the claim.
 
+`pm.team_work` reads what the other people on the same repository are working
+on. It needs nothing but GitHub, and names the person by GitHub account, the
+machine, the Issue and how long the claim lasts. To show how far your own work
+is as well (state, tool, branch and pull request), add this to
+`~/.gwt/config.toml`. It is off by default: it is written into a comment on the
+Issue, so everyone who can read the repository can read it.
+
+```toml
+[team]
+share_progress = true
+```
+
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
 Task, even if the source is marked `standing`. The language

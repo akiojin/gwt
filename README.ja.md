@@ -1761,6 +1761,16 @@ remote = "https://github.com/<you>/<private-repository>.git"
 （`{"issue":123,"action":{"kind":"hand_over","to":"<マシンの id>"}}`）で渡し、相手のマシンで
 `accept` か `decline` を送ります。相手が Issue を開始して着手宣言を取った時に、持ち主が替わります。
 
+同じリポジトリで開発するほかの人の作業は、`pm.team_work` で読めます。GitHub のほかに用意する
+ものはありません。人（GitHub のアカウント）、マシン、Issue、期限が出ます。自分の進み具合
+（状態、ツール、枝、PR）も見せる時は、`~/.gwt/config.toml` に次のように書きます。既定は無効です。
+Issue のコメントに書くので、リポジトリを読める人はだれでも読めます。
+
+```toml
+[team]
+share_progress = true
+```
+
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
 `decompose` で Task にします。今後の回答言語は常設指示の規則に従って扱い、

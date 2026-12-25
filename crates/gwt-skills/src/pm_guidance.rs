@@ -880,6 +880,12 @@ the previous status or acting on open work.
   start the Issue there the usual way. `not_taken_in` names work of another
   machine that the holder had not seen: look at its branch, and use `take_in`
   only once that work is covered.
+- `pm.team_work` lists who works on which open Issue of the repository, by
+  GitHub account, on any machine. Read it when the person asks how the others
+  are doing, or before you suggest an Issue that somebody may have. Name the
+  person and the Issue, never an agent. An entry without `work` means that the
+  person does not show how far they are, not that nothing happens. Issues under
+  `not_fresh` are shown as this machine last saw them: say so.
 - Pending sources are unclassified: read their original before `decompose`
   or justified `classify_non_task`; questions, chat and automatic ticks are
   not execution tasks. Never use `Capture` or claim an Intake actor to

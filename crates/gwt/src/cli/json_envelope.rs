@@ -2482,6 +2482,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
             })
         }
+        "pm.team_work" => {
+            reject_unknown_params(params, &[], "pm.team_work")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::TeamWork)
+        }
         "pm.request_tasks.capture" => {
             reject_unknown_params(
                 params,
