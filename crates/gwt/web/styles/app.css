@@ -7377,7 +7377,9 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   .gwt-account { grid-template-columns: 20px minmax(0, 1fr) auto; }
   .gwt-env__list[data-several] > .gwt-account { grid-template-columns: 14px 20px minmax(0, 1fr) auto; }
   .gwt-account__tools-used { grid-row: 2; grid-column: -3 / -1; }
-  .gwt-env__usage { grid-row: 3; grid-column: -3 / -1; }
+  .gwt-env__usage { grid-row: 3; grid-column: -4 / -1; }
+  .gwt-account .op-usage-win { grid-template-columns: 52px minmax(36px, 1fr) 40px minmax(0, auto); }
+  .gwt-account .op-usage-win__reset { text-align: right; white-space: normal; }
   .gwt-account .gwt-env__controls { display: contents; }
   .gwt-account .gwt-env__controls input { grid-row: 1; grid-column: -2; }
   .gwt-account .gwt-env__controls button { grid-row: 2; grid-column: -3 / -1; justify-self: end; }

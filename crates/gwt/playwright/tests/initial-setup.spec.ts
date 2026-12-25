@@ -225,6 +225,8 @@ test.describe("Agents and accounts of this computer", () => {
     const order = () => rows.evaluateAll(items => items.map(item => (item as HTMLElement).dataset.account));
     await expect.poll(order).toEqual(["claude", "codex", "claude-2", "claude-3", "local:1"]);
     await picture(page, info, "accounts-list");
+    expect(await rows.evaluateAll(items => items.flatMap(item => [...item.querySelectorAll(".op-usage-win")])
+      .filter(item => item.scrollWidth > item.clientWidth).length), "the usage stays inside its row on a phone").toBe(0);
 
     // The row itself moves, with its buttons or by its handle.
     await rows.nth(2).getByRole("button", { name: "Use Claude team@example.com earlier" }).click();
