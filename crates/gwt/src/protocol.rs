@@ -2255,6 +2255,10 @@ pub struct HubStateView {
     pub device_name: String,
     pub projects: Vec<HubProjectView>,
     pub recent_projects: Vec<RecentProjectView>,
+    /// Set while GitHub refuses this machine's requests, for every project.
+    /// The page drops the notice itself once `until` has passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_limit: Option<gwt_core::github_budget::GithubRefusal>,
 }
 
 #[derive(Debug, Clone, Serialize)]

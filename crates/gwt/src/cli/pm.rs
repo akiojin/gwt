@@ -563,7 +563,7 @@ pub(super) fn run<E: CliEnv>(
         PmCommand::ProjectExecutionStatus { operation_id } => {
             let status =
                 super::project_execution_policy::status(env.repo_path(), operation_id.as_deref())
-                    .map_err(super::io_as_api_error)?;
+                    .map_err(SpecOpsError::LocalIo)?;
             out.push_str(&serde_json::to_string(&status).map_err(super::serde_as_api_error)?);
             out.push('\n');
             Ok(0)
@@ -924,7 +924,7 @@ pub(super) fn run<E: CliEnv>(
                     let turn = qa_turn.as_ref().ok_or_else(|| refusal(
                         "permission_stage=instruction: PM instruction capture requires the current human PM turn; automatic prompts use structured submissions, and an operation without a human turn runs directly under audited autonomous PM authority".into()))?;
                     let (session, turn_id) = super::hook::pm_reporting::instruction_prompt_identity(
-                        &repo_path, turn, &input.original).map_err(super::io_as_api_error)?;
+                        &repo_path, turn, &input.original).map_err(SpecOpsError::LocalIo)?;
                     gwt_core::user_instruction::record_from_prompt(&repo_path, *input, &session, &turn_id)
                 } else {
                     gwt_core::user_instruction::record(&repo_path, *input)
@@ -972,7 +972,7 @@ pub(super) fn run<E: CliEnv>(
                 return Err(refusal("pm.theme.record requires the registered PM".into()));
             }
             let turn = super::hook::pm_reporting::capture_qa_turn(&repo_path)
-                .map_err(super::io_as_api_error)?
+                .map_err(SpecOpsError::LocalIo)?
                 .ok_or_else(|| {
                     refusal("pm.theme.record needs the current human PM turn; automatic prompts are not recorded as themes".into())
                 })?;
@@ -992,7 +992,7 @@ pub(super) fn run<E: CliEnv>(
             let record = super::hook::pm_reporting::record_theme_decision(
                 &repo_path, &turn, &decision, number, &source,
             )
-            .map_err(super::io_as_api_error)?;
+            .map_err(SpecOpsError::LocalIo)?;
             // The theme is recorded either way; Home only shows it with the
             // message it came from.
             if let (Some(number), true) = (number, crate::overall_pm::enabled()) {
