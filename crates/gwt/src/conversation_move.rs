@@ -163,6 +163,34 @@ fn write_record(session_id: &str, record: &Record) -> io::Result<()> {
     gwt_core::atomic_file::write_atomic(&path, &bytes)
 }
 
+/// How long a limit counts whose end the provider did not tell.
+const LIMIT_WITHOUT_END: time::Duration = time::Duration::minutes(30);
+
+fn limit_path(session_id: &str) -> io::Result<PathBuf> {
+    Ok(record_path(session_id)?.with_extension("limit.json"))
+}
+
+/// Keep that the conversation of `session_id` stands still at its usage limit,
+/// so that its successor is not started in the same place.
+pub fn note_limit(session_id: &str, returns_at: Option<UtcTimestamp>, now: UtcTimestamp) {
+    let until = returns_at.unwrap_or(now + LIMIT_WITHOUT_END);
+    let written = limit_path(session_id).and_then(|path| {
+        std::fs::create_dir_all(path.parent().expect("the handover folder"))?;
+        gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec(&until)?)
+    });
+    if let Err(error) = written {
+        tracing::warn!(%error, "a conversation's usage limit was not recorded");
+    }
+}
+
+pub fn is_at_limit(session_id: &str, now: UtcTimestamp) -> bool {
+    limit_path(session_id)
+        .and_then(std::fs::read)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<UtcTimestamp>(&bytes).ok())
+        .is_some_and(|until| until > now)
+}
+
 /// Whether the conversation of `session_id` may end now: it wrote down what
 /// the next one has to know, or it had the time to. Otherwise it is asked to,
 /// with its next turn.
@@ -755,6 +783,18 @@ mod tests {
             conversation_move(&session, "grok", Some("a"), None),
             ConversationMove::StartOver
         );
+    }
+
+    #[test]
+    fn a_limit_counts_until_the_provider_said_it_ends() {
+        isolated!(_root);
+        assert!(!is_at_limit("pm", at(0)));
+        note_limit("pm", Some(at(20)), at(0));
+        assert!(is_at_limit("pm", at(19)) && !is_at_limit("pm", at(20)));
+        assert!(!is_at_limit("other", at(0)));
+        note_limit("pm", None, at(20));
+        assert!(is_at_limit("pm", at(49)) && !is_at_limit("pm", at(50)));
+        assert!(!may_end("pm", at(21)), "it is no answer about its notes");
     }
 
     /// agent-seat-and-conversation FR-031 and AC-014: it is asked once, and the move does

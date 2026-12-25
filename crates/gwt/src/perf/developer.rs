@@ -3,8 +3,8 @@
 //!
 //! Two stages sit on top of the always-on measurements. The *detail* stage
 //! writes to the canonical log for as long as the setting is on. A *capture*
-//! keeps the same records in memory for a limited time and becomes a file only
-//! when the user saves it.
+//! keeps the same records in memory for a limited time, and only the user can
+//! save it as a file.
 //!
 //! What a record may hold is decided by type: [`Detail`] has numbers, enums and
 //! names out of gwt's own source, and no field that could take a prompt, a
@@ -17,8 +17,6 @@ use std::{
     borrow::Cow,
     collections::{hash_map::RandomState, HashMap},
     hash::BuildHasher,
-    io::{self, Write},
-    path::Path,
     sync::{
         atomic::{AtomicU64, AtomicU8, Ordering},
         Mutex, MutexGuard, TryLockError,
@@ -572,10 +570,12 @@ impl Recorder {
             "seconds": capture.seconds,
             "losses": capture.lost,
             "count": capture.entries.len(),
-            "entries": capture.entries,
         });
-        serde_json::to_string_pretty(&document)
-            .map(|text| text + "\n")
+        // One record to a line, so that a long capture can be read and searched.
+        std::iter::once(serde_json::to_string(&document))
+            .chain(capture.entries.iter().map(serde_json::to_string))
+            .map(|line| line.map(|line| line + "\n"))
+            .collect::<Result<String, _>>()
             .map_err(|error| error.to_string())
     }
 
@@ -693,7 +693,7 @@ pub fn status() -> DeveloperModeStatus {
 }
 
 /// Keep detailed records in memory for `seconds`, with or without the detail
-/// stage. Nothing is written until [`save_capture`].
+/// stage. gwt writes them nowhere.
 pub fn start_capture(scope: CaptureScope, seconds: u64) -> Result<(), String> {
     recorder().start_capture(scope, seconds, CaptureTrigger::User)
 }
@@ -706,28 +706,80 @@ pub fn discard_capture() {
     recorder().discard_capture();
 }
 
-/// The exact text [`save_capture`] writes, for the user to read first (FR-013).
+/// The finished capture as JSON lines, one header and one line per record. The
+/// user reads it and saves it in the browser; gwt writes no file (FR-013).
 pub fn capture_document() -> Result<String, String> {
     recorder().capture_document()
 }
 
-/// Write the finished capture to a new file readable by the user only. The
-/// capture stays until it is discarded.
-pub fn save_capture(path: &Path) -> Result<(), String> {
-    let document = capture_document()?;
-    write_new_file(path, document.as_bytes())
-        .map_err(|error| format!("The capture could not be saved: {error}"))
+/// What the settings screen asks for. Every request gets one [`Reply`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Request {
+    Status,
+    SetEnabled {
+        enabled: bool,
+    },
+    ReserveNextStart {
+        scope: Option<CaptureScope>,
+    },
+    StartCapture {
+        scope: CaptureScope,
+        seconds: u64,
+    },
+    StopCapture,
+    DiscardCapture,
+    /// The whole text of the finished capture.
+    Document,
 }
 
-fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+impl Request {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::SetEnabled { .. } => "set_enabled",
+            Self::ReserveNextStart { .. } => "reserve_next_start",
+            Self::StartCapture { .. } => "start_capture",
+            Self::StopCapture => "stop_capture",
+            Self::DiscardCapture => "discard_capture",
+            Self::Document => "document",
+        }
     }
-    options.open(path)?.write_all(bytes)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reply {
+    pub status: DeveloperModeStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Do what the screen asked and say how things stand afterwards. Reads and
+/// writes the settings file, so callers run it off the event loop.
+pub fn answer(request: Request) -> Reply {
+    let mut document = None;
+    let done = match request {
+        Request::Status => Ok(()),
+        Request::SetEnabled { enabled } => set_enabled(enabled),
+        Request::ReserveNextStart { scope } => reserve_next_start(scope),
+        Request::StartCapture { scope, seconds } => start_capture(scope, seconds),
+        Request::StopCapture => {
+            stop_capture();
+            Ok(())
+        }
+        Request::DiscardCapture => {
+            discard_capture();
+            Ok(())
+        }
+        Request::Document => capture_document().map(|text| document = Some(text)),
+    };
+    Reply {
+        status: status(),
+        document,
+        error: done.err(),
+    }
 }
 
 /// The CPU clock of the thread a measurement began on.
@@ -909,7 +961,11 @@ mod tests {
     use super::*;
     use crate::perf::{dispatch::DispatchCollector, PerfRoute, RouteTimer};
     use gwt_core::test_support::ScopedGwtHome;
-    use std::sync::Arc;
+    use std::{
+        io::{self, Write},
+        path::Path,
+        sync::Arc,
+    };
 
     /// A home, and everything this thread writes to the canonical log.
     struct Fixture {
@@ -984,8 +1040,13 @@ mod tests {
         Detail::new(DetailSource::Route, Name::fixed("search"))
     }
 
-    fn captured() -> serde_json::Value {
-        serde_json::from_str(&capture_document().unwrap()).unwrap()
+    /// The header line of the finished capture, then its records.
+    fn captured() -> Vec<serde_json::Value> {
+        capture_document()
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     #[test]
@@ -1061,7 +1122,7 @@ mod tests {
         assert_eq!(details[0]["name"], "unknown");
         assert_eq!(details[1]["name"], "unknown");
         assert_eq!(details[2]["bytes"], SECRET.len());
-        assert_eq!(captured()["count"], 3);
+        assert_eq!(captured()[0]["count"], 3);
     }
 
     #[test]
@@ -1164,15 +1225,10 @@ mod tests {
         assert!(fixture.details().is_empty());
         assert!(fixture.files().is_empty());
         let document = captured();
-        assert_eq!(document["count"], 1);
-        assert_eq!(document["entries"][0]["name"], "search");
-        assert_eq!(document["ended"], "stopped");
-
-        let path = fixture.home.path().join("capture.json");
-        let shown = capture_document().unwrap();
-        save_capture(&path).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), shown);
-        assert!(save_capture(&path).is_err(), "never overwrites a file");
+        assert_eq!(document[0]["count"], 1);
+        assert_eq!(document[0]["ended"], "stopped");
+        assert_eq!(document.len(), 2);
+        assert_eq!(document[1]["name"], "search");
         assert!(
             start_capture(CaptureScope::All, 60).is_err(),
             "not discarded"
@@ -1236,6 +1292,41 @@ mod tests {
             None
         );
         assert!(fixture.log().contains("could not be cleared"));
+    }
+
+    #[test]
+    fn the_screen_gets_one_answer_with_the_state_after_its_request() {
+        let _fixture = Fixture::new();
+        let ask = |request: serde_json::Value| {
+            serde_json::to_value(answer(serde_json::from_value(request).unwrap())).unwrap()
+        };
+        let on = ask(serde_json::json!({ "action": "set_enabled", "enabled": true }));
+        assert_eq!(on["status"]["enabled"], true);
+        assert_eq!(on["status"]["losses"]["log"], serde_json::Value::Null);
+        assert_eq!(on.get("error"), None);
+        let reserved = ask(serde_json::json!({ "action": "reserve_next_start", "scope": "all" }));
+        assert_eq!(reserved["status"]["capture_next_start"], "all");
+
+        let start = serde_json::json!({ "action": "start_capture", "scope": "all", "seconds": 60 });
+        assert_eq!(
+            ask(start.clone())["status"]["capture"]["ended"],
+            serde_json::Value::Null
+        );
+        assert!(ask(start)["error"]
+            .as_str()
+            .unwrap()
+            .contains("already running"));
+        assert!(ask(serde_json::json!({ "action": "document" }))
+            .get("document")
+            .is_none());
+        ask(serde_json::json!({ "action": "stop_capture" }));
+        let document = ask(serde_json::json!({ "action": "document" }));
+        assert!(document["document"]
+            .as_str()
+            .unwrap()
+            .contains("gwt_developer_capture"));
+        let discarded = ask(serde_json::json!({ "action": "discard_capture" }));
+        assert_eq!(discarded["status"]["capture"], serde_json::Value::Null);
     }
 
     #[test]

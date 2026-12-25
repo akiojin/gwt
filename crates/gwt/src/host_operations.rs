@@ -403,6 +403,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("ChangeProjectCrew", PROJECT_AGENTS),
     ("ClosePoolAccountLogin", SIGN_IN),
     ("DeletePoolAccount", SIGN_IN),
+    (
+        "DeveloperMode",
+        "Turn detailed records on or off, or record for a while, in gwt's settings under Measurement.",
+    ),
     ("GetPmRepair", CHOOSE_PM),
     (
         "GithubApps",

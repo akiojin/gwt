@@ -1247,6 +1247,7 @@ mod frontend_action_log;
 mod knowledge;
 mod launch;
 pub(crate) use launch::LaunchPermissionChecked;
+mod developer_mode;
 mod first_run_setup;
 mod github_apps;
 use first_run_setup::SetupSave;
@@ -12873,6 +12874,10 @@ impl AppRuntime {
                 agent_resource,
                 works_preview_lines,
             ),
+            FrontendEvent::DeveloperMode {
+                request_id,
+                request,
+            } => self.developer_mode_events(client_id, request_id, request),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))
@@ -14447,6 +14452,10 @@ impl AppRuntime {
                 agent_resource,
                 works_preview_lines,
             ),
+            FrontendEvent::DeveloperMode {
+                request_id,
+                request,
+            } => self.developer_mode_events(client_id, request_id, request),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))

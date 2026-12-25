@@ -44,8 +44,6 @@ const COPY = {
     environmentsHint: "A tool and what it connects to",
     environmentsNote: "Made from the tools you signed in to. You can add more later.",
     official: "Its own sign-in",
-    usage: "Show how much of the Claude plan is left",
-    usageDetail: "gwt reads the sign-in Claude Code saved on this computer and asks Anthropic every few minutes. Without it, gwt learns about a limit only when it is reached. You can change this later.",
     edit: "Edit",
     add: "Add an agent",
     back: "Back",
@@ -58,16 +56,25 @@ const COPY = {
 };
 
 const NAMES = { claude: "Claude Code", codex: "Codex", github: "GitHub", git: "Git" };
-const INSTALLABLE = new Set(["claude", "codex"]);
 const OFFICIAL = { claude: "Claude", codex: "ChatGPT" };
 
 const toolName = id => NAMES[id] || id;
 const isTool = id => id !== "github" && id !== "git";
 
+// What installing does, said before the person agrees to it.
+function planText(plan) {
+  return [
+    `gwt runs this command. It comes from ${plan.source}.`,
+    plan.also_installs ? `It also installs ${plan.also_installs}.` : "",
+    plan.may_edit_shell_startup ? "It may add a line to your shell's startup file, so that the tool runs by name in new terminals." : "",
+  ].filter(Boolean).join(" ");
+}
+
 // What one check says, and what the person can do about it.
 function rowOf(state, check) {
-  const { id, reason } = check;
-  const row = { id, name: toolName(id), state: check.state, detail: "", actions: [], error: state.errors[id] || "" };
+  const { id, reason, tool } = check;
+  const plan = tool?.install;
+  const row = { id, name: tool?.name || toolName(id), state: check.state, detail: "", actions: [], error: state.errors[id] || "" };
   const act = (kind, label, primary = true) => row.actions.push({ kind, label, primary });
   if (state.login?.target === id) {
     row.busy = "Waiting for you";
@@ -83,28 +90,52 @@ function rowOf(state, check) {
   }
   if (check.state === "ready") {
     row.detail = id === "git" ? `Records changes as ${check.account} (${check.email})`
-      : check.account ? `Signed in as ${check.account}` : "Signed in";
+      : tool?.accounts?.length ? tool.accounts.join(", ")
+        : check.account ? `Signed in as ${check.account}` : "Signed in";
+    if (tool?.runs_work === false) row.detail += ". gwt does not start work with it by itself.";
+    if (tool?.add_account) act("addAccount", "Add account", false);
     return row;
   }
-  if (reason === "not_installed" && check.needs_first === "node") {
-    row.detail = "Not installed. It needs Node.js, which is missing too.";
-    row.command = check.install_command || "";
-    row.help = row.command ? "To install Node.js, run this in a terminal, then press Check again."
-      : "Install Node.js as nodejs.org describes, then press Check again.";
+  // A tool that is not installed is its name and one button; what stands in
+  // the way of installing it comes with the press (first-run-setup FR-037).
+  if (reason === "not_installed" && isTool(id)) {
+    const byHand = check.needs_first === "node" || !plan;
+    if (state.plan !== id) {
+      act("plan", row.error ? "Try again" : byHand && !check.needs_first ? "How to install" : "Install");
+      if (row.error && plan) {
+        row.command = check.install_command || "";
+        row.help = "To install it yourself, run this in a terminal, then press Check again.";
+      }
+      return row;
+    }
+    act("cancelInstall", byHand ? "Close" : "Cancel", false);
+    if (check.needs_first === "node") {
+      row.command = check.install_command || "";
+      row.help = `It needs Node.js, which is not installed. ${row.command ? "To install Node.js, run this in a terminal, then press Check again."
+        : "Install Node.js as nodejs.org describes, then press Check again."}`;
+    } else if (!plan) {
+      row.command = tool?.install_page || "";
+      row.help = `Its maker offers no command that installs it. ${row.command ? "Install it as this page describes" : "Install it yourself"}, then press Check again.`;
+    } else {
+      row.help = planText(plan);
+      row.command = plan.command;
+      act("install", "Install now");
+    }
   } else if (reason === "not_installed") {
     row.detail = id === "github" ? "Used for issues and for merging changes. GitHub CLI (gh) is not installed."
-      : id === "git" ? "Used to record changes. Not installed." : "Not installed";
-    if (INSTALLABLE.has(id)) act("install", row.error ? "Try again" : "Install");
-    if (!INSTALLABLE.has(id) || row.error) {
-      row.command = check.install_command || "";
-      row.help = row.command
-        ? "To install it yourself, run this in a terminal, then press Check again."
-        : id === "git" ? "Install Git with your system's package manager, then press Check again."
-          : "Install GitHub CLI (gh) as cli.github.com describes, then press Check again.";
-    }
+      : "Used to record changes. Not installed.";
+    row.command = check.install_command || "";
+    row.help = row.command
+      ? "To install it yourself, run this in a terminal, then press Check again."
+      : id === "git" ? "Install Git with your system's package manager, then press Check again."
+        : "Install GitHub CLI (gh) as cli.github.com describes, then press Check again.";
   } else if (reason === "not_signed_in") {
-    row.detail = id === "github" ? "Used for issues and for merging changes" : "Installed. Sign in to use it.";
+    row.detail = id === "github" ? "Used for issues and for merging changes" : "";
     act("signIn", "Sign in");
+  } else if (reason === "no_answer") {
+    row.detail = tool?.sign_in === "elsewhere" ? "Installed. Sign in to it from its own app or command line."
+      : "Installed. It has no way to tell gwt whether it is signed in.";
+    if (tool?.sign_in === "in_tool") act("signIn", "Open to sign in", false);
   } else if (reason === "permission_needed") {
     row.detail = `${check.account ? `Signed in as ${check.account}, but a` : "A"} permission is missing`;
     row.help = `Missing: ${(check.missing || []).join(", ")}. gwt needs it to merge changes, including changes to a project's checks.`;
@@ -116,7 +147,7 @@ function rowOf(state, check) {
     row.detail = reason === "offline" ? "Could not check: this computer is offline."
       : reason === "timed_out" ? "Could not check: it took too long to answer."
         : "Could not check.";
-    if (!INSTALLABLE.has(id) && id !== "github") return row;
+    if (id === "git" || tool?.sign_in === "elsewhere") return row;
     if (reason === "check_failed") act("signIn", "Sign in", false);
   }
   return row;
@@ -130,7 +161,7 @@ function connectView(state) {
   const checks = state.checks || [];
   const ready = id => checks.some(check => check.id === id && check.state === "ready");
   const missing = [
-    checks.some(check => isTool(check.id) && check.state === "ready") ? "" : "one tool",
+    checks.some(check => isTool(check.id) && check.state === "ready" && check.tool?.runs_work !== false) ? "" : "one tool that can do the work",
     ready("github") ? "" : "GitHub",
     ready("git") ? "" : "Git",
   ].filter(Boolean);
@@ -173,8 +204,6 @@ function crewView(state) {
       detail: OFFICIAL[tool.tool] ? `${toolName(tool.tool)} × ${OFFICIAL[tool.tool]}` : `${toolName(tool.tool)} × ${copy.official}`,
     })),
     readOnly: state.created,
-    askUsage: !state.created && (state.checks || []).some(check => check.id === "claude" && check.state === "ready"),
-    readUsage: state.readUsage,
     start: state.created ? copy.done : state.starting ? copy.starting : copy.start,
     canStart: state.connected && !state.starting,
   };
@@ -197,8 +226,8 @@ function setupView(state) {
 
 const EMPTY = Object.freeze({
   connected: false, active: false, step: 1, checks: null, canContinue: false, checking: false,
-  installing: {}, errors: {}, signingIn: null, login: null, gitName: "", gitEmail: "", savingIdentity: false,
-  view: null, crew: null, created: false, readUsage: false, starting: false, error: "", editor: null,
+  installing: {}, plan: null, errors: {}, signingIn: null, adding: false, login: null, gitName: "", gitEmail: "", savingIdentity: false,
+  view: null, crew: null, created: false, starting: false, error: "", editor: null,
 });
 
 export function createInitialSetup({ document, send, events, onHome, openLoginTerminal, createCanvas, copyText = text => document.defaultView.navigator.clipboard?.writeText(text) }) {
@@ -219,9 +248,10 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
     login = null;
     set({ login: null });
   };
-  const startSignIn = (target, message) => {
+  // An added account answers with an id of its own, not with its tool's.
+  const startSignIn = (target, message, adding = false) => {
     closeLogin();
-    set(current => ({ errors: { ...current.errors, [target]: "" }, signingIn: target }));
+    set(current => ({ errors: { ...current.errors, [target]: "" }, signingIn: target, adding }));
     send(message);
   };
   const editorDraft = patch => set(current => (current.editor
@@ -238,11 +268,18 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
     },
     back: () => set({ step: 1, error: "" }),
     row: (kind, id) => {
-      if (kind === "install") {
-        set(current => ({ installing: { ...current.installing, [id]: true }, errors: { ...current.errors, [id]: "" } }));
+      if (kind === "plan") {
+        set(current => ({ plan: id, errors: { ...current.errors, [id]: "" } }));
+      } else if (kind === "cancelInstall") {
+        set({ plan: null });
+      } else if (kind === "install") {
+        set(current => ({ plan: null, installing: { ...current.installing, [id]: true }, errors: { ...current.errors, [id]: "" } }));
         send({ kind: "maintain_supported_agent", agent_id: id, action: "install" });
       } else if (kind === "signIn") {
         startSignIn(id, id === "github" ? { kind: "start_github_sign_in" } : { kind: "start_tool_sign_in", tool: id });
+      } else if (kind === "addAccount") {
+        const unfinished = state.read().checks?.find(check => check.id === id)?.tool?.add_account?.unfinished;
+        startSignIn(id, unfinished ? { kind: "sign_in_pool_account", account_id: unfinished } : { kind: "add_pool_account", tool: id }, true);
       } else if (kind === "addPermission") {
         startSignIn(id, { kind: "start_github_sign_in", add_permission: true });
       } else if (kind === "cancelSignIn") {
@@ -300,15 +337,12 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         editor: null, crew: { ...crew, agents: crew.agents.filter((_, at) => at !== editor.index) },
       }));
     },
-    readUsage: readUsage => set({ readUsage }),
     start: () => {
       const current = state.read();
       if (current.created) return onHome();
       if (!model.read().crew?.canStart) return undefined;
       const crew = { pm: plainAgent(current.crew.pm), agents: current.crew.agents.map(plainAgent) };
       if (send({ kind: "start_first_run_setup", crew }) === "unavailable") return undefined;
-      // Off until the person says so here (provider-usage-and-rate-limits FR-009).
-      if (model.read().crew.askUsage && current.readUsage) send({ kind: "set_claude_account_usage_enabled", enabled: true });
       set({ starting: true, error: "" });
       return undefined;
     },
@@ -357,7 +391,10 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         break;
       case "pool_account_login_started":
         login = { id: event.login_id, chunks: [], terminal: null };
-        set({ signingIn: null, login: { id: event.login_id, target: event.account_id } });
+        set(current => ({ signingIn: null, adding: false, login: { id: event.login_id, target: current.signingIn } }));
+        break;
+      case "execution_environment_error":
+        set(current => ({ signingIn: null, adding: false, errors: { ...current.errors, [current.signingIn]: event.message || "The account could not be added." } }));
         break;
       case "pool_account_login_output":
         if (login.terminal) login.terminal.appendOutput(event.data_base64);
@@ -376,7 +413,8 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
       case "first_run_setup_error":
         return Boolean(current.starting || current.checking || current.savingIdentity || current.signingIn);
       case "supported_agent_maintenance": return Boolean(current.installing[event.agent_id]) && !event.pending;
-      case "pool_account_login_started": return current.signingIn === event.account_id;
+      case "pool_account_login_started": return Boolean(current.signingIn) && (current.adding || current.signingIn === event.account_id);
+      case "execution_environment_error": return Boolean(current.adding && current.signingIn);
       case "pool_account_login_output":
       case "pool_account_login_finished": return current.login?.id === event.login_id;
       default: return false;
