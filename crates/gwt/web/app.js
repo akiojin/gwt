@@ -82,6 +82,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         projectNoticeName,
       } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
+      import { createDeveloperMode } from "/developer-mode.js";
       import { createReleaseNotesWindow } from "/release-notes-window.js";
 
       import { createTerminalWheelScrollController } from "/terminal-wheel-scroll.js";
@@ -1020,7 +1021,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
             ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "change_project_crew"].includes(message.kind) ||
-            message.kind === "repair_pm_registration" || message.kind === "bug_report" || (message.kind === "set_project_autonomy" && message.force_stop) ||
+            message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
             (message.kind === "get_hook_doctor" && message.repair === true) || message.kind === "update_user_hooks") {
@@ -4882,6 +4883,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         hooks: () => openToolSettings("hooks"),
       };
       const mountToolNavigation = parent => createToolNavigation(parent, toolActions);
+      const developerModeReplyModel = createUiStateStore(null);
+      const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
 
       const {
         applyHookDoctorEvent,
@@ -4935,6 +4938,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         getThemeManager: () => window.__operatorShell?.themeManager,
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
+        developerMode,
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
         // Issue #8511: the project execution state lives with the project
         // stop/start control, not on Agents.
@@ -5976,6 +5980,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "bug_report":
             applyBugReportEvent(event);
+            break;
+          case "developer_mode":
+            developerModeReplyModel.update(() => event);
             break;
           case "hook_doctor":
             applyHookDoctorEvent(event);
