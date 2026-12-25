@@ -14,7 +14,8 @@
 2. [島の一覧](../crates/gwt/web-react/src/islands/index.js) にコンポーネントを import し、`islands` に一意の名前で登録します。通知の登録名は `workspace-state-notice` です。
 3. `crates/gwt/web/` 側から `./react/islands.js` の `createIslandContainer(parent)` で専用の要素を作り、`mountIsland(name, container, props)` を一度呼びます。既存の兄弟要素はコンテナの外に残します。
 4. 状態変更はストアに書き込みます。ストア自体や操作用コールバックを差し替える場合は、マウント時の戻り値の `update(next)` に次の props 一式を渡します。画面を破棄するときはコンテナを外す前に `unmount()` を呼びます。
-5. 置き換えた描画関数と描画専用の購読を削除します。ほかに利用者がいる処理は残し、移行した範囲だけ許可リストを縮めます。
+   ページの島は、すべて [1つの React の根](../crates/gwt/web-react/src/islands/PageRoot.jsx) から描かれます。島が置かれる要素はページ側が持ち、1つの島の失敗はその島だけを空にして報告されます。画面ごとに `createRoot` を呼ばないでください。
+5. 置き換えた描画関数と描画専用の購読を削除します。ほかに利用者がいる処理は残します。許可リストは空になったので、新しい画面は最初から React で作ります。
 
 ## 購読のタイミングを選ぶ
 
@@ -25,7 +26,7 @@
 
 ## 外部ライブラリが DOM を操作するとき
 
-[ContentSlot](../crates/gwt/web-react/src/hosts/ContentSlot.jsx) は、整形済みの本文を扱う小さなホストです。React は空の要素とその ref を管理し、ホストは `useLayoutEffect` でその内側だけを更新します。同じ子要素を JSX からも描画すると次の更新で内容が失われます。
+[MountPoint](../crates/gwt/web-react/src/hosts/MountPoint.jsx) は、ほかの画面が自分を置く場所を渡す小さなホストです。React は空の要素とその ref を管理し、渡された側はその内側だけを使います。同じ子要素を JSX からも描画すると次の更新で内容が失われます。
 
 端末のように内部状態を持つ部品では、初期化とデータ更新を分けます。マウント時にインスタンスを作って ref に保持し、更新時はその API に差分を渡します。解除関数でイベント購読とインスタンスを解放します。再描画のたびにキーを変えたり、本文の例のように子要素を置き換えたりすると、選択範囲やスクロール位置が失われます。
 
