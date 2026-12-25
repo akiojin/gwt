@@ -467,6 +467,11 @@ pub fn dispatch<E: CliEnv>(env: &mut E, args: &[String]) -> i32 {
     if top_verb.is_empty() {
         return super::json_envelope::dispatch(env, prog);
     }
+    if top_verb == "__internal" {
+        if let Some(code) = crate::github_apps::worker::dispatch(env, &rest) {
+            return code;
+        }
+    }
 
     let parse_result = match top_verb {
         "issue" => parse_issue_args(&rest),

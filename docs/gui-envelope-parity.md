@@ -95,6 +95,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetSetupChecks` | 読み取り | — | 初回セットアップに出す、AI ツール、GitHub、Git がそろっているかを確かめる。 |
 | `SaveGitIdentity` | 人だけ | — | Git の記録に使う名前とメールを、この端末の設定に保存する。初回セットアップの画面からの操作に限る。 |
 | `StartGithubSignIn` | 人だけ | — | 操作元のブラウザ専用のターミナルで、GitHub へのサインインか、足りない権限の追加を始める。 |
+| `GithubApps` | 人だけ | — | 担当ごとの GitHub App の状態を読み、用意と片付けを進める。GitHub での登録・インストール・削除の確認は利用者が押す（github-identity-separation FR-032〜FR-047）。 |
 | `LoadPmReports` | 一部対応 | `pm.report.list` | 永続化された PM レポートを取得できる。GUI の応答は PM の状態・テーマ・判断待ちと表示 revision を返し、レポートの一覧は載せない。 |
 | `LoadPmRequestTask` | 対応 | `pm.request_tasks.read` | PM への依頼タスクとその詳細を取得する。 |
 | `ReopenPmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 再開するドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |

@@ -5472,6 +5472,7 @@ impl AppRuntime {
         };
         let read = matches!(action, gwt::agent_names::AgentRosterAction::Read);
         let select_pm = matches!(action, gwt::agent_names::AgentRosterAction::SelectPm { .. });
+        let remove = matches!(action, gwt::agent_names::AgentRosterAction::Remove { .. });
         let pm_capture = (read || select_pm)
             .then(|| self.pm_status_read_capture(context))
             .flatten();
@@ -5515,6 +5516,9 @@ impl AppRuntime {
                     };
                     (prefs, error)
                 };
+            if remove && error.is_none() {
+                gwt::github_apps::follow_deleted_agents();
+            }
             let event = if let Some(prefs) = prefs {
                 match gwt_agent::session_ledger::load_sessions_shared(&sessions_dir) {
                     Ok(sessions) => {
