@@ -9,7 +9,7 @@ usage() {
   cat <<'USAGE'
 Usage: install.sh [--version <version>] [--dir <install-dir>]
 
-Installs both gwt and gwtd into the target directory.
+Installs gwt, gwtd and gwtctl into the target directory.
 Defaults:
   version: latest GitHub Release
   dir:     $GWT_INSTALL_DIR or $HOME/.local/bin
@@ -76,12 +76,16 @@ for BIN in gwt gwtd; do
   chmod +x "$INSTALL_DIR/$BIN"
 done
 
+# gwtctl is the name of the command; gwtd answers to both (Issue #9051).
+printf '%s\n' '#!/bin/sh' 'exec "${GWT_BIN_PATH:-$(dirname "$0")/gwtd}" "$@"' > "$INSTALL_DIR/gwtctl"
+chmod +x "$INSTALL_DIR/gwtctl"
+
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
   *)
     echo "Warning: $INSTALL_DIR is not in PATH." >&2
-    echo "Add it to your shell profile before running gwt or gwtd by name." >&2
+    echo "Add it to your shell profile before running gwt, gwtd or gwtctl by name." >&2
     ;;
 esac
 
-echo "Installed gwt and gwtd into $INSTALL_DIR"
+echo "Installed gwt, gwtd and gwtctl into $INSTALL_DIR"

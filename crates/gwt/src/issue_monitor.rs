@@ -1351,6 +1351,11 @@ pub struct IssueMonitorPrefs {
     /// `false` preserves SPEC #3165 human-gated behavior exactly (FR-001).
     #[serde(default)]
     pub autonomous_mode: bool,
+    /// Whether `autonomous_mode` was ever set. Until then Start turns it on
+    /// after telling the user once; afterwards Start leaves it as it is
+    /// (the issue-monitor-autonomous-mode specification, FR-172).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autonomous_mode_set: bool,
     /// What still waits for the user's own answer before an Issue may start
     /// (the first-run-setup specification, FR-026 and FR-028).
     #[serde(default, skip_serializing_if = "IssueStartGate::is_open")]
@@ -1559,6 +1564,7 @@ impl Default for IssueMonitorPrefs {
             completion_records: SharedHistory::default(),
             closure_records: SharedHistory::default(),
             autonomous_mode: false,
+            autonomous_mode_set: false,
             start_gate: IssueStartGate::default(),
             auto_close_merged_issues: None,
             merged_issue_settlements: SharedHistory::default(),
@@ -1977,6 +1983,7 @@ impl IssueMonitorPrefs {
         }
         let epoch = self.advance_effect_authority_epoch()?;
         self.autonomous_mode = enabled;
+        self.autonomous_mode_set = true;
         Some(epoch)
     }
 }
@@ -4532,6 +4539,10 @@ pub struct IssueMonitorStatusView {
     /// SPEC #3200 T-048/FR-001: whether unattended autonomous mode is enabled.
     #[serde(default)]
     pub autonomous_mode: bool,
+    /// Whether the next Start also turns autonomous mode on, and so tells the
+    /// user first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_start_notice: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_hold: Option<IssueMonitorProviderQuotaHold>,
     /// Current host-local GitHub budget, attached by the publishing surface.
@@ -6179,6 +6190,8 @@ pub struct IssueMonitorState {
     closure_held: BTreeSet<u64>,
     /// SPEC #3200 FR-001: opt-in autonomous (unattended) resolution mode.
     autonomous_mode: bool,
+    #[serde(default)]
+    autonomous_mode_set: bool,
     #[serde(default)]
     start_gate: IssueStartGate,
     /// Issue #3917 AC-5: auto-close override; `None` follows `autonomous_mode`.
@@ -9765,6 +9778,7 @@ impl IssueMonitorState {
             newly_certified_issues: BTreeSet::new(),
             closure_held: BTreeSet::new(),
             autonomous_mode: false,
+            autonomous_mode_set: false,
             start_gate: IssueStartGate::default(),
             auto_close_merged_issues: None,
             merged_issue_settlements: HistoryIndex::default(),
@@ -9961,6 +9975,7 @@ impl IssueMonitorState {
         state.refresh_merged_issue_projection();
         state.closure_records = (&prefs.closure_records).into();
         state.autonomous_mode = prefs.autonomous_mode;
+        state.autonomous_mode_set = prefs.autonomous_mode_set;
         state.start_gate = prefs.start_gate;
         state.auto_close_merged_issues = prefs.auto_close_merged_issues;
         state.merged_issue_settlements = (&prefs.merged_issue_settlements).into();
@@ -10141,6 +10156,7 @@ impl IssueMonitorState {
             completion_records: self.completion_records.stored(),
             closure_records: self.closure_records.stored(),
             autonomous_mode: self.autonomous_mode,
+            autonomous_mode_set: self.autonomous_mode_set,
             start_gate: self.start_gate.clone(),
             auto_close_merged_issues: self.auto_close_merged_issues,
             merged_issue_settlements: self.merged_issue_settlements.stored(),
@@ -13771,6 +13787,7 @@ impl IssueMonitorState {
         }
         self.launch_usage_threshold_percent = disk.launch_usage_threshold_percent;
         self.autonomous_mode = disk.autonomous_mode;
+        self.autonomous_mode_set = disk.autonomous_mode_set;
         // Written only by the first open, the author check and the user's answer.
         self.start_gate = disk.start_gate.clone();
         // Issue #4037: the drain is raised and cleared through controls that
@@ -17445,6 +17462,7 @@ impl IssueMonitorState {
                 issue_monitor_launch_profile_pool_summary(&self.launch_profiles)
             },
             autonomous_mode: self.autonomous_mode,
+            automatic_start_notice: self.start_turns_automatic_on(),
             quota_hold,
             github_budget: None,
             update_drain: update_drain.cloned(),
@@ -19193,8 +19211,15 @@ impl IssueMonitorState {
     pub fn set_autonomous_mode(&mut self, enabled: bool) {
         if self.autonomous_mode != enabled {
             self.capture_legacy_update_drain_origin(self.autonomous_mode);
+            self.autonomous_mode_set = true;
         }
         self.autonomous_mode = enabled;
+    }
+
+    /// Whether the user's next Start turns autonomous mode on: it was never
+    /// set in this project, and the project is ready to start.
+    pub fn start_turns_automatic_on(&self) -> bool {
+        !self.autonomous_mode && !self.autonomous_mode_set && self.has_launch_profile()
     }
 
     fn capture_legacy_update_drain_origin(&mut self, automatic: bool) {
@@ -19736,6 +19761,7 @@ impl IssueMonitorState {
         }
         let epoch = self.advance_effect_authority_epoch()?;
         self.autonomous_mode = enabled;
+        self.autonomous_mode_set = true;
         self.capture_legacy_update_drain_origin(previous_mode);
         Some(epoch)
     }
