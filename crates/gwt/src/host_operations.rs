@@ -421,6 +421,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Repository",
         "Choose what happens to the worktrees of completed tasks on gwt's Branches screen.",
     ),
+    ("SaveApiKeyAccount", SIGN_IN),
     ("SaveCopilotAccount", SIGN_IN),
     ("SaveFirstRunSetup", CHOOSE_PM),
     (

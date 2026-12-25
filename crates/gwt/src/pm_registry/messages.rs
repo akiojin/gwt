@@ -212,19 +212,36 @@ fn one_line(text: &str, chars: usize) -> String {
     }
 }
 
-/// Fold the log, oldest message first. A last row without its newline was cut
-/// off by a crash and is skipped here; the next append removes it.
 fn load(receipt_path: &Path) -> io::Result<Vec<PmMessage>> {
-    let raw = match fs::read_to_string(messages_path(receipt_path)) {
+    Ok(load_log(receipt_path)?.0)
+}
+
+/// Fold the log, oldest message first, with the line numbers of the rows that
+/// are no message this gwt can read. An earlier gwt kept rows of another shape
+/// in a file of this name, so one such row must not stop the rest; it stays in
+/// the log untouched. A last row without its newline was cut off by a crash and
+/// is skipped here; the next append removes it.
+fn load_log(receipt_path: &Path) -> io::Result<(Vec<PmMessage>, Vec<usize>)> {
+    let raw = match fs::read(messages_path(receipt_path)) {
         Ok(raw) => raw,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(error) => return Err(error),
     };
-    let complete = raw.rfind('\n').map_or("", |end| &raw[..end]);
+    let complete = raw
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(&raw[..0], |end| &raw[..end]);
     let mut messages: Vec<PmMessage> = Vec::new();
+    let mut unreadable = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
-    for line in complete.lines().filter(|line| !line.trim().is_empty()) {
-        let row: MessageRow = serde_json::from_str(line).map_err(io::Error::other)?;
+    for (line, bytes) in complete.split(|byte| *byte == b'\n').enumerate() {
+        if bytes.trim_ascii().is_empty() {
+            continue;
+        }
+        let Ok(row) = serde_json::from_slice::<MessageRow>(bytes) else {
+            unreadable.push(line + 1);
+            continue;
+        };
         let at = match (index.get(&row.operation_id), &row.event) {
             (Some(at), _) => *at,
             (None, MessageEvent::Sent { .. }) => {
@@ -232,11 +249,10 @@ fn load(receipt_path: &Path) -> io::Result<Vec<PmMessage>> {
                 messages.push(PmMessage::sent(row.operation_id.clone(), row.recorded_at));
                 messages.len() - 1
             }
+            // The row that sent this message is lost.
             (None, _) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "PM message log has a row for a message that was never sent",
-                ))
+                unreadable.push(line + 1);
+                continue;
             }
         };
         if let MessageEvent::Sent {
@@ -279,7 +295,7 @@ fn load(receipt_path: &Path) -> io::Result<Vec<PmMessage>> {
             MessageEvent::OverdueNoticed => message.overdue_noticed_at = Some(row.recorded_at),
         }
     }
-    Ok(messages)
+    Ok((messages, unreadable))
 }
 
 /// Append rows durably. The caller holds the delivery lock.
@@ -572,6 +588,10 @@ pub struct PmMessagePage {
     /// How many messages match the filter, including those not listed.
     pub total: usize,
     pub messages: Vec<PmMessage>,
+    /// Line numbers of the rows that are not messages this gwt can read. They
+    /// stay in the log as they are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable_rows: Vec<usize>,
 }
 
 /// The matching messages, newest first.
@@ -581,9 +601,9 @@ pub fn list_pm_messages(
     limit: usize,
     now: UtcTimestamp,
 ) -> io::Result<PmMessagePage> {
-    let (mut messages, receipts) = with_pm_prefs_lock(receipt_path, || {
+    let ((mut messages, unreadable_rows), receipts) = with_pm_prefs_lock(receipt_path, || {
         Ok((
-            load(receipt_path)?,
+            load_log(receipt_path)?,
             load_pm_delivery_receipts_unlocked(receipt_path)?,
         ))
     })?;
@@ -603,7 +623,11 @@ pub fn list_pm_messages(
     let total = messages.len();
     messages.reverse();
     messages.truncate(limit.min(PM_MESSAGE_MAX_PAGE));
-    Ok(PmMessagePage { total, messages })
+    Ok(PmMessagePage {
+        total,
+        messages,
+        unreadable_rows,
+    })
 }
 
 /// One message by its operation id.
@@ -894,5 +918,50 @@ mod tests {
             read_pm_message(&path, SECOND, at(601)).unwrap().state,
             PmMessageState::Undelivered
         );
+    }
+
+    /// Issue #3431 T-MSGLOG-1 / AC-137.
+    #[test]
+    fn rows_it_cannot_read_stop_no_message_and_stay_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        // The first two rows have the shape an earlier gwt wrote to this file.
+        let mut unreadable = Vec::new();
+        unreadable.extend_from_slice(b"{\"delivered\":true,\"error\":null,\"pm_session_id\":\"pm\",\"ts\":\"2026-08-11T00:00:00Z\",\"window_id\":\"tab::agent\"}\n");
+        unreadable.extend_from_slice(b"{\"delivered\":false,\"error\":\"gone\",\"pm_session_id\":\"pm\",\"ts\":\"2026-08-14T00:00:00Z\",\"window_id\":\"tab::agent\"}\n");
+        unreadable.extend_from_slice(b"\xff not a row\n");
+        unreadable.extend_from_slice(
+            b"{\"operation_id\":\"33333333-3333-4333-8333-333333333333\",\"recorded_at\":\"2026-12-25T00:00:00Z\",\"event\":\"cancelled\",\"reason\":\"its sent row is lost\"}\n",
+        );
+        fs::write(messages_path(&path), &unreadable).unwrap();
+
+        send(&path, FIRST, Some(900), None);
+        send(&path, SECOND, None, None);
+        acknowledge(&path, FIRST).unwrap();
+        reply_to_pm_message(
+            &path,
+            "agent",
+            FIRST,
+            PmMessageOutcome::Accepted,
+            None,
+            at(60),
+        )
+        .unwrap();
+        cancel_pm_message(&path, SECOND, "no longer needed", at(60)).unwrap();
+        assert!(cancelled_pm_message(&path, SECOND).unwrap().is_some());
+        assert!(take_overdue_pm_messages(&path, at(9_000))
+            .unwrap()
+            .is_empty());
+
+        let page = list_pm_messages(&path, PmMessageFilter::All, 10, at(60)).unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.unreadable_rows, [1, 2, 3, 4]);
+        assert_eq!(
+            read_pm_message(&path, FIRST, at(60)).unwrap().state,
+            PmMessageState::Accepted
+        );
+        assert!(fs::read(messages_path(&path))
+            .unwrap()
+            .starts_with(&unreadable));
     }
 }

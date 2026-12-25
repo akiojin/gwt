@@ -586,6 +586,10 @@ test("Issue #9188 the terminal keeps its scroll, selection, focus and half-typed
   await page.mouse.down();
   await page.mouse.move(box.x + 120, box.y + box.height / 2 + 40, { steps: 6 });
   await page.mouse.up();
+  // The drag copies its text in the next frame, and without the clipboard API
+  // that takes the focus away for a moment. A draft begun before it is
+  // committed there, and the committed text clears the selection.
+  await settle(page);
   await expect(pm.locator(".xterm-selection div").first()).toBeVisible();
   await expect(pm.locator(".xterm-helper-textarea")).toBeFocused();
   const cdp = await page.context().newCDPSession(page);

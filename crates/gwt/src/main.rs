@@ -2479,6 +2479,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
@@ -3401,7 +3402,11 @@ mod tests {
             assert_eq!(drawn_row(line), inside, "row {line}");
             assert_eq!(drawn_column(line), inside, "column {line}");
         }
-        assert_eq!(alpha(&normal, 12, 10), 0, "the app-icon plate is not filled");
+        assert_eq!(
+            alpha(&normal, 12, 10),
+            0,
+            "the app-icon plate is not filled"
+        );
         // The badge is a disc with the mark and a surrounding gap cut out.
         assert_eq!(alpha(&error, 26, 24), 0, "exclamation mark");
         assert_eq!(alpha(&error, 23, 27), 255, "disc");
