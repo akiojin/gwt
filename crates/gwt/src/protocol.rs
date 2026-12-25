@@ -1247,6 +1247,15 @@ pub enum FrontendEvent {
         #[serde(default)]
         include_output: bool,
     },
+    /// Unfold one entry of work in a Session's conversation: its newest steps,
+    /// or the ones before a step already shown.
+    LoadSessionWork {
+        request_id: u64,
+        session_id: String,
+        work_id: String,
+        #[serde(default)]
+        before: Option<String>,
+    },
     /// Resume a saved Session with `text` as the first thing its agent reads.
     ContinueSession {
         /// Retry correlation only; this value grants no authority.
@@ -4120,6 +4129,15 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadSessionWork`].
+    SessionWork {
+        request_id: u64,
+        session_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        work: Option<crate::pm_conversation::SessionWorkPage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
     /// taken unless the outcome is `refused`.
     SessionContinueResult {
@@ -5158,6 +5176,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "session_work",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "session_continue_result",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -5521,6 +5544,7 @@ impl BackendEvent {
             BackendEvent::WorkspaceResumableAgents { .. } => "workspace_resumable_agents",
             BackendEvent::WorkspaceResumeAgentError { .. } => "workspace_resume_agent_error",
             BackendEvent::SessionHistory { .. } => "session_history",
+            BackendEvent::SessionWork { .. } => "session_work",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
             BackendEvent::ContinueWorkOutcome { .. } => "continue_work_outcome",
@@ -7159,6 +7183,7 @@ mod tests {
             latest: snapshot.clone(),
             older_messages: snapshot.messages.clone(),
             has_older: false,
+            work: Vec::new(),
         };
         let home = serde_json::to_value(page).unwrap();
         for rows in [

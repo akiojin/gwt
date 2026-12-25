@@ -46,6 +46,10 @@ impl Fixture {
 
     /// Read one Session and return its only reply.
     fn history(&mut self, request: serde_json::Value) -> serde_json::Value {
+        self.reply(request, "session_history")
+    }
+
+    fn reply(&mut self, request: serde_json::Value, kind: &str) -> serde_json::Value {
         assert!(
             self.send(request).is_empty(),
             "the stores are read off the event loop"
@@ -61,7 +65,7 @@ impl Fixture {
             })
             .flatten()
             .map(|event| serde_json::to_value(&event.event).unwrap())
-            .filter(|event| event["kind"] == "session_history")
+            .filter(|event| event["kind"] == kind)
             .collect::<Vec<_>>();
         assert_eq!(replies.len(), 1);
         replies.remove(0)
@@ -240,4 +244,68 @@ fn a_stopped_window_takes_its_agent_back_and_a_running_one_refuses_the_restart()
     let refused = fixture.write("ended", "Go on.");
     assert_eq!(refused["outcome"], "refused");
     assert!(refused["message"].as_str().unwrap().contains("running"));
+}
+
+#[test]
+fn a_folded_entry_of_work_is_unfolded_only_for_this_projects_session() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let native_home = temp.path().join("claude-home");
+    let _claude_home = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native_home);
+    let mut fixture = fixture(temp.path());
+    fixture.stopped_session("ended", &fixture.repo.clone());
+    let native = native_home.join("projects/project");
+    fs::create_dir_all(&native).unwrap();
+    let record = |uuid: &str, role: &str, block: serde_json::Value| {
+        serde_json::json!({
+            "type": role, "uuid": uuid, "sessionId": "native-ended", "cwd": fixture.repo,
+            "message": {"role": role, "content": [block]}
+        })
+    };
+    let records = [
+        record("ask", "user", serde_json::json!({"type": "text", "text": "Go"})),
+        record(
+            "call",
+            "assistant",
+            serde_json::json!({"type": "tool_use", "id": "step", "name": "Bash",
+                "input": {"command": "cargo test"}}),
+        ),
+        record(
+            "back",
+            "user",
+            serde_json::json!({"type": "tool_result", "tool_use_id": "step", "content": "12 passed"}),
+        ),
+    ]
+    .map(|record| format!("{record}\n"))
+    .concat();
+    fs::write(native.join("native-ended.jsonl"), records).unwrap();
+
+    let folded = fixture.history(serde_json::json!({
+        "kind": "load_session_history", "request_id": 1, "session_id": "ended",
+    }));
+    let work = &folded["history"]["conversation"]["work"];
+    assert_eq!(work[0]["steps"], 1, "{folded}");
+    assert_eq!(work[0]["after"], "ask");
+    assert_eq!(work[0]["latest"]["title"], "cargo test");
+    assert!(!folded.to_string().contains("12 passed"));
+
+    let mut unfold = |session: &str, work: &str| {
+        fixture.reply(
+            serde_json::json!({
+                "kind": "load_session_work", "request_id": 2,
+                "session_id": session, "work_id": work,
+            }),
+            "session_work",
+        )
+    };
+    let open = unfold("ended", "step");
+    assert_eq!(open["request_id"], 2);
+    assert_eq!(open["work"]["steps"][0]["kind"], "shell");
+    assert_eq!(open["work"]["steps"][0]["state"], "done");
+    assert_eq!(open["work"]["steps"][0]["output"], "12 passed");
+    for (session, work) in [("ended", "gone"), ("missing", "step"), ("../ended", "step")] {
+        let refused = unfold(session, work);
+        assert!(refused.get("work").is_none(), "{refused}");
+        assert!(!refused["error"].as_str().unwrap().is_empty());
+    }
 }
