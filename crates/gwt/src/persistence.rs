@@ -1628,7 +1628,7 @@ mod tests {
                 .iter()
                 .map(|window| window.id.as_str())
                 .collect::<Vec<_>>(),
-            ["board", "logs", "shell"]
+            ["logs", "shell"]
         );
         assert_eq!(loaded.next_z_index, 7);
     }
