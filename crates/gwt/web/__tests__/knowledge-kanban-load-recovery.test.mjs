@@ -16,9 +16,8 @@ import { parseHTML } from "linkedom";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-// The knowledge_detail receive path consults the Kanban Drawer via
-// document.getElementById; the functional harness runs without a page, so
-// provide the minimal document surface when none exists.
+// The functional harness runs without a page, so provide the minimal document
+// surface when none exists.
 if (typeof globalThis.document === "undefined") {
   globalThis.document = { getElementById: () => null };
 }
@@ -1421,9 +1420,6 @@ test("unchanged entry revisions retain rows while completing loads and preservin
       <div class="knowledge-status"></div><div class="knowledge-list"></div>
       <div class="knowledge-detail-pane"></div>
     </div></section>
-    <div id="kanban-drawer-backdrop"></div>
-    <aside id="kanban-drawer"><h2 id="kanban-drawer-title"></h2>
-      <div id="kanban-drawer-body"></div><div id="kanban-drawer-footer"></div></aside>
   `);
   const originalDocument = globalThis.document;
   globalThis.document = document;
@@ -1479,17 +1475,14 @@ test("unchanged entry revisions retain rows while completing loads and preservin
       assert.ok(element.querySelector(".knowledge-detail-pane .knowledge-notification-badge"));
       state.error = "";
 
-      const drawer = document.getElementById("kanban-drawer");
-      drawer.focus = () => {};
-      surface.openKanbanDrawer({ windowId: "win-1", kind: "issue", number: ROW_B.number });
       surface.applyKnowledgeReceiveEvent({
         kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue",
         request_id: state.detailRequestId,
-        detail: { ...detailFor(ROW_B, "Completed drawer body"), title: "Completed beta" },
+        detail: { ...detailFor(ROW_B, "Completed detail body"), title: "Completed beta" },
       });
       assert.equal(state.detailLoading, false, "detail completion is synchronous");
-      assert.equal(document.getElementById("kanban-drawer-title").textContent, "Completed beta");
-      assert.ok(document.getElementById("kanban-drawer-body").textContent.includes("Completed drawer body"));
+      assert.equal(element.querySelector(".knowledge-detail-title").textContent, "Completed beta");
+      assert.ok(element.querySelector(".knowledge-detail-pane").textContent.includes("Completed detail body"));
       assert.ok(element.querySelector('[data-issue-number="2"]') === originalRow,
         "detail completion must preserve the list row");
       const other = surface.ensureKnowledgeBridgeState("other-window", "issue");
@@ -1499,9 +1492,8 @@ test("unchanged entry revisions retain rows while completing loads and preservin
         detail: detailFor(ROW_A, "Other window body"),
       });
       assert.equal(other.detail.number, ROW_A.number);
-      assert.equal(document.getElementById("kanban-drawer-title").textContent, "Completed beta");
-      assert.ok(!document.getElementById("kanban-drawer-body").textContent.includes("Other window body"));
-      surface.closeKanbanDrawer();
+      assert.equal(element.querySelector(".knowledge-detail-title").textContent, "Completed beta");
+      assert.ok(!element.querySelector(".knowledge-detail-pane").textContent.includes("Other window body"));
       surface.clearKnowledgeBridgeState("other-window");
 
       surface.applyKnowledgeReceiveEvent({

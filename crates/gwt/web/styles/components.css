@@ -1028,7 +1028,6 @@ body {
   }
 }
 
-
 /* ============================================================
    Shared app header and footer (Issue 7740, SPEC 7007 slice F-1)
 
@@ -2246,26 +2245,6 @@ kbd.op-kbd {
 
 @media (forced-colors: active) {
   body::before, body::after { display: none; }
-  /* SPEC-2017 US-9 — Kanban surface in forced-colors mode. Drop our
-     token-derived backgrounds so system colors paint the columns,
-     cards, and chips. Borders fall back to ButtonText so the column
-     boundaries remain visible against the system canvas. */
-  .kanban-board,
-  .kanban-column,
-  .kanban-card,
-  .kanban-card-chip {
-    background: Canvas;
-    color: CanvasText;
-    border-color: ButtonText;
-  }
-  .kanban-column.is-drop-target {
-    outline-color: Highlight;
-    background: Canvas;
-  }
-  .kanban-card.is-selected {
-    outline: 2px solid Highlight;
-    box-shadow: none;
-  }
 }
 
 /* ============================================================
@@ -3977,16 +3956,6 @@ button.workspace-board-ref:focus-visible {
   vertical-align: middle;
 }
 
-/* ============================================================
-   SPEC-2017 Kanban View — Knowledge Bridge phase board
-   ============================================================
-   6-column board (Backlog / Draft / Planning / Implementation /
-   Review / Done) that replaces the legacy flat list. Tokens come
-   from tokens.css so dark/light/forced-colors swap automatically.
-   .kanban-board uses CSS grid with a fluid 220px minimum so cards
-   stay readable, and overflow-x: auto allows horizontal scroll on
-   narrow viewports rather than collapsing columns. */
-
 .kanban-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -3997,174 +3966,8 @@ button.workspace-board-ref:focus-visible {
   background: var(--color-surface);
 }
 
-.kanban-toolbar-spacer {
-  flex: 1;
-}
-
-.kanban-hide-done-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  color: var(--color-text-muted);
-  cursor: pointer;
-  user-select: none;
-}
-
-.kanban-hide-done-toggle input {
-  accent-color: var(--color-accent);
-}
-
-.kanban-board {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(220px, 1fr));
-  gap: var(--space-3);
-  padding: var(--space-3);
-  overflow-x: auto;
-  overflow-y: hidden;
-  flex: 1;
-  min-height: 0;
-  align-items: stretch;
-}
-
-.kanban-shell .kanban-list-pane {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.kanban-board[data-hide-done="true"] .kanban-column[data-phase="done"] {
-  display: none;
-}
-
-.kanban-column {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  overflow: hidden;
-}
-
-.kanban-column-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  color: var(--color-display-fg);
-}
-
-.kanban-column-count {
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-  color: var(--color-text-muted);
-}
-
 .workspace-column-name {
   color: var(--color-display-fg);
-}
-
-.kanban-column-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-2);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.kanban-column.is-drop-target {
-  outline: 2px dashed var(--color-accent);
-  outline-offset: -4px;
-  background: color-mix(in oklab, var(--color-accent) 6%, var(--color-surface));
-}
-
-.kanban-column-empty {
-  padding: var(--space-3);
-  text-align: center;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-  color: var(--color-text-muted);
-}
-
-.kanban-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
-  color: var(--color-text);
-  cursor: pointer;
-  text-align: left;
-  font: inherit;
-}
-
-.kanban-card:hover {
-  background: color-mix(in oklab, var(--color-accent) 8%, var(--color-surface-elevated));
-}
-
-.kanban-card.is-selected {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-accent);
-}
-
-.kanban-card[draggable="true"]:active {
-  cursor: grabbing;
-}
-
-.kanban-card[draggable="false"] {
-  cursor: default;
-  opacity: 0.85;
-}
-
-.kanban-card.is-dragging {
-  opacity: 0.5;
-}
-
-.kanban-card-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.kanban-card-number {
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-  color: var(--color-text-muted);
-}
-
-.kanban-card-title {
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
-  font-weight: 600;
-  color: var(--color-text-strong);
-  overflow-wrap: anywhere;
-}
-
-.kanban-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  align-items: center;
 }
 
 .workspace-card-summary {
@@ -4198,36 +4001,6 @@ button.workspace-board-ref:focus-visible {
   flex-wrap: wrap;
   gap: var(--space-2);
   margin-top: var(--space-1);
-}
-
-.kanban-card-chip {
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-pill);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  background: color-mix(in oklab, var(--agent-codex) 18%, transparent);
-  color: var(--agent-codex);
-}
-
-.kanban-card-chip--plain {
-  background: color-mix(in oklab, var(--color-text-muted) 18%, transparent);
-  color: var(--color-text-muted);
-}
-
-.kanban-card-chip--warning {
-  background: color-mix(in oklab, var(--color-state-blocked) 22%, transparent);
-  color: var(--color-state-blocked);
-}
-
-.kanban-card-chip--phase-backlog {
-  background: color-mix(in oklab, var(--color-accent) 18%, transparent);
-  color: var(--color-accent);
-}
-
-.kanban-card-chip--phase-done {
-  background: color-mix(in oklab, var(--color-text-muted) 18%, transparent);
-  color: var(--color-text-muted);
 }
 
 /* SPEC-2359 Phase U-7 (FR-148): Workspace lifecycle stage chips. Each
@@ -4305,75 +4078,7 @@ button.workspace-board-ref:focus-visible {
   color: var(--color-text-muted);
 }
 
-.kanban-card-pending {
-  display: inline-block;
-  width: 0.75em;
-  height: 0.75em;
-  border-radius: 50%;
-  border: 2px solid var(--color-accent);
-  border-top-color: transparent;
-  animation: kanban-card-spin 0.9s linear infinite;
-}
-
-@keyframes kanban-card-spin {
-  to { transform: rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .kanban-card-pending {
-    animation: none;
-    border-top-color: var(--color-accent);
-  }
-}
-
-/* SPEC-2017 US-9 — Kanban Drawer modifier on the SPEC-2356 Drawer.
-   The base `.op-drawer` already provides slide / focus / reduced-
-   motion behavior. The modifier just adds Kanban-specific spacing
-   and gives the body element a wider scroll area so SPEC sections
-   (spec/plan/tasks/notes/comments) stay readable. */
-.kanban-drawer .op-drawer__body {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.kanban-drawer .op-drawer__footer {
-  display: flex;
-  gap: var(--space-3);
-  align-items: center;
-  justify-content: flex-end;
-  padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--color-border);
-}
-
-.kanban-drawer-section {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
-}
-
-.kanban-drawer-section-title {
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  color: var(--color-text-strong);
-}
-
-.kanban-drawer-section-body {
-  margin: 0;
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
-  line-height: 1.5;
-  color: var(--color-text);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.knowledge-section-body.knowledge-markdown-body,
-.kanban-drawer-section-body.knowledge-markdown-body {
+.knowledge-section-body.knowledge-markdown-body {
   white-space: normal;
 }
 

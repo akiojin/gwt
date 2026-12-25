@@ -3942,8 +3942,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         knowledgeDetailRequestMatches,
         renderKnowledgeBridge,
         renderAllKnowledgeBridgeWindows,
-        writeKanbanHideDonePreference,
-        closeKanbanDrawer,
         mountKnowledgeWindow,
         applyKnowledgeReceiveEvent,
         applyIssueMonitorQueueResult,
@@ -5469,7 +5467,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderAgentBackendsPanel,
         renderAgentBackendsPanelInAllSettingsWindows,
         setSettingsStatus,
-        persistKanbanHideDone: writeKanbanHideDonePreference,
       });
 
       const frontendUnits = Object.freeze({
@@ -6118,22 +6115,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           closeBranchCleanupModal();
         }
       });
-      // SPEC-2017 US-9 — wire the Kanban Drawer close affordances:
-      // the explicit × button and the backdrop click both close the
-      // modal. The Esc handler is registered globally a few blocks
-      // below.
-      const kanbanDrawerCloseButton = document.getElementById(
-        "kanban-drawer-close",
-      );
-      if (kanbanDrawerCloseButton) {
-        kanbanDrawerCloseButton.addEventListener("click", closeKanbanDrawer);
-      }
-      const kanbanDrawerBackdrop = document.getElementById(
-        "kanban-drawer-backdrop",
-      );
-      if (kanbanDrawerBackdrop) {
-        kanbanDrawerBackdrop.addEventListener("click", closeKanbanDrawer);
-      }
       function setWorksHost(host) {
         if (worksHost === host) return;
         worksHost = host;
@@ -6754,14 +6735,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC #3206 — Esc leaves the Notifications screen.
         if (notificationCenter.isOpen()) {
           notificationCenter.close();
-          event.preventDefault();
-          return;
-        }
-        // SPEC-2017 US-9 — Esc dismisses the Kanban Drawer. Checked
-        // through the shared modal Escape path.
-        const kanbanDrawer = document.getElementById("kanban-drawer");
-        if (kanbanDrawer && kanbanDrawer.dataset.open === "true") {
-          closeKanbanDrawer();
           event.preventDefault();
           return;
         }

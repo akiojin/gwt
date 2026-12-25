@@ -1,21 +1,11 @@
 import { isContainedPlacement } from "./agent-kanban-surface.js";
 import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { renderUiContent, createRepositoryLabelChip } from "./ui-content.js";
+import { createRepositoryLabelChip } from "./ui-content.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
-// SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Work Item Kanban)
-// window surface extracted from app.js. Owns the per-window knowledge
-// bridge state map (cache-backed entries, semantic search coalescing,
-// detail correlation, auto-refresh timer, kanban hide-done preference),
-// the Kanban rendering (columns, cards, drag targets, detail pane), the
-// Kanban Drawer (slide-over detail with focus trap), the Knowledge window
-// mount, and the knowledge_* receive() bodies. Pure movement from app.js:
-// behavior, DOM output, and WS protocol are unchanged; the moved code
-// keeps its original app.js indentation. Textual changes are limited to:
-// in-module self-references through
-// `*` became direct local calls
-// (persistKanbanHideDone → writeKanbanHideDonePreference) and the mount's
-// focus_window send goes through sendWindowFocus.
+// The Issues window: its cached entries, search and detail requests, the
+// scheduler controls, and the views of the list and the detail. The detail is
+// drawn by IssueDetail.jsx.
 //
 // deps:
 // - send(message): forward a frontend event over the WebSocket bridge.
@@ -24,7 +14,6 @@ import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // - pendingIndexOpenTargetsByPreset: index-open handoff targets by preset.
 // - knowledgeKindForPreset(preset): Issue/SPEC kind mapping.
 // - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
-// - focusOrSpawnPreset(preset): focus-or-spawn used by drawer actions.
 // - openIssueLaunchWizard(windowId, issueNumber): launch wizard entry.
 
 // - launchPending: shared Resume/Launch pending controller.
@@ -1421,7 +1410,6 @@ export function createKnowledgeKanbanSurface({
       // Receive paths publish the window whose data changed; the synchronous
       // view pulls its current knowledge state without rendering in receive.
       const issueWindowViewModel = createUiStateStore({ windowId: null });
-      const knowledgeBoardViewModel = createUiStateStore({ windowId: null });
       // Receive publishes invalidation; the view owns projection/layout reads.
       const knowledgeEventRefreshModel = createUiStateStore({ kind: null, revision: 0 });
       const knowledgeAutoRefreshModel = createUiStateStore({ revision: 0 });
@@ -2004,126 +1992,6 @@ export function createKnowledgeKanbanSurface({
       }
 
 
-      // SPEC-2017 US-9 — Kanban Drawer (slide-over detail). Reuses the
-      // SPEC-2356 .op-drawer pattern; backdrop click and Esc both
-      // dismiss it; createFocusTrap keeps Tab within the dialog while
-      // open. State is module-scoped because only one Drawer is open
-      // at a time even when multiple Kanban windows exist.
-      let kanbanDrawerFocusReturn = null;
-      let kanbanDrawerFocusTrapRelease = null;
-      let kanbanDrawerActiveContext = null;
-      function openKanbanDrawer(context) {
-        const drawer = document.getElementById("kanban-drawer");
-        const backdrop = document.getElementById("kanban-drawer-backdrop");
-        if (!drawer || !backdrop) return;
-        kanbanDrawerActiveContext = context || null;
-        kanbanDrawerFocusReturn = document.activeElement;
-        backdrop.hidden = false;
-        backdrop.dataset.open = "true";
-        drawer.hidden = false;
-        drawer.dataset.open = "true";
-        renderKanbanDrawerBody();
-        try { drawer.focus({ preventScroll: true }); }
-        catch { drawer.focus(); }
-        if (typeof kanbanDrawerFocusTrapRelease === "function") {
-          kanbanDrawerFocusTrapRelease();
-        }
-        kanbanDrawerFocusTrapRelease = createFocusTrap(drawer, { document });
-      }
-
-      function closeKanbanDrawer() {
-        const drawer = document.getElementById("kanban-drawer");
-        const backdrop = document.getElementById("kanban-drawer-backdrop");
-        if (!drawer || !backdrop) return;
-        if (drawer.dataset.open !== "true") return;
-        drawer.dataset.open = "false";
-        backdrop.dataset.open = "false";
-        // Hide after the transition so prefers-reduced-motion users
-        // still see the focus trap dismantle cleanly.
-        backdrop.hidden = true;
-        drawer.hidden = true;
-        if (typeof kanbanDrawerFocusTrapRelease === "function") {
-          kanbanDrawerFocusTrapRelease();
-          kanbanDrawerFocusTrapRelease = null;
-        }
-        if (
-          kanbanDrawerFocusReturn &&
-          typeof kanbanDrawerFocusReturn.focus === "function"
-        ) {
-          try { kanbanDrawerFocusReturn.focus({ preventScroll: true }); }
-          catch { kanbanDrawerFocusReturn.focus(); }
-        }
-        kanbanDrawerFocusReturn = null;
-        kanbanDrawerActiveContext = null;
-      }
-
-      function renderKanbanDrawerBody() {
-        const body = document.getElementById("kanban-drawer-body");
-        const titleEl = document.getElementById("kanban-drawer-title");
-        const footer = document.getElementById("kanban-drawer-footer");
-        if (!body || !titleEl || !footer) return;
-        const context = kanbanDrawerActiveContext;
-        if (!context) {
-          body.innerHTML = "";
-          footer.innerHTML = "";
-          titleEl.textContent = "Detail";
-          return;
-        }
-        const state = ensureKnowledgeBridgeState(context.windowId, context.kind);
-        const detail = state.detail;
-        body.innerHTML = "";
-        footer.innerHTML = "";
-        titleEl.textContent = detail?.title || "Loading detail";
-        if (state.detailLoading || !detail) {
-          body.appendChild(
-            createNode(
-              "div",
-              "kanban-drawer-section-body",
-              state.detailLoading ? "Loading detail" : "No cached detail available",
-            ),
-          );
-          return;
-        }
-        if (detail.subtitle) {
-          body.appendChild(
-            createNode("div", "knowledge-detail-subtitle", detail.subtitle),
-          );
-        }
-        const displayLabels = visibleKnowledgeLabels(detail.labels || []);
-        if (displayLabels.length > 0) {
-          const labelRow = createNode("div", "knowledge-label-row");
-          for (const label of displayLabels) {
-            labelRow.appendChild(createNode("span", "knowledge-chip", label));
-          }
-          body.appendChild(labelRow);
-        }
-        for (const section of detail.sections || []) {
-          const card = createNode("section", "kanban-drawer-section");
-          card.appendChild(
-            createNode("div", "kanban-drawer-section-title", section.title),
-          );
-          card.appendChild(
-            renderUiContent(document, section.content, "kanban-drawer-section-body"),
-          );
-          body.appendChild(card);
-        }
-        if (
-          detail.launch_issue_number !== null &&
-          detail.launch_issue_number !== undefined
-        ) {
-          const launchButton = createNode(
-            "button",
-            "wizard-button primary",
-            "Launch Agent",
-          );
-          launchButton.type = "button";
-          launchButton.addEventListener("click", () => {
-            openIssueLaunchWizard(context.windowId, detail.launch_issue_number);
-          });
-          footer.appendChild(launchButton);
-        }
-      }
-
       function ensureKnowledgeBridgeState(windowId, knowledgeKind) {
         if (!knowledgeBridgeStateMap.has(windowId)) {
           knowledgeBridgeStateMap.set(windowId, {
@@ -2184,9 +2052,6 @@ export function createKnowledgeKanbanSurface({
             emptyMessage: "",
             baseEmptyMessage: "",
             refreshEnabled: true,
-            // SPEC-2017 — Kanban state. hideDone hydrates from
-            // localStorage so the user's preference survives reloads;
-            hideDone: readKanbanHideDonePreference(),
             issueStateFilter: "open",
             issueListFilter: "open",
             issueLaneFilter: "all",
@@ -2205,9 +2070,6 @@ export function createKnowledgeKanbanSurface({
           invalidateKnowledgeSearchOwner(state, nextKind, state.query.trim());
         }
         state.kind = nextKind || state.kind;
-        if (state.hideDone === undefined) {
-          state.hideDone = readKanbanHideDonePreference();
-        }
         if (!["open", "closed", "all"].includes(state.issueStateFilter)) {
           state.issueStateFilter = "open";
         }
@@ -2285,30 +2147,8 @@ export function createKnowledgeKanbanSurface({
         refreshVisibleKnowledgeWindows();
       }
 
-      function readKanbanHideDonePreference() {
-        try {
-          if (typeof localStorage === "undefined") return false;
-          return localStorage.getItem("kanban-hide-done") === "1";
-        } catch (_err) {
-          return false;
-        }
-      }
-
-      function writeKanbanHideDonePreference(value) {
-        try {
-          if (typeof localStorage === "undefined") return;
-          if (value) {
-            localStorage.setItem("kanban-hide-done", "1");
-          } else {
-            localStorage.removeItem("kanban-hide-done");
-          }
-        } catch (_err) {
-          // localStorage may be unavailable in private mode; ignore.
-        }
-      }
-
       function clearKnowledgeBridgeState(windowId) {
-        for (const host of windowMap.get(windowId)?.querySelectorAll(".issue-queue-items, .kanban-column-body") || []) {
+        for (const host of windowMap.get(windowId)?.querySelectorAll(".issue-queue-items") || []) {
           keyedKnowledgeLists.get(host)?.dispose();
         }
         issueControlExplanations.get(windowId)?.dispose();
@@ -2349,7 +2189,7 @@ export function createKnowledgeKanbanSurface({
           }
         }
         knowledgeBridgeStateMap.delete(windowId);
-        if (![...knowledgeBridgeStateMap.values()].some(state => normalizeKnowledgeKind(state.kind) === "issue")) {
+        if (knowledgeBridgeStateMap.size === 0) {
         }
         if (
           knowledgeBridgeStateMap.size === 0 &&
@@ -2603,18 +2443,6 @@ export function createKnowledgeKanbanSurface({
         }
       }
 
-      function replaceKnowledgeEntry(entries, fresh) {
-        if (!fresh || !Array.isArray(entries)) {
-          return false;
-        }
-        const index = entries.findIndex((entry) => entry.number === fresh.number);
-        if (index < 0) {
-          return false;
-        }
-        entries[index] = fresh;
-        return true;
-      }
-
       function knowledgeDetailRequestMatches(state, event) {
         if (!event.request_id) {
           // ID-less compatibility is restricted to generation zero. Once a
@@ -2649,11 +2477,6 @@ export function createKnowledgeKanbanSurface({
 
       function normalizeKnowledgeKind(value) {
         return typeof value === "string" ? value.trim().toLowerCase() : "";
-      }
-
-      function isSilentSemanticKind(kind) {
-        // Both Issue and SPEC presets normalize to the backend `issue` kind.
-        return normalizeKnowledgeKind(kind) === "issue";
       }
 
       function isKnowledgeSemanticRetryDirective(value) {
@@ -2818,9 +2641,6 @@ export function createKnowledgeKanbanSurface({
             state.revisionPending = false;
             state.autoRefreshDirty = true;
           }
-          if (!isSilentSemanticKind(state.kind)) {
-            continue;
-          }
           if (!online) {
             const query = state.query.trim();
             const wasActive = Boolean(query) && Boolean(
@@ -2894,10 +2714,7 @@ export function createKnowledgeKanbanSurface({
         state.searchInFlight = true;
         state.searching = true;
         state.inFlightSearchIntent = { ...intent, requestId };
-        const sentNow = isSilentSemanticKind(intent.kind)
-          ? sendKnowledgeSemanticSearchNow(message)
-          : (send(message), true);
-        if (!sentNow) {
+        if (!sendKnowledgeSemanticSearchNow(message)) {
           if (state.inFlightSearchIntent?.requestId === requestId) {
             state.searching = false;
             state.searchInFlight = false;
@@ -2966,7 +2783,6 @@ export function createKnowledgeKanbanSurface({
           return;
         }
         if (
-          isSilentSemanticKind(intent.kind) &&
           state.semanticRetryActive &&
           state.semanticRetryTimer !== null &&
           !state.inFlightSearchIntent
@@ -3020,10 +2836,10 @@ export function createKnowledgeKanbanSurface({
       ) {
         const state = ensureKnowledgeBridgeState(windowId, knowledgeKind);
         const previousNumber = state.selectedNumber;
-        const openingPreview = explicit && state.kind === "issue" && state.previewHidden;
+        const openingPreview = explicit && state.previewHidden;
         if (explicit) {
           state.selectedNumber = number;
-          if (state.kind === "issue") state.previewHidden = false;
+          state.previewHidden = false;
           // Issue/SPEC selection is a local transition before any I/O.
           state.selectionGeneration = (state.selectionGeneration || 0) + 1;
           state.error = "";
@@ -3032,7 +2848,7 @@ export function createKnowledgeKanbanSurface({
               ? rows.find((entry) => entry && entry.number === number)
               : null;
           const row = findRow(state.entries) || findRow(state.baseEntries) ||
-            (state.kind === "issue" ? issueDetailEntry(state, number) : null);
+            issueDetailEntry(state, number);
           const authoritative = state.detail && state.detail.number === number;
           if (!authoritative) {
             state.detail = row
@@ -3100,88 +2916,8 @@ export function createKnowledgeKanbanSurface({
         );
       }
 
-      function knowledgeHeading(kind) {
-        switch (kind) {
-          case "issue":
-            return "Cached work items";
-          case "spec":
-            return "Cached work items";
-          default:
-            return "Knowledge Bridge";
-        }
-      }
-
-      function knowledgeSearchPlaceholder(kind) {
-        switch (kind) {
-          case "issue":
-            return "Search by number, title or meaning";
-          case "spec":
-            return "Semantic search work items";
-          default:
-            return "Search";
-        }
-      }
-
-      function effectiveKnowledgePhase(entry) {
-        return entry?.state === "closed" ? "done" : "backlog";
-      }
-
-      function knowledgePhaseDisplayName(column) {
-        return column === "done" ? "Done" : "Backlog";
-      }
-
       function visibleKnowledgeLabels(labels = []) {
         return Array.isArray(labels) ? labels : [];
-      }
-
-      function knowledgeDetailChip(detail, knowledgeKind = "spec") {
-        if (knowledgeKind === "issue") {
-          const rawState = String(detail?.state || "open").toLowerCase();
-          return {
-            className: rawState === "closed" ? "closed" : "open",
-            label: rawState === "closed" ? "Closed" : "Open",
-          };
-        }
-        const effectivePhase = effectiveKnowledgePhase(detail);
-        const rawState = String(detail?.state || "").toLowerCase();
-        if (
-          rawState
-          && rawState !== "open"
-          && rawState !== "closed"
-          && effectivePhase === "backlog"
-        ) {
-          return {
-            className: rawState,
-            label: rawState,
-          };
-        }
-        return {
-          className: effectivePhase === "done" ? "closed" : "open",
-          label: knowledgePhaseDisplayName(effectivePhase),
-        };
-      }
-
-      function appendKnowledgeRelatedCountChips(container, entry, className) {
-        const relatedWorkCount = entry.related_work_count || 0;
-        const relatedSessionCount = entry.related_session_count || 0;
-        if (relatedWorkCount > 0) {
-          container.appendChild(
-            createNode(
-              "span",
-              className,
-              `${relatedWorkCount} work${relatedWorkCount === 1 ? "" : "s"}`,
-            ),
-          );
-        }
-        if (relatedSessionCount > 0) {
-          container.appendChild(
-            createNode(
-              "span",
-              className,
-              `${relatedSessionCount} session${relatedSessionCount === 1 ? "" : "s"}`,
-            ),
-          );
-        }
       }
 
       function shortRelatedSessionId(value) {
@@ -3313,20 +3049,6 @@ export function createKnowledgeKanbanSurface({
         return null;
       }
 
-      function focusKnowledgeRelatedSession(agent, session, liveSessionWindowsByConversation) {
-        const liveWindow = findKnowledgeRelatedLiveWindow(
-          agent,
-          session,
-          liveSessionWindowsByConversation,
-        );
-        if (!liveWindow?.id) {
-          return false;
-        }
-        focusWindowLocally(liveWindow.id);
-        sendWindowFocus(liveWindow.id);
-        return true;
-      }
-
       function resumeKnowledgeRelatedSession(agent, session) {
         const sessionId = String(agent?.session_id || "").trim();
         if (!sessionId) {
@@ -3350,210 +3072,6 @@ export function createKnowledgeKanbanSurface({
           agent_session_id: session?.agent_session_id || null,
         });
         return true;
-      }
-
-      function renderKnowledgeRelatedSessionAction(agent, session, liveSessionWindowsByConversation) {
-        const liveWindow = findKnowledgeRelatedLiveWindow(
-          agent,
-          session,
-          liveSessionWindowsByConversation,
-        );
-        if (liveWindow) {
-          const button = createNode("button", "wizard-button is-compact", "Focus");
-          button.type = "button";
-          button.dataset.action = "focus-related-session";
-          button.dataset.sessionId = agent.session_id || "";
-          if (session?.agent_session_id) {
-            button.dataset.agentSessionId = session.agent_session_id;
-            button.setAttribute("aria-label", `Focus conversation ${session.agent_session_id}`);
-          } else {
-            button.setAttribute("aria-label", "Focus related session");
-          }
-          button.addEventListener("click", () => {
-            focusKnowledgeRelatedSession(agent, session, liveSessionWindowsByConversation);
-          });
-          return button;
-        }
-        if (!agent?.session_id || session?.resumable === false) {
-          return null;
-        }
-        const button = createNode("button", "wizard-button is-compact", "Resume");
-        button.type = "button";
-        button.dataset.action = "resume-related-session";
-        button.dataset.sessionId = agent.session_id;
-        if (session?.agent_session_id) {
-          button.dataset.agentSessionId = session.agent_session_id;
-          button.setAttribute("aria-label", `Resume conversation ${session.agent_session_id}`);
-        } else {
-          button.setAttribute("aria-label", "Resume related session");
-        }
-        if (isKnowledgeRelatedResumePending(agent.session_id)) {
-          button.disabled = true;
-          button.textContent = "Resuming...";
-          button.classList.add("is-pending");
-        }
-        button.addEventListener("click", () => {
-          if (resumeKnowledgeRelatedSession(agent, session)) {
-            button.disabled = true;
-            button.textContent = "Resuming...";
-            button.classList.add("is-pending");
-          }
-        });
-        return button;
-      }
-
-      function renderKnowledgeRelatedWorks(detail) {
-        // Display labels are derived without changing the cached provider identity.
-        const works = (Array.isArray(detail?.related_works) ? detail.related_works : [])
-          .map(work => ({
-            ...work,
-            agents: (work.agents || []).map(agent => ({
-              ...agent,
-              display_name: agent.agent_name
-                ? `${agent.agent_name} (${agent.display_name || agent.agent_id || "Agent"})`
-                : agent.display_name,
-            })),
-          }));
-        if (works.length === 0) {
-          return null;
-        }
-
-        const section = createNode("section", "knowledge-section knowledge-related-works");
-        section.appendChild(createNode("div", "knowledge-section-title", "Related Work"));
-        const list = createNode("div", "knowledge-related-work-list");
-        const liveSessionWindowsByConversation =
-          buildKnowledgeRelatedLiveSessionWindowsByConversation(works);
-        const projectedWorks = (getActiveWorkProjection?.()?.active_works || [])
-          .flatMap(workspace => workspace.works || []);
-        for (const work of works) {
-          const card = createNode("article", "knowledge-related-work");
-          card.dataset.workId = work.id;
-          const head = createNode("div", "knowledge-related-work-head");
-          head.appendChild(
-            createNode("div", "knowledge-related-work-title", work.title || "Untitled work"),
-          );
-          if (work.status_category) {
-            head.appendChild(
-              createNode(
-                "span",
-                `knowledge-related-status knowledge-related-status--${work.status_category}`,
-                work.status_category,
-              ),
-            );
-          }
-          card.appendChild(head);
-
-          // Closing targets a launch-scoped Work, never its branch Workspace.
-          const projectedWork = projectedWorks.find(item => item.id === work.id);
-          if (projectedWork && !["done", "discarded"].includes(projectedWork.lifecycle_state) &&
-              (projectedWork.manual_close_allowed === true || projectedWork.close_blocked_reason)) {
-            const actions = createNode("div", "workspace-detail-work-actions");
-            for (const [action, label, closeKind] of [
-              ["close-work-done", "Done", "done"],
-              ["close-work-discard", "Discard", "discarded"],
-            ]) {
-              const button = createNode("button", "wizard-button is-compact", label);
-              button.type = "button";
-              button.dataset.action = action;
-              button.dataset.workId = projectedWork.id;
-              if (closeKind === "discarded") button.classList.add("destructive");
-              if (projectedWork.manual_close_allowed !== true) {
-                button.disabled = true;
-                button.title = projectedWork.close_blocked_reason;
-                button.setAttribute("aria-label", `${label} unavailable: ${projectedWork.close_blocked_reason}`);
-              } else {
-                button.addEventListener("click", () =>
-                  send({ kind: "close_work", work_id: projectedWork.id, close_kind: closeKind }),
-                );
-              }
-              actions.appendChild(button);
-            }
-            card.appendChild(actions);
-          }
-
-          const meta = createNode("div", "knowledge-related-work-meta");
-          if (work.branch) {
-            meta.appendChild(createNode("span", "knowledge-meta-copy", work.branch));
-          }
-          if (work.worktree_path) {
-            meta.appendChild(createNode("span", "knowledge-meta-copy", work.worktree_path));
-          }
-          if (meta.childElementCount > 0) {
-            card.appendChild(meta);
-          }
-
-          const agents = Array.isArray(work.agents) ? work.agents : [];
-          for (const agent of agents) {
-            const agentNode = createNode("div", "knowledge-related-agent");
-            agentNode.appendChild(
-              createNode(
-                "div",
-                "knowledge-related-agent-name",
-                agent.display_name || agent.agent_id || "Agent",
-              ),
-            );
-            const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
-            for (const session of sessions) {
-              const sessionNode = createNode(
-                "div",
-                `knowledge-related-session${session.is_active ? " is-active" : ""}`,
-              );
-              sessionNode.appendChild(
-                createNode(
-                  "span",
-                  "knowledge-related-session-label",
-                  `Session ${shortRelatedSessionId(session.agent_session_id)}`,
-                ),
-              );
-              sessionNode.appendChild(
-                createNode(
-                  "span",
-                  "knowledge-related-session-state",
-                  session.is_active ? "Current" : "Past",
-                ),
-              );
-              const action = renderKnowledgeRelatedSessionAction(
-                agent,
-                session,
-                liveSessionWindowsByConversation,
-              );
-              if (action) {
-                sessionNode.appendChild(action);
-              }
-              agentNode.appendChild(sessionNode);
-            }
-            if (sessions.length === 0) {
-              agentNode.appendChild(
-                createNode("div", "knowledge-related-session-empty", "No session yet"),
-              );
-            }
-            card.appendChild(agentNode);
-          }
-
-          list.appendChild(card);
-        }
-        section.appendChild(list);
-        return section;
-      }
-
-
-
-      function filteredKnowledgeEntries(state) {
-        const query = state.query.trim().toLowerCase();
-        if (!query) {
-          return state.entries;
-        }
-        return state.entries.filter((entry) =>
-          [
-            `#${entry.number}`,
-            entry.title,
-            entry.meta,
-            ...(entry.labels || []),
-          ]
-            .join(" ")
-            .toLowerCase()
-            .includes(query),
-        );
       }
 
       function filteredIssueEntries(state) {
@@ -3907,155 +3425,6 @@ export function createKnowledgeKanbanSurface({
           } else empty?.remove();
           if (!column.parentNode) board.appendChild(column);
         }
-      }
-
-      function kanbanEmptyMessage(state, phase) {
-        if (state.searching) return "Searching";
-        if (state.loading) return "Loading";
-        if (phase === "backlog") return "No backlog items";
-        return "Empty";
-      }
-
-      function renderKanbanCard(windowId, state, entry) {
-        const card = createNode("button", "kanban-card");
-        card.type = "button";
-        card.dataset.issueNumber = String(entry.number);
-        const effectivePhase = effectiveKnowledgePhase(entry);
-        const isPlain = entry.is_spec === false;
-        if (isPlain) {
-          card.classList.add("kanban-card--plain");
-        }
-        if (state.selectedNumber === entry.number) {
-          card.classList.add("is-selected");
-          // SPEC-2356 — selected card announces aria-current="true" so
-          // screen readers read which Kanban card is currently shown
-          // in the detail pane (parallel to project tabs and the old
-          // knowledge-row pattern).
-          card.setAttribute("aria-current", "true");
-        } else {
-          card.removeAttribute("aria-current");
-        }
-
-        const head = createNode("div", "kanban-card-head");
-        head.appendChild(
-          createNode("span", "kanban-card-number", `#${entry.number}`),
-        );
-        const phaseChip = createNode(
-          "span",
-          `kanban-card-chip kanban-card-chip--phase-${effectivePhase}`,
-          knowledgePhaseDisplayName(effectivePhase),
-        );
-        head.appendChild(phaseChip);
-        card.appendChild(head);
-
-        card.appendChild(
-          createNode("div", "kanban-card-title", entry.title),
-        );
-
-        const labelChips = renderIssueLabels(entry);
-        if (labelChips.childElementCount) card.appendChild(labelChips);
-        const meta = createNode("div", "kanban-card-meta");
-        if (isPlain) {
-          meta.appendChild(
-            createNode("span", "kanban-card-chip kanban-card-chip--plain", "(plain)"),
-          );
-        }
-        if (Number.isFinite(entry.match_score)) {
-          meta.appendChild(
-            createNode(
-              "span",
-              "kanban-card-chip",
-              `${entry.match_score}% match`,
-            ),
-          );
-        }
-        if ((entry.linked_branch_count || 0) > 0) {
-          meta.appendChild(
-            createNode(
-              "span",
-              "kanban-card-chip",
-              `${entry.linked_branch_count} branch${entry.linked_branch_count === 1 ? "" : "es"}`,
-            ),
-          );
-        }
-        appendKnowledgeRelatedCountChips(meta, entry, "kanban-card-chip");
-        if (meta.childElementCount > 0) {
-          card.appendChild(meta);
-        }
-
-        card.addEventListener("click", () => {
-          // The selected card stays in the split-pane detail view. We
-          // always request detail (cheap; cache-backed) so selecting the
-          // same card still pulls live comment / linked-branch updates.
-          requestKnowledgeDetail(windowId, state.kind, entry.number);
-        });
-
-        return card;
-      }
-
-      // SPEC-3671 FR-007 / FR-008 / FR-009 / FR-010 / FR-011: the read-only live
-      // mirror of the agent working on the selected Issue. Exactly one terminal is
-      // mounted, and the only control it offers is Windowize.
-      function renderIssueAgentPreview(windowId, state) {
-        const entry = issueDetailEntry(state, state.selectedNumber);
-        const work = entry ? issueWorkRowForEntry(getActiveWorkProjection?.(), entry) : null;
-        const faces = entry ? issueRowFaces(windowId, entry, work) : null;
-        const target = faces?.inlineWindow;
-        if (!target) {
-          return null;
-        }
-        const section = createNode("section", "issue-preview");
-        section.dataset.windowId = target.id;
-        section.dataset.issueNumber = String(state.selectedNumber);
-
-        const header = createNode("div", "issue-preview-header");
-        const titleWrap = createNode("div", "issue-preview-title-wrap");
-        header.appendChild(createNode("span", "issue-preview-mode", "Read-only preview"));
-        titleWrap.appendChild(
-          createNode(
-            "div",
-            "issue-preview-title",
-            windowDisplayTitle?.(target) || target.title || target.id,
-          ),
-        );
-        titleWrap.appendChild(
-          createNode(
-            "div",
-            "issue-preview-meta",
-            windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
-          ),
-        );
-        header.appendChild(titleWrap);
-
-        const statusView = issuePreviewStatusView(target);
-        const badge = createNode("span", "knowledge-monitor-chip", statusView.label);
-        badge.dataset.tone = statusView.tone;
-        badge.dataset.status = statusView.status;
-        explainIssueControl(badge, issueStateExplanation({ key: `agent:${statusView.status}`, label: statusView.label }, entry), `preview-state-${target.id}`);
-        header.appendChild(badge);
-
-        const action = faces.surfaceWindow ? "focus-surface-window" : "windowize-issue-preview";
-        const windowize = createNode("button", "wizard-button", faces.surfaceWindow ? "Focus window" : "Windowize");
-        windowize.type = "button";
-        windowize.dataset.action = action;
-        windowize.setAttribute("aria-label", faces.surfaceWindow ? "Focus existing Issue window" : "Windowize agent preview");
-        windowize.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          runIssueRowAction(action, { windowId, state, entry, target, ...faces });
-        });
-        header.appendChild(windowize);
-        section.appendChild(header);
-
-        const shell = createNode("div", "issue-preview-terminal");
-        const terminalRoot = createNode("div", "terminal-root");
-        // The mirror is read-only, but a stray mousedown must still not start a
-        // window drag on the host Issue window.
-        terminalRoot.addEventListener("mousedown", (event) => event.stopPropagation());
-        shell.appendChild(terminalRoot);
-        section.appendChild(shell);
-        createTerminalRuntime?.(target.id, terminalRoot, { readOnly: true });
-        return section;
       }
 
       // Issue #3884 AC-6 (PM ruling 2026-09-02) / SPEC #3885 T-004: the read-only
@@ -4752,114 +4121,9 @@ export function createKnowledgeKanbanSurface({
         drawIssueDetail(windowId, host, issueDetailView(windowId, state, { agentPreview, notice }));
       }
 
-      function renderKnowledgeDetailPane(windowId, state, detailPane, { agentPreview = true } = {}) {
-        if (state.kind === "issue") {
-          issueWindowViewModel.update(() => ({ windowId, detailOnly: true }));
-          return;
-        }
-        detailPane.innerHTML = "";
-        // In split mode the agent already has an interactive face in its pair;
-        // a second, read-only one would show the same PTY twice.
-        const preview = agentPreview ? renderIssueAgentPreview(windowId, state) : null;
-        if (preview) {
-          detailPane.appendChild(preview);
-        }
-        const detail = state.detail;
-        if (!detail) {
-          detailPane.appendChild(
-            createNode(
-              "div",
-              "knowledge-detail-empty",
-              state.detailLoading ? "Loading detail" : "Select a cached item",
-            ),
-          );
-          return;
-        }
-
-        const header = createNode("div", "knowledge-detail-header");
-        const head = createNode("div", "");
-        const headRow = createNode("div", "knowledge-detail-head");
-        headRow.appendChild(createNode("h3", "knowledge-detail-title", detail.title));
-        const detailChip = knowledgeDetailChip(detail, state.kind);
-        headRow.appendChild(
-          createNode(
-            "span",
-            `knowledge-state-chip ${detailChip.className}`,
-            detailChip.label,
-          ),
-        );
-        head.appendChild(headRow);
-        if (detail.subtitle) {
-          head.appendChild(
-            createNode("div", "knowledge-detail-subtitle", detail.subtitle),
-          );
-        }
-        const displayLabels = visibleKnowledgeLabels(detail.labels || []);
-        if (displayLabels.length > 0) {
-          const labelRow = createNode("div", "knowledge-label-row");
-          for (const label of displayLabels) {
-            labelRow.appendChild(createNode("span", "knowledge-chip", label));
-          }
-          head.appendChild(labelRow);
-        }
-        header.appendChild(head);
-
-        const actions = createNode("div", "knowledge-detail-actions");
-        if (detail.launch_issue_number !== null && detail.launch_issue_number !== undefined) {
-          const launchButton = createNode("button", "wizard-button primary", "Launch Agent");
-          launchButton.type = "button";
-          launchButton.addEventListener("click", () =>
-            openIssueLaunchWizard(windowId, detail.launch_issue_number),
-          );
-          actions.appendChild(launchButton);
-        }
-        if (actions.childElementCount > 0) {
-          header.appendChild(actions);
-        }
-        detailPane.appendChild(header);
-
-        const scroll = createNode("div", "knowledge-detail-scroll workspace-scroll");
-        if (state.detailLoading) {
-          scroll.appendChild(
-            createNode("div", "knowledge-detail-empty", "Loading detail"),
-          );
-        }
-        for (const section of detail.sections || []) {
-          const card = createNode("section", "knowledge-section");
-          card.appendChild(
-            createNode("div", "knowledge-section-title", section.title),
-          );
-          card.appendChild(renderUiContent(document, section.content, "knowledge-section-body"));
-          scroll.appendChild(card);
-        }
-        const relatedWorks = renderKnowledgeRelatedWorks(detail);
-        if (relatedWorks) {
-          scroll.appendChild(relatedWorks);
-        }
-        if (scroll.childElementCount === 0) {
-          scroll.appendChild(
-            createNode("div", "knowledge-detail-empty", "No cached detail available"),
-          );
-        }
-        detailPane.appendChild(scroll);
-      }
-
       function renderKnowledgeDetailOnly(windowId, state, { focusPreview = false } = {}) {
         if (!windowMap.get(windowId)?.querySelector(".knowledge-detail-pane")) return;
-        if (state.kind === "issue") {
-          issueWindowViewModel.update(() => ({ windowId, detailOnly: true, focusPreview }));
-          return;
-        }
-        knowledgeBoardViewModel.update(() => ({ windowId, detailOnly: true }));
-      }
-
-      function renderKnowledgeDetailView(windowId, state) {
-        const element = windowMap.get(windowId);
-        const detailPane = element?.querySelector(".knowledge-detail-pane");
-        if (!detailPane) {
-          return;
-        }
-        renderKnowledgeDetailPane(windowId, state, detailPane, { agentPreview: state.viewMode !== "split" });
+        issueWindowViewModel.update(() => ({ windowId, detailOnly: true, focusPreview }));
       }
 
       function renderKnowledgeSelection(windowId, state, previousNumber, { focusPreview = false } = {}) {
@@ -4877,10 +4141,6 @@ export function createKnowledgeKanbanSurface({
             node.classList.toggle(
               "selected",
               selected && node.classList.contains("knowledge-row"),
-            );
-            node.classList.toggle(
-              "is-selected",
-              selected && node.classList.contains("kanban-card"),
             );
             const currentTarget = node.classList.contains("knowledge-row")
               ? node.querySelector(".knowledge-row-select")
@@ -4908,78 +4168,36 @@ export function createKnowledgeKanbanSurface({
         if (!element) {
           return;
         }
-        const issueSurface = isSilentSemanticKind(state.kind);
-        if (issueSurface) {
-          // FR-017: Issue window errors go to the notification center, never
-          // a persistent red band.
-          syncIssueWindowErrorReport(windowId, state);
-        }
-        const view = knowledgeStatusView(state, issueSurface);
+        // FR-017: Issue window errors go to the notification center, never
+        // a persistent red band.
+        syncIssueWindowErrorReport(windowId, state);
         // SPEC #3885 Phase 5 (T-032 / FR-021): the Issue window has no status
         // row; the cached count, the refreshed time and any loading state are
         // read from the ↻ tooltip.
         const refresh = element.querySelector("[data-action='refresh-knowledge']");
-        if (issueSurface && refresh) {
-          const cached = Array.isArray(state.baseEntries) ? state.baseEntries.length : 0;
-          const parts = ["Refresh cached work items", `${cached} cached`];
-          if (state.refreshedAt) {
-            parts.push(`Refreshed ${formatRefreshedTime(state.refreshedAt)}`);
-          }
-          if (view) parts.push(view.text);
-          refresh.title = parts.join(" · ");
+        if (!refresh) return;
+        const cached = Array.isArray(state.baseEntries) ? state.baseEntries.length : 0;
+        const parts = ["Refresh cached work items", `${cached} cached`];
+        if (state.refreshedAt) {
+          parts.push(`Refreshed ${formatRefreshedTime(state.refreshedAt)}`);
         }
-        const status = element.querySelector(".knowledge-status");
-        if (!status) {
-          return;
-        }
-        status.className = "knowledge-status";
-        status.textContent = "";
-        if (view) {
-          status.classList.add("visible", view.tone);
-          status.textContent = view.text;
-        }
+        const loading = knowledgeLoadingText(state);
+        if (loading) parts.push(loading);
+        refresh.title = parts.join(" · ");
       }
 
-      function knowledgeStatusView(state, issueSurface) {
-        if (state.error) {
-          // Issue windows keep the status line empty on error (a failed load
-          // is not "no items"); other kinds keep their red band.
-          return issueSurface ? null : { tone: "error", text: state.error };
-        }
-        if (!issueSurface && state.searching) {
-          return { tone: "info", text: "Searching semantic index" };
-        }
-        if (state.loading && state.loadSlow) {
-          return {
-            tone: "info",
-            text: `${issueSurface ? "Loading cache-backed work items" : "Loading cache-backed data"} (taking longer than usual)`,
-          };
-        }
-        if (state.loading && state.entries.length > 0) {
-          return {
-            tone: "info",
-            text: state.refreshing
-              ? issueSurface
-                ? "Refreshing cached work items"
-                : "Refreshing cached knowledge"
-              : issueSurface
-                ? "Loading cache-backed work items"
-                : "Loading cache-backed data",
-          };
-        }
-        if (state.loading && state.entries.length === 0) {
-          return {
-            tone: "info",
-            text: issueSurface ? "Loading cache-backed work items" : "Loading cache-backed data",
-          };
+      // A failed load is not "no items", so an error says nothing here.
+      function knowledgeLoadingText(state) {
+        if (state.error) return "";
+        if (state.loading) {
+          if (state.loadSlow) return "Loading cache-backed work items (taking longer than usual)";
+          return state.refreshing && state.entries.length > 0
+            ? "Refreshing cached work items" : "Loading cache-backed work items";
         }
         if (state.entries.length === 0 && !state.searching) {
-          return {
-            tone: "info",
-            text: state.emptyMessage || (issueSurface ? "No cached work items" : "No cached items"),
-          };
+          return state.emptyMessage || "No cached work items";
         }
-        return null;
+        return "";
       }
 
       function canonicalQueuedKnowledgeEntries(state) {
@@ -5400,7 +4618,6 @@ export function createKnowledgeKanbanSurface({
 
         refreshButton.disabled =
           !state.refreshEnabled || (state.loading && !knowledgeEntriesAreEmpty(state));
-        searchInput.placeholder = knowledgeSearchPlaceholder(state.kind);
         for (const button of element.querySelectorAll("[data-issue-filter]")) {
           const selected = button.dataset.issueFilter === state.issueStateFilter;
           button.classList.toggle("is-active", selected);
@@ -5500,86 +4717,7 @@ export function createKnowledgeKanbanSurface({
           state.entriesRevision = null;
           state.entriesContent = null;
         }
-        if (state.kind === "issue") {
-          issueWindowViewModel.update(() => ({ windowId }));
-          return;
-        }
-        knowledgeBoardViewModel.update(() => ({ windowId }));
-      }
-
-      function renderKnowledgeBoardView(windowId, element, state) {
-        const board = element.querySelector(".kanban-board");
-        const detailPane = element.querySelector(".knowledge-detail-pane");
-        const status = element.querySelector(".knowledge-status");
-        const refreshButton = element.querySelector("[data-action='refresh-knowledge']");
-        const searchInput = element.querySelector(".knowledge-search");
-        const hideDoneToggle = element.querySelector("[data-action='kanban-hide-done']");
-        if (!board || !detailPane || !status || !refreshButton || !searchInput) {
-          return;
-        }
-        const focusedCard = board.contains(document.activeElement)
-          ? document.activeElement.closest(".kanban-card[data-issue-number]") : null;
-        const focusedNumber = Number(focusedCard?.dataset.issueNumber);
-
-        refreshButton.disabled =
-          !state.refreshEnabled || (state.loading && !knowledgeEntriesAreEmpty(state));
-        searchInput.placeholder = knowledgeSearchPlaceholder(state.kind);
-        if (hideDoneToggle) {
-          hideDoneToggle.checked = state.hideDone === true;
-        }
-        board.dataset.hideDone = state.hideDone === true ? "true" : "false";
-
-        renderKnowledgeStatusOnly(windowId, state);
-
-        const visibleEntries = state.query.trim()
-          ? state.entries
-          : filteredKnowledgeEntries(state);
-        const columnsByPhase = new Map();
-        for (const column of board.querySelectorAll(".kanban-column[data-phase]")) {
-          columnsByPhase.set(column.dataset.phase, column);
-        }
-        for (const [phase, column] of columnsByPhase) {
-          const items = visibleEntries.filter(entry => {
-            const key = effectiveKnowledgePhase(entry);
-            return key === phase || (phase === "backlog" && !columnsByPhase.has(key));
-          });
-          const countLabel = column.querySelector("[data-role='count']");
-          if (countLabel && countLabel.textContent !== String(items.length)) {
-            countLabel.textContent = String(items.length);
-          }
-          const body = column.querySelector("[data-role='body']");
-          if (body) reconcileKnowledgeList(body, items, {
-            scrollRoot: body, virtualize: visibleEntries.length > 200,
-            version: entry => JSON.stringify([(entry.labels || []).map(name => repositoryLabelCatalogs.get(String(currentProjectRoot()))?.get(name)), entry]),
-            update: (card, entry) => {
-              card.classList.toggle("is-selected", state.selectedNumber === entry.number);
-              if (state.selectedNumber === entry.number) {
-                if (card.getAttribute("aria-current") !== "true") card.setAttribute("aria-current", "true");
-              } else if (card.hasAttribute("aria-current")) card.removeAttribute("aria-current");
-            },
-            render: entry => renderKanbanCard(windowId, state, entry),
-          });
-          if (body && body.childElementCount === 0) {
-            const empty = createNode(
-              "div",
-              "kanban-column-empty",
-              kanbanEmptyMessage(state, phase),
-            );
-            body.appendChild(empty);
-          }
-        }
-
-        renderKnowledgeDetailPane(windowId, state, detailPane);
-        if (focusedCard && !focusedCard.isConnected) {
-          let card = board.querySelector(`.kanban-card[data-issue-number="${focusedNumber}"]`);
-          if (!card) {
-            for (const body of board.querySelectorAll(".kanban-column-body")) {
-              if (keyedKnowledgeLists.get(body)?.reveal(focusedNumber)) break;
-            }
-            card = board.querySelector(`.kanban-card[data-issue-number="${focusedNumber}"]`);
-          }
-          card?.focus({ preventScroll: true });
-        }
+        issueWindowViewModel.update(() => ({ windowId }));
       }
 
       function renderAllKnowledgeBridgeWindows() {
@@ -5591,100 +4729,54 @@ export function createKnowledgeKanbanSurface({
       // app.js mountWindowBody (surface === "knowledge" branch).
       function mountKnowledgeWindow(windowData, body) {
           const knowledgeKind = knowledgeKindForPreset(windowData.preset);
-          if (knowledgeKind !== "issue" && knowledgeKind !== "spec") return;
-        if (knowledgeKind === "issue") loadIssueThemes();
+          if (knowledgeKind !== "issue") return;
+          loadIssueThemes();
           send({ kind: "get_repository_labels", refresh: false });
           body.innerHTML = `
-            <div class="knowledge-root kanban-root">
-              <div class="workspace-toolbar kanban-toolbar is-stacked">
-                <div class="workspace-toolbar-main">
-                  <div class="knowledge-heading">${knowledgeHeading(knowledgeKind)}</div>
-                  <input class="knowledge-search" type="search" placeholder="${knowledgeSearchPlaceholder(knowledgeKind)}" />
-                  <label class="kanban-hide-done-toggle" for="kanban-hide-done-${windowData.id}">
-                    <input
-                      type="checkbox"
-                      id="kanban-hide-done-${windowData.id}"
-                      class="kanban-hide-done"
-                      data-action="kanban-hide-done"
-                    />
-                    <span>Hide done</span>
-                  </label>
-                </div>
-                <div class="workspace-toolbar-actions">
-                  <button class="icon-button" data-action="refresh-knowledge" aria-label="Refresh cached knowledge">↻</button>
+            <div class="knowledge-root issue-bridge-root">
+              <div class="knowledge-monitor-bar">
+                <div class="knowledge-monitor-controls" role="group" aria-label="Issues controls">
+                  <button type="button" class="knowledge-monitor-switch" role="switch" aria-checked="false" aria-label="Autonomous mode" data-action="monitor-autonomous" data-enabled="false">
+                    <span class="knowledge-monitor-switch__label">Autonomous</span>
+                    <span class="knowledge-monitor-switch__track" aria-hidden="true"><span class="knowledge-monitor-switch__knob"></span></span>
+                    <span class="knowledge-monitor-switch__state">Off</span>
+                  </button>
+                  <span class="settings-help" data-role="agent-consumption"></span>
+                  <button type="button" class="wizard-button is-compact" data-action="monitor-settings" aria-label="Issues settings">⚙ Issues settings</button>
+                  <span class="project-autonomy__state" data-role="monitor-state" role="status" data-state="stopped">Not assigning</span>
+                  <span class="settings-help" data-metric="last-scan">No scan yet</span>
+                  <button type="button" class="wizard-button is-compact" data-action="monitor-diagnostics" aria-haspopup="dialog" hidden>Issues details</button>
+                  <button type="button" class="knowledge-row-badge knowledge-notification-badge knowledge-monitor-capacity-badge" aria-haspopup="dialog" hidden></button>
                 </div>
               </div>
-              <div class="knowledge-status"></div>
-              <div class="knowledge-split workspace-split kanban-shell">
-                <div class="knowledge-list-pane kanban-list-pane">
-                  <div class="kanban-board" role="list" aria-label="Knowledge Bridge Kanban Board">
-                    <div class="kanban-column" data-phase="backlog" aria-label="Backlog column">
-                      <div class="kanban-column-header">
-                        <span class="kanban-column-name">Backlog</span>
-                        <span class="kanban-column-count" data-role="count">0</span>
-                      </div>
-                      <div class="kanban-column-body" data-role="body"></div>
-                    </div>
-                    <div class="kanban-column" data-phase="done" aria-label="Done column">
-                      <div class="kanban-column-header">
-                        <span class="kanban-column-name">Done</span>
-                        <span class="kanban-column-count" data-role="count">0</span>
-                      </div>
-                      <div class="kanban-column-body" data-role="body"></div>
-                    </div>
+              <div class="workspace-toolbar kanban-toolbar is-stacked">
+                <div class="workspace-toolbar-main">
+                  <div class="knowledge-heading">Cached work items</div>
+                  <input class="knowledge-search" type="search" placeholder="Search by number, title or meaning" />
+                  <div class="knowledge-state-filter knowledge-view-mode" role="group" aria-label="Issue view mode">
+                    <button type="button" data-issue-view="list">List</button>
+                    <button type="button" data-issue-view="split">Split</button>
+                  </div>
+
+                  <div class="knowledge-state-filter issue-list-filters" role="group" aria-label="Filter issues by state">
+                    ${ISSUE_LIST_FILTERS.map(filter => `<button type="button" data-issue-list-filter="${filter.key}">${filter.label}</button>`).join("")}
                   </div>
                 </div>
-                <div class="knowledge-detail-pane"></div>
+                <div class="workspace-toolbar-actions">
+                  <button type="button" class="wizard-button is-compact" data-action="toggle-issue-preview" aria-expanded="false" hidden>Close preview</button>
+                  <button type="button" class="wizard-button is-compact" data-action="issue-new" aria-haspopup="dialog">＋ New</button>
+                  <button class="wizard-button is-compact" data-action="refresh-knowledge" aria-label="Refresh cached work items" title="Refresh cached work items">↻ Refresh</button>
+                </div>
+              </div>
+              <p class="issue-queue-rule" data-role="monitor-setup-guidance" role="status" hidden></p>
+              <div class="knowledge-split workspace-split issue-list-shell">
+                <div class="knowledge-list-pane">
+                  <div class="knowledge-list" role="list" aria-label="Cached work items"></div>
+                </div>
+                <div class="knowledge-detail-pane modal-shell issue-preview-shell" role="dialog" aria-modal="false" aria-label="Issue preview" tabindex="-1"></div>
               </div>
             </div>
           `;
-          if (knowledgeKind === "issue") {
-            body.innerHTML = `
-              <div class="knowledge-root issue-bridge-root">
-                <div class="knowledge-monitor-bar">
-                  <div class="knowledge-monitor-controls" role="group" aria-label="Issues controls">
-                    <button type="button" class="knowledge-monitor-switch" role="switch" aria-checked="false" aria-label="Autonomous mode" data-action="monitor-autonomous" data-enabled="false">
-                      <span class="knowledge-monitor-switch__label">Autonomous</span>
-                      <span class="knowledge-monitor-switch__track" aria-hidden="true"><span class="knowledge-monitor-switch__knob"></span></span>
-                      <span class="knowledge-monitor-switch__state">Off</span>
-                    </button>
-                    <span class="settings-help" data-role="agent-consumption"></span>
-                    <button type="button" class="wizard-button is-compact" data-action="monitor-settings" aria-label="Issues settings">⚙ Issues settings</button>
-                    <span class="project-autonomy__state" data-role="monitor-state" role="status" data-state="stopped">Not assigning</span>
-                    <span class="settings-help" data-metric="last-scan">No scan yet</span>
-                    <button type="button" class="wizard-button is-compact" data-action="monitor-diagnostics" aria-haspopup="dialog" hidden>Issues details</button>
-                    <button type="button" class="knowledge-row-badge knowledge-notification-badge knowledge-monitor-capacity-badge" aria-haspopup="dialog" hidden></button>
-                  </div>
-                </div>
-                <div class="workspace-toolbar kanban-toolbar is-stacked">
-                  <div class="workspace-toolbar-main">
-                    <div class="knowledge-heading">${knowledgeHeading(knowledgeKind)}</div>
-                    <input class="knowledge-search" type="search" placeholder="${knowledgeSearchPlaceholder(knowledgeKind)}" />
-                    <div class="knowledge-state-filter knowledge-view-mode" role="group" aria-label="Issue view mode">
-                      <button type="button" data-issue-view="list">List</button>
-                      <button type="button" data-issue-view="split">Split</button>
-                    </div>
-
-                    <div class="knowledge-state-filter issue-list-filters" role="group" aria-label="Filter issues by state">
-                      ${ISSUE_LIST_FILTERS.map(filter => `<button type="button" data-issue-list-filter="${filter.key}">${filter.label}</button>`).join("")}
-                    </div>
-                  </div>
-                  <div class="workspace-toolbar-actions">
-                    <button type="button" class="wizard-button is-compact" data-action="toggle-issue-preview" aria-expanded="false" hidden>Close preview</button>
-                    <button type="button" class="wizard-button is-compact" data-action="issue-new" aria-haspopup="dialog">＋ New</button>
-                    <button class="wizard-button is-compact" data-action="refresh-knowledge" aria-label="Refresh cached work items" title="Refresh cached work items">↻ Refresh</button>
-                  </div>
-                </div>
-                <p class="issue-queue-rule" data-role="monitor-setup-guidance" role="status" hidden></p>
-                <div class="knowledge-split workspace-split issue-list-shell">
-                  <div class="knowledge-list-pane">
-                    <div class="knowledge-list" role="list" aria-label="Cached work items"></div>
-                  </div>
-                  <div class="knowledge-detail-pane modal-shell issue-preview-shell" role="dialog" aria-modal="false" aria-label="Issue preview" tabindex="-1"></div>
-                </div>
-              </div>
-            `;
-          }
           body.addEventListener("mousedown", () => {
             focusWindowLocally(windowData.id);
             sendWindowFocus(windowData.id);
@@ -5699,18 +4791,18 @@ export function createKnowledgeKanbanSurface({
             let mounted = false;
             state.monitorSubscriptions = [
               issueMonitorModel.subscribe(model => model, () => {
-                if (mounted && state.kind === "issue") renderIssueMonitorControls(windowMap.get(windowData.id), windowData.id);
+                if (mounted) renderIssueMonitorControls(windowMap.get(windowData.id), windowData.id);
               }),
               issueMonitorModel.subscribeFrame(model => model, () => {
                 if (mounted) renderKnowledgeBridge(windowData.id);
               }),
             ];
-            if (agentActivityModel && state.kind === "issue") {
+            if (agentActivityModel) {
               state.monitorSubscriptions.push(agentActivityModel.subscribeFrame(model => model, () => {
                 if (mounted) renderKnowledgeBridge(windowData.id);
               }));
             }
-            if (windowCatalogModel && state.kind === "issue") {
+            if (windowCatalogModel) {
               state.monitorSubscriptions.push(windowCatalogModel.subscribeFrame(model =>
                 JSON.stringify(model.catalog.appState.tabs.flatMap(tab => tab.workspace?.windows || [])
                   .map(windowData => [windowData.id, windowData.session_id, windowData.linked_issue_number,
@@ -5736,19 +4828,17 @@ export function createKnowledgeKanbanSurface({
             && pendingIndexTarget.knowledgeKind === knowledgeKind
           ) {
             state.selectedNumber = pendingIndexTarget.number;
-            if (knowledgeKind === "issue") state.previewHidden = false;
+            state.previewHidden = false;
             pendingIndexOpenTargetsByPreset.delete(windowData.preset);
           }
-          if (knowledgeKind === "issue") {
-            bindIssueControlExplanations(windowData.id, body.querySelector(".issue-bridge-root"));
-            for (const [selector, text] of [
-              ['[data-action="monitor-autonomous"]', `Allow eligible issues to run without waiting for human approval. ${AUTOMATIC_REPORTS_NOTE}`],
-              ['[data-role="monitor-state"]', "Whether Issues assigns queued issues. Stop or start the project in Settings > Issues or the project list."],
-              ['[data-issue-view="list"]', "Show issues in one list, grouped by what they wait for."],
-              ['[data-issue-view="split"]', "Pair issues with interactive terminal views."],
-            ]) explainIssueControl(body.querySelector(selector), text);
-            publishIssueControlExplanations(windowData.id);
-          }
+          bindIssueControlExplanations(windowData.id, body.querySelector(".issue-bridge-root"));
+          for (const [selector, text] of [
+            ['[data-action="monitor-autonomous"]', `Allow eligible issues to run without waiting for human approval. ${AUTOMATIC_REPORTS_NOTE}`],
+            ['[data-role="monitor-state"]', "Whether Issues assigns queued issues. Stop or start the project in Settings > Issues or the project list."],
+            ['[data-issue-view="list"]', "Show issues in one list, grouped by what they wait for."],
+            ['[data-issue-view="split"]', "Pair issues with interactive terminal views."],
+          ]) explainIssueControl(body.querySelector(selector), text);
+          publishIssueControlExplanations(windowData.id);
           const search = body.querySelector(".knowledge-search");
           search.value = state.query;
           search.addEventListener("input", () => {
@@ -5799,36 +4889,16 @@ export function createKnowledgeKanbanSurface({
               renderKnowledgeBridge(windowData.id);
             });
           }
-          if (knowledgeKind === "issue") {
-            body.querySelector('[data-action="toggle-issue-preview"]')?.addEventListener("click", () => {
-              closeIssuePreview(windowData.id, state);
-            });
-            body.querySelector(".knowledge-detail-pane")?.addEventListener("keydown", event => {
-              if (event.key === "Escape" && !state.previewHidden && state.viewMode !== "split") {
-                event.stopPropagation();
-                closeIssuePreview(windowData.id, state);
-              }
-            });
-            wireIssueMonitorControls(body, windowData.id);
-          }
-          // SPEC-2017 — Hide done toggle persists via localStorage so
-          // reloads honour the user preference. The hidden state hides
-          // the Done column entirely (CSS-driven via data-hide-done on
-          // the board) and updates state in place without reloading.
-          const hideDoneToggle = body.querySelector("[data-action='kanban-hide-done']");
-          if (hideDoneToggle) {
-            hideDoneToggle.checked = state.hideDone === true;
-            hideDoneToggle.addEventListener("change", (event) => {
+          body.querySelector('[data-action="toggle-issue-preview"]')?.addEventListener("click", () => {
+            closeIssuePreview(windowData.id, state);
+          });
+          body.querySelector(".knowledge-detail-pane")?.addEventListener("keydown", event => {
+            if (event.key === "Escape" && !state.previewHidden && state.viewMode !== "split") {
               event.stopPropagation();
-              state.hideDone = hideDoneToggle.checked === true;
-              writeKanbanHideDonePreference(
-                state.hideDone,
-              );
-              renderKnowledgeBridge(
-                windowData.id,
-              );
-            });
-          }
+              closeIssuePreview(windowData.id, state);
+            }
+          });
+          wireIssueMonitorControls(body, windowData.id);
           if (!state.loading && (!state.detail || knowledgeEntriesAreEmpty(state))) {
             requestKnowledgeBridge(
               windowData.id,
@@ -5900,26 +4970,15 @@ export function createKnowledgeKanbanSurface({
         if (kind === "projection") refreshKnowledgeWorkSnapshot(forceReload);
         if (kind === "monitor") {
           for (const state of knowledgeBridgeStateMap.values()) {
-            if (normalizeKnowledgeKind(state.kind) === "issue") state.eventRefreshDirty = true;
+            state.eventRefreshDirty = true;
           }
           scheduleKnowledgeEventRefresh();
         }
         if (kind === "resume") resumeVisibleKnowledgeEventRefresh();
       });
       knowledgeAutoRefreshModel.subscribe(model => model.revision, flushVisibleKnowledgeWindows);
-      knowledgeBoardViewModel.subscribe(model => model, ({ windowId, detailOnly, drawer }) => {
-        if (drawer) {
-          renderKanbanDrawerBody();
-          return;
-        }
-        const element = windowMap.get(windowId);
-        const state = knowledgeBridgeStateMap.get(windowId);
-        if (!element || !state) return;
-        if (detailOnly) renderKnowledgeDetailView(windowId, state);
-        else renderKnowledgeBoardView(windowId, element, state);
-      });
       // Receive commits completion state; the synchronous view owns list,
-      // selection and detail rendering, including the open Drawer.
+      // selection and detail rendering.
       knowledgeCompletionViewModel.subscribe(model => model, ({ windowId, previousNumber, entriesReceipt, detailReceipt, errorReceipt, searchReceipt }) => {
         const state = knowledgeBridgeStateMap.get(windowId);
         if (!state) return;
@@ -6067,10 +5126,7 @@ export function createKnowledgeKanbanSurface({
             state.queuedSearchQuery = "";
             state.searching = false;
             invalidateKnowledgeSemanticRetry(state);
-            if (
-              isSilentSemanticKind(activeIntent.kind) &&
-              event.error_domain !== "non_semantic"
-            ) {
+            if (event.error_domain !== "non_semantic") {
               // Legacy/untyped semantic failures are deliberately silent
               // and never start the typed indefinite retry ladder.
               renderKnowledgeStatusOnly(windowId, state);
@@ -6181,17 +5237,14 @@ export function createKnowledgeKanbanSurface({
           state.error = "";
           state.searching = false;
           const directive = event.semantic_retry;
-          const transientDirective =
-            isSilentSemanticKind(activeIntent.kind) &&
-            isKnowledgeSemanticRetryDirective(directive);
-          if (transientDirective) {
+          if (isKnowledgeSemanticRetryDirective(directive)) {
             state.semanticRetryTyped = true;
             scheduleKnowledgeSemanticRetry(
               event.id,
               activeIntent.kind,
               state,
             );
-          } else if (isSilentSemanticKind(activeIntent.kind)) {
+          } else {
             invalidateKnowledgeSemanticRetry(state);
           }
           if (selectionIsCurrent && state.selectionGeneration === 0) {
@@ -6202,25 +5255,6 @@ export function createKnowledgeKanbanSurface({
           // A new title or a closed Issue changes its row as well.
           if (editReceipt) renderKnowledgeBridge(windowId);
           renderKnowledgeSelection(windowId, state, previousNumber);
-          // SPEC-2017 US-9 — refresh the Drawer body when the detail
-          // is for the entry the Drawer is currently showing. This
-          // also handles the swap-on-different-card case (T-034):
-          // requestKnowledgeDetail was just dispatched for the new
-          // number, so the new detail will arrive here and overwrite
-          // the body without re-mounting the Drawer.
-          const drawer = document.getElementById("kanban-drawer");
-          if (
-            drawer &&
-            drawer.dataset.open === "true" &&
-            kanbanDrawerActiveContext &&
-            kanbanDrawerActiveContext.windowId === windowId
-          ) {
-            kanbanDrawerActiveContext = {
-              ...kanbanDrawerActiveContext,
-              number: state.detail?.number ?? kanbanDrawerActiveContext.number,
-            };
-            knowledgeBoardViewModel.update(() => ({ windowId, drawer: true }));
-          }
           return;
         }
         renderKnowledgeBridge(windowId);
@@ -6281,10 +5315,6 @@ export function createKnowledgeKanbanSurface({
         knowledgeDetailRequestMatches,
         renderKnowledgeBridge,
         renderAllKnowledgeBridgeWindows,
-        writeKanbanHideDonePreference,
-        openKanbanDrawer,
-        closeKanbanDrawer,
-        renderKanbanDrawerBody,
         mountKnowledgeWindow,
         applyKnowledgeReceiveEvent,
         applyKnowledgeCacheRevision,

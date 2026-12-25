@@ -2283,12 +2283,12 @@ test("Selected list rows mark active item with aria-current", () => {
   const removeMatches =
     rowSurfacesSource.match(/removeAttribute\("aria-current"\)/g) || [];
   assert.ok(
-    setMatches.length >= 5,
-    `expected >= 5 aria-current set calls (project tab + 4 row types), got ${setMatches.length}`,
+    setMatches.length >= 4,
+    `expected >= 4 aria-current set calls (project tab + 3 row types), got ${setMatches.length}`,
   );
   assert.ok(
-    removeMatches.length >= 4,
-    `expected >= 4 aria-current remove calls (the environment set list is rebuilt instead), got ${removeMatches.length}`,
+    removeMatches.length >= 2,
+    `expected >= 2 aria-current remove calls (lists that are redrawn need none), got ${removeMatches.length}`,
   );
 });
 
