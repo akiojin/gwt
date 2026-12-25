@@ -4548,24 +4548,33 @@ impl OwnerState {
                 Ok(entry) => {
                     let started = std::time::Instant::now();
                     self.account_input_started(&id, incarnation);
-                    self.begin_policy_input(
-                        &id,
-                        bytes
-                            .as_deref()
-                            .unwrap_or_else(|| text.as_deref().unwrap_or_default().as_bytes()),
-                    );
+                    // The pointer passing over a pane or its focus changing is
+                    // not a person answering, resuming or taking over.
+                    let reported = bytes
+                        .as_deref()
+                        .is_some_and(gwt_terminal::pty::is_terminal_report);
+                    if !reported {
+                        self.begin_policy_input(
+                            &id,
+                            bytes
+                                .as_deref()
+                                .unwrap_or_else(|| text.as_deref().unwrap_or_default().as_bytes()),
+                        );
+                    }
                     self.input_jobs += 1;
                     let writers = self.pty_writers.clone();
                     let sender = self.sender.clone();
                     spawn_owner_worker(move || {
                         // Issue #7701: human input outranks an unconfirmed wake.
-                        if let Err(error) = super::pm_delivery::release_retained_wake(
-                            &entry,
-                            None,
-                            super::pm_delivery::RetainedWakeRelease::HumanInput,
-                            std::time::Instant::now(),
-                        ) {
-                            tracing::warn!(%error, "PM wake input retention was not released");
+                        if !reported {
+                            if let Err(error) = super::pm_delivery::release_retained_wake(
+                                &entry,
+                                None,
+                                super::pm_delivery::RetainedWakeRelease::HumanInput,
+                                std::time::Instant::now(),
+                            ) {
+                                tracing::warn!(%error, "PM wake input retention was not released");
+                            }
                         }
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
@@ -4941,12 +4950,14 @@ impl OwnerState {
                         let mut started = std::time::Instant::now();
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             // Issue #7701: human mobile input outranks an unconfirmed wake.
-                            super::pm_delivery::release_retained_wake(
-                                &entry,
-                                None,
-                                super::pm_delivery::RetainedWakeRelease::HumanInput,
-                                std::time::Instant::now(),
-                            )?;
+                            if !gwt_terminal::pty::is_terminal_report(&data) {
+                                super::pm_delivery::release_retained_wake(
+                                    &entry,
+                                    None,
+                                    super::pm_delivery::RetainedWakeRelease::HumanInput,
+                                    std::time::Instant::now(),
+                                )?;
+                            }
                             let reservation = entry
                                 .handle
                                 .reserve_input_transaction()
@@ -9030,7 +9041,7 @@ impl OwnerState {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 super::events::OwnerFinalScreen {
                     screen: pane.screen().contents(),
-                    screen_ansi: pane.snapshot_bytes(),
+                    screen_ansi: pane.final_snapshot_bytes(),
                     screen_seq: pane.output_seq(),
                 }
             });
@@ -14136,7 +14147,7 @@ fn keep_final_output(runtime: &WindowRuntime) {
         .pane
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .snapshot_bytes();
+        .final_snapshot_bytes();
     if let Err(error) = crate::session_output::save(
         &gwt_core::paths::gwt_sessions_dir(),
         &agent.snapshot.id,
