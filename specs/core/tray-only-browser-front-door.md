@@ -2,7 +2,7 @@
 id: tray-only-browser-front-door
 title: Tray-only Browser Front Door — WebView 廃止・タスクトレイ常駐・autostart
 area: core
-version: 3
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -122,10 +122,12 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 
 - **FR-017**: gwt のシステムトレイ（常駐アイコン）に、判断待ち（Decide）の件数を表示しなければならない（#7007 項目94）
 - **FR-018**: single-instance lock の持ち主は、guard ファイルのロックを持つプロセスで決める。通常の guard ファイルは終了時も消さない（消すと、入れ替わりで先にロックを取った次の gwt の guard を消すことがある）。プロセスごとの guard（`GWT_FORCE_NEW_INSTANCE`）だけは終了時に消す。動いているかを確かめるだけの一瞬のロックを、起動中の別の gwt と見なさない。
+- **FR-019（ログアウトの合図でも正常に終わる）**: macOS と Linux では、gwt は SIGHUP（ログアウト、起動した terminal を閉じたとき）でも、SIGINT・SIGTERM と同じ手順で正常に終わる。どの合図で終わったかをログに残す。`nohup` のように SIGHUP を無視する設定で起動されたときは、その設定を変えない。
 
 ### Issue #8132 — macOS メニューバーアイコン
 
 - **FR-8132-1**: gwt の macOS ステータス項目はロゴの透過マスクを AppKit のテンプレート画像として表示する。通常・エラー・復帰でテンプレート指定を維持し、エラーは形でも識別できるようにする。
+- **FR-8132-2**: macOS ステータス項目の画像は、メニューバー専用に描いた 18pt の画像とする。細い線の角丸の枠（14pt 四方）の中にロゴ（枝分かれ・節の丸・下線）を置き、枠の外に 2pt の余白を取る。アプリアイコンを切り抜いて引き伸ばした画像は使わない。
 
 ## 受け入れ基準
 
@@ -166,11 +168,13 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 
 - **AC-8132-1**: macOS で通常とエラーの画像を単色で区別でき、明暗は AppKit が決める。エラー解消時は通常アイコンに戻る。
 - **AC-8132-2**: Dock/Finder のアプリアイコンと他 OS のトレイ表示に対する変更がない。
+- **AC-8132-3**: macOS の通常とエラーの画像が 18pt で描かれ、枠の外に 2pt の余白があり、隣の標準的なアイコン（時計など）と釣り合う大きさに見える。
 
 ### Issue #4306 — Windows dependency compatibility（2026-09-14）
 
 - **AC-030**: Acceptance for this maintenance slice is tracked by Issue #4306 AC-1 through AC-4: both Windows binaries build with 0.100, the error API and Clippy pass, existing autostart tests pass without adding behavior tests, and the separate dependency PRs #4301/#4304 are redundant or green after landing（原典 2026-09-14 Windows dependency compatibility 節の Acceptance、Issue #4306。元は ID なし、転記時に付番）。
 - **AC-031**: 終わる gwt が後片付けをしている間に次の gwt が guard のロックを取っても、guard ファイルは残り、動いているかの確認は「動いている」と答える（FR-018）。
+- **AC-032**: SIGHUP・SIGTERM・SIGINT のそれぞれで、Quit と同じ終了の手順が始まり、合図の名前がログに残る。（検証方法：自動テスト。FR-019）
 
 ## 非機能要件
 
@@ -207,3 +211,5 @@ FR-013 補足: `--no-tray` は tray icon の生成を試みない一時インス
 - v1 r3（2026-12-08、#8149）：原典（Issue #2920 の spec コメント 4561691795）の現行版に ID つきの定義行があり本ファイルに無かった 3 件（FR-8132-1・AC-8132-1・AC-8132-2、「Issue #8132 — macOS メニューバーアイコン」節）を、原典の ID と文面のまま追加した。既存の行は変更なし。
 - v2 r1（2026-12-08、#8149）：原典（Issue #2920 の spec コメント 4561691795、2026-12-06 更新）と箇条単位で照合した。差し替え 13 件（AC-001〜AC-011：シナリオ番号と題名だけの要約を、原典の受け入れシナリオの全文（Given / When / Then）へ。AC-016・AC-018：成功基準の末尾にある確認コマンドの括弧書きが落ちていた）、原典にあって本ファイルに無かった受け入れ基準の追加 1 件（AC-030：2026-09-14 Windows dependency compatibility 節の Acceptance の全文。設計節では「AC-1 through AC-4」までで切れていた）。ほかの行は変更なし。
 - v3 r1（2026-12-25、#8153）：入れ替わりの時の guard ファイルの扱い（FR-018・AC-031）を定めた。
+- v4 r1（2026-12-25）：意味変更。ログアウトの合図でも正常に終わり、終わった理由をログに残すこと（FR-019・AC-032）を定めた。
+- v5 r1（2026-12-25、#8132）：意味変更。macOS のメニューバーの画像を、枠を細い線で残した 18pt の専用画像に定めた（FR-8132-2・AC-8132-3）。

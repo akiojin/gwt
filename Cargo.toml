@@ -141,6 +141,9 @@ pulldown-cmark = "0.13.6"
 ammonia = "4.1.4"
 
 [profile.release]
+# The formal release uses these values. Release candidates override both in
+# release.yml, because this build keeps a macOS runner on one core for about an
+# hour (docs/build-profiles.md).
 lto = true
 codegen-units = 1
 strip = true

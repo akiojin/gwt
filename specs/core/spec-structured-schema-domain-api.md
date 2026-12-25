@@ -2,7 +2,7 @@
 id: spec-structured-schema-domain-api
 title: SPEC 構造化スキーマの gwt-github 移設 — CLI 私有モジュールの公開ドメイン API 化
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -57,6 +57,7 @@ gwt の開発者として、SPEC 構造化編集の規則（スキーマ・正�
 - **FR-003**: CLI（`cli/issue_spec`）は移設後 API を利用する。CLI 固有の入出力（`read_cli_input` の stdin / ファイル読み込みと IO エラー変換）のみ CLI 側に残す。
 - **FR-004**: gwt-github に移設 API の単体テストを追加する（render の優先度正規化・再採番・空入力 None、merge の置換・未知セクション保持・削除、split のタイトル抽出、の各代表ケースを最低 1 つずつ）。
 - **FR-005**: 移設した公開型・公開関数に rustdoc コメントを付与する。
+- **FR-006**: canonical セクションは、日本語の見出しでも同じセクションとして読む。merge は、もとの見出しの言語を保ち、同じ中身のセクションを英語の見出しで足さない。
 
 ## 受け入れ基準
 
@@ -68,6 +69,7 @@ gwt の開発者として、SPEC 構造化編集の規則（スキーマ・正�
 - **AC-006**: `cargo test -p gwt-github` に新規 `spec_structured` テストが存在し GREEN（検証方法：原典 成功基準。受け入れ 2 / FR-004 に対応）。
 - **AC-007**: `grep -rn "StructuredSpecInput" crates/gwt/src` の定義ヒットがゼロ（利用のみ）（検証方法：原典 成功基準。受け入れ 3 に対応）。
 - **AC-008**: `cargo test --workspace --all-features` / `cargo clippy --workspace --all-targets --all-features -- -D warnings` / `cargo fmt --all -- --check` / `cargo doc --workspace --no-deps --document-private-items`（RUSTDOCFLAGS=-D warnings）がすべて通過する（原典 成功基準）。
+- **AC-009**: 日本語の見出しの仕様に merge すると、その見出しのまま中身だけが置き換わり、セクションは重複しない（検証方法：自動テスト。FR-006）。
 
 ## 非機能要件
 
@@ -80,3 +82,4 @@ gwt の開発者として、SPEC 構造化編集の規則（スキーマ・正�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #3060 から転記。受け入れシナリオ・成功基準へ AC 番号を付番した。
+- v2 r1（2026-12-25）：意味変更。日本語の見出しの仕様で、merge がセクションを重複させないこと（FR-006・AC-009）を足した。

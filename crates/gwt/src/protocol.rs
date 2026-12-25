@@ -1316,6 +1316,12 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::cli::user_report::BugReportRequest,
     },
+    /// SPEC developer-mode: the detailed diagnostic records of this computer.
+    DeveloperMode {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::perf::developer::Request,
+    },
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
         enabled: bool,
@@ -1541,11 +1547,6 @@ pub enum FrontendEvent {
     IssueMonitorQueueMove {
         issue_number: u64,
         position: usize,
-    },
-    SetIssueMonitorTier {
-        issue_number: u64,
-        tier: u8,
-        expected_config_token: String,
     },
     /// Audit-only notice for client-side Open Monitor navigation.
     /// It does not control monitoring or create/focus a backend window.
@@ -2258,6 +2259,10 @@ pub struct HubStateView {
     pub device_name: String,
     pub projects: Vec<HubProjectView>,
     pub recent_projects: Vec<RecentProjectView>,
+    /// Set while GitHub refuses this machine's requests, for every project.
+    /// The page drops the notice itself once `until` has passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_limit: Option<gwt_core::github_budget::GithubRefusal>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4259,6 +4264,12 @@ pub enum BackendEvent {
         #[serde(flatten)]
         reply: crate::cli::user_report::BugReportReply,
     },
+    /// The one answer to a [`FrontendEvent::DeveloperMode`].
+    DeveloperMode {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::perf::developer::Reply>,
+    },
     /// SPEC-1933 US-4: response to [`FrontendEvent::GetSystemSettings`].
     /// Carries the raw global `[ai].language` value from `~/.gwt/config.toml`
     /// (`auto` / `en` / `ja`). The frontend mirrors this value into the
@@ -5446,6 +5457,7 @@ impl BackendEvent {
             BackendEvent::UpdateSettings { .. } => "update_settings",
             BackendEvent::HookDoctor { .. } => "hook_doctor",
             BackendEvent::BugReport { .. } => "bug_report",
+            BackendEvent::DeveloperMode { .. } => "developer_mode",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
@@ -5800,23 +5812,6 @@ mod tests {
             assert_eq!(event.delivery_policy().kind, event.event_kind());
             assert!(!event.delivery_policy().coalesces_on_frontend());
         }
-    }
-
-    #[test]
-    fn issue_monitor_tier_set_requires_an_observed_configuration() {
-        let event = serde_json::json!({
-            "kind": "set_issue_monitor_tier",
-            "issue_number": 4499,
-            "tier": 1,
-            "expected_config_token": "observed-tier-config"
-        });
-        assert!(serde_json::from_value::<FrontendEvent>(event.clone()).is_ok());
-        let mut unguarded = event;
-        unguarded
-            .as_object_mut()
-            .unwrap()
-            .remove("expected_config_token");
-        assert!(serde_json::from_value::<FrontendEvent>(unguarded).is_err());
     }
 
     #[test]
@@ -6849,6 +6844,7 @@ mod tests {
                 missing: vec!["workflow".into()],
                 install_command: None,
                 needs_first: None,
+                tool: None,
             }],
             can_continue: false,
         };

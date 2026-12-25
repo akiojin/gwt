@@ -78,6 +78,16 @@ pub struct ManagedHookHealthInput {
 }
 
 impl ManagedHookHealthInput {
+    /// The browser's hooks belong to the worktree around `repo_path`; every
+    /// other purpose looks at `repo_path` itself.
+    pub(crate) fn for_doctor(repo_path: &Path, purpose: Option<HookDoctorPurpose>) -> Self {
+        if purpose == Some(HookDoctorPurpose::ManagedBrowser) {
+            Self::new(gwt_core::paths::resolve_current_worktree_root(repo_path))
+        } else {
+            Self::new(repo_path)
+        }
+    }
+
     pub fn new(worktree_root: impl AsRef<Path>) -> Self {
         Self {
             worktree_root: worktree_root.as_ref().to_path_buf(),

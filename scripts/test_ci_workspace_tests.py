@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from ci_workspace_tests import verify_shards
+from ci_workspace_tests import durations, inventory, verify_shards
 
 
 class WorkspaceShardTests(unittest.TestCase):
@@ -56,6 +56,30 @@ class WorkspaceShardTests(unittest.TestCase):
             path.write_text(json.dumps(listed))
             with self.assertRaisesRegex(ValueError, "inventory"):
                 verify_shards(root, 2)
+
+
+class EvidenceReaderTests(unittest.TestCase):
+    def test_a_result_that_is_not_one_clean_pass_per_test_is_refused(self):
+        def junit(cases):
+            return f'<testsuites><testsuite name="gwt">{cases}</testsuite></testsuites>'
+
+        passed = '<testcase classname="gwt" name="a" time="1"/>'
+        self.assertEqual(durations(junit(passed), "shard"), {("gwt", "a"): 1.0})
+        for cases in ["", passed + passed, passed.replace('"1"', '"NaN"')]:
+            with self.subTest(cases=cases), self.assertRaises(ValueError):
+                durations(junit(cases), "shard")
+        with self.assertRaisesRegex(ValueError, r"shard: JUnit contains failed, retried or skipped test: .*gwt.*a"):
+            durations(junit(passed.replace("/>", "><failure/></testcase>")), "shard")
+
+    def test_an_inventory_that_filters_a_test_out_is_refused(self):
+        def listed(status):
+            return {"rust-suites": {"gwt": {"testcases": {"a": {"ignored": False, "filter-match": {"status": status}}}}}}
+
+        self.assertEqual(inventory(listed("matches")), {("gwt", "a"): False})
+        with self.assertRaisesRegex(ValueError, "excludes non-ignored test: gwt::a"):
+            inventory(listed("mismatch"))
+        with self.assertRaisesRegex(ValueError, "empty"):
+            inventory({"rust-suites": {}})
 
 
 if __name__ == "__main__":

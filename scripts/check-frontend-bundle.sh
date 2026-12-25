@@ -29,7 +29,6 @@ node_check crates/gwt/web/project-specs.js
 node_check crates/gwt/web/project-themes.js
 node_check crates/gwt/web/repository-screen.js
 node_check crates/gwt/web/branch-cleanup-modal.js
-node_check crates/gwt/web/branch-list-state.js
 node_check crates/gwt/web/migration-modal.js
 node_check crates/gwt/web/project-clone-modal.js
 node_check crates/gwt/web/board-surface.js
@@ -56,6 +55,7 @@ node_check crates/gwt/web/ui-trace-wiring.js
 node_check crates/gwt/web/close-project-confirm-modal.js
 node_check crates/gwt/web/release-notes-window.js
 node_check crates/gwt/web/bug-report.js
+node_check crates/gwt/web/developer-mode.js
 node_check crates/gwt/web/provider-usage-surface.js
 node_check crates/gwt/web/terminal-attachments.js
 node_check crates/gwt/web/project-index-search-surface.js

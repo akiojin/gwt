@@ -2664,7 +2664,7 @@ const REVIEW_STATE_QUERY: &str = r#"
 query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100) { nodes { isResolved } }
+      reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
       latestReviews(first: 20) { nodes { submittedAt author { login } } }
       commits(last: 1) { nodes { commit { committedDate } } }
     }
@@ -2680,6 +2680,14 @@ query($owner: String!, $repo: String!, $number: Int!) {
 pub fn parse_review_state(json: &str) -> Option<PrReviewState> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let pr = value.get("data")?.get("repository")?.get("pullRequest")?;
+    if pr
+        .pointer("/reviewThreads/pageInfo/hasNextPage")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        // Threads beyond the page are unread, and unread is not resolved.
+        return None;
+    }
     let unresolved_threads = pr
         .get("reviewThreads")
         .and_then(|threads| threads.get("nodes"))
@@ -2861,6 +2869,11 @@ where
     ))
 }
 
+/// `gh` reads 100 PRs per request and stops when there are no more, so a
+/// higher cap costs an ordinary repository nothing. At 100 a busier one lost
+/// PRs without a word, and their branches passed for branches without a PR.
+const OPEN_PR_LIST_LIMIT: &str = "1000";
+
 /// The light bulk query, with the pre-#3891 fallback for a `gh` that does not
 /// know `closingIssuesReferences`. Returns the raw rows and the number of
 /// budget-spending calls made.
@@ -2879,7 +2892,7 @@ where
             "--state",
             "open",
             "--limit",
-            "100",
+            OPEN_PR_LIST_LIMIT,
             "--json",
             INVENTORY_LIGHT_JSON_FIELDS,
         ],
@@ -2895,7 +2908,7 @@ where
             "--state",
             "open",
             "--limit",
-            "100",
+            OPEN_PR_LIST_LIMIT,
             "--json",
             INVENTORY_LIGHT_JSON_FIELDS_WITHOUT_CLOSING,
         ],
@@ -3071,13 +3084,14 @@ fn check_outcome(node: &serde_json::Value) -> CheckOutcome {
     let verdict = upper(node.get("conclusion").and_then(serde_json::Value::as_str))
         .or_else(|| upper(node.get("state").and_then(serde_json::Value::as_str)));
     match verdict.as_deref() {
-        Some("SUCCESS" | "NEUTRAL" | "EXPECTED") => CheckOutcome::Success,
+        Some("SUCCESS" | "NEUTRAL") => CheckOutcome::Success,
         Some("SKIPPED") => CheckOutcome::Skipped,
         Some(
             "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
             | "STALE",
         ) => CheckOutcome::Failure,
-        // A completed run with no verdict, or a status context still pending.
+        // A completed run with no verdict, or a status context still pending,
+        // `EXPECTED` included: a required status nobody has reported yet.
         _ => CheckOutcome::InProgress,
     }
 }
@@ -9086,7 +9100,7 @@ mod tests {
     }
 
     fn light_list_call() -> String {
-        format!("pr list --state open --limit 100 --json {INVENTORY_LIGHT_JSON_FIELDS}")
+        format!("pr list --state open --limit {OPEN_PR_LIST_LIMIT} --json {INVENTORY_LIGHT_JSON_FIELDS}")
     }
 
     thread_local! {
@@ -10101,6 +10115,13 @@ mod tests {
         ]);
         let counts = check_counts_from_rollup(Some(&rollup)).expect("counts");
         assert_eq!(counts.success, 3, "NEUTRAL counts as success");
+        let expected = check_counts_from_rollup(Some(&serde_json::json!([
+            {"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},
+            {"__typename":"StatusContext","context":"build","state":"EXPECTED"},
+        ])))
+        .expect("counts");
+        assert_eq!(expected.in_progress, 1, "a status nobody reported yet");
+        assert_eq!(expected.summary(), "PENDING");
         assert_eq!(counts.skipped, 1);
         assert_eq!(counts.failure, 0);
         assert_eq!(counts.in_progress, 0);
@@ -10365,6 +10386,15 @@ mod tests {
         );
 
         assert!(parse_review_state("not json").is_none());
+
+        let truncated = payload("2026-09-10T01:00:00Z", r#"{"isResolved":true}"#).replace(
+            r#""reviewThreads":{"#,
+            r#""reviewThreads":{"pageInfo":{"hasNextPage":true},"#,
+        );
+        assert!(
+            parse_review_state(&truncated).is_none(),
+            "threads beyond the page are unread, not resolved"
+        );
     }
 
     /// The probe reuses the URL every row already carries instead of spending

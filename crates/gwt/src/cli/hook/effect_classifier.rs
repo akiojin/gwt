@@ -219,7 +219,7 @@ fn classify_json_operation(
         }
     } else if operation == "execution.continue" {
         (GovernanceEffect::Protected, REASON_KNOWN_PROTECTED)
-    } else if workflow_policy::is_read_only_json_envelope_operation(&operation) {
+    } else if workflow_policy::is_read_only_json_envelope_call(&operation, params) {
         (GovernanceEffect::Observe, REASON_KNOWN_READ_ONLY)
     } else if is_explicitly_reversible_json_operation(&operation) {
         (GovernanceEffect::Reversible, REASON_KNOWN_REVERSIBLE)
@@ -263,7 +263,10 @@ fn issue_label_is_safety_sensitive(params: Option<&serde_json::Value>) -> bool {
 }
 
 fn is_explicitly_reversible_json_operation(operation: &str) -> bool {
-    matches!(operation, "pr.edit" | "pr.close" | "workspace.update")
+    matches!(
+        operation,
+        "pm.message.reply" | "pr.edit" | "pr.close" | "workspace.update"
+    )
 }
 
 fn classify_segment(segment: &str, cwd: &Path, managed_root: &Path) -> Option<EffectObservation> {

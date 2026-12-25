@@ -414,6 +414,8 @@ pub struct Settings {
     pub profiling: bool,
     /// Always-on performance collection and budget settings.
     pub perf: PerfConfig,
+    /// Detailed diagnostic records (Issue #8214).
+    pub developer_mode: crate::DeveloperModeConfig,
     /// Profile management.
     pub profiles: ProfilesConfig,
     /// Voice input configuration.
@@ -448,6 +450,8 @@ pub struct Settings {
     pub work_history: crate::WorkHistoryConfig,
     /// Request tasks shared between one person's machines (Issue #7063).
     pub task_sharing: crate::TaskSharingConfig,
+    /// Working on one repository with other people (Issue #7063).
+    pub team: crate::TeamConfig,
     /// Canonical verification capacity and disk reservation override.
     pub verification: VerificationConfig,
     /// Automatic exact cleanup recovery (`[project_owner]`).
@@ -472,6 +476,7 @@ impl Default for Settings {
             debug: false,
             profiling: false,
             perf: PerfConfig::default(),
+            developer_mode: crate::DeveloperModeConfig::default(),
             profiles: ProfilesConfig::default(),
             voice: VoiceConfig::default(),
             agent: AgentConfig::default(),
@@ -487,6 +492,7 @@ impl Default for Settings {
             notifications: crate::NotificationsConfig::default(),
             work_history: crate::WorkHistoryConfig::default(),
             task_sharing: crate::TaskSharingConfig::default(),
+            team: crate::TeamConfig::default(),
             verification: VerificationConfig::default(),
             project_owner: ProjectOwnerConfig::default(),
             terminal: TerminalConfig::default(),

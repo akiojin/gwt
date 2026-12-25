@@ -386,9 +386,7 @@ pub(super) fn run<E: CliEnv>(
             file,
             labels,
         } => {
-            let raw = env.read_file(&file).map_err(|err| {
-                SpecOpsError::from(gwt_github::client::ApiError::Network(err.to_string()))
-            })?;
+            let raw = env.read_file(&file).map_err(SpecOpsError::LocalIo)?;
             create_spec_from_markdown(env, out, title, &raw, labels, None)?
         }
         IssueCommand::SpecCreateBody {
@@ -428,9 +426,24 @@ pub(super) fn run<E: CliEnv>(
             );
             if all {
                 let list = env.client().list_spec_issues(&SpecListFilter::default())?;
+                let total = list.len();
+                let mut failed = Vec::new();
                 for summary in list {
-                    ops.read_section(summary.number, &SectionName("spec".to_string()))
-                        .ok();
+                    match ops.read_section(summary.number, &SectionName("spec".to_string())) {
+                        // The Issue itself is cached, whatever sections it has.
+                        Ok(_) | Err(SpecOpsError::SectionNotFound(_)) => {}
+                        Err(error) => failed.push((summary.number, error)),
+                    }
+                }
+                if !failed.is_empty() {
+                    out.push_str(&format!(
+                        "pulled {} of {total} SPEC issues; these failed:\n",
+                        total - failed.len()
+                    ));
+                    for (number, error) in &failed {
+                        out.push_str(&format!("{number}: {error}\n"));
+                    }
+                    return Ok(1);
                 }
                 out.push_str("pulled all SPEC issues\n");
             } else if numbers.is_empty() {

@@ -65,6 +65,32 @@ pub fn resume_handle_unavailable_reason(session: &gwt_agent::Session) -> Option<
 pub fn launch_config_from_persisted_session(
     session: &gwt_agent::Session,
 ) -> gwt_agent::LaunchConfig {
+    launch_config_to_go_on(session, &crate::conversation_move::ConversationMove::Resume)
+}
+
+/// Work on a model server stays there, with or without its conversation: the
+/// user may have chosen it to keep the work on their own machines.
+pub fn stay_on_model_server(config: &mut gwt_agent::LaunchConfig, session: &gwt_agent::Session) {
+    let Some(server) = session
+        .execution_account
+        .as_ref()
+        .filter(|account| account.is_model_server())
+    else {
+        return;
+    };
+    config.execution_account_id = Some(server.account_id.clone());
+    if config.session_mode != gwt_agent::SessionMode::Normal {
+        config.predecessor_session_id = Some(session.id.clone());
+    }
+}
+
+/// The launch that goes on with the work of `session`, whose conversation
+/// moves on as `conversation` says. One it cannot open is handed over.
+pub fn launch_config_to_go_on(
+    session: &gwt_agent::Session,
+    conversation: &crate::conversation_move::ConversationMove,
+) -> gwt_agent::LaunchConfig {
+    use crate::conversation_move::ConversationMove;
     let agent_id = session.agent_id.clone();
     let pm_scratch = crate::pm_registry::pm_scratch_dir_for_pm_worktree(&session.worktree_path);
     let mut builder = gwt_agent::AgentLaunchBuilder::new(agent_id);
@@ -126,12 +152,23 @@ pub fn launch_config_from_persisted_session(
             builder.initial_prompt(crate::pm_registry::pm_bootstrap_prompt(&session.agent_id));
     }
 
-    if let Some(resume_id) = session.exact_resume_session_id() {
+    let resumed = session
+        .exact_resume_session_id()
+        .filter(|_| *conversation == ConversationMove::Resume);
+    if resumed.is_none() {
+        if let Some(from) = crate::conversation_move::conversation_to_hand_over(session) {
+            builder = builder.env(crate::conversation_move::TOOK_OVER_FROM_ENV, from);
+        }
+    }
+    if let ConversationMove::Copy(transcript) = conversation {
+        builder = builder.copied_conversation(transcript.clone());
+    }
+    if let Some(resume_id) = resumed {
         builder = builder
             .session_mode(gwt_agent::SessionMode::Resume)
             .resume_session_id(resume_id.to_string())
             .predecessor_session_id(session.id.clone());
-    } else {
+    } else if *conversation == ConversationMove::Resume {
         // SPEC-3966 AC-4: restoring without a resume handle silently started a
         // brand-new conversation, which is how the resident PM lost its whole
         // decision history on every gwt restart without anyone noticing. Say so
@@ -148,6 +185,7 @@ pub fn launch_config_from_persisted_session(
     }
 
     let mut config = builder.build();
+    stay_on_model_server(&mut config, session);
     // Retained records keep their original bytes. A proven migration alias
     // also identifies Sessions that predate the member-ID field.
     let member_id = crate::agent_names::registered_session_member_id(session)
@@ -276,8 +314,11 @@ pub enum NamedIssueActivity {
 
 pub(crate) const NAMED_ACTIVITY_PREFIX: &str = "<!-- gwt-agent-work ";
 
-#[derive(serde::Serialize, serde::Deserialize)]
+/// What gwt keeps in a GitHub body about its writer. Records made before
+/// agents lost their names still carry one.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct NamedIssueRecord {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
     provider: String,
     session_id: String,
@@ -286,19 +327,29 @@ struct NamedIssueRecord {
     pr_number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pm_session_id: Option<String>,
 }
 
-/// Who is writing a GitHub Issue or PR body. Issue #7707.
+/// Who is writing a GitHub Issue or PR body (Issue #7707). Everyone writes
+/// with one GitHub account, so the body names the session and its PM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubWriter {
+    /// Only a body from the time when agents had names has one.
     pub name: String,
+    /// The tool of an agent, or the computer of a PM.
     pub detail: String,
     pub role: GithubWriterRole,
     pub session_id: String,
     pub phase: String,
+    /// The project whose PM the session belongs to.
+    pub project: Option<String>,
+    /// The session of that PM, when the writer is not the PM itself.
+    pub pm_session_id: Option<String>,
 }
 
-/// Visible signature role. Agents show a provider; a PM shows the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GithubWriterRole {
     Agent,
@@ -306,12 +357,35 @@ pub enum GithubWriterRole {
     Issues,
 }
 
+/// Enough of a session ID to find the session.
+fn short_session(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
 impl GithubWriter {
     fn visible_line(&self) -> String {
+        let session = short_session(&self.session_id);
+        let pm = match &self.project {
+            Some(project) => format!("PM of {project}"),
+            None => "PM".to_string(),
+        };
         match self.role {
-            GithubWriterRole::Agent => format!("— {}（{}）", self.name, self.detail),
-            GithubWriterRole::Pm => format!("— PM {}（{}）", self.name, self.detail),
             GithubWriterRole::Issues => "— gwt Issues".to_string(),
+            GithubWriterRole::Agent if !self.name.is_empty() => {
+                format!("— {}（{}）", self.name, self.detail)
+            }
+            GithubWriterRole::Pm if !self.name.is_empty() => {
+                format!("— PM {}（{}）", self.name, self.detail)
+            }
+            GithubWriterRole::Agent => match &self.pm_session_id {
+                Some(id) => format!(
+                    "— {} · session {session} · {pm} (session {})",
+                    self.detail,
+                    short_session(id)
+                ),
+                None => format!("— {} · session {session}", self.detail),
+            },
+            GithubWriterRole::Pm => format!("— {pm} ({}) · session {session}", self.detail),
         }
     }
 
@@ -332,41 +406,44 @@ pub fn issues_github_writer() -> GithubWriter {
         role: GithubWriterRole::Issues,
         session_id: String::new(),
         phase: "settlement".to_string(),
+        project: None,
+        pm_session_id: None,
     }
 }
 
-/// Build a writer from a named Session. `pm_host` selects the PM signature.
-pub fn github_writer_for_session(
-    session: &gwt_agent::Session,
-    pm_host: Option<&str>,
-) -> Option<GithubWriter> {
-    let name = session.agent_name.as_deref()?.trim();
-    if name.is_empty() {
-        return None;
-    }
-    if let Some(host) = pm_host.map(str::trim).filter(|host| !host.is_empty()) {
-        return Some(GithubWriter {
-            name: name.to_string(),
-            detail: host.to_string(),
-            role: GithubWriterRole::Pm,
-            session_id: session.id.clone(),
-            phase: "write".to_string(),
-        });
-    }
-    let provider = session.display_name.trim();
-    if provider.is_empty() {
-        return None;
-    }
-    Some(GithubWriter {
-        name: name.to_string(),
-        detail: provider.to_string(),
-        role: GithubWriterRole::Agent,
+/// The writer of `session`, which works for the project of `repo`.
+pub fn github_writer_for_session(repo: &Path, session: &gwt_agent::Session) -> GithubWriter {
+    let is_pm = session_is_pm(repo, &session.id);
+    let pm_session_id = (!is_pm).then(|| registered_pm_session(repo)).flatten();
+    let project = (is_pm || pm_session_id.is_some())
+        .then(|| crate::issue_monitor_worker::github_remote_owner_and_repo(repo).ok())
+        .flatten()
+        .map(|(_, name)| name);
+    let detail = if is_pm {
+        crate::process::current_hostname()
+    } else {
+        session.display_name.trim().to_string()
+    };
+    GithubWriter {
+        name: String::new(),
+        detail: if detail.is_empty() {
+            "gwt".to_string()
+        } else {
+            detail
+        },
+        role: if is_pm {
+            GithubWriterRole::Pm
+        } else {
+            GithubWriterRole::Agent
+        },
         session_id: session.id.clone(),
         phase: "write".to_string(),
-    })
+        project,
+        pm_session_id,
+    }
 }
 
-/// Resolve the ambient Session's writer. A missing name leaves the body unchanged.
+/// The writer of this process. A person at a terminal writes unsigned.
 pub fn current_github_writer(repo: &Path) -> Option<GithubWriter> {
     let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     let session_id = session_id.trim();
@@ -377,8 +454,7 @@ pub fn current_github_writer(repo: &Path) -> Option<GithubWriter> {
         &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
     )
     .ok()?;
-    let pm_host = pm_host_for_repo(repo, &session.id);
-    github_writer_for_session(&session, pm_host.as_deref())
+    Some(github_writer_for_session(repo, &session))
 }
 
 /// Whether `session_id` is the registered PM of `repo`'s project.
@@ -393,27 +469,34 @@ pub(crate) fn session_is_pm(repo: &Path, session_id: &str) -> bool {
     })
 }
 
-fn pm_host_for_repo(repo: &Path, session_id: &str) -> Option<String> {
-    if session_id.is_empty() || !session_is_pm(repo, session_id) {
-        return None;
-    }
-    let host = crate::process::current_hostname();
-    (!host.is_empty()).then_some(host)
+/// The session of the PM of `repo`'s project.
+fn registered_pm_session(repo: &Path) -> Option<String> {
+    let prefs = crate::pm_registry::pm_prefs_path_for_repo_path(repo);
+    let own = crate::pm_registry::load_pm_prefs(&prefs)
+        .ok()
+        .and_then(|prefs| prefs.registration);
+    own.or_else(|| {
+        let key = crate::pm_registry::pm_repository_key(repo)?;
+        crate::pm_registry::pm_registrations_for_repository(&key)
+            .into_iter()
+            .map(|record| record.registration)
+            .next()
+    })
+    .map(|registration| registration.session_id)
 }
 
-/// Append one writer signature. The same writer is not added twice.
+/// Append one writer signature. The same writer is not added twice, and of
+/// several later writers only the last one stays beside the first.
 pub fn stamp_github_body(body: &str, writer: Option<&GithubWriter>) -> String {
     let Some(writer) = writer else {
         return body.to_string();
     };
-    if writer.name.trim().is_empty() || writer.detail.trim().is_empty() {
-        return body.to_string();
-    }
     let visible = writer.visible_line();
     let already_signed = body.lines().any(|line| line.trim() == visible)
-        || named_records_in(body)
-            .iter()
-            .any(|record| record.name == writer.name && record.provider == writer.detail);
+        || (!writer.session_id.is_empty()
+            && named_records_in(body)
+                .iter()
+                .any(|record| record.session_id == writer.session_id));
     if already_signed {
         return body.to_string();
     }
@@ -424,14 +507,35 @@ pub fn stamp_github_body(body: &str, writer: Option<&GithubWriter>) -> String {
         phase: writer.phase.clone(),
         pr_number: None,
         role: Some(writer.role_token().to_string()),
+        project: writer.project.clone(),
+        pm_session_id: writer.pm_session_id.clone(),
     };
     let metadata = serde_json::to_string(&record).expect("github writer metadata serializes");
-    let trimmed = body.trim_end();
+    let kept = without_last_editor(body);
+    let trimmed = kept.trim_end();
     if trimmed.is_empty() {
         format!("{NAMED_ACTIVITY_PREFIX}{metadata} -->\n{visible}\n")
     } else {
         format!("{trimmed}\n\n{NAMED_ACTIVITY_PREFIX}{metadata} -->\n{visible}\n")
     }
+}
+
+/// `body` without the signature of its latest editor. The first writer's
+/// stays, so a body that many sessions edit does not grow with each of them.
+fn without_last_editor(body: &str) -> String {
+    let lines: Vec<&str> = body.lines().collect();
+    let written = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(at, line)| Some((at, named_record_in(line)?)))
+        .skip(1)
+        .filter(|(_, record)| record.phase == "write");
+    let Some((at, record)) = written.last() else {
+        return body.to_string();
+    };
+    let visible = writer_from_record(&record).visible_line();
+    let end = at + 1 + usize::from(lines.get(at + 1).is_some_and(|line| line.trim() == visible));
+    [&lines[..at], &lines[end..]].concat().join("\n")
 }
 
 fn named_record(
@@ -443,26 +547,24 @@ fn named_record(
         return None;
     }
     Some(NamedIssueRecord {
-        name: session.agent_name.as_deref()?.trim().to_string(),
         provider: session.display_name.clone(),
         session_id: session.id.clone(),
         phase: phase.to_string(),
         pr_number,
-        role: None,
+        ..Default::default()
     })
-    .filter(|record| !record.name.is_empty())
+}
+
+fn named_record_in(line: &str) -> Option<NamedIssueRecord> {
+    let json = line
+        .trim()
+        .strip_prefix(NAMED_ACTIVITY_PREFIX)?
+        .strip_suffix(" -->")?;
+    serde_json::from_str(json).ok()
 }
 
 fn named_records_in(body: &str) -> Vec<NamedIssueRecord> {
-    body.lines()
-        .filter_map(|line| {
-            let json = line
-                .trim()
-                .strip_prefix(NAMED_ACTIVITY_PREFIX)?
-                .strip_suffix(" -->")?;
-            serde_json::from_str(json).ok()
-        })
-        .collect()
+    body.lines().filter_map(named_record_in).collect()
 }
 
 fn named_record_from_body(body: &str) -> Option<NamedIssueRecord> {
@@ -487,6 +589,8 @@ fn writer_from_record(record: &NamedIssueRecord) -> GithubWriter {
         role,
         session_id: record.session_id.clone(),
         phase: record.phase.clone(),
+        project: record.project.clone(),
+        pm_session_id: record.pm_session_id.clone(),
     }
 }
 
@@ -508,16 +612,17 @@ fn record_named_comment<C: gwt_github::IssueClient + ?Sized>(
             ))
         }
     };
-    if snapshot
+    let told = snapshot
         .comments
         .iter()
         .filter_map(|comment| named_record_from_body(&comment.body))
-        .any(|existing| {
-            existing.name == record.name
-                && existing.phase == record.phase
-                && existing.pr_number == record.pr_number
-        })
-    {
+        .rfind(|existing| existing.phase == record.phase && existing.pr_number == record.pr_number)
+        .is_some_and(|last| {
+            last.session_id == record.session_id
+                // Starting the same tool again is no news.
+                || (record.phase == ASSIGNMENT && last.provider == record.provider)
+        });
+    if told {
         return Ok(false);
     }
     let metadata = serde_json::to_string(&record).expect("named Issue metadata serializes");
@@ -528,31 +633,40 @@ fn record_named_comment<C: gwt_github::IssueClient + ?Sized>(
     Ok(true)
 }
 
-/// Append a durable assignment after the named Session has successfully launched.
+const ASSIGNMENT: &str = "assignment";
+
+/// Append a durable note that a session works on the Issue. `previous_tool`
+/// is the tool of the session it took the work over from.
 /// Call from the launch worker, never from the GUI event loop.
 pub fn record_named_issue_assignment<C: gwt_github::IssueClient + ?Sized>(
     client: &C,
     session: &gwt_agent::Session,
-    previous_name: Option<&str>,
+    previous_tool: Option<&str>,
 ) -> Result<bool, gwt_github::ApiError> {
-    let Some(record) = named_record(session, "assignment", None) else {
+    let Some(record) = named_record(session, ASSIGNMENT, None) else {
         return Ok(false);
     };
-    let previous_name = previous_name.map(str::trim).filter(|name| !name.is_empty());
-    if previous_name == Some(record.name.as_str()) {
+    let previous_tool = previous_tool.map(str::trim).filter(|tool| !tool.is_empty());
+    if previous_tool == Some(record.provider.as_str()) {
         return Ok(false);
     }
-    let narrative = match previous_name {
-        Some(previous) => format!(
-            "{previous} から {} に引き継ぎ（{}）。",
-            record.name, record.provider
-        ),
-        None => format!("{}（{}）が担当を開始。", record.name, record.provider),
+    let who = session_label(&record);
+    let narrative = match previous_tool {
+        Some(previous) => format!("{previous} から {who}に引き継ぎ。"),
+        None => format!("{who}が作業を開始。"),
     };
     record_named_comment(client, session, record, &narrative)
 }
 
-/// Name the producing agent in the owner's append-only GitHub history.
+fn session_label(record: &NamedIssueRecord) -> String {
+    format!(
+        "{}（session {}）",
+        record.provider,
+        short_session(&record.session_id)
+    )
+}
+
+/// Name the producing session in the owner's append-only GitHub history.
 pub fn record_named_issue_activity<C: gwt_github::IssueClient + ?Sized>(
     client: &C,
     session: &gwt_agent::Session,
@@ -566,18 +680,15 @@ pub fn record_named_issue_activity<C: gwt_github::IssueClient + ?Sized>(
         return Ok(false);
     };
     let narrative = match activity {
-        NamedIssueActivity::PrCreated { number } => format!(
-            "{} が対応し、PR #{number} を作成（{}）。",
-            record.name, record.provider
-        ),
-        NamedIssueActivity::Completed => {
-            format!("{} が対応を完了（{}）。", record.name, record.provider)
+        NamedIssueActivity::PrCreated { number } => {
+            format!("{}が PR #{number} を作成。", session_label(&record))
         }
+        NamedIssueActivity::Completed => format!("{}が対応を完了。", session_label(&record)),
     };
     record_named_comment(client, session, record, &narrative)
 }
 
-/// Keep an immutable name/provider snapshot with the PR, independent of a live pane.
+/// Keep the producing session with the PR, independent of a live pane.
 pub fn with_named_pr_author(body: &str, session: Option<&gwt_agent::Session>) -> String {
     let Some(session) = session else {
         return body.to_string();
@@ -589,10 +700,7 @@ pub fn with_named_pr_author(body: &str, session: Option<&gwt_agent::Session>) ->
         .project_state_root
         .as_deref()
         .unwrap_or(session.worktree_path.as_path());
-    let pm_host = pm_host_for_repo(repo, &session.id);
-    let Some(mut writer) = github_writer_for_session(session, pm_host.as_deref()) else {
-        return body.to_string();
-    };
+    let mut writer = github_writer_for_session(repo, session);
     writer.phase = "pr_author".to_string();
     stamp_github_body(body, Some(&writer))
 }
@@ -663,6 +771,12 @@ pub fn apply_resume_identity_to_session(
             .get("GWT_AGENT_NAME")
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
+    }
+    if session.took_over_from.is_none() {
+        session.took_over_from = config
+            .env_vars
+            .get(crate::conversation_move::TOOK_OVER_FROM_ENV)
+            .cloned();
     }
     if session.model_rank.is_none() {
         session.model_rank = config.env_vars.get("GWT_AGENT_MODEL_RANK").cloned();
@@ -861,14 +975,16 @@ mod tests {
         let mut session =
             gwt_agent::Session::new("/tmp/work", "work/issue-42", gwt_agent::AgentId::Codex);
         session.linked_issue_number = Some(42);
-        session.agent_name = Some("ハヤテ".into());
+        session.id = "first-session".into();
         assert!(record_named_issue_assignment(&client, &session, None).unwrap());
+        assert!(!record_named_issue_assignment(&client, &session, None).unwrap());
+        session.id = "restarted".into();
         assert!(!record_named_issue_assignment(&client, &session, None).unwrap());
         let mut successor = session.clone();
         successor.id = "successor".into();
-        successor.agent_name = Some("ミオ".into());
-        assert!(record_named_issue_assignment(&client, &successor, Some("ハヤテ")).unwrap());
-        assert!(!record_named_issue_assignment(&client, &successor, Some("ミオ")).unwrap());
+        successor.display_name = "Claude Code".into();
+        assert!(record_named_issue_assignment(&client, &successor, Some("Codex")).unwrap());
+        assert!(!record_named_issue_assignment(&client, &successor, Some("Claude Code")).unwrap());
         assert!(record_named_issue_activity(
             &client,
             &successor,
@@ -885,94 +1001,114 @@ mod tests {
         );
         let comments = client.comments(IssueNumber(42));
         assert_eq!(comments.len(), 4);
-        assert!(comments[0].body.contains("ハヤテ（Codex）が担当を開始"));
-        assert!(comments[1].body.contains("ハヤテ から ミオ に引き継ぎ"));
-        assert!(comments[2].body.contains("ミオ が対応し、PR #43 を作成"));
-        assert!(comments[3].body.contains("ミオ が対応を完了"));
+        assert!(comments[0]
+            .body
+            .contains("Codex（session first-se）が作業を開始"));
+        assert!(comments[1]
+            .body
+            .contains("Codex から Claude Code（session successo）に引き継ぎ"));
+        assert!(comments[2].body.contains("が PR #43 を作成"));
+        assert!(comments[3].body.contains("が対応を完了"));
+
+        // The work goes back to the first tool.
+        assert!(record_named_issue_assignment(&client, &session, Some("Claude Code")).unwrap());
+        assert!(!record_named_issue_assignment(&client, &session, None).unwrap());
+        let comments = client.comments(IssueNumber(42));
+        assert_eq!(comments.len(), 5);
+        assert!(comments[4].body.contains("Claude Code から Codex"));
     }
 
     #[test]
-    fn named_pr_body_keeps_the_assigned_name_and_provider_snapshot() {
+    fn named_pr_body_keeps_the_producing_session() {
         let mut session =
             gwt_agent::Session::new("/tmp/work", "work/issue-42", gwt_agent::AgentId::Codex);
-        session.agent_name = Some("Maya".into());
+        session.id = "1a2b3c4d-5e6f".into();
         let body = with_named_pr_author("Existing body", Some(&session));
         assert!(body.starts_with("Existing body"));
-        assert!(body.contains("— Maya（Codex）"));
+        assert!(body.contains("— Codex · session 1a2b3c4d\n"));
         assert!(body.contains("\"phase\":\"pr_author\""));
         assert_eq!(with_named_pr_author(&body, Some(&session)), body);
         assert_eq!(with_named_pr_author("legacy", None), "legacy");
     }
 
-    fn agent_writer(name: &str, provider: &str) -> GithubWriter {
+    fn agent_writer(session: &str) -> GithubWriter {
         GithubWriter {
-            name: name.to_string(),
-            detail: provider.to_string(),
+            name: String::new(),
+            detail: "Claude Code".to_string(),
             role: GithubWriterRole::Agent,
-            session_id: "session-1".to_string(),
+            session_id: session.to_string(),
             phase: "write".to_string(),
+            project: Some("tool".to_string()),
+            pm_session_id: Some("5f0c1a2b-pm".to_string()),
         }
     }
 
+    fn lines(body: &str, visible: &str) -> usize {
+        body.lines().filter(|line| line.trim() == visible).count()
+    }
+
     #[test]
-    fn github_body_signature_names_the_agent_once_and_skips_an_unnamed_writer() {
-        let writer = agent_writer("サクラ", "Claude Code");
+    fn github_body_signature_names_the_session_and_its_pm_once() {
+        const LINE: &str = "— Claude Code · session 1a2b3c4d · PM of tool (session 5f0c1a2b)";
+        let writer = agent_writer("1a2b3c4d-agent");
         let stamped = stamp_github_body("本文", Some(&writer));
         assert!(stamped.starts_with("本文\n\n<!-- gwt-agent-work "));
         assert!(stamped.contains("\"role\":\"agent\""));
-        assert_eq!(
-            stamped
-                .lines()
-                .filter(|line| line.trim() == "— サクラ（Claude Code）")
-                .count(),
-            1
-        );
+        assert!(!stamped.contains("\"name\""));
+        assert_eq!(lines(&stamped, LINE), 1);
         assert_eq!(stamp_github_body(&stamped, Some(&writer)), stamped);
         let edited = stamped.replace("本文", "更新した本文");
         assert_eq!(stamp_github_body(&edited, Some(&writer)), edited);
         assert_eq!(stamp_github_body("人間の本文", None), "人間の本文");
-        assert_eq!(
-            stamp_github_body("空の担当者", Some(&agent_writer("", "Claude Code"))),
-            "空の担当者"
-        );
+    }
+
+    #[test]
+    fn github_body_keeps_its_first_writer_and_the_latest_editor() {
+        let mut body = "本文".to_string();
+        for session in ["author", "second", "third"] {
+            body = stamp_github_body(&body, Some(&agent_writer(session)));
+        }
+        let sessions: Vec<_> = named_records_in(&body)
+            .into_iter()
+            .map(|record| record.session_id)
+            .collect();
+        assert_eq!(sessions, ["author", "third"]);
+        assert_eq!(body.matches("— Claude Code").count(), 2, "{body}");
+        assert!(body.starts_with("本文\n"));
+    }
+
+    /// A body from the time when agents had names stays as it was.
+    #[test]
+    fn github_body_keeps_an_old_named_author() {
+        let old = "説明\n\n<!-- gwt-agent-work {\"name\":\"Maya\",\"provider\":\"Codex\",\"session_id\":\"s\",\"phase\":\"pr_author\",\"role\":\"agent\"} -->\n— Maya（Codex）\n";
+        let body = preserve_named_pr_author("書き直した説明", old);
+        assert_eq!(lines(&body, "— Maya（Codex）"), 1);
+        assert_eq!(preserve_named_pr_author(&body, old), body);
     }
 
     #[test]
     fn github_body_signature_uses_the_pm_host_and_issues_writer() {
+        const PM: &str = "— PM of tool (ccs-win-125) · session 5f0c1a2b";
         let pm = GithubWriter {
-            name: "ソノ・キムラ".to_string(),
             detail: "ccs-win-125".to_string(),
             role: GithubWriterRole::Pm,
-            session_id: "pm-1".to_string(),
-            phase: "write".to_string(),
+            pm_session_id: None,
+            ..agent_writer("5f0c1a2b-pm")
         };
         let stamped = stamp_github_body("裁定", Some(&pm));
-        assert!(stamped.contains("\"role\":\"pm\""));
-        assert_eq!(
-            stamped
-                .lines()
-                .filter(|line| line.trim() == "— PM ソノ・キムラ（ccs-win-125）")
-                .count(),
-            1
-        );
+        assert!(github_body_is_stamped_by_pm(&stamped, "5f0c1a2b-pm"));
+        assert_eq!(lines(&stamped, PM), 1);
         let issues = issues_github_writer();
         let settlement = stamp_github_body("close します", Some(&issues));
-        assert_eq!(
-            settlement
-                .lines()
-                .filter(|line| line.trim() == "— gwt Issues")
-                .count(),
-            1
-        );
+        assert_eq!(lines(&settlement, "— gwt Issues"), 1);
         assert!(settlement.contains("\"role\":\"issues\""));
         assert_eq!(stamp_github_body(&settlement, Some(&issues)), settlement);
         let both = stamp_github_body(&stamped, Some(&issues));
-        assert!(both.contains("— PM ソノ・キムラ（ccs-win-125）"));
-        assert!(both.contains("— gwt Issues"));
+        assert_eq!((lines(&both, PM), lines(&both, "— gwt Issues")), (1, 1));
     }
 
     #[test]
-    fn current_github_writer_reads_the_named_session_and_pm_registration() {
+    fn current_github_writer_reads_the_session_and_pm_registration() {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -980,14 +1116,28 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/octo/tool.git",
+            ],
+        ] {
+            assert!(gwt_core::process::run_git_logged(args, Some(&repo))
+                .unwrap()
+                .status
+                .success());
+        }
         let _unset =
             gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         assert!(current_github_writer(&repo).is_none());
         drop(_unset);
 
-        let mut session =
+        // The agent has no name, and its writes are signed all the same.
+        let session =
             gwt_agent::Session::new(&repo, "work/issue-7707", gwt_agent::AgentId::GrokBuild);
-        session.agent_name = Some("テツヤ".into());
         session
             .save(&gwt_core::paths::gwt_sessions_dir())
             .expect("save session");
@@ -995,41 +1145,40 @@ mod tests {
             gwt_agent::GWT_SESSION_ID_ENV,
             &session.id,
         );
-        let writer = current_github_writer(&repo).expect("named session");
+        let writer = current_github_writer(&repo).expect("session");
         assert_eq!(writer.role, GithubWriterRole::Agent);
-        assert_eq!(writer.name, "テツヤ");
         assert_eq!(writer.detail, "Grok Build");
+        assert_eq!((writer.project, writer.pm_session_id), (None, None));
 
-        session.agent_name = None;
-        session
-            .save(&gwt_core::paths::gwt_sessions_dir())
-            .expect("save unnamed session");
-        assert!(current_github_writer(&repo).is_none());
+        let register = |session_id: &str| {
+            let prefs_path = crate::pm_registry::pm_prefs_path_for_repo_path(&repo);
+            std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
+            crate::pm_registry::save_pm_prefs(
+                &prefs_path,
+                &crate::pm_registry::PmPrefs {
+                    registration: Some(crate::pm_registry::PmRegistration {
+                        session_id: session_id.into(),
+                        agent_id: "grok".into(),
+                        worktree_path: repo.display().to_string(),
+                        created_at: None,
+                        consecutive_crashes: 0,
+                        next_not_before: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("save pm prefs");
+        };
+        register("the-pm");
+        let writer = current_github_writer(&repo).expect("session");
+        assert_eq!(writer.role, GithubWriterRole::Agent);
+        assert_eq!(writer.project.as_deref(), Some("tool"));
+        assert_eq!(writer.pm_session_id.as_deref(), Some("the-pm"));
 
-        session.agent_name = Some("ソノ・キムラ".into());
-        session
-            .save(&gwt_core::paths::gwt_sessions_dir())
-            .expect("save pm session");
-        let prefs_path = crate::pm_registry::pm_prefs_path_for_repo_path(&repo);
-        std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
-        crate::pm_registry::save_pm_prefs(
-            &prefs_path,
-            &crate::pm_registry::PmPrefs {
-                registration: Some(crate::pm_registry::PmRegistration {
-                    session_id: session.id.clone(),
-                    agent_id: "grok".into(),
-                    worktree_path: repo.display().to_string(),
-                    created_at: None,
-                    consecutive_crashes: 0,
-                    next_not_before: None,
-                }),
-                ..Default::default()
-            },
-        )
-        .expect("save pm prefs");
+        register(&session.id);
         let pm = current_github_writer(&repo).expect("pm session");
         assert_eq!(pm.role, GithubWriterRole::Pm);
-        assert_eq!(pm.name, "ソノ・キムラ");
+        assert_eq!(pm.project.as_deref(), Some("tool"));
         assert_eq!(pm.detail, crate::process::current_hostname());
         assert!(!pm.detail.is_empty());
     }

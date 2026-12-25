@@ -255,6 +255,20 @@ fn resolve_claude_creds_in(home: &Path, config_dir: Option<&Path>) -> Option<Cla
 /// the value while a sign-in as another account changes it. `None` means the
 /// identity cannot be confirmed.
 pub fn read_profile_account_identity(home: &Path) -> Option<String> {
+    stable_account_identity(&read_profile(home)?)
+}
+
+/// The email address of the account signed in to `home`, to show the person
+/// which one it is. Read from the same metadata; tokens are never read.
+pub fn read_profile_account_email(home: &Path) -> Option<String> {
+    read_profile(home)?["oauthAccount"]["emailAddress"]
+        .as_str()
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+        .map(str::to_owned)
+}
+
+fn read_profile(home: &Path) -> Option<Value> {
     // Claude stores account metadata separately from refreshed OAuth tokens.
     let profile = if home.file_name().is_some_and(|name| name == ".claude") {
         home.with_extension("json")
@@ -263,8 +277,7 @@ pub fn read_profile_account_identity(home: &Path) -> Option<String> {
     };
     fs::read_to_string(profile)
         .ok()
-        .and_then(|body| serde_json::from_str::<Value>(&body).ok())
-        .and_then(|profile| stable_account_identity(&profile))
+        .and_then(|body| serde_json::from_str(&body).ok())
 }
 
 /// Resolve only local credentials/metadata, exposing an opaque fingerprint.
@@ -398,8 +411,62 @@ pub async fn fetch_claude_account(
     }
 }
 
+/// How many answers back a transcript line may still belong to. The lines of
+/// one answer are written close together; a subagent's answers and tool results
+/// can come between them.
+const RECENT_ANSWERS: usize = 32;
+
+/// Which answer an `assistant` line reports, as a hash of its message and
+/// request ids. Claude Code writes one line per content block and repeats the
+/// answer's usage on each, so the lines share one count.
+pub(super) fn answer_key(line: &Value) -> Option<u64> {
+    let id = line
+        .get("message")?
+        .get("id")?
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let request = line.get("requestId").and_then(Value::as_str);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&(id, request), &mut hasher);
+    Some(std::hash::Hasher::finish(&hasher))
+}
+
+/// What was last counted for each of the most recent answers.
+pub(super) struct RecentAnswers<T>(std::collections::VecDeque<(u64, T)>);
+
+impl<T> Default for RecentAnswers<T> {
+    fn default() -> Self {
+        Self(std::collections::VecDeque::new())
+    }
+}
+
+impl<T> RecentAnswers<T> {
+    /// Remember `value` for the answer and return what it replaces. A line
+    /// that names no answer replaces nothing.
+    pub(super) fn replace(&mut self, answer: Option<u64>, value: T) -> Option<T> {
+        let answer = answer?;
+        if let Some((_, counted)) = self.0.iter_mut().rev().find(|(key, _)| *key == answer) {
+            return Some(std::mem::replace(counted, value));
+        }
+        if self.0.len() == RECENT_ANSWERS {
+            self.0.pop_front();
+        }
+        self.0.push_back((answer, value));
+        None
+    }
+
+    pub(super) fn get(&self, answer: u64) -> Option<&T> {
+        self.0
+            .iter()
+            .rev()
+            .find(|(key, _)| *key == answer)
+            .map(|(_, value)| value)
+    }
+}
+
 /// Parse per-session usage from Claude transcript JSONL text.
 pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
+    let mut answers = RecentAnswers::default();
     let mut input = 0u64;
     let mut output = 0u64;
     let mut cache_create = 0u64;
@@ -452,20 +519,24 @@ pub fn parse_claude_transcript(session_id: &str, jsonl: &str) -> SessionUsage {
             .get("cache_read_input_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        input += inp;
-        output += outp;
-        cache_create += cc;
-        cache_read += cr;
+        // A later line of the same answer replaces its earlier counts.
+        let counted = (inp, outp, cc, cr);
+        let previous = answers.replace(answer_key(&obj), counted);
+        let (old_inp, old_outp, old_cc, old_cr) = previous.unwrap_or_default();
+        input = input.saturating_sub(old_inp) + inp;
+        output = output.saturating_sub(old_outp) + outp;
+        cache_create = cache_create.saturating_sub(old_cc) + cc;
+        cache_read = cache_read.saturating_sub(old_cr) + cr;
         measured_cache_create = measured_cache_create
             .zip(
                 usage
                     .get("cache_creation_input_tokens")
                     .and_then(Value::as_u64),
             )
-            .map(|(sum, tokens)| sum + tokens);
+            .map(|(sum, tokens)| sum.saturating_sub(old_cc) + tokens);
         measured_cache_read = measured_cache_read
             .zip(usage.get("cache_read_input_tokens").and_then(Value::as_u64))
-            .map(|(sum, tokens)| sum + tokens);
+            .map(|(sum, tokens)| sum.saturating_sub(old_cr) + tokens);
         // The latest assistant turn's prompt footprint approximates the
         // current context occupancy.
         context_used = Some(inp + cc + cr);

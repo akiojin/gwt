@@ -102,6 +102,8 @@ pub struct PerfRecord {
     startup: Option<super::startup::StartupSample>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dispatch: Option<super::dispatch::DispatchSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    developer_mode: Option<super::developer::Stage>,
 }
 
 impl PerfRecord {
@@ -127,6 +129,7 @@ impl PerfRecord {
             detector_version: None,
             startup: None,
             dispatch: None,
+            developer_mode: super::developer::stage(),
         }
     }
 
@@ -153,6 +156,7 @@ impl PerfRecord {
             detector_version: None,
             startup: None,
             dispatch: None,
+            developer_mode: super::developer::stage(),
         }
     }
 

@@ -2175,6 +2175,7 @@ fn sample_runtime_with_events(
         terminal_convergence_scan_in_flight: false,
         update_drain_scan_in_flight: false,
         update_drain_host_blockers: None,
+        github_limit: Default::default(),
         terminal_close_grace: Duration::from_secs(60),
         work_known_branch_refs: HashMap::new(),
         work_dirty_branches: HashMap::new(),
@@ -10220,8 +10221,10 @@ fn assert_owner_monitor_fresh_successor(
         successor.agent_session_id.is_none(),
         "fresh successor launch config must clear the old resume_session_id",
     );
-    assert_eq!(successor.model.as_deref(), Some("gpt-5.5"));
-    assert_eq!(successor.reasoning_level.as_deref(), Some("high"));
+    // An assigned launch runs at the Issue's own level and reasoning, not at
+    // what the source session used (Issue #9052).
+    assert_eq!(successor.model.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(successor.reasoning_level.as_deref(), Some("medium"));
     assert_eq!(successor.agent_id, gwt_agent::AgentId::Codex);
     assert_eq!(successor.tool_version.as_deref(), Some("1.2.3"));
     assert!(successor.tool_version_selector.is_none());
@@ -13290,6 +13293,8 @@ mod registry_sessions_tests;
 mod restore_launch_tests;
 #[cfg(test)]
 mod runtime_contract_tests;
+#[cfg(test)]
+mod runtime_projection_loss_tests;
 #[cfg(test)]
 mod session_history_tests;
 #[cfg(test)]

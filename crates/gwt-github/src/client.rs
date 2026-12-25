@@ -138,6 +138,10 @@ pub struct CommentOrigin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_login: Option<String>,
     pub created_at: String,
+    /// What GitHub says the author is to the repository. Absent when the
+    /// answer did not carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_association: Option<String>,
 }
 
 impl CommentOrigin {
@@ -157,7 +161,26 @@ impl CommentOrigin {
                 .map(str::to_string)
                 .or_else(|| graphql_author_login(comment)),
             created_at: created_at.to_string(),
+            author_association: comment
+                .get("authorAssociation")
+                .or_else(|| comment.get("author_association"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|association| !association.is_empty())
+                .map(str::to_string),
         })
+    }
+
+    /// Whether a claim by this author counts: someone who can write to the
+    /// repository, or an App, which GitHub lets comment only where a person
+    /// with that right installed it.
+    pub(crate) fn may_claim(&self) -> bool {
+        self.author_association
+            .as_deref()
+            .is_none_or(|association| matches!(association, "OWNER" | "MEMBER" | "COLLABORATOR"))
+            || self
+                .author_login
+                .as_deref()
+                .is_some_and(|login| login.ends_with("[bot]"))
     }
 }
 
@@ -296,6 +319,12 @@ pub trait IssueClient: Send + Sync {
         number: IssueNumber,
         since: Option<&UpdatedAt>,
     ) -> Result<FetchResult, ApiError>;
+
+    /// The account GitHub knows this client as, in the spelling an author has.
+    /// `None` where the transport cannot say.
+    fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
+        Ok(None)
+    }
 
     /// Return the latest assignment, or `None` if absent or subsequently removed.
     fn fetch_label_assignment(

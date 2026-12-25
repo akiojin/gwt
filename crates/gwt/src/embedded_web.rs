@@ -82,7 +82,6 @@ root_js_modules! {
     // self-heal / last-known retention / stale-load guard. app.js imports
     // this at module top level, so the asset MUST be registered or the ES
     // module load fails and the splash hangs.
-    "branch-list-state.js" => "applyBranchEntriesEvent",
     // SPEC-2013 FR-012: close project tab confirm modal renderer.
     "close-project-confirm-modal.js" => "createCloseProjectController",
     "project-execution-policy-model.js" => "createProjectExecutionPolicyModel",
@@ -157,6 +156,8 @@ root_js_modules! {
     // SPEC-2780 — release notes window with version selector.
     "release-notes-window.js" => "createReleaseNotesWindow",
     "bug-report.js" => "createBugReport",
+    // SPEC developer-mode: Settings > Measurement. app.js imports it.
+    "developer-mode.js" => "createDeveloperMode",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.
@@ -201,7 +202,7 @@ root_js_modules! {
     // or the ES module load 404s and the splash hangs.
     "pm-settings-panel.js" => "createPmSettingsPanel",
     "control-explanations.js" => "bindControlExplanations",
-    "pm-chat.js" => "createPmChat",
+    "pm-chat.js" => "createPmWindowModel",
     // Issue #7648 (SPEC #7007 T-030) — Execution environments island host.
     // app.js and provider-usage-surface.js import this at module top level,
     // so the asset MUST be registered or the ES module load 404s and the
@@ -287,6 +288,7 @@ root_js_modules! {
     // Imported by app.js and works-surface.js at module top level.
     "monitor-issues.js" => "monitorIssuePanels",
     "terminal-links.js" => "createTerminalLinkProvider",
+    "terminal-widths.js" => "installServerWidths",
     "terminal-text-preview.js" => "createTerminalTextPreview",
 }
 

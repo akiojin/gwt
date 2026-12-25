@@ -1033,7 +1033,7 @@ fn app_runtime_issue_monitor_enable_reports_missing_origin_detail() {
 }
 
 #[test]
-fn app_runtime_issue_monitor_enable_auto_without_manual_profile() {
+fn app_runtime_issue_monitor_enables_with_a_saved_profile() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1047,7 +1047,7 @@ fn app_runtime_issue_monitor_enable_auto_without_manual_profile() {
     gwt::save_issue_monitor_prefs(
         &prefs_path,
         &gwt::IssueMonitorPrefs {
-            launch_auto: true,
+            launch_profiles: vec![codex_issue_monitor_launch_profile()],
             ..gwt::IssueMonitorPrefs::default()
         },
     )
@@ -1076,7 +1076,7 @@ fn app_runtime_issue_monitor_enable_auto_without_manual_profile() {
             .expect("project state")
             .launch_wizard
             .is_none(),
-        "auto settings must enable directly without a manual profile wizard"
+        "a saved profile enables directly without the wizard"
     );
     let status = events.iter().find_map(|event| match &event.event {
         BackendEvent::IssueMonitorStatus { status } => Some(status),

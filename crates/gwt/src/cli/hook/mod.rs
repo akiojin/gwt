@@ -41,7 +41,10 @@ mod identity;
 pub mod known_workarounds;
 mod overall_pm;
 pub mod pm_loop_stop_check;
+pub mod pm_question_guard;
 pub(crate) mod pm_reporting;
+mod pm_request_intake;
+pub mod pm_source_guard;
 pub mod pm_spec_survey;
 pub mod provider_event;
 pub mod runtime_state;
@@ -294,12 +297,12 @@ impl HookError {
 // points stay reachable via super::hook::* from cli.rs and env.rs.
 // ---------------------------------------------------------------------------
 
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use crate::cli::CliEnv;
 
 fn io_as_api_error(err: io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 pub fn run_hook<E: CliEnv>(env: &mut E, name: &str, rest: &[String]) -> Result<i32, SpecOpsError> {

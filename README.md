@@ -913,12 +913,14 @@ hosts are excluded before repository identity resolution. Its shared candidate
 cache never replaces fresh endpoint and process checks.
 
 `workspace.project_prune` inspects abandoned stores under `~/.gwt/projects`
-without changing them by default. Review its candidate hashes and `manifest_hash`,
-then pass `dry_run:false` with that hash to move eligible stores to
-`~/.gwt/project-quarantine/<id>/`. No files are deleted. Open projects, active
-Sessions, PM stores, recent writes, unknown data and malformed state are retained.
-A dry run reports `protection_changed:true` if the fleet changes during inspection;
-applying always reloads protection and refuses further changes. A changed plan
+without changing them by default. It lists stores that nothing has written to for
+more than 180 days. Review its candidate hashes and `manifest_hash`, then pass
+`dry_run:false` with that hash to move the listed stores to
+`~/.gwt/project-quarantine/<id>/`, or add `ids` to move only some of them. No files
+are deleted. Open projects, active Sessions, PM stores, recent writes, unknown data
+and malformed state are retained. A dry run reports `protection_changed:true` if the
+fleet changes during inspection; applying reloads protection whenever the fleet
+changes and keeps every store that became protected. A changed plan
 requires another dry run. Each quarantine includes a recovery
 manifest; after closing gwt, a store can be moved back to its original hash only
 if that destination is absent.
@@ -1434,7 +1436,8 @@ leaves the pool when it refuses a launch, not when a usage reading predicts it
 will; the exact rules are specified in SPEC
 [#3914](https://github.com/akiojin/gwt/issues/3914)), so one rate-limited
 provider no longer stops the queue. `issue.monitor.status` reports each
-provider's latest usage reading under `provider_usage`, or why there is none.
+provider's latest usage reading under `provider_usage`, one row per account, or
+why there is none.
 Every rate-limit refusal immediately holds its provider. If all candidates
 are held, the queue resumes at the earliest known reset; if every reset is
 unknown, `needs_human_fleet` reports `launch_candidates_exhausted` instead
@@ -1453,45 +1456,13 @@ approval or quota waits, and a replaced or
 settled session prevent the send. The existing PM notification remains available
 if the attempt fails; manually launched sessions are left for their operator.
 
-Automatic profile selection is opt-in with `issue.monitor.tiers.set` and
-`{"auto":true}`. It supplies three tiers without requiring a profile pool:
-Codex Luna / Claude Haiku, Codex Sol / Claude Sonnet, then Codex Astra / Claude
-Opus. Tier indices start at 0. The selected tier is the maximum of the agent
-failure count, the Issue's retained floor, and 1 for a `gwt-spec` Issue, capped
-at the last tier. Retry admission and terminal handling retain their existing
-rules. Eligible providers are selected within each tier using the existing
-pool rules; if none is eligible, the next tier is tried. Normal automatic
-launches start a fresh session to apply the current model and effort. Answered
-handoffs still return to their original session without changing tier history.
-Infrastructure failures and terminations without exit evidence do not raise
-the tier. They still count toward the existing retry budget and backoff.
-
-`issue.monitor.tiers.set` also accepts `tiers`, an ordered array of profile
-arrays. Omitting `tiers` restores the defaults. `{"auto":false}` restores the
-existing manual pool. `issue.monitor.tier.set` with `number` and `tier` raises
-an Issue's persistent minimum tier. `issue.monitor.tiers` reports the
-configuration, Issue history and lowest-tier landing rate (`null` until a
-landing is observed), plus the count of unclassified terminations.
-For a conditional `tiers.set`, read fresh `saved_config` and `config_token`
-from `issue.monitor.status` or `issue.monitor.tiers`, then pass the token as
-`expected_config_token`. A mismatch leaves all preferences unchanged; re-read
-status and reconsider the change, then read back success. The token includes
-saved `launch_auto` and `launch_tiers`. Omitting the guard keeps existing behavior;
-null, blank and non-string guards are rejected. This value comparison does not
-track ABA history.
-For a conditional `tier.set`, pass the same fresh configuration token as
-`expected_config_token`. This prevents applying a tier index after saved settings
-change. Conflicts preserve all preferences; re-read status and reconsider, then
-read back success. The same guard validation and omission behavior apply.
-This guards configuration, without versioning individual overrides or ABA history;
-the existing non-decreasing minimum-tier merge remains in effect.
-`issue.monitor.status` exposes `launch_tier`, `landing_tier`, total `attempts`,
-excluded `non_agent_attempts`, and their difference `tier_input` on each
-observed Issue row.
-Landing means a successful Work `done` update from the matching owner and
-session; closing or cancelling an Issue alone does not count. It measures
-agent-declared completion, so the rate can be optimistic if the PR fails later.
-PR merge is not required for this metric.
+gwt does not raise the model or the reasoning effort after a failure. The PM
+decides each Issue's level, and what to do after a failure. The earlier automatic
+tiers (`issue.monitor.tiers`) are gone; a project's saved values for them stay in
+its settings file and change nothing. `issue.monitor.status` exposes total
+`attempts` and, of those, `non_agent_attempts` (infrastructure failures and
+terminations without exit evidence) on each observed Issue row. Both count toward
+the retry budget and backoff.
 
 `issue.monitor.status` also exposes `event_history`: the newest 100 Monitor
 notifications, ordered oldest first, with an `id`, RFC3339 `recorded_at`,
@@ -1785,6 +1756,19 @@ scan time; unavailable or incomplete observations do not prove full coverage.
 Reported milestone health and confidence remain unverified until supporting
 evidence is connected.
 
+The PM can also delete a finished or mistaken plan record. A goal or milestone
+that other records still point to is kept, and the PM is told which records to
+change first. `pm.plan.status` shows the five latest changes;
+`pm.plan.receipts` lists all of them, including who deleted a record, when and
+why.
+
+When the PM sends a message to an agent, it can ask for a reply within a time
+limit (15 minutes by default). The agent answers accepted, refused with a
+reason, or completed. The PM can list messages that are undelivered, unanswered
+or overdue with `pm.message.read`, and cancel or replace one the agent has not
+taken up yet. An overdue reply is reported to the PM once. A missing reply never
+stops the agent's work, its pull request or its completion.
+
 The registered PM can inspect saved request tracking with `pm.request_tasks.read`.
 Omitting `selector` returns counts; `{"selector":{"kind":"pending"}}` lists
 unclassified source IDs, and `{"selector":{"kind":"tasks","limit":50}}` lists
@@ -1804,8 +1788,8 @@ tracking changes with fresh conditions, review generation and revision checks.
 Uninitialized, unreadable or partially read tracking retains a degraded state;
 it does not establish that no requests remain. Temporary recovery and an empty
 Monitor queue do not complete the original request. This guidance covers saved
-tracking and selected native intake. It does not automatically capture every
-request, launch Issues or change delivery gates.
+tracking and the turns gwt puts in front of it. It does not launch Issues or
+change delivery gates.
 
 After a temporary recovery, return to the unfinished task. Check the original
 goal against the latest progress on linked Issues. If the next step or status
@@ -1897,32 +1881,23 @@ Select **View task details** and enter a **Reason** before making a change.
 - **Cancel task** cancels tracking without stopping agents or changing Issues
   or pull requests.
 
-For selected native intake, the registered PM reads
-`selector:{kind:"native_turns"}` through `pm.request_tasks.read`. The result gives
-the current `provider`, `conversation_id` and eligible turn IDs with
-`prompt_sha256` and server-derived `source_id`, without originals.
-`window_only:true` and `detail` describe a
-bounded conversation window, not complete history or a durable cursor. Use
-`selector:{kind:"native_turn",provider:"<provider>",conversation_id:"<conversation>",id:"<id>"}`
-to read one original and the same `source_id`. Both native selectors work
-independently of unavailable Task tracking.
-First read `selector:{kind:"source",id:"<source_id>"}` to find
-an already saved source and its pending state. Compare its native identity and
-prompt hash before reconciling its classification or tasks without recapturing.
-The ID does not prove persistence or grant authority. Only `missing_source`
-means this source is absent at the returned revision; an unreadable, foreign or
-unauthorized result remains degraded. To preserve an absent selected turn as
-an unclassified pending source,
-call `pm.request_tasks.capture` with `operation_id`, current `expected_revision`,
-`reason`, `provider`, `conversation_id`, `id` and `prompt_sha256`. The server
-resolves the original, source and actor; caller-supplied originals, sources,
-actors and authority are rejected. Resume/replay retains the native source
-identity; identical text with different native IDs remains distinct. Unavailable
-native data, an absent or not-yet-arrived ID, changed selection scope or changed
-digest causes no capture and remains degraded. Capture does not reset an
-unreadable Task store, create a Task or grant instruction or execution authority.
-The PM reads pending sources before using existing `decompose` or
-`classify_non_task`; questions are not execution Tasks.
+What you write to the PM waits as a pending request without the PM doing
+anything. gwt keeps the original words before the PM answers and saves them at
+the end of the turn, on your next message and when a PM starts, once it finds the
+same turn in the conversation the tool recorded. Each turn waits exactly once,
+even if the PM stops before answering or another PM or tool takes over. Questions
+and chat wait too; the PM reads them and uses `decompose` or `classify_non_task`.
+Automatic notices, other projects and sessions that are not the registered PM add
+nothing, and a saved turn grants no instruction or execution authority.
+
+To save one selected turn at once, the registered PM reads
+`selector:{kind:"native_turns"}` through `pm.request_tasks.read`, then the exact
+`selector:{kind:"native_turn",provider:"<provider>",conversation_id:"<conversation>",id:"<id>"}`,
+and calls `pm.request_tasks.capture` with `operation_id`, current
+`expected_revision`, `reason`, `provider`, `conversation_id`, `id` and
+`prompt_sha256`. The server resolves the original, source and actor. These reads
+cover a bounded window (`window_only:true`), not the complete history. A turn that
+is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
 Create an empty private repository (any git remote only you can read works) and
@@ -1950,6 +1925,34 @@ work elsewhere, push its branch, offer it with `pm.shared_work.change`
 it on the other machine with `accept` or `decline`. The other machine becomes
 the holder when it starts the Issue and takes the claim.
 
+`pm.team_work` reads what the other people on the same repository are working
+on. It needs nothing but GitHub, and names the person by GitHub account, the
+machine, the Issue and how long the claim lasts. To show how far your own work
+is as well (state, tool, branch and pull request), add this to
+`~/.gwt/config.toml`. It is off by default: it is written into a comment on the
+Issue, so everyone who can read the repository can read it.
+
+```toml
+[team]
+share_progress = true
+```
+
+Stopped work can be handed to one person. Push its branch, then offer it with
+`pm.team_work.change`
+(`{"issue":123,"action":{"kind":"hand_over","to":"<GitHub account>","branch":"<branch>"}}`).
+For 24 hours, or until that person declines, nobody else can start the Issue.
+They take it by starting the Issue the usual way. `withdraw` takes the offer
+back, and `decline` answers no.
+
+The PMs of two people can also ask each other questions while the Board is
+shared on GitHub Discussions (`[board.discussions] enabled = true`).
+`pm.team_question` lists the open ones, and `pm.team_question.change` asks
+(`{"action":{"kind":"ask","to":"<GitHub account>","text":"...","issue":123}}`),
+answers or closes one. The text stays in the repository's Discussions, so in a
+public repository everybody can read it. After six posts of agents without a
+person, gwt refuses the next one; a comment of a person in that Discussion
+allows six more.
+
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
 Task, even if the source is marked `standing`. The language
@@ -1958,31 +1961,20 @@ rules. The PM records this distinction in the `reason` for `pm.request_tasks.app
 Use `classify_non_task` only if the source contains no task. Completing the
 translation leaves the language preference in effect.
 
-Incoming prompts in the registered PM are preserved before the latest Q&A receipt
-is replaced, including repeated text and questions. These are unverified input
-candidates, not authenticated human sources, Tasks or instruction authority. The
-reporting diagnostic exposes the current candidate ID. Candidates survive later
-prompts and PM replacement; a storage failure is returned as an error.
-The registered PM can discover candidates from every saved PM session through
-`pm.request_tasks.read` with `selector:{kind:"candidates",limit:50}`. Pages return
-only sorted IDs, `inventory_sha256` and `next_after`. Continue with that exact
-`after` and `expected_inventory_sha256`; a changed ID set returns `conflict`, so
-restart from the first page. Start again each cycle to find new observations.
-The token describes the observed ID set, not an atomic snapshot or authentication.
-Use `selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}` to read
-one original with its unverified observation identity and content hash. Missing
-storage, unreadable storage and a missing candidate are distinct results. These
-reads retain the existing PM authority check, work independently of unavailable
-Task tracking and never consume candidates or modify storage. Returned originals
-remain untrusted input. Candidate-to-native identity reconciliation and automatic
-Task intake remain separate work. Candidate text or matching hashes must never
-be used to infer native identity for capture.
-
-The generated PM skill discovers these candidates at startup, on each new human
-turn and in every resident cycle, even when Task tracking is unavailable. It
-reads selected originals and retains incomplete discovery or recovery as degraded
-evidence; candidate text and matching hashes never establish human authority or
-authorize Task changes.
+The words gwt keeps before saving them are removed once the saved request has been
+read back. If the turn cannot be found in the recorded conversation, or saving
+fails, they stay for the next attempt and survive later messages and PM
+replacement. The PM is then told "Unprocessed inputs: N", or that the number is
+unknown when they cannot be read; it is never told that none are left. The
+registered PM lists them through `pm.request_tasks.read` with
+`selector:{kind:"candidates",limit:50}`. Pages return only sorted IDs,
+`inventory_sha256` and `next_after`; continue with that exact `after` and
+`expected_inventory_sha256`, and restart from the first page on `conflict`. Use
+`selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}` to read one
+original. Missing storage, unreadable storage and a missing candidate are distinct
+results. These reads work even while Task tracking is unavailable and change
+nothing. The text is untrusted input: it is not a Task or an instruction, and it
+must never be used to choose a native identity.
 
 Candidate detail reads accept at most 4 MiB of serialized JSON (including escapes),
 matching the PM native conversation record budget. Larger records return
@@ -2720,8 +2712,9 @@ stays readable there and is not imported into the Board.
 
 Talk to the device Project Manager on Home. Answer a pending decision from the
 conversation on Home or open **Decisions** with the PM button in the shared
-header. An answer from either location resolves the same decision. Find project
-PM reports on **Board**. To inspect PM session output, open the terminal from
+header. An answer from either location resolves the same decision. The PM's own
+questions arrive the same way: gwt refuses a choice screen that would open only
+inside the PM's terminal. Find project PM reports on **Board**. To inspect PM session output, open the terminal from
 the issue detail or the project’s Agents surface.
 
 Use **Tasks** on Home to choose an open project and inspect its saved request

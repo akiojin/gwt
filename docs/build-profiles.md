@@ -2,6 +2,7 @@
 
 Issue [#4824](https://github.com/akiojin/gwt/issues/4824) reduces development
 and test build cost without changing optimization levels or release profiles.
+The release profile was changed separately; see [Release profile](#release-profile).
 The test profile inherits the development profile.
 
 ## Settings and tradeoffs
@@ -76,6 +77,37 @@ run on the same source took 200.51 seconds cold and 1.31 seconds warm, with
 5,597,305,665 target bytes. External compiler CPU/duration remained zero.
 This final-set sample is 37.19% faster than the original two-run cold mean;
 the separate profile and native linker comparisons above determine adoption.
+
+## Release profile
+
+The formal release uses `[profile.release]` as it is in `Cargo.toml`: fat LTO
+with one codegen unit, which keeps rustc on one core for most of the build. A
+release candidate is built with thin LTO and 16 units, set in `release.yml`, so
+that a candidate does not hold a macOS runner for an hour. The comparison below
+built `gwt-core` and the other libraries, then
+`gwtd`, then `gwt`, without a cache, on two GitHub-hosted macOS arm64 runners
+(3 cores, 7 GB) on 2026-12-25.
+
+| Setting | Libraries | `gwtd` | `gwt` | Total | `gwt` size | Swap used |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fat, 1 unit | 28:25 | 8:58 | 19:39 | 57:02 | 61.3 MB | 215 MB |
+| thin, 16 units | 10:55 | 4:53 | 7:43 | 23:31 | 74.4 MB | 0 |
+
+The CPU cost of the lighter setting was compared on Linux x86_64 with programs
+built both ways. Instructions were counted once with callgrind and do not vary
+between runs. CPU time is the smallest of 12 interleaved runs, because the
+machine was shared.
+
+| Workload | Instructions, fat | Instructions, thin | Change | CPU time, fat / thin |
+| --- | ---: | ---: | ---: | ---: |
+| Scan and read 3,000 session records (`session_ledger_measure`) | 1,490 M | 1,541 M | +3.4% | 1,430 / 1,403 ms |
+| Load and save 2,700 Works (`work_items_save_probe`) | 32,125 M | 31,420 M | -2.2% | 1,657 / 1,423 ms |
+| Parse 60,000 colored terminal lines (`vt100`) | 1,965 M | 1,952 M | -0.7% | 487 / 503 ms |
+
+A CPU share of 5% would move by at most 0.2 points if all of it were the first
+workload. These workloads give no reason to expect a different result on a
+candidate than on the formal release.
+Compressed, `gwtd` is 23.6 MB instead of 22.3 MB on Linux.
 
 ## CI observation and reproduction
 

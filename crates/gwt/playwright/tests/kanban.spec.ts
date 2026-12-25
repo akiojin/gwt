@@ -1987,9 +1987,9 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       await installKnowledgeSelectionBackend(page, {
         ...surface,
         theme: testInfo.project.name.includes("light") ? "light" : "dark",
-        // The warm-up is answered at once. Then the first request (row A) is
-        // answered last; row B's reply overtakes it by 350 ms.
-        detailDelayPlan: [0, 400, 50],
+        // The first request (row A) is answered last; row B's reply overtakes
+        // it by 350 ms.
+        detailDelayPlan: [400, 50],
       });
 
       await page.goto(APP_URL);
@@ -2000,11 +2000,6 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       await expect(page.locator('.surface-knowledge .knowledge-virtual-spacer')).not.toHaveCount(0);
       expect(await page.locator(".surface-knowledge .knowledge-row").count()).toBeLessThan(200);
 
-      // The budget is for a selection on a page in use, as in the measurement
-      // above: the first selection of a page also pays for starting up.
-      await clickKnowledgeRow(page, SELECTION_FIRST_NUMBER + 12);
-      await page.waitForFunction(() => window.__kbFixture.deliveredDetails === 1);
-
       const first = SELECTION_FIRST_NUMBER + 3;
       const second = SELECTION_FIRST_NUMBER + 21;
       const result = await runReversedKnowledgeSelection(page, {
@@ -2013,8 +2008,14 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
         observeMs: 1100,
       });
 
-      expect(result.secondSettleMs).toBeGreaterThanOrEqual(0);
-      expect(result.secondSettleMs).toBeLessThan(SELECTION_P95_BUDGET_MS);
+      // B is selected before its click handler returns, so neither reply can
+      // be what selected it. The time budget is a p95 over 30 selections and
+      // is measured in the test above; one selection cannot be held to it.
+      expect(result.secondSync).toEqual({
+        identity: second,
+        selected: second,
+        loadingPlaceholder: true,
+      });
       expect(result.finalIdentity).toBe(second);
       expect(result.finalSelected).toBe(second);
       expect(result.finalBodyHasSecond).toBe(true);
@@ -2023,7 +2024,7 @@ test.describe("SPEC #3170 immediate selection under delayed and reversed respons
       expect(result.mismatchedFrames).toBe(0);
       // Both replies must have been delivered for the assertion above to mean
       // anything: B at ~50 ms and A's stale answer at ~400 ms.
-      expect(result.deliveredDetails).toBe(3);
+      expect(result.deliveredDetails).toBe(2);
     });
 
     test(`${surface.label}: silent semantic retry keeps one search in flight and survives row clicks`, async ({
@@ -2235,10 +2236,9 @@ async function runReversedKnowledgeSelection(page, { first, second, observeMs })
         throw new Error("reversed-order fixture rows are not rendered");
       }
       const started = performance.now();
-      let secondSettleMs = -1;
+      let secondSync = null;
       observer.expected = a;
       rowA.click();
-      let clickedSecondAt = -1;
       for (;;) {
         await probe.nextFrame();
         observer.frames += 1;
@@ -2247,9 +2247,6 @@ async function runReversedKnowledgeSelection(page, { first, second, observeMs })
           observer.mismatchedFrames += 1;
         }
         if (observer.expected === b) {
-          if (secondSettleMs < 0 && identity === b) {
-            secondSettleMs = performance.now() - clickedSecondAt;
-          }
           if (probe.bodyIncludes(`Detail body for #${a}`)) {
             observer.staleBodyFrames += 1;
           }
@@ -2259,8 +2256,12 @@ async function runReversedKnowledgeSelection(page, { first, second, observeMs })
           const rowB = await probe.rowFor(b);
           if (!rowB) throw new Error(`row ${b} is not rendered`);
           observer.expected = b;
-          clickedSecondAt = performance.now();
           rowB.click();
+          secondSync = {
+            identity: probe.identity(),
+            selected: probe.selectedNumber(),
+            loadingPlaceholder: probe.loadingPlaceholder(),
+          };
           continue;
         }
         if (elapsed >= window_) {
@@ -2268,7 +2269,7 @@ async function runReversedKnowledgeSelection(page, { first, second, observeMs })
         }
       }
       return {
-        secondSettleMs,
+        secondSync,
         frames: observer.frames,
         mismatchedFrames: observer.mismatchedFrames,
         staleBodyFrames: observer.staleBodyFrames,

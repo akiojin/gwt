@@ -4,6 +4,7 @@
 //! - [`client::AIClient`] — OpenAI Responses API client with retry logic
 //! - [`branch_suggest`] — AI-powered branch name suggestions
 //! - [`issue_classify`] — AI-powered issue classification
+//! - [`model_endpoint`] — What a local model server offers and speaks
 //! - [`session_converter`] — Session format conversion between agents
 //! - [`error::AIError`] — Unified error type
 
@@ -11,6 +12,7 @@ pub mod branch_suggest;
 pub mod client;
 pub mod error;
 pub mod issue_classify;
+pub mod model_endpoint;
 pub mod models_probe;
 pub mod session_converter;
 pub mod work_summary;
@@ -19,6 +21,9 @@ pub use branch_suggest::{parse_suggestions, suggest_branch_name};
 pub use client::{AIClient, ChatMessage};
 pub use error::AIError;
 pub use issue_classify::{classify_issue, parse_classify_response};
+pub use model_endpoint::{
+    look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook, EndpointProblem,
+};
 pub use models_probe::{
     is_valid_base_url, list_model_ids_blocking, list_models_blocking, parse_models_response,
     ModelInfo, ProbeError, PROBE_TIMEOUT,

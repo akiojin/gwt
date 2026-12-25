@@ -60,6 +60,10 @@ criteria:
     impl:
       - scripts/spec-bindings.mjs
       - .github/workflows/lint.yml
+  FR-041:
+    impl:
+      - scripts/release_spec_evidence.mjs
+      - .github/workflows/release.yml
   FR-040:
     impl:
       - scripts/spec_version_notice.mjs
@@ -151,6 +155,12 @@ criteria:
       - scripts/spec-bindings.mjs
     verify:
       - scripts/spec-bindings.test.mjs
+  AC-025:
+    impl:
+      - scripts/release_spec_evidence.mjs
+      - .github/workflows/release.yml
+    verify:
+      - scripts/release_spec_evidence.test.mjs
   AC-024:
     impl:
       - scripts/spec_version_notice.mjs

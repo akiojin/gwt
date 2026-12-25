@@ -3773,7 +3773,7 @@ query($owner:String!,$repo:String!,$number:Int!,$after:String){
         number title body state updatedAt author{login __typename}
         labels(first:50){nodes{name}}
         comments(first:100, after:$after){
-          nodes{databaseId body createdAt updatedAt author{login __typename}}
+          nodes{databaseId body createdAt updatedAt authorAssociation author{login __typename}}
           pageInfo{ hasNextPage endCursor }
         }
       }
@@ -3962,6 +3962,18 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
             }
             cursor = Some(next_cursor.to_string());
         }
+    }
+
+    fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
+        let answer = self.graphql(
+            "query{ viewer{ login } rateLimit{ cost remaining resetAt nodeCount } }",
+            json!({}),
+        )?;
+        Ok(answer
+            .pointer("/data/viewer/login")
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty())
+            .map(str::to_string))
     }
 
     fn fetch_label_assignment(

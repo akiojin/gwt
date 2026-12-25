@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 11
+version: 13
 revision: 1
 status: current
 depends_on: []
@@ -33,7 +33,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 
 リリースフロー全体像：develop（バージョン更新・CHANGELOG 更新・コミット）→ PR（develop → main）→ main（マージ）→ CI 自動実行（release.yml）→ GitHub Release（タグ・バイナリ・CHANGELOG）+ npm publish。develop → main は一方通行。main → develop の同期は行わない。
 
-前提：本仕様は #1927（インフラ SPEC）のビルド配布部分を継承・拡張したもの。Conventional Commits でコミットメッセージを管理（commitlint で CI 強制）。Cargo.toml の `workspace.package.version` がバージョンの唯一のソース。main への PR は develop からのみ許可（pr-source-check.yml で CI 強制）。
+前提：本仕様は #1927（インフラ SPEC）のビルド配布部分を継承・拡張したもの。Conventional Commits でコミットメッセージを管理（commitlint を手元の commit-msg hook で強制。FR-005）。Cargo.toml の `workspace.package.version` がバージョンの唯一のソース。main への PR は develop からのみ許可（pr-source-check.yml で CI 強制）。
 
 ## 対象外
 
@@ -130,7 +130,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-002**: npm パッケージ `@akiojin/gwt` の postinstall スクリプトが GitHub Releases からバイナリをダウンロードする。postinstall がスキップされた場合（bunx 等）、`bin/gwt.cjs` ラッパーが初回実行時にオンデマンドでダウンロードする。（廃止済み：npm と bunx での配布は 2026-05-21 の変更（コミット c8d269c072「npm の配布経路を外す」）で製品から無くなった。配布は GitHub Releases の installer と portable archive で行う。削除せず明記して残す）
 - **FR-003**: Conventional Commits を解析してバージョンを判定する（feat→minor、fix→patch、!→major、それ以外→patch）。※転記注記 (1) 参照：現行規約と FR-RA2 により major 判定は置き換えられている。
 - **FR-004**: `Cargo.toml` の `workspace.package.version` がバージョンの唯一のソース。全 crate は `version.workspace = true` で統一される。`package.json` のバージョンも同期する。（廃止済み：この行のうち、npm・bunx・`package.json` に関わる部分。npm の配布は 2026-05-21 に製品から無くなった。ほかの部分は有効）
-- **FR-005**: commitlint により Conventional Commits 形式が CI およびローカル（husky commit-msg hook）で強制される。
+- **FR-005**: commitlint により Conventional Commits 形式がローカル（husky commit-msg hook）で強制される。CI は形式の違反で落とさない。develop 向けの pull request では検査自体を動かさない（`specs/ci/pr-ci-throughput.md` FR-023）。
 
 ### /release プロセス
 
@@ -195,7 +195,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-RC3**: RC リリースの版番号は、どのビルドから作られたかを 1 つに特定できる形で付ける。形は `vX.Y.Z-rc.N` とする。`X.Y.Z` は、直前の正式リリースからそのコミットまでの変更で決まる、次の正式リリースの版番号である（FR-RA2 の `bump=auto` と同じ決め方）。`N` は、その `X.Y.Z` の RC に 1 から順に付ける連番である。RC のタグは、その RC を作った develop のコミットに付ける。（Issue #8213「マージ／ビルド単位の採番」）
 - **FR-RC4**: RC はビルド単位で出す。Release ワークフローは develop への push ごとに起動し、同じブランチでは 1 つずつ実行する。実行中のビルドは、新しい push が来ても取り消さない。待っている間に来た push は最新の 1 つにまとまり、その実行がまとめて含める。タグ作成後、公開の前に止まった実行はタグだけを残す。プレリリースが公開されていないタグは、直前の RC と数えない。次の場合は RC を出さない。(1) 直前に公開した RC（その版番号の RC がまだ無ければ直前の正式リリース）から、変更ファイルが 1 つも無いか、すべて `specs/` 配下の Markdown である。(2) Prepare Release が版番号を上げたコミットが develop にあり、その版番号の正式タグがまだ無い。（Issue #8213）
 - **FR-RC11**: RC は、そのコミットで Build と Test の検査がすべて成功した後に限り公開する。検査は Release ワークフローの中で実行する（`specs/ci/pr-ci-throughput.md` FR-024）。検査に落ちた場合はタグだけが残り、FR-RC4 の「公開の前に止まった実行」と同じに扱う。正式リリースは、main 向けの Release PR が同じ検査を通っているため、繰り返さない。（Issue #5170）
-- **FR-RC5**: RC の配布物は、正式リリースと同じ資産（FR-001、installer-and-update の asset 契約）を持つ。RC のバイナリは、自分の版番号として RC の版番号を返す。develop の `Cargo.toml` の版番号は正式リリースの版番号のままにし、RC の版番号はビルド用の作業コピーの中だけで当てる。Windows の MSI の版番号は数字だけなので `X.Y.Z` とし、同じ版番号の MSI による置き換え（RC から次の RC、RC から正式リリース）を許す。（Issue #8213）
+- **FR-RC5**: RC の配布物は、正式リリースと同じ資産（FR-001、installer-and-update の asset 契約）を持つ。RC のバイナリは、自分の版番号として RC の版番号を返す。develop の `Cargo.toml` の版番号は正式リリースの版番号のままにし、RC の版番号はビルド用の作業コピーの中だけで当てる。Windows の MSI の版番号は数字だけなので `X.Y.Z` とし、同じ版番号の MSI による置き換え（RC から次の RC、RC から正式リリース）を許す。RC は、組み立てを短くするために、仕上げの最適化を正式リリースより軽くしてよい。正式リリースは `Cargo.toml` の `[profile.release]` のとおりに組み立てる。軽くした設定と、CPU の使い方の差は `docs/build-profiles.md` に記録する。（Issue #8213）
 - **FR-RC6**: 正式リリースは、RC からの昇格として作る。昇格する RC は、その時点で最新の RC とする。昇格の操作は、リリースを起動する人（オーナー）が Prepare Release を実行し、作られた Release PR を main へマージすることである。Prepare Release は、次のすべてを満たす場合に限り、版番号の更新へ進む。(1) 直前の正式リリースより後の RC が 1 つ以上ある。(2) 最新の RC が公開済みで、資産を持つ。(3) 最新の RC のコミットから develop の先頭までの変更ファイルが 1 つも無いか、すべて `specs/` 配下の Markdown である。満たさない場合は、版番号のファイルを変える前に、理由を示して失敗する。版番号の更新を develop へ push する直前にも (3) を確かめ直す。（Issue #8213）
 - **FR-RC7**: 正式リリースの版番号は、昇格する RC の `X.Y.Z` 以上とする。それより低い版番号（`bump` の明示で下がる場合）の Prepare Release は失敗する。RC を使っている利用者が、その正式リリースへ進めなくなるためである。（Issue #8213）
 - **FR-RC8**: RC のタグは、正式リリースの境界として扱わない。直前のリリースのタグの取得、CHANGELOG の区切り、リリース後の feedback 通知の範囲は、正式リリースのタグだけを見る。RC の公開では、Issue を閉じ直す確認（#3545）と feedback への公開結果の記録を行わない。（Issue #8213）
@@ -269,3 +269,5 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - v9 r1（2026-12-24、#5170）：意味変更。RC の公開に、Build と Test の検査の成功を条件として加えた（FR-RC11・AC-023）。develop 向け PR から Mac と Windows のテストを外すのに合わせ、壊れた RC が自動更新で配られないようにするためである。
 - v10 r1（2026-12-25、#8149）：npm・bunx での配布に関わる部分（US-1、FR-002・FR-004・FR-015・FR-023、AC-002・AC-004、NF-001）に「廃止済み」と明記した。Prepare Release の実装が develop へ直接 push していて FR-RA5〜FR-RA8 と食い違うことを、各行に記録した（どちらへ合わせるかは未決）。文面は変えていない。
 - v11 r1（2026-12-25、#5177）：意味変更。FR-RS1 を、develop への反映と `release/vX.Y.Z` の作成を 1 つの push で行う定めに変えた。間で失敗すると、版だけが develop に残り、やり直しも次の RC も止まるためである。
+- v12 r1（2026-12-25、#8149）：意味変更。FR-005 を、コミットの書式を手元の commit-msg hook で強制し、CI では落とさない定めに変えた。`lint.yml` の検査は以前から失敗を無視する設定で、「CI で強制」は実装と合っていなかった。オーナーは develop の時点での書式の検査を不要とした（2026-12-24、`specs/ci/pr-ci-throughput.md` FR-023）。
+- v13 r1（2026-12-25、#8213）：意味変更。FR-RC5 に、RC の仕上げの最適化を正式リリースより軽くしてよいこと、正式リリースは `[profile.release]` のとおりに組み立てることを加えた。Mac の RC の組み立てが約 57 分から約 24 分になり、CPU の使い方の差は小さい。

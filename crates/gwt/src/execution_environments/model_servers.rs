@@ -1,0 +1,342 @@
+//! Local models: servers with an address of their own that a tool can use in
+//! place of its maker's service (tools-and-accounts FR-015 to FR-018,
+//! runtime-environment-model FR-035).
+//!
+//! The file keeps the address, the models and the last four characters of a
+//! key. The key itself is only in the credential store of the OS, and no
+//! value this module returns or logs carries it.
+
+use std::{fs, io, path::PathBuf};
+
+use gwt_agent::{
+    model_connection::{form_for, ApiForm, ModelService},
+    AgentId,
+};
+use gwt_ai::{look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook, EndpointProblem};
+use serde::{Deserialize, Serialize};
+
+use crate::github_apps::keys::SecretStore;
+
+const SCHEMA_VERSION: u32 = 1;
+/// Tells a server from an account of a maker wherever only the id is known,
+/// also after the server is deleted.
+pub(crate) const ID_PREFIX: &str = "model-server-";
+
+/// One saved server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelServer {
+    pub id: String,
+    pub name: String,
+    /// Without a trailing `/v1`.
+    pub address: String,
+    /// The end of the saved key, to tell keys apart. `Some` means there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_end: Option<String>,
+    /// The model the person chose or typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The models the server listed last, `None` when it lists none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+    /// The API formats it spoke then.
+    #[serde(default)]
+    pub formats: Vec<ApiFormat>,
+}
+
+impl ModelServer {
+    /// The tools that can use this server as it is. gwt translates no format
+    /// into another.
+    pub fn tools(&self) -> Vec<&'static str> {
+        tools_for(&self.formats)
+    }
+
+    /// Why gwt does not start work with it by itself, or `None` when it can.
+    pub fn not_ready(&self) -> Option<NotReady> {
+        let Some(model) = &self.model else {
+            return Some(NotReady::NoModel);
+        };
+        if self
+            .models
+            .as_ref()
+            .is_some_and(|models| !models.contains(model))
+        {
+            return Some(NotReady::ModelGone);
+        }
+        self.tools().is_empty().then_some(NotReady::NoTool)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotReady {
+    NoModel,
+    /// The server no longer lists the chosen model. The choice stays.
+    ModelGone,
+    NoTool,
+}
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::NoModel => "Choose a model for this local model first.",
+            Self::ModelGone => {
+                "The server no longer lists the chosen model. Choose another one or start it there."
+            }
+            Self::NoTool => "This server does not speak an API that a tool of gwt can use.",
+        })
+    }
+}
+
+/// The tools that can be started on a server which speaks one of `formats`.
+pub fn tools_for(formats: &[ApiFormat]) -> Vec<&'static str> {
+    let forms: Vec<_> = formats.iter().map(form).collect();
+    let service = ModelService::Server {
+        url: "",
+        forms: &forms,
+    };
+    [
+        (AgentId::ClaudeCode, "claude"),
+        (AgentId::Codex, "codex"),
+        (AgentId::QwenCode, "qwen"),
+    ]
+    .into_iter()
+    .filter_map(|(tool, name)| form_for(&tool, &service).is_ok().then_some(name))
+    .collect()
+}
+
+pub(crate) fn form(format: &ApiFormat) -> ApiForm {
+    match format {
+        ApiFormat::AnthropicMessages => ApiForm::Messages,
+        ApiFormat::Responses => ApiForm::Responses,
+        ApiFormat::ChatCompletions => ApiForm::ChatCompletions,
+    }
+}
+
+/// Why a request about a server was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum ModelServerError {
+    #[error(transparent)]
+    Server(#[from] EndpointProblem),
+    /// The credential store could not keep, read or remove the key.
+    #[error("{0}")]
+    KeyStore(String),
+    #[error("This local model is no longer registered.")]
+    Unknown,
+    #[error("Enter a name for the model.")]
+    ModelName,
+    #[error("The local models could not be saved or read: {0}")]
+    Io(#[from] io::Error),
+}
+
+type Result<T> = std::result::Result<T, ModelServerError>;
+
+/// What the person enters to add a server.
+pub struct NewModelServer<'a> {
+    pub address: &'a str,
+    /// The host of the address when it is empty.
+    pub name: &'a str,
+    /// Not needed by a server that asks for none.
+    pub key: Option<&'a str>,
+    pub model: Option<&'a str>,
+}
+
+/// Looks at a server without saving anything, for the choice of a model.
+pub fn look(address: &str, key: Option<&str>) -> Result<EndpointLook> {
+    Ok(look_at_endpoint(&EndpointAddress::parse(address)?, key)?)
+}
+
+/// Saves a server that answers. Its key goes to `keys` first, so that no
+/// saved row claims a key that is not there.
+pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServer> {
+    let address = EndpointAddress::parse(new.address)?;
+    let key = given(new.key);
+    let model = given(new.model).map(str::to_owned);
+    let look = look_at_endpoint(&address, key)?;
+    let root = address.root().to_owned();
+    let mut server = ModelServer {
+        id: format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()),
+        name: given(Some(new.name))
+            .unwrap_or_else(|| root.split("://").nth(1).unwrap_or(&root))
+            .to_owned(),
+        address: root,
+        key_end: key.map(end_of),
+        model,
+        models: None,
+        formats: Vec::new(),
+    };
+    take(&mut server, look);
+    if let Some(key) = key {
+        keys.put(&server.id, key)
+            .map_err(ModelServerError::KeyStore)?;
+    }
+    let saved = change(|servers| {
+        servers.push(server.clone());
+        Ok(server.clone())
+    });
+    if saved.is_err() && key.is_some() {
+        // Nothing refers to the key now.
+        let _ = keys.delete(&server.id);
+    }
+    saved
+}
+
+/// Every saved server, in the order they were added.
+pub fn list() -> Result<Vec<ModelServer>> {
+    Ok(load()?.servers)
+}
+
+/// Reads the list of models and the formats again. A chosen model stays, also
+/// when the server no longer lists it.
+pub fn refresh(keys: &dyn SecretStore, id: &str) -> Result<ModelServer> {
+    let server = one(id)?;
+    let key = key_of(keys, &server)?;
+    let look = look(&server.address, key.as_deref())?;
+    edit(id, |server| take(server, look))
+}
+
+/// Adds or replaces the key, or removes it with `None`. The server has to
+/// accept the change before the earlier key goes.
+pub fn set_key(keys: &dyn SecretStore, id: &str, key: Option<&str>) -> Result<ModelServer> {
+    let server = one(id)?;
+    let key = given(key);
+    let look = look(&server.address, key)?;
+    // A key that is gone from the store is what a new one replaces.
+    let before = key_of(keys, &server).ok().flatten();
+    match key {
+        Some(key) => keys.put(id, key),
+        None if server.key_end.is_some() => keys.delete(id),
+        None => Ok(()),
+    }
+    .map_err(ModelServerError::KeyStore)?;
+    let saved = edit(id, |server| {
+        server.key_end = key.map(end_of);
+        take(server, look);
+    });
+    if saved.is_err() {
+        // The row still speaks of the earlier key.
+        let _ = match &before {
+            Some(before) => keys.put(id, before),
+            None => keys.delete(id),
+        };
+    }
+    saved
+}
+
+/// Chooses the model, from the list or typed.
+pub fn choose_model(id: &str, model: &str) -> Result<ModelServer> {
+    let model = given(Some(model)).ok_or(ModelServerError::ModelName)?;
+    edit(id, |server| server.model = Some(model.to_owned()))
+}
+
+/// Forgets the server and its key. The key goes first: a key without a row
+/// could no longer be found.
+pub fn delete(keys: &dyn SecretStore, id: &str) -> Result<()> {
+    if one(id)?.key_end.is_some() {
+        keys.delete(id).map_err(ModelServerError::KeyStore)?;
+    }
+    change(|servers| {
+        servers.retain(|server| server.id != id);
+        Ok(())
+    })
+}
+
+/// The key of a server for a launch, `None` for one that needs none.
+pub fn key_of(keys: &dyn SecretStore, server: &ModelServer) -> Result<Option<String>> {
+    if server.key_end.is_none() {
+        return Ok(None);
+    }
+    match keys.get(&server.id).map_err(ModelServerError::KeyStore)? {
+        Some(key) => Ok(Some(key)),
+        None => Err(ModelServerError::KeyStore(
+            "The saved API key is no longer in this computer's credential store. Enter it again."
+                .into(),
+        )),
+    }
+}
+
+fn given(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|text| !text.is_empty())
+}
+
+/// The last four characters, or none of a key so short that they would give
+/// much of it away.
+fn end_of(key: &str) -> String {
+    let length = key.chars().count();
+    if length < 12 {
+        return String::new();
+    }
+    key.chars().skip(length - 4).collect()
+}
+
+fn take(server: &mut ModelServer, look: EndpointLook) {
+    server.models = look.models;
+    server.formats = look.formats;
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Saved {
+    #[serde(default)]
+    schema_version: u32,
+    #[serde(default)]
+    servers: Vec<ModelServer>,
+}
+
+fn path() -> PathBuf {
+    gwt_core::paths::gwt_home().join("machine-state/model-servers.json")
+}
+
+fn load() -> io::Result<Saved> {
+    let content = match fs::read_to_string(path()) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Saved::default()),
+        Err(error) => return Err(error),
+    };
+    let saved: Saved = serde_json::from_str(&content)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if saved.schema_version > SCHEMA_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "local models were saved by a newer gwt",
+        ));
+    }
+    Ok(saved)
+}
+
+fn one(id: &str) -> Result<ModelServer> {
+    list()?
+        .into_iter()
+        .find(|server| server.id == id)
+        .ok_or(ModelServerError::Unknown)
+}
+
+fn edit(id: &str, edit: impl FnOnce(&mut ModelServer)) -> Result<ModelServer> {
+    change(|servers| {
+        let server = servers
+            .iter_mut()
+            .find(|server| server.id == id)
+            .ok_or(ModelServerError::Unknown)?;
+        edit(server);
+        Ok(server.clone())
+    })
+}
+
+/// Changes the saved servers under the cross-process lock.
+fn change<T>(change: impl FnOnce(&mut Vec<ModelServer>) -> Result<T>) -> Result<T> {
+    let path = path();
+    let lock_path = path.with_extension("lock");
+    gwt_config::home::assert_test_path(&path);
+    fs::create_dir_all(path.parent().expect("machine state parent"))?;
+    let _lock = gwt_core::operation_deadline::NamedFileLock::acquire(&lock_path, "local models")?;
+    let mut saved = load()?;
+    let before = saved.clone();
+    let result = change(&mut saved.servers)?;
+    if saved != before {
+        saved.schema_version = SCHEMA_VERSION;
+        let bytes = serde_json::to_vec_pretty(&saved).map_err(io::Error::other)?;
+        crate::issue_monitor::durable_atomic_write(&path, &bytes)?;
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests;

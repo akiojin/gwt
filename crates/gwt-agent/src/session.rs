@@ -353,6 +353,27 @@ pub struct ExecutionAccount {
     pub owner_identity: Option<String>,
 }
 
+impl ExecutionAccount {
+    /// Stands for the variable of a credential home where the work runs on a
+    /// model server, which has none.
+    const MODEL_SERVER: &'static str = "GWT_MODEL_SERVER";
+
+    pub fn model_server(id: impl Into<String>) -> Self {
+        Self {
+            account_id: id.into(),
+            env_key: Self::MODEL_SERVER.into(),
+            credential_home: None,
+            owner_identity: None,
+        }
+    }
+
+    /// Whether this is a server the user gave the address of. What was said
+    /// there never goes on at a maker's service by itself.
+    pub fn is_model_server(&self) -> bool {
+        self.env_key == Self::MODEL_SERVER
+    }
+}
+
 /// Reason the account changed when starting a session again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -407,6 +428,10 @@ pub struct Session {
     /// revision of the table that named it. Absent when something else did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_rank: Option<String>,
+    /// The gwt Session whose unfinished work this one took over because the
+    /// tool before it reached its usage limit (Issue #9052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_over_from: Option<String>,
     /// Issue #9052: the last time another model stood in for the requested
     /// one, by a downgrade gwt was allowed or by the tool itself. Kept after
     /// the requested model returns.
@@ -676,6 +701,7 @@ impl Session {
             agent_name: None,
             agent_member_id: None,
             model_rank: None,
+            took_over_from: None,
             model_substitution: None,
             agent_session_id: None,
             session_history: Vec::new(),

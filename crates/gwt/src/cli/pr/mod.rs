@@ -1401,7 +1401,7 @@ pub(super) fn record_mutated_workspace_pr_metadata<E: CliEnv>(
             )
             .map_err(|error| std::io::Error::other(error.to_string()))?
         } else {
-            sync_workspace_pr_metadata_for_target(env, pr, requested_head, require_existing_pr)
+            sync_workspace_pr_metadata_for_target(env, pr, requested_head, require_existing_pr)?
         };
         if let Some(event) = event {
             crate::cli::verification_record::certify_pr_delivery_event(&worktree, &event)?;
@@ -1474,19 +1474,23 @@ fn sync_workspace_pr_metadata_for_target<E: CliEnv>(
     pr: &PrStatus,
     requested_head: Option<&str>,
     require_existing_pr: bool,
-) -> Option<gwt_core::workspace_projection::WorkEvent> {
+) -> std::io::Result<Option<gwt_core::workspace_projection::WorkEvent>> {
     use gwt_core::workspace_projection::{
         transact_workspace_state_for_work_event_root, WorkEvent, WorkEventKind,
         WorkspaceExecutionContainerRef,
     };
 
-    let branch = current_branch_name(env.repo_path())?;
+    let Some(branch) = current_branch_name(env.repo_path()) else {
+        return Ok(None);
+    };
     let worktree_root = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
-    let worktree = std::fs::canonicalize(&worktree_root).ok()?;
+    let Ok(worktree) = std::fs::canonicalize(&worktree_root) else {
+        return Ok(None);
+    };
     if requested_head.is_some_and(|head| {
         !requested_head_matches_workspace_branch(env.repo_path(), head, Some(&branch))
     }) {
-        return None;
+        return Ok(None);
     }
     let matches_identity = |candidate_branch: Option<&str>,
                             candidate_path: Option<&std::path::Path>| {
@@ -1610,9 +1614,29 @@ fn sync_workspace_pr_metadata_for_target<E: CliEnv>(
                 .cloned();
             Ok((Some((id, shared_event)), events))
         },
-    )
-    .ok()
-    .flatten();
+    );
+    let recorded = match recorded {
+        Ok(recorded) => recorded,
+        Err(error) => {
+            let error = match error {
+                gwt_core::GwtError::Io(error) => error,
+                other => std::io::Error::other(other.to_string()),
+            };
+            if gwt_core::operation_deadline::is_deadline_expired(&error) {
+                return Err(error);
+            }
+            // No execution binding promised this record, so the PR operation
+            // still succeeds, but never silently.
+            crate::cli::operation_warnings::push(
+                WORK_PR_METADATA_RECORDING_SKIPPED,
+                format!(
+                    "PR #{} ({}) was updated on GitHub, but it was not recorded on the local Work: {error}. Do not create another PR.",
+                    pr.number, pr.url
+                ),
+            );
+            return Ok(None);
+        }
+    };
 
     // SPEC-2359 US-37 / FR-117: merged polling remains idempotent for the
     // selected Work, including when another Work owns the shared current.
@@ -1625,7 +1649,7 @@ fn sync_workspace_pr_metadata_for_target<E: CliEnv>(
             );
         }
     }
-    recorded.and_then(|(_, event)| event)
+    Ok(recorded.and_then(|(_, event)| event))
 }
 
 fn requested_head_matches_workspace_branch(
@@ -2926,12 +2950,14 @@ mod tests {
             Some("work/issue-42")
         );
         assert!(!env.pr_create_call_log[0].draft);
-        assert!(env.pr_create_call_log[0].body.contains("— ミオ（Codex）"));
+        assert!(env.pr_create_call_log[0]
+            .body
+            .contains("— Codex · session "));
         assert!(env
             .client
             .comments(gwt_github::IssueNumber(42))
             .iter()
-            .any(|comment| comment.body.contains("ミオ が対応し、PR #7 を作成")));
+            .any(|comment| comment.body.contains("が PR #7 を作成")));
         assert_eq!(
             protected
                 .iter()
@@ -3914,12 +3940,12 @@ mod tests {
             .last()
             .unwrap()
             .body
-            .contains("— ミオ（Codex）"));
+            .contains("— Codex · session "));
         assert!(env
             .client
             .comments(gwt_github::IssueNumber(42))
             .iter()
-            .any(|comment| comment.body.contains("ミオ が対応し、PR #7 を作成")));
+            .any(|comment| comment.body.contains("が PR #7 を作成")));
         let items = gwt_core::workspace_projection::load_workspace_work_items(&fixture.repo)
             .unwrap()
             .unwrap();
@@ -4057,7 +4083,7 @@ mod tests {
             .client
             .comments(gwt_github::IssueNumber(42))
             .iter()
-            .any(|comment| comment.body.contains("ミオ が対応を完了")));
+            .any(|comment| comment.body.contains("が対応を完了")));
         let bookkeeping =
             crate::cli::verification_record::load_work_event_settlement_record(&fixture.repo)
                 .unwrap()
@@ -5565,7 +5591,7 @@ fn main() -> ExitCode {
         let repo = tempfile::tempdir().unwrap();
         let mut producer =
             gwt_agent::Session::new(repo.path(), "work/issue-42", gwt_agent::AgentId::Codex);
-        producer.agent_name = Some("Maya".into());
+        producer.id = "producer".into();
         let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
         seed_readable_pr_body(&mut env);
         env.pr_quarantine_contexts.get_mut(&7).unwrap().body =
@@ -5583,11 +5609,11 @@ fn main() -> ExitCode {
         .unwrap()
         .unwrap();
         assert!(body.starts_with("Rewritten description"));
-        assert!(body.contains("— Maya（Codex）"), "{body}");
+        assert!(body.contains("— Codex · session producer"), "{body}");
         assert!(body.contains("\"phase\":\"pr_author\""), "{body}");
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Maya（Codex）")
+                .filter(|line| line.trim() == "— Codex · session producer")
                 .count(),
             1,
             "{body}"
@@ -5599,17 +5625,19 @@ fn main() -> ExitCode {
         let repo = tempfile::tempdir().unwrap();
         let mut producer =
             gwt_agent::Session::new(repo.path(), "work/issue-42", gwt_agent::AgentId::Codex);
-        producer.agent_name = Some("Maya".into());
+        producer.id = "producer".into();
         let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
         seed_readable_pr_body(&mut env);
         env.pr_quarantine_contexts.get_mut(&7).unwrap().body =
             crate::session_launch::with_named_pr_author("Original description", Some(&producer));
         env.github_writer = Some(crate::session_launch::GithubWriter {
-            name: "テツヤ".to_string(),
+            name: String::new(),
             detail: "Grok Build".to_string(),
             role: crate::session_launch::GithubWriterRole::Agent,
             session_id: "editor".to_string(),
             phase: "write".to_string(),
+            project: None,
+            pm_session_id: None,
         });
         let body = pr_mutation_body(
             &mut env,
@@ -5625,14 +5653,14 @@ fn main() -> ExitCode {
         .unwrap();
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Maya（Codex）")
+                .filter(|line| line.trim() == "— Codex · session producer")
                 .count(),
             1,
             "{body}"
         );
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— テツヤ（Grok Build）")
+                .filter(|line| line.trim() == "— Grok Build · session editor")
                 .count(),
             1,
             "{body}"
@@ -5670,7 +5698,7 @@ fn main() -> ExitCode {
             comment
                 .1
                 .lines()
-                .filter(|line| line.trim() == "— テツヤ（Grok Build）")
+                .filter(|line| line.trim() == "— Grok Build · session editor")
                 .count(),
             1
         );
@@ -7857,6 +7885,32 @@ fn main() -> ExitCode {
                 gwt_core::workspace_projection::load_workspace_work_items(repo).unwrap(),
                 before
             );
+        });
+    }
+
+    /// A Session without an execution binding hears about a busy Work lock too.
+    #[test]
+    fn unbound_pr_record_warns_when_the_work_items_lock_is_held() {
+        with_merged_pr_work(|env, repo, pr| {
+            let mut pr = pr.clone();
+            pr.state = gwt_git::pr_status::PrState::Open;
+            let works = gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(repo);
+            let holder = gwt_core::operation_deadline::NamedFileLock::acquire(
+                &works.with_extension("lock"),
+                "pm.refresh",
+            )
+            .unwrap();
+            PR_METADATA_RECORD_DEADLINE_OVERRIDE
+                .with(|cell| cell.set(Some(std::time::Duration::from_millis(200))));
+            crate::cli::operation_warnings::take();
+            let recorded = record_mutated_workspace_pr_metadata(env, &pr, None, None, false);
+            PR_METADATA_RECORD_DEADLINE_OVERRIDE.with(|cell| cell.set(None));
+            holder.unlock().unwrap();
+            recorded.unwrap();
+            let warnings = crate::cli::operation_warnings::take();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert_eq!(warnings[0].code, WORK_PR_METADATA_RECORDING_SKIPPED);
+            assert!(warnings[0].message.contains("pm.refresh"), "{warnings:?}");
         });
     }
 

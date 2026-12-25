@@ -816,7 +816,8 @@ impl Cache {
     /// Drop one Issue from the cache. Used when the Issue was deleted on
     /// GitHub, where no later refresh would ever report it again.
     pub fn remove_issue(&self, number: IssueNumber) -> Result<(), CacheError> {
-        self.with_issue_lock(number, || {
+        // Like every other change of an Issue, so list readers notice it.
+        self.mutate_without_validation(number, || {
             match fs::remove_dir_all(self.issue_dir(number)) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     Err(CacheError::Io(error))

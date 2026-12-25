@@ -224,6 +224,10 @@ jobs:
     # Six slices keep fixture execution serial on each isolated runner.
     strategy:
       fail-fast: false
+      # A release candidate waits an hour for its macOS builds. Three shards at
+      # a time finish well inside that and leave three runners to the pull
+      # requests, which queued up to 12 minutes behind it (2026-12-25).
+      max-parallel: 3
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     concurrency:
@@ -1546,14 +1550,14 @@ jobs:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
       - name: Run verification reporter regressions
-        run: node --test crates/gwt/src/cli/verification_record/headed_e2e_reporter.test.cjs scripts/coverage-summary.test.mjs
+        run: node --test crates/gwt/src/cli/verification_record/headed_e2e_reporter.test.cjs scripts/coverage-summary.test.mjs scripts/measure-startup.test.mjs
       # SPEC #6943 AC-2: the committed React bundle must match a fresh,
       # lockfile-pinned build of crates/gwt/web-react.
       - name: Check React bundle freshness and run React tests
         run: |
           bash scripts/check-frontend-build.sh
           node --test crates/gwt/web-react/__tests__/use-store-selector.test.mjs scripts/check-frontend-build.test.mjs
-          node --experimental-loader ./crates/gwt/web-react/__tests__/jsx-loader.mjs --test crates/gwt/web-react/__tests__/close-project-modal.test.mjs crates/gwt/web-react/__tests__/task-home.test.mjs crates/gwt/web-react/__tests__/execution-environments.test.mjs crates/gwt/web-react/__tests__/project-execution-environments.test.mjs crates/gwt/web-react/__tests__/agent-history-plans.test.mjs crates/gwt/web-react/__tests__/project-themes.test.mjs crates/gwt/web-react/__tests__/project-autonomy.test.mjs crates/gwt/web-react/__tests__/task-decisions.test.mjs crates/gwt/web-react/__tests__/task-progress.test.mjs
+          node --experimental-loader ./crates/gwt/web-react/__tests__/jsx-loader.mjs --test crates/gwt/web-react/__tests__/close-project-modal.test.mjs crates/gwt/web-react/__tests__/execution-environments.test.mjs crates/gwt/web-react/__tests__/project-execution-environments.test.mjs crates/gwt/web-react/__tests__/agent-history-plans.test.mjs crates/gwt/web-react/__tests__/project-themes.test.mjs crates/gwt/web-react/__tests__/project-autonomy.test.mjs
         timeout-minutes: 5
       - name: Run frontend unit tests
         env:

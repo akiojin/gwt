@@ -192,7 +192,7 @@ pub fn read(
         .as_ref()
         .and(view.messages.first())
         .map(|entry| entry.at.clone());
-    for project in projects {
+    for project in projects.iter().chain(own_questions().as_ref()) {
         let Some(queue) = crate::pm_current::load_decisions(&project.root) else {
             view.unreadable.push(Unreadable {
                 project_key: project.key.clone(),
@@ -238,6 +238,20 @@ pub fn read(
     }
     view.messages.sort_by(|left, right| left.at.cmp(&right.at));
     view
+}
+
+/// The overall PM's own repository, where the questions it asks wait (#9174).
+/// It is no project, so the open projects do not name it.
+fn own_questions() -> Option<Project> {
+    let root = super::home_root();
+    gwt_core::decision_queue::queue_path(&root)
+        .exists()
+        .then(|| Project {
+            key: super::project_key(&root),
+            name: "Overall PM".into(),
+            root,
+            pm_running: false,
+        })
 }
 
 type RecordPage = (Vec<Entry>, Option<String>, usize, Option<String>);

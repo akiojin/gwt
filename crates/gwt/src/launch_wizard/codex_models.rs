@@ -472,7 +472,6 @@ pub fn saved_codex_profile_models(prefs_path: &Path) -> Vec<String> {
     prefs
         .launch_profile_pool()
         .into_iter()
-        .chain(prefs.launch_tiers.into_iter().flatten())
         .filter(|profile| {
             gwt_agent::resolve_agent_id(&profile.agent_id) == Some(gwt_agent::AgentId::Codex)
         })
@@ -654,28 +653,6 @@ mod tests {
         assert_eq!(diff.removed, ["c"]);
         assert!(!diff.order_changed);
         assert_eq!(diff.missing_saved_models, ["c"]);
-    }
-
-    #[test]
-    fn saved_models_include_codex_profiles_from_launch_tiers() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("issue-monitor.json");
-        let profile = |agent: &str, model: &str| {
-            serde_json::from_value(serde_json::json!({"agent_id": agent, "model": model})).unwrap()
-        };
-        let prefs = crate::IssueMonitorPrefs {
-            launch_profiles: vec![profile("codex", "pool-model")],
-            launch_tiers: vec![vec![
-                profile("codex", "tier-model"),
-                profile("claude", "opus"),
-            ]],
-            ..Default::default()
-        };
-        std::fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
-        assert_eq!(
-            saved_codex_profile_models(&path),
-            ["pool-model", "tier-model"]
-        );
     }
 
     #[test]

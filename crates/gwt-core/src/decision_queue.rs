@@ -256,6 +256,9 @@ pub struct Registration {
     pub recommendation: Option<String>,
     pub reason: Option<String>,
     pub session_id: Option<String>,
+    /// The registered PM asks. Its question may belong to no Issue, and the
+    /// answer goes to whichever PM is registered by then (Issue #9174).
+    pub from_pm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -427,7 +430,7 @@ fn new_item(
 pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcome> {
     let mut missing = Vec::new();
     let issue = input.issue.filter(|number| *number > 0);
-    if issue.is_none() {
+    if issue.is_none() && !input.from_pm {
         missing.push("issue".to_string());
     }
     let kind = match input.kind.as_deref().map(str::trim) {
@@ -480,13 +483,17 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
             missing.join(", ")
         ));
     }
-    let (issue, kind) = (issue.expect("validated"), kind.expect("validated"));
-    let waiter = Waiter::Session { session_id };
+    let kind = kind.expect("validated");
+    let waiter = if input.from_pm {
+        Waiter::Pm
+    } else {
+        Waiter::Session { session_id }
+    };
     update(repo_path, |queue| {
         let key = target_key(&target);
         if let Some(existing) = queue.items.iter_mut().find(|item| {
             item.status == DecisionStatus::Open
-                && item.issue == Some(issue)
+                && item.issue == issue
                 && item.kind == kind
                 && target_key(&item.target) == key
         }) {
@@ -500,7 +507,7 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
             ));
         }
         let mut item = new_item(kind, target, question, materials);
-        item.issue = Some(issue);
+        item.issue = issue;
         item.options = options;
         item.option_effects = option_effects;
         item.recommendation = recommendation;
@@ -943,6 +950,13 @@ pub fn merge(repo_path: &Path, into: &str, ids: &[String]) -> Result<DecisionIte
     })
 }
 
+/// Whether an open decision asks the user, and so is not the PM's to answer.
+pub fn is_for_the_user(repo_path: &Path, id: &str) -> Result<bool> {
+    let queue = read_queue(&queue_path(repo_path))?;
+    let index = open_index(&queue, id)?;
+    Ok(queue.items[index].kind.reaches_user())
+}
+
 /// Record the answer. Every waiter gets a pending delivery, which gwtd sends
 /// straight to the waiting session — never through the PM.
 pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<DecisionItem> {
@@ -1286,6 +1300,7 @@ mod tests {
             recommendation: Some("Keep JSON".into()),
             reason: Some("Smallest change".into()),
             session_id: Some(session.into()),
+            from_pm: false,
         }
     }
 

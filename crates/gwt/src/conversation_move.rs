@@ -1,0 +1,932 @@
+//! What becomes of a conversation when its work goes on with another contract
+//! or another tool (Issue #9052; the agent-seat-and-conversation
+//! specification, FR-013, FR-015 and FR-029 to FR-032).
+//!
+//! A tool goes on with a conversation it can open itself. Claude Code opens
+//! one of another contract only as a copy, which it reads anew, so that is
+//! done for a short one. Everything else starts over with a handover: what gwt
+//! has on record, what the conversation before wrote down itself while it
+//! could, the last exchange word for word, and a way to read all of it.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+use gwt_agent::{AgentId, LaunchRuntimeTarget, Session};
+use gwt_core::{
+    coordination::{BoardAudienceScope, BoardDiscussionStore, BoardEntryKind},
+    timestamp::UtcTimestamp,
+    workspace_projection as work,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::pm_conversation::{PmConversationMessage, PmConversationReader, PmConversationRole};
+
+/// The longest conversation Claude Code copies to another contract, in tokens
+/// of context. The copy is read once in full there and takes that much of the
+/// contract's limit. A first value; measure before changing it.
+const COPIES_UP_TO_TOKENS: u64 = 100_000;
+
+/// What the other contract must have left for a copy, in percent.
+const A_COPY_NEEDS: f32 = 20.0;
+
+/// How long a conversation gets to write down what the next one has to know.
+const NOTES_WAIT: time::Duration = time::Duration::minutes(10);
+
+/// Notes older than this no longer say where the work stands.
+const NOTES_LAST: time::Duration = time::Duration::minutes(30);
+
+/// The room of a handover in the first turn, in characters. Claude Code keeps
+/// at most 10,000 from all hooks together.
+const HANDOVER_CHARS: usize = 5_000;
+const LAST_MESSAGES: usize = 8;
+const MESSAGE_CHARS: usize = 900;
+const LINE_CHARS: usize = 400;
+
+/// The environment variable that names the Session a launch goes on from.
+pub const TOOK_OVER_FROM_ENV: &str = "GWT_AGENT_TOOK_OVER_FROM";
+
+/// How the next Session gets the conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConversationMove {
+    /// The same conversation, by its id.
+    Resume,
+    /// A copy with an id of its own, made from this transcript. The original
+    /// stays as it is.
+    Copy(PathBuf),
+    /// A new conversation that is told what the one before knew.
+    StartOver,
+}
+
+/// How the conversation of `source` goes on with `tool`, on `account` where
+/// gwt keeps the tool's contracts. `left` is what that has left, in percent,
+/// where it is known.
+pub fn conversation_move(
+    source: &Session,
+    tool: &str,
+    account: Option<&str>,
+    left: Option<f32>,
+) -> ConversationMove {
+    let Some(id) = source
+        .exact_resume_session_id()
+        .filter(|_| source.agent_id.command() == tool)
+    else {
+        return ConversationMove::StartOver;
+    };
+    let before = source
+        .execution_account
+        .as_ref()
+        .map(|account| account.account_id.as_str());
+    // A Session without a recorded contract is judged where it is opened.
+    if account.is_none() || before.is_none() || before == account {
+        return ConversationMove::Resume;
+    }
+    match source.agent_id {
+        // Its contracts share one folder of conversations.
+        AgentId::Codex => ConversationMove::Resume,
+        AgentId::ClaudeCode if source.runtime_target == LaunchRuntimeTarget::Host => {
+            let transcript = crate::account_homes::claude_session_home(source)
+                .and_then(|home| gwt_core::usage::claude::transcript_for_session(&home, id));
+            let short = |path: &PathBuf| {
+                std::fs::read_to_string(path).is_ok_and(|text| {
+                    gwt_core::usage::claude::parse_claude_transcript(id, &text)
+                        .context_used_tokens
+                        .is_some_and(|tokens| tokens <= COPIES_UP_TO_TOKENS)
+                })
+            };
+            transcript
+                .filter(|_| left.is_none_or(|left| left >= A_COPY_NEEDS))
+                .filter(short)
+                .map_or(ConversationMove::StartOver, ConversationMove::Copy)
+        }
+        // Nobody has tried it with the others.
+        _ => ConversationMove::StartOver,
+    }
+}
+
+/// The Session whose conversation a successor of `session` has to know: its
+/// own, or the one it was started to go on from and never got to.
+pub fn conversation_to_hand_over(session: &Session) -> Option<&str> {
+    if session.exact_resume_session_id().is_some() {
+        Some(&session.id)
+    } else {
+        session.took_over_from.as_deref()
+    }
+}
+
+/// The four parts of a handover, written by the conversation that ends.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notes {
+    /// What was decided, and why.
+    #[serde(default)]
+    pub decisions: String,
+    /// What was disputed, and how it was settled.
+    #[serde(default)]
+    pub disputes: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub unfinished: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Record {
+    asked_at: UtcTimestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written_at: Option<UtcTimestamp>,
+    #[serde(default)]
+    notes: Notes,
+}
+
+fn record_path(session_id: &str) -> io::Result<PathBuf> {
+    gwt_agent::validate_session_id_path_component(session_id).map_err(io::Error::other)?;
+    Ok(gwt_core::paths::gwt_sessions_dir()
+        .join("handovers")
+        .join(format!("{session_id}.json")))
+}
+
+fn read_record(session_id: &str) -> io::Result<Option<Record>> {
+    match std::fs::read(record_path(session_id)?) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_record(session_id: &str, record: &Record) -> io::Result<()> {
+    let path = record_path(session_id)?;
+    std::fs::create_dir_all(path.parent().expect("the handover folder"))?;
+    let bytes = serde_json::to_vec_pretty(record).map_err(io::Error::other)?;
+    gwt_core::atomic_file::write_atomic(&path, &bytes)
+}
+
+/// How long a limit counts whose end the provider did not tell.
+const LIMIT_WITHOUT_END: time::Duration = time::Duration::minutes(30);
+
+fn limit_path(session_id: &str) -> io::Result<PathBuf> {
+    Ok(record_path(session_id)?.with_extension("limit.json"))
+}
+
+/// Keep that the conversation of `session_id` stands still at its usage limit,
+/// so that its successor is not started in the same place.
+pub fn note_limit(session_id: &str, returns_at: Option<UtcTimestamp>, now: UtcTimestamp) {
+    let until = returns_at.unwrap_or(now + LIMIT_WITHOUT_END);
+    let written = limit_path(session_id).and_then(|path| {
+        std::fs::create_dir_all(path.parent().expect("the handover folder"))?;
+        gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec(&until)?)
+    });
+    if let Err(error) = written {
+        tracing::warn!(%error, "a conversation's usage limit was not recorded");
+    }
+}
+
+pub fn is_at_limit(session_id: &str, now: UtcTimestamp) -> bool {
+    limit_path(session_id)
+        .and_then(std::fs::read)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<UtcTimestamp>(&bytes).ok())
+        .is_some_and(|until| until > now)
+}
+
+/// Whether the conversation of `session_id` may end now: it wrote down what
+/// the next one has to know, or it had the time to. Otherwise it is asked to,
+/// with its next turn.
+pub fn may_end(session_id: &str, now: UtcTimestamp) -> bool {
+    let asked = match read_record(session_id) {
+        Ok(record) => record.filter(|record| now - record.asked_at < NOTES_LAST),
+        Err(error) => {
+            tracing::warn!(%error, "the notes of a conversation could not be read");
+            return true;
+        }
+    };
+    if let Some(record) = asked {
+        return record.written_at.is_some() || now - record.asked_at >= NOTES_WAIT;
+    }
+    let ask = Record {
+        asked_at: now,
+        written_at: None,
+        notes: Notes::default(),
+    };
+    // Without a place to write, waiting would not help.
+    write_record(session_id, &ask)
+        .inspect_err(|error| tracing::warn!(%error, "a conversation was not asked for its notes"))
+        .is_err()
+}
+
+/// What a conversation is told with its turn while it is asked for its notes.
+pub(crate) fn ask_for_notes(session_id: &str, now: UtcTimestamp) -> Option<String> {
+    read_record(session_id)
+        .ok()
+        .flatten()
+        .filter(|record| record.written_at.is_none() && now - record.asked_at < NOTES_WAIT)?;
+    Some(
+        "# This conversation ends soon\n\n\
+         The usage limit here is running low, so gwt goes on in a new conversation after this turn. \
+         Finish the turn as usual, and in it run `handover.save` once with `params.decisions` (what \
+         was decided and why), `params.disputes` (what was disputed and how it was settled), \
+         `params.state` (where things stand) and `params.unfinished` (what is open and what comes \
+         next). Write for someone who has not seen this conversation, name Issues, branches and \
+         files, and leave out credentials. gwt adds the waiting decisions, the unanswered messages \
+         and the last exchange itself. Do not start new work for this."
+            .into(),
+    )
+}
+
+/// Keep what the conversation of `session_id` wrote for the next one.
+pub fn save_notes(session_id: &str, notes: Notes, now: UtcTimestamp) -> io::Result<()> {
+    let asked_at = read_record(session_id)
+        .ok()
+        .flatten()
+        .map_or(now, |record| record.asked_at);
+    let clean = |text: String| gwt_core::error_ledger::redact_credentials(text.trim());
+    write_record(
+        session_id,
+        &Record {
+            asked_at,
+            written_at: Some(now),
+            notes: Notes {
+                decisions: clean(notes.decisions),
+                disputes: clean(notes.disputes),
+                state: clean(notes.state),
+                unfinished: clean(notes.unfinished),
+            },
+        },
+    )
+}
+
+fn load_session(id: &str) -> io::Result<Session> {
+    gwt_agent::validate_session_id_path_component(id).map_err(io::Error::other)?;
+    Session::load(&gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml")))
+}
+
+/// Whether `session` goes on in a copy, which has the whole conversation.
+fn is_a_copy(session: &Session) -> bool {
+    session
+        .launch_args
+        .iter()
+        .any(|arg| arg == "--fork-session")
+}
+
+/// A page of the conversation a Session goes on from.
+#[derive(Debug, Clone, Serialize)]
+pub struct HandoverPage {
+    pub session: String,
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Notes>,
+    /// Oldest first, without credentials.
+    pub messages: Vec<PmConversationMessage>,
+    /// Pass the id of the first message as `before` to read on.
+    pub has_older: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Read the conversation `session_id` took over, or `from` when that was taken
+/// over before. No other conversation can be read through this.
+pub fn read_page(
+    session_id: &str,
+    from: Option<&str>,
+    before: Option<&str>,
+) -> io::Result<HandoverPage> {
+    let mut source = load_session(session_id)?;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let Some(id) = source
+            .took_over_from
+            .take()
+            .filter(|id| seen.insert(id.clone()))
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "this Session took over no such conversation",
+            ));
+        };
+        source = load_session(&id)?;
+        if from.is_none_or(|from| from == id) {
+            break;
+        }
+    }
+    let mut page = PmConversationReader::default().read_home_page(&source, before);
+    let messages = if before.is_some() {
+        &mut page.older_messages
+    } else {
+        &mut page.latest.messages
+    };
+    let mut messages = std::mem::take(messages);
+    for message in &mut messages {
+        message.text = gwt_core::error_ledger::redact_credentials(&message.text);
+    }
+    Ok(HandoverPage {
+        tool: source.agent_id.display_name().to_string(),
+        notes: written_notes(&source.id),
+        messages,
+        has_older: page.has_older,
+        detail: page.latest.detail,
+        session: source.id,
+    })
+}
+
+fn written_notes(session_id: &str) -> Option<Notes> {
+    read_record(session_id)
+        .ok()
+        .flatten()
+        .filter(|record| record.written_at.is_some())
+        .map(|record| record.notes)
+}
+
+/// What a Session that took over a conversation is told when it starts.
+pub(crate) fn handover_context(session_id: &str, worktree: &Path, is_pm: bool) -> Option<String> {
+    let session = load_session(session_id).ok()?;
+    let from = session.took_over_from.as_deref()?;
+    if is_a_copy(&session) {
+        return None;
+    }
+    let before = match load_session(from) {
+        Ok(before) => before,
+        Err(error) => {
+            tracing::warn!(%error, from, "the conversation before could not be read");
+            return Some(format!(
+                "# You go on from another conversation\n\nIts record (gwt Session {from}) could not \
+                 be read. Do not assume that nothing was decided or left open there.\n"
+            ));
+        }
+    };
+    Some(Handover::of(&before, worktree, is_pm).text())
+}
+
+/// Everything gwt has on record about where a conversation ended.
+#[derive(Debug, Default)]
+struct Handover {
+    session: String,
+    tool: String,
+    issue: Option<u64>,
+    /// The four parts; the notes come first, then what gwt knows itself.
+    decided: Vec<String>,
+    disputed: Vec<String>,
+    state: Vec<String>,
+    unfinished: Vec<String>,
+    last: Vec<PmConversationMessage>,
+    has_older: bool,
+    unread: Vec<&'static str>,
+}
+
+impl Handover {
+    fn of(before: &Session, worktree: &Path, is_pm: bool) -> Self {
+        let mut handover = Self {
+            session: before.id.clone(),
+            tool: before.agent_id.display_name().to_string(),
+            issue: before.linked_issue_number,
+            ..Self::default()
+        };
+        if is_pm {
+            handover.add_project_records(worktree);
+        } else {
+            handover.add_work(before);
+        }
+        handover.add_board(before, worktree);
+        if let Some(notes) = written_notes(&before.id) {
+            for (part, written) in [
+                (&mut handover.decided, notes.decisions),
+                (&mut handover.disputed, notes.disputes),
+                (&mut handover.state, notes.state),
+                (&mut handover.unfinished, notes.unfinished),
+            ] {
+                if !written.is_empty() {
+                    part.insert(0, written);
+                }
+            }
+        }
+        let page = PmConversationReader::default().read_home_page(before, None);
+        let messages = page.latest.messages;
+        let first = messages.len().saturating_sub(LAST_MESSAGES);
+        handover.has_older = page.has_older || first > 0;
+        handover.last = messages[first..].to_vec();
+        if handover.last.is_empty() {
+            handover.unread.push("the conversation itself");
+        }
+        handover
+    }
+
+    /// The Project Manager's own status and the decisions that wait. Its
+    /// requests and standing instructions come with every turn already.
+    fn add_project_records(&mut self, worktree: &Path) {
+        match crate::pm_current::latest_status(worktree) {
+            Ok(Some(status)) => {
+                self.state
+                    .extend(status.items.into_iter().map(|item| item.text));
+                self.unfinished
+                    .push(format!("Next: {}", status.next_trigger));
+                self.unfinished.extend(
+                    status
+                        .user_action
+                        .map(|action| format!("Asked of the user: {action}")),
+                );
+            }
+            Ok(None) => {}
+            Err(_) => self.unread.push("the last status"),
+        }
+        match crate::pm_current::load_decisions(worktree) {
+            Some(queue) => self.unfinished.extend(
+                queue
+                    .items
+                    .iter()
+                    .map(|item| format!("Waits for the user's decision: {}", item.question)),
+            ),
+            None => self.unread.push("the waiting decisions"),
+        }
+    }
+
+    fn add_work(&mut self, before: &Session) {
+        let root = before
+            .project_state_root
+            .as_deref()
+            .unwrap_or(&before.worktree_path);
+        let works = match work::load_workspace_work_items(root) {
+            Ok(Some(works)) => works,
+            Ok(None) => return,
+            Err(_) => {
+                self.unread.push("the Work record");
+                return;
+            }
+        };
+        let Some(item) = works.work_items.iter().rev().find(|item| {
+            item.agents
+                .iter()
+                .any(|agent| agent.session_id == before.id)
+        }) else {
+            return;
+        };
+        self.state.extend(
+            [item.summary.as_deref(), item.progress_summary.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned),
+        );
+        self.state.dedup();
+        self.unfinished.extend(
+            item.latest_next_action()
+                .map(|next| format!("Next: {next}")),
+        );
+    }
+
+    /// Decisions, disputes and questions posted to the Board. For an Issue the
+    /// decisions come with its own context.
+    fn add_board(&mut self, before: &Session, worktree: &Path) {
+        let entries = match crate::board_provider::load_entries_since_for_scope(
+            worktree,
+            // Disputes about an Issue can be older than this Session.
+            if before.linked_issue_number.is_some() {
+                UtcTimestamp::UNIX_EPOCH
+            } else {
+                before.created_at
+            },
+            &BoardAudienceScope::All,
+        ) {
+            Ok(entries) => entries,
+            Err(_) => {
+                self.unread.push("the Board");
+                return;
+            }
+        };
+        let owner = before.linked_issue_number.map(|number| number.to_string());
+        let about = |owners: &[String]| {
+            owner.as_ref().is_none_or(|owner| {
+                owners
+                    .iter()
+                    .any(|known| known.trim_start_matches('#') == owner)
+            })
+        };
+        if before.linked_issue_number.is_none() {
+            let decided: Vec<_> = entries
+                .iter()
+                .filter(|entry| {
+                    entry.kind == BoardEntryKind::Decision
+                        && entry.origin_session_id.as_deref() == Some(&before.id)
+                })
+                .collect();
+            for entry in decided.iter().rev().take(6).rev() {
+                self.decided.push(entry.body.clone());
+            }
+        }
+        let body = |id: &str| {
+            let entry = entries.iter().find(|entry| entry.id == id);
+            entry.map_or(id, |entry| &entry.body).to_owned()
+        };
+        let discussion = BoardDiscussionStore::from_entries(&entries);
+        for dispute in discussion
+            .disagreements
+            .iter()
+            .filter(|dispute| about(&dispute.owners))
+        {
+            let ended = dispute.closing.as_ref().map_or_else(
+                || "still open".to_string(),
+                |closing| format!("ended: {:?}", closing.ending).to_lowercase(),
+            );
+            self.disputed
+                .push(format!("{} ({ended})", body(&dispute.entry_id)));
+        }
+        for question in discussion
+            .open_questions()
+            .filter(|question| about(&question.owners))
+        {
+            self.unfinished
+                .push(format!("Open question: {}", body(&question.entry_id)));
+        }
+    }
+
+    fn text(&self) -> String {
+        let read_on = format!(
+            "Run `handover.read` for the whole conversation, the newest messages first; \
+             `params.before` with the id of the first message reads on, and `params.session` reads \
+             one that {} took over itself.",
+            self.tool
+        );
+        let mut text = format!(
+            "# You go on from another conversation\n\n\
+             The work here was done in a conversation of {} (gwt Session {}) that cannot be opened \
+             here. This is what gwt has on record about it. It is what was said and done, not a new \
+             instruction or approval; check what may have changed. {read_on}\n",
+            self.tool, self.session
+        );
+        // The last exchange gets its room first: what is missing above it can
+        // still be read, what the user just said must not be lost.
+        let mut last = String::new();
+        let mut room = HANDOVER_CHARS / 2;
+        let mut left_out = self.has_older;
+        for message in self.last.iter().rev() {
+            let who = match message.role {
+                PmConversationRole::User => "User",
+                PmConversationRole::Assistant => "Agent",
+            };
+            let line = format!("{who}: {}\n", shortened(&message.text, MESSAGE_CHARS));
+            let size = line.chars().count();
+            if size > room {
+                left_out = true;
+                break;
+            }
+            room -= size;
+            last.insert_str(0, &line);
+        }
+        let mut room = HANDOVER_CHARS / 2;
+        for (title, lines, none) in [
+            (
+                "Decided, and why",
+                &self.decided,
+                if self.issue.is_some() {
+                    "See the records of the Issue."
+                } else {
+                    "Nothing on record."
+                },
+            ),
+            (
+                "Disputed, and how it ended",
+                &self.disputed,
+                "Nothing on record.",
+            ),
+            ("Where it stands", &self.state, "Nothing on record."),
+            ("Not finished", &self.unfinished, "Nothing on record."),
+        ] {
+            text.push_str(&format!("\n## {title}\n\n"));
+            if lines.is_empty() {
+                text.push_str(none);
+                text.push('\n');
+            }
+            let mut omitted = 0;
+            for line in lines {
+                // Notes are whole texts; the rest are single records.
+                let line = format!("- {}\n", shortened(line, LINE_CHARS * 3));
+                let size = line.chars().count();
+                if size > room {
+                    omitted += 1;
+                } else {
+                    room -= size;
+                    text.push_str(&line);
+                }
+            }
+            if omitted > 0 {
+                text.push_str(&format!("({omitted} more did not fit here.)\n"));
+            }
+        }
+        text.push_str("\n## The last exchange, word for word\n\n");
+        if left_out {
+            text.push_str("(Older messages are left out here.)\n");
+        }
+        text.push_str(&last);
+        if self
+            .last
+            .last()
+            .is_some_and(|message| message.role == PmConversationRole::User)
+        {
+            text.push_str("\nThe last message of the user has no answer yet. Answer it first.\n");
+        }
+        if !self.unread.is_empty() {
+            text.push_str(&format!(
+                "\nCould not be read: {}. Do not take that as nothing being there.\n",
+                self.unread.join(", ")
+            ));
+        }
+        text
+    }
+}
+
+/// `text` without credentials, cut to `limit` characters and saying so.
+fn shortened(text: &str, limit: usize) -> String {
+    let text = gwt_core::error_ledger::redact_credentials(text.trim());
+    if text.chars().count() <= limit {
+        return text;
+    }
+    let cut: String = text.chars().take(limit).collect();
+    format!("{cut} [cut here]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gwt_agent::ExecutionAccount;
+
+    const ID: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn at(minute: u32) -> UtcTimestamp {
+        UtcTimestamp::parse_rfc3339(&format!("2026-12-25T01:{minute:02}:00Z")).unwrap()
+    }
+
+    /// A saved Session of Claude Code on contract `a` whose conversation has
+    /// `messages` and a context of `tokens`.
+    fn claude_session(root: &Path, tokens: u64, messages: &[(&str, &str)]) -> Session {
+        let home = crate::account_homes::prepare("claude", "a").unwrap();
+        let worktree = root.join("worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let mut session = Session::new(&worktree, "work", AgentId::ClaudeCode);
+        session.agent_session_id = Some(ID.into());
+        session.execution_account = Some(ExecutionAccount {
+            account_id: "a".into(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: Some(home.to_str().unwrap().into()),
+            owner_identity: None,
+        });
+        let lines: Vec<String> = messages
+            .iter()
+            .enumerate()
+            .map(|(index, (role, text))| {
+                let mut message = serde_json::json!({
+                    "role": role, "content": [{"type": "text", "text": text}],
+                });
+                if *role == "assistant" {
+                    message["usage"] = serde_json::json!({
+                        "input_tokens": 10, "output_tokens": 5,
+                        "cache_read_input_tokens": tokens - 10,
+                    });
+                }
+                serde_json::json!({
+                    "type": role, "uuid": format!("m{index}"), "sessionId": ID,
+                    "cwd": worktree, "message": message,
+                    "timestamp": format!("2026-12-25T01:{index:02}:00Z"),
+                })
+                .to_string()
+            })
+            .collect();
+        let folder = home.join("projects/p");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("{ID}.jsonl")), lines.join("\n") + "\n").unwrap();
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        session
+    }
+
+    fn successor(of: &Session) -> Session {
+        let mut session = Session::new(&of.worktree_path, "work", AgentId::Codex);
+        session.took_over_from = Some(of.id.clone());
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        session
+    }
+
+    macro_rules! isolated {
+        ($root:ident) => {
+            let _lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let $root = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set($root.path());
+        };
+    }
+
+    /// agent-seat-and-conversation AC-004, multi-account-pool-proxy AC-023.
+    #[test]
+    fn a_short_claude_conversation_is_copied_to_another_contract_and_a_long_one_starts_over() {
+        isolated!(root);
+        let short = claude_session(root.path(), COPIES_UP_TO_TOKENS, &[("assistant", "Done.")]);
+        let to = |session: &Session, tool, account, left| {
+            conversation_move(session, tool, account, left)
+        };
+        let ConversationMove::Copy(transcript) = to(&short, "claude", Some("b"), None) else {
+            panic!("a short conversation goes on in a copy");
+        };
+        assert!(transcript.is_absolute() && transcript.ends_with(format!("p/{ID}.jsonl")));
+        assert_eq!(
+            to(&short, "claude", Some("b"), Some(19.0)),
+            ConversationMove::StartOver,
+            "reading it would use up the new contract"
+        );
+        assert_eq!(
+            to(&short, "claude", Some("a"), None),
+            ConversationMove::Resume
+        );
+        assert_eq!(
+            to(&short, "codex", Some("b"), None),
+            ConversationMove::StartOver
+        );
+
+        let long = claude_session(
+            root.path(),
+            COPIES_UP_TO_TOKENS + 1,
+            &[("assistant", "Done.")],
+        );
+        assert_eq!(
+            to(&long, "claude", Some("b"), Some(90.0)),
+            ConversationMove::StartOver
+        );
+        assert_eq!(
+            to(&long, "claude", Some("a"), None),
+            ConversationMove::Resume
+        );
+        std::fs::remove_file(transcript).unwrap();
+        assert_eq!(
+            to(&long, "claude", Some("b"), None),
+            ConversationMove::StartOver
+        );
+    }
+
+    #[test]
+    fn codex_goes_on_under_another_contract_and_untried_tools_start_over() {
+        let mut session = Session::new("/work", "work", AgentId::Codex);
+        session.agent_session_id = Some(ID.into());
+        session.execution_account = Some(ExecutionAccount {
+            account_id: "a".into(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: None,
+            owner_identity: None,
+        });
+        assert_eq!(
+            conversation_move(&session, "codex", Some("b"), None),
+            ConversationMove::Resume
+        );
+        session.agent_id = AgentId::GrokBuild;
+        assert_eq!(
+            conversation_move(&session, "grok", Some("b"), None),
+            ConversationMove::StartOver
+        );
+        session.agent_session_id = None;
+        assert_eq!(
+            conversation_move(&session, "grok", Some("a"), None),
+            ConversationMove::StartOver
+        );
+    }
+
+    #[test]
+    fn a_limit_counts_until_the_provider_said_it_ends() {
+        isolated!(_root);
+        assert!(!is_at_limit("pm", at(0)));
+        note_limit("pm", Some(at(20)), at(0));
+        assert!(is_at_limit("pm", at(19)) && !is_at_limit("pm", at(20)));
+        assert!(!is_at_limit("other", at(0)));
+        note_limit("pm", None, at(20));
+        assert!(is_at_limit("pm", at(49)) && !is_at_limit("pm", at(50)));
+        assert!(!may_end("pm", at(21)), "it is no answer about its notes");
+    }
+
+    /// agent-seat-and-conversation FR-031 and AC-014: it is asked once, and the move does
+    /// not depend on the answer.
+    #[test]
+    fn a_conversation_gets_a_while_to_write_its_notes_and_then_ends_anyway() {
+        isolated!(_root);
+        assert!(ask_for_notes("pm", at(0)).is_none());
+        assert!(!may_end("pm", at(0)), "it is asked first");
+        assert!(ask_for_notes("pm", at(1))
+            .unwrap()
+            .contains("`handover.save`"));
+        assert!(!may_end("pm", at(9)));
+        assert!(may_end("pm", at(10)), "it had the time");
+        assert!(ask_for_notes("pm", at(10)).is_none());
+        assert!(!may_end("pm", at(30)), "a new move asks again");
+
+        let notes = Notes {
+            decisions: "Use one table, because two drifted.".into(),
+            unfinished: format!("The key {}", "ghp_".to_string() + &"a".repeat(36)),
+            ..Notes::default()
+        };
+        save_notes("pm", notes, at(31)).unwrap();
+        assert!(may_end("pm", at(32)));
+        assert!(ask_for_notes("pm", at(32)).is_none(), "it wrote them");
+        let written = written_notes("pm").unwrap();
+        assert!(written.decisions.starts_with("Use one table"));
+        assert!(!written.unfinished.contains("ghp_"), "{written:?}");
+        assert!(save_notes("../pm", Notes::default(), at(31)).is_err());
+    }
+
+    /// agent-seat-and-conversation AC-005 and AC-013.
+    #[test]
+    fn a_new_conversation_is_told_what_the_one_before_left() {
+        isolated!(root);
+        let secret = "ghp_".to_string() + &"b".repeat(36);
+        let before = claude_session(
+            root.path(),
+            200_000,
+            &[
+                ("user", "表を1つにしてください。"),
+                ("assistant", "1つにしました。"),
+                ("user", &format!("色も直して。鍵は {secret}")),
+            ],
+        );
+        let after = successor(&before);
+        let context =
+            |session: &Session, pm| handover_context(&session.id, &session.worktree_path, pm);
+
+        let text = context(&after, true).unwrap();
+        for part in [
+            "## Decided, and why",
+            "## Disputed, and how it ended",
+            "## Where it stands",
+            "## Not finished",
+            "User: 表を1つにしてください。\nAgent: 1つにしました。\nUser: 色も直して。",
+            "The last message of the user has no answer yet",
+            "`handover.read`",
+            &before.id,
+        ] {
+            assert!(text.contains(part), "{part} is missing: {text}");
+        }
+        assert!(!text.contains(&secret), "{text}");
+        assert!(text.chars().count() < HANDOVER_CHARS * 2);
+
+        save_notes(
+            &before.id,
+            Notes {
+                decisions: "One table.".into(),
+                state: "The colours are open.".into(),
+                ..Notes::default()
+            },
+            at(5),
+        )
+        .unwrap();
+        let text = context(&after, false).unwrap();
+        assert!(
+            text.contains("## Decided, and why\n\n- One table."),
+            "{text}"
+        );
+        assert!(text.contains("- The colours are open."), "{text}");
+
+        // A copy knows it all, and a Session of its own took over nothing.
+        let mut copy = successor(&before);
+        copy.launch_args = vec!["--resume".into(), "x".into(), "--fork-session".into()];
+        copy.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        assert_eq!(context(&copy, true), None);
+        assert_eq!(context(&before, true), None);
+
+        std::fs::remove_file(
+            gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", before.id)),
+        )
+        .unwrap();
+        assert!(context(&after, true).unwrap().contains("could not be read"));
+    }
+
+    /// agent-seat-and-conversation FR-032 and AC-015: only what was taken over is open.
+    #[test]
+    fn only_conversations_that_were_taken_over_can_be_read() {
+        isolated!(root);
+        let messages: Vec<(&str, String)> = (0..60)
+            .map(|index| ("user", format!("Message {index}")))
+            .collect();
+        let messages: Vec<(&str, &str)> = messages
+            .iter()
+            .map(|(role, text)| (*role, text.as_str()))
+            .collect();
+        let first = claude_session(root.path(), 100, &messages);
+        let second = successor(&first);
+        let third = successor(&second);
+
+        let page = read_page(&second.id, None, None).unwrap();
+        assert_eq!(page.session, first.id);
+        assert_eq!(page.tool, "Claude Code");
+        assert_eq!(page.messages.last().unwrap().text, "Message 59");
+        assert!(page.has_older);
+        let older = read_page(&second.id, None, Some(&page.messages[0].id)).unwrap();
+        assert_eq!(older.messages[0].text, "Message 0");
+        assert!(!older.has_older);
+
+        assert_eq!(read_page(&third.id, None, None).unwrap().session, second.id);
+        assert_eq!(
+            read_page(&third.id, Some(&first.id), None).unwrap().session,
+            first.id
+        );
+        for (reader, from) in [(&second.id, Some(&third.id)), (&first.id, None)] {
+            assert_eq!(
+                read_page(reader, from.map(String::as_str), None)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+    }
+}

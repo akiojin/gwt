@@ -7,12 +7,15 @@
 //! never shared: a summary carries neither the original text nor the receipts.
 //!
 //! The same documents say what each machine is doing on which Issue; see
-//! [`issue_work`].
+//! [`issue_work`]. What the other people on the repository are doing does not
+//! go through here; see [`team`].
 //!
 //! Off until `[task_sharing] remote` names a git remote. A GitHub repository is
 //! used only after GitHub confirms that it is private.
 
 pub mod issue_work;
+pub mod questions;
+pub mod team;
 
 use std::{
     collections::BTreeMap,

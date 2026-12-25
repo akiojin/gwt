@@ -400,9 +400,23 @@ pub fn prepare_agent_launch(
             &provider_cwd,
             |message| emit(AgentLaunchEvent::Progress { message }),
         )?;
-        let (execution_account, verified_copilot) = selected_account
-            .map_or((None, None), |selected| {
-                (Some(selected.account), selected.copilot)
+        if let Some(message) =
+            member_reservation
+                .as_ref()
+                .filter(|_| !pm_launch)
+                .and_then(|(member, _)| {
+                    gwt::agent_names::standard_speed_reason(
+                        Path::new(&project_root),
+                        member,
+                        &config,
+                    )
+                })
+        {
+            emit(AgentLaunchEvent::Progress { message });
+        }
+        let (execution_account, verified_copilot, model_key) = selected_account
+            .map_or((None, None, None), |selected| {
+                (Some(selected.account), selected.copilot, selected.key)
             });
         if let Some(managed_worktree) = managed_codex_worktree.as_ref() {
             let report = register_codex_managed_project_trust_for_resolved_launch(
@@ -1013,6 +1027,9 @@ pub fn prepare_agent_launch(
         let mut spawn_env = config.env_vars.clone();
         if let Some(token) = copilot_token {
             spawn_env.insert(gwt::account_homes::COPILOT_TOKEN_ENV.into(), token);
+        }
+        if let Some(key) = model_key {
+            spawn_env.insert(key.env.into(), key.value);
         }
         // The PM's config homes stand in its runtime directory, beside the
         // skills and hooks that were just written there.
@@ -2135,20 +2152,17 @@ pub(crate) fn record_named_launch_assignment(
     sessions_dir: &std::path::Path,
     factory: &RuntimeIssueClientFactory,
 ) -> Result<(), String> {
-    if session.agent_name.is_none()
-        || session.linked_issue_number.is_none()
-        || session.review_dispatch
-    {
+    if session.linked_issue_number.is_none() || session.review_dispatch {
         return Ok(());
     }
     let predecessor = predecessor_session_id.or(session.restore_source_session_id.as_deref());
-    let previous_name = predecessor.and_then(|id| {
+    let previous_tool = predecessor.and_then(|id| {
         gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml")))
             .ok()
             .filter(|previous| {
                 previous.id == id && previous.linked_issue_number == session.linked_issue_number
             })
-            .and_then(|previous| previous.agent_name)
+            .map(|previous| previous.display_name)
     });
     let project_root = session
         .project_state_root
@@ -2160,7 +2174,7 @@ pub(crate) fn record_named_launch_assignment(
     crate::session_launch::record_named_issue_assignment(
         client.as_ref(),
         session,
-        previous_name.as_deref(),
+        previous_tool.as_deref(),
     )
     .map_err(|error| error.to_string())?;
     Ok(())
