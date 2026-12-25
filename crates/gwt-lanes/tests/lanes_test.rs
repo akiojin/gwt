@@ -1,4 +1,4 @@
-//! Acceptance tests for `specs/core/project-lanes.md`. Time is never waited
+//! Acceptance tests for the spec `project-lanes`. Time is never waited
 //! for: `Host::check_at` looks at the lanes as if it were later. A broken lane
 //! shows up as a test that does not end.
 

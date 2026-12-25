@@ -1,5 +1,5 @@
 //! Lanes: how one resident process serves many projects without letting one of
-//! them stop the others (`specs/core/project-lanes.md`, Issue #9051).
+//! them stop the others (spec `project-lanes`, Issue #9051).
 //!
 //! A lane is one project's corner of the process. It has two threads and
 //! shares nothing with other lanes:
