@@ -189,8 +189,27 @@ fn ensure_project_index_runtime_with(
     )?;
 
     let mut venv_python = venv_python_path(&venv_dir);
-    let mut needs_install = report.requirements_updated;
 
+    // Phase 70 FR-393 (Issue #3264): successful probes are cached for 24h
+    // keyed by runner hash / requirements hash / venv python identity, so
+    // every status / bootstrap / search stops paying two cold Python starts.
+    let probe_cache = runtime_dir.join(PROBE_CACHE_FILE);
+    if !report.requirements_updated && probe_cache_is_valid(&probe_cache, &report, &venv_python) {
+        report.runner_smoke_tested = true;
+        return Ok(report);
+    }
+    // Cross-process single-flight: hold the kernel probe lock while creating,
+    // installing, probing, and rebuilding, so that no other process finds a
+    // half-made venv and deletes it. Revalidate the cache after acquiring it —
+    // another process may have finished the same work while we waited.
+    let _probe_lock = acquire_probe_lock(&runtime_dir)?;
+    if probe_cache_is_valid(&probe_cache, &report, &venv_python) {
+        report.runner_smoke_tested = true;
+        return Ok(report);
+    }
+    let _ = std::fs::remove_file(&probe_cache);
+
+    let mut needs_install = report.requirements_updated;
     if !venv_python.exists() {
         let python = provisioner.find_python()?;
         provisioner.create_venv(&python, &venv_dir)?;
@@ -198,35 +217,10 @@ fn ensure_project_index_runtime_with(
         needs_install = true;
         venv_python = venv_python_path(&venv_dir);
     }
-
     if needs_install {
         provisioner.install_requirements(&venv_python, &requirements_path)?;
         report.dependencies_installed = true;
     }
-
-    // Phase 70 FR-393 (Issue #3264): successful probes are cached for 24h
-    // keyed by runner hash / requirements hash / venv python identity, so
-    // every status / bootstrap / search stops paying two cold Python starts.
-    let probe_cache = runtime_dir.join(PROBE_CACHE_FILE);
-    if !report.venv_created
-        && !report.dependencies_installed
-        && probe_cache_is_valid(&probe_cache, &report, &venv_python)
-    {
-        report.runner_smoke_tested = true;
-        return Ok(report);
-    }
-    // Cross-process probe single-flight: hold the kernel probe lock while
-    // probing / rebuilding, and revalidate the cache after acquiring it —
-    // another process may have finished the same probe while we waited.
-    let _probe_lock = acquire_probe_lock(&runtime_dir)?;
-    if !report.venv_created
-        && !report.dependencies_installed
-        && probe_cache_is_valid(&probe_cache, &report, &venv_python)
-    {
-        report.runner_smoke_tested = true;
-        return Ok(report);
-    }
-    let _ = std::fs::remove_file(&probe_cache);
 
     if let Err(first_probe_error) = provisioner.probe_chromadb(&venv_python) {
         if probe_ran_out_of_time(&first_probe_error) {
@@ -873,6 +867,14 @@ mod tests {
             self.calls.borrow().clone()
         }
 
+        /// Another process must not find a half-made venv and rebuild it.
+        fn assert_provisioning_is_exclusive(&self) {
+            let gwt_home = self.python.program.with_file_name(".gwt");
+            let lock = fs::File::open(gwt_home.join("runtime").join(PROBE_LOCK_FILE))
+                .expect("provisioning lock");
+            assert!(fs2::FileExt::try_lock_exclusive(&lock).is_err());
+        }
+
         fn time_out(&self, probe: &'static str) -> Result<()> {
             if self.time_out_probe.get() == Some(probe) {
                 return Err(GwtError::Io(std::io::Error::new(
@@ -893,6 +895,7 @@ mod tests {
         fn create_venv(&self, _python: &BootstrapPython, venv_dir: &Path) -> Result<()> {
             self.calls.borrow_mut().push("create_venv");
             *self.create_venv_prefix_args.borrow_mut() = _python.prefix_args.to_vec();
+            self.assert_provisioning_is_exclusive();
             let venv_python = venv_python_path(venv_dir);
             fs::create_dir_all(venv_python.parent().unwrap()).unwrap();
             fs::write(venv_python, "#!/bin/sh\n").unwrap();
@@ -901,6 +904,7 @@ mod tests {
 
         fn install_requirements(&self, _venv_python: &Path, requirements: &Path) -> Result<()> {
             self.calls.borrow_mut().push("install_requirements");
+            self.assert_provisioning_is_exclusive();
             assert!(requirements.exists());
             Ok(())
         }

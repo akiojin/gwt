@@ -183,7 +183,7 @@ fn manifest_entry_count(manifest_path: &Path) -> Option<u64> {
     Some(entries.len() as u64)
 }
 
-fn issue_build_is_active(db_path: &Path) -> bool {
+pub(crate) fn issue_build_is_active(db_path: &Path) -> bool {
     // Open only an existing runner lock: status must never create index files.
     let lock = match fs::OpenOptions::new()
         .read(true)

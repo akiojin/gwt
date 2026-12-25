@@ -1593,6 +1593,29 @@ pub(crate) fn rebuild_action_for_scope(
     }
 }
 
+/// Whether any process on this host is rebuilding the scope or waiting for
+/// its turn to.
+pub(crate) fn rebuild_job_is_live(
+    repo_hash: &str,
+    scope: IndexRebuildScope,
+    worktree_hash: Option<&str>,
+) -> bool {
+    let label = rebuild_action_for_scope(scope).label;
+    let key = match worktree_hash {
+        Some(worktree) => TargetKey::worktree(repo_hash, label, worktree),
+        None => TargetKey::repo_shared(repo_hash, label),
+    };
+    let Ok(coordinator) = IndexCoordinator::open_default() else {
+        return false;
+    };
+    // Open only an existing lock: asking must not create one.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(coordinator.target_lock_path(&key))
+        .is_ok_and(|lock| fs2::FileExt::try_lock_exclusive(&lock).is_err())
+}
+
 pub fn rebuild_index_target(
     project_root: &Path,
     scope: IndexRebuildScope,

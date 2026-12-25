@@ -4148,6 +4148,11 @@ mod tests {
         run(gwt_core::process::hidden_command("git")
             .args(["config", "user.name", "Test User"])
             .current_dir(path));
+        // A commit may start `git maintenance` in the background, and that
+        // removes the entry of a worktree which is just being added.
+        run(gwt_core::process::hidden_command("git")
+            .args(["config", "maintenance.auto", "false"])
+            .current_dir(path));
         run(gwt_core::process::hidden_command("git")
             .args(["commit", "--allow-empty", "-m", "init"])
             .current_dir(path));
