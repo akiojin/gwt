@@ -193,6 +193,11 @@ pub fn hold_until_first_order(project_root: &Path, known: bool) -> io::Result<()
                 opened_at: UtcTimestamp::now().to_rfc3339(),
                 agreed_at: None,
             });
+            // Automatic work starts on in a new project (FR-027). Nothing runs
+            // before the first order is agreed all the same.
+            prefs
+                .set_autonomous_mode_with_effect_revocation(true)
+                .ok_or_else(|| io::Error::other("Issues authority epoch overflow"))?;
         }
         prefs
             .start_gate
@@ -609,6 +614,11 @@ mod tests {
             assert!(queue::answer(root, &stale.id, &stale.options[0], AnsweredBy::User).is_err());
             answer(root, &card, 0, AnsweredBy::User);
             assert_eq!(monitor(root, &written).launch_source_exclusion(41), None);
+
+            // Automatic work is on from the start, so Start tells nothing new.
+            let path = issue_monitor_prefs_path_for_repo_path(root);
+            let prefs = load_issue_monitor_prefs(&path).unwrap();
+            assert!(prefs.autonomous_mode && prefs.autonomous_mode_set && !prefs.enabled);
 
             // Opening it again asks nothing.
             hold_until_first_order(root, true).unwrap();
