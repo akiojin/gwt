@@ -52,7 +52,7 @@ test.describe("Issue preview placement", () => {
     await page.goto(liveUrl || APP_URL);
     await page.locator(".surface-knowledge [data-issue-number='3671'] .knowledge-row-select").click();
     await page.locator("[data-issue-detail-view='issue']").click();
-    await expect(page.locator(".knowledge-related-agent-name")).toHaveText("Codex");
+    await expect(page.locator(".knowledge-related-agent-name")).toHaveText("Aster (Codex)");
     const screenshot = info.outputPath("issue-assigned-agent.png");
     await page.screenshot({ path: screenshot });
     await info.attach("Issue assigned agent", { path: screenshot, contentType: "image/png" });

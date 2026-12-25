@@ -1264,6 +1264,11 @@ export function createIssueOtherSurface({
 
       let renderedSessionCount = 0;
       for (const agent of displayedAgents) {
+        // A run recorded under an agent's name keeps it.
+        if (agent.agent_name) {
+          group.appendChild(createNode("div", "workspace-detail-work-heading",
+            `${agent.agent_name} (${agent.display_name || "Agent"})`));
+        }
         const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
         if (sessions.length === 0) continue;
         // Multiple Session rows per agent read as noise — render only that

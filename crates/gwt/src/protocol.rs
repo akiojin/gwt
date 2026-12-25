@@ -2217,11 +2217,15 @@ pub struct LogMessageView {
 
 impl From<&gwt_core::coordination::BoardEntry> for LogMessageView {
     fn from(entry: &gwt_core::coordination::BoardEntry) -> Self {
+        // A message written under an agent's name keeps it; the others say the tool.
+        let author = match &entry.origin_agent_name {
+            Some(name) if !name.trim().is_empty() => format!("{} ({})", name.trim(), entry.author),
+            _ => entry.author.clone(),
+        };
         Self {
             id: entry.id.clone(),
             created_at: entry.created_at,
-            // The tool; the task it worked on is said by `issue`.
-            author: entry.author.clone(),
+            author,
             kind: entry.kind.clone(),
             title: entry.title.clone(),
             body: entry.body.clone(),

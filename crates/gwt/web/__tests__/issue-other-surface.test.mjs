@@ -3656,7 +3656,7 @@ test("Other remote rows deduplicate Issue-linked branches and use the Issue lane
 });
 
 
-test("Work detail keeps the windows distinct even when their provider matches", () => {
+test("Work detail keeps named windows distinct even when their provider matches", () => {
   const projection = continuationProjection();
   const work = projection.active_works[0].works[0];
   work.agents = ["ミオ", "ハヤテ"].map((name, index) => ({
@@ -3666,7 +3666,8 @@ test("Work detail keeps the windows distinct even when their provider matches", 
   const fixture = createFixture();
   createSurface(fixture, projection).renderInto(fixture.body, fixture.windowData.id);
   assert.equal(fixture.body.querySelectorAll(".workspace-detail-session").length, 2);
-  assert.doesNotMatch(fixture.body.textContent, /ミオ|ハヤテ/);
+  assert.match(fixture.body.textContent, /ミオ \(Codex\)/);
+  assert.match(fixture.body.textContent, /ハヤテ \(Codex\)/);
 });
 
 test("Work detail retains separate sessions and Resume actions with the same assigned name", () => {
