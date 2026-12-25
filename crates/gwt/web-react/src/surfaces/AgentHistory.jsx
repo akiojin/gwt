@@ -1,5 +1,4 @@
-import { memo, useState } from "react";
-import { createPortal } from "react-dom";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MemberPlans } from "./MemberPlans.jsx";
 
@@ -135,7 +134,7 @@ function UnassignedIssue({ row, targets, snapshot, blockedReason, onAssign }) {
   );
 }
 
-function HistoryPlans({ store, onAssign, onOpenIssue }) {
+export function HistoryPlans({ store, onAssign, onOpenIssue }) {
   const model = useStoreSelector(store, selectModel) || {};
   const waiting = unassignedIssues(model);
   const targets = (model.members || []).filter(member => !(model.pmMemberIds || []).includes(member.member_id));
@@ -222,7 +221,20 @@ function HistoryPlans({ store, onAssign, onOpenIssue }) {
 
 const MemoHistoryPlans = memo(HistoryPlans);
 
-function ReviewRow({ target, glyph, implementers, disabled, onOpen }) {
+// The screen asks for one move of the keyboard focus at a time; the same
+// request is answered once, however often the screen is drawn again.
+function useFocusRequest(request, scroll = false) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    if (!request) return;
+    ref.current?.focus({ preventScroll: true });
+    if (scroll) ref.current?.scrollIntoView?.({ block: "nearest" });
+  }, [request, scroll]);
+  return ref;
+}
+
+function ReviewRow({ target, glyph, implementers, disabled, onOpen, focus }) {
+  const button = useFocusRequest(focus, true);
   const name = target.agent_name || "Reviewer";
   const purpose = target.issue_number ? `Review · Issue #${target.issue_number}` : "Review";
   return (
@@ -231,7 +243,7 @@ function ReviewRow({ target, glyph, implementers, disabled, onOpen }) {
       <span className="roster-avatar" aria-hidden="true">{glyph}</span>
       <div className="roster-who">
         <h3>{name}</h3>
-        <button type="button" className="roster-purpose" title={purpose} aria-label={`Open ${name} review terminal`}
+        <button ref={button} type="button" className="roster-purpose" title={purpose} aria-label={`Open ${name} review terminal`}
           disabled={disabled} onClick={() => onOpen(target)}>{purpose}</button>
         <small className="roster-implementers">{implementers.length ? `Implemented by ${implementers.join(", ")}` : "Implementer unknown"}</small>
       </div>
@@ -348,11 +360,18 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
   );
 }
 
-function MemberRowContent({ name, avatar, purpose, state, onWork, ...assignments }) {
+function MemberRow({ memberId, name, avatar, purpose, state, selected, focus, onSelect, onWork, ...assignments }) {
+  const row = useFocusRequest(focus);
   const Work = onWork ? "button" : "span";
-  const workProps = onWork ? { type: "button", onClick: event => { event.stopPropagation(); onWork(); } } : {};
+  const workProps = onWork ? { type: "button", onClick: onWork } : {};
   return (
-    <>
+    <article ref={row} className="roster-row" role="listitem" tabIndex={0} data-member-id={memberId} aria-selected={selected}
+      onClick={event => { if (!event.target.closest("button")) onSelect(memberId); }}
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return;
+        event.preventDefault();
+        onSelect(memberId);
+      }}>
       <span className="roster-avatar" aria-hidden="true" data-avatar-kind={avatar.kind} data-avatar-preset={avatar.presetId || undefined}>
         {avatar.imageUrl ? <img className="agent-avatar-image" alt="" src={avatar.imageUrl} /> : avatar.glyph}
       </span>
@@ -365,7 +384,7 @@ function MemberRowContent({ name, avatar, purpose, state, onWork, ...assignments
       </div>
       <Work className={onWork ? "roster-state roster-current" : "roster-state"} hidden={!state}
         title={onWork ? "Open its task" : undefined} {...workProps}>{state}</Work>
-    </>
+    </article>
   );
 }
 
@@ -383,26 +402,92 @@ function ProjectAssignments({ summaries, currentSession, onOpen }) {
   });
 }
 
-export function AgentHistoryPlans({ store, onAssign, onOpenIssue, rowContents = [], assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
+function SelectedMember({ plans, activityUnavailable, member, number, current, currentKey, title, onOpen, ...record }) {
   return (
     <>
-      <MemoHistoryPlans store={store} onAssign={onAssign} onOpenIssue={onOpenIssue} />
-      {rowContents.map(({ host, memberId, ...props }) =>
-        createPortal(<MemberRowContent {...props} />, host, `member:${memberId}`))}
-      {assignment && createPortal(<MemberPlans {...assignment.plans} />, assignment.plansHost, assignment.plans.resetKey)}
-      {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
-      {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
-      {assignment?.current && createPortal(
-        <button type="button" className="roster-open" onClick={assignment.onOpen}>Open its session</button>,
-        assignment.actionsHost, `terminal:${assignment.detailKey}`)}
-      {assignment?.activityUnavailable && createPortal(
-        <p className="roster-description">Activity unavailable</p>, assignment.activityHost)}
-      {assignment && createPortal(<AssignmentHistory {...assignment} />, assignment.host, assignment.member.member_id)}
-      {past && createPortal(<PastContributors {...past} />, past.host)}
-      {reviewHost && createPortal(reviews.map(({ target, glyph, implementers }) => (
-        <ReviewRow key={JSON.stringify([target.hostId, target.projectKey, target.window_id, target.session_id, target.runtime_incarnation])}
-          target={target} glyph={glyph} implementers={implementers} disabled={disabled} onOpen={onOpenReview} />
-      )), reviewHost)}
+      <div className="roster-stats"><MemberStats member={member} number={number} /></div>
+      {current && (
+        <section key={currentKey} className="roster-history roster-current-work">
+          <CurrentWork member={member} current={current} title={title} onOpen={onOpen} {...record} />
+        </section>
+      )}
+      <section className="roster-plans"><MemberPlans key={plans.resetKey} {...plans} /></section>
+      {activityUnavailable && <div><p className="roster-description">Activity unavailable</p></div>}
+      <section className="roster-history">
+        <AssignmentHistory key={member.member_id} member={member} current={current} {...record} />
+      </section>
+      {current && (
+        <div className="roster-actions">
+          <button key={currentKey} type="button" className="roster-open" onClick={onOpen}>Open its session</button>
+        </div>
+      )}
     </>
+  );
+}
+
+const TABS = [["team", "Team"], ["past", "Past"]];
+
+function HistoryTabs({ tab, onTab }) {
+  const buttons = useRef({});
+  const pick = event => {
+    const next = { ArrowLeft: tab === "team" ? "past" : "team", ArrowRight: tab === "team" ? "past" : "team", Home: "team", End: "past" }[event.key];
+    if (!next) return;
+    event.preventDefault();
+    onTab(next);
+    buttons.current[next].focus();
+  };
+  return (
+    <div className="roster-tabs" role="tablist" aria-label="Agent history views">
+      {TABS.map(([id, label]) => (
+        <button key={id} ref={node => { buttons.current[id] = node; }} type="button" id={`roster-tab-${id}`} data-tab={id} role="tab"
+          aria-controls={`roster-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
+          onClick={() => onTab(id)} onKeyDown={pick}>{label}</button>
+      ))}
+    </div>
+  );
+}
+
+function MemberList({ className, label, rows, selectedId, focus, onSelect }) {
+  return (
+    <div className={`roster-list ${className}`} role="list" aria-label={label} hidden={!rows.length}>
+      {rows.map(({ key, ...row }) => (
+        <MemberRow key={key} {...row} selected={row.memberId === selectedId} onSelect={onSelect}
+          focus={focus?.memberId === row.memberId ? focus : null} />
+      ))}
+    </div>
+  );
+}
+
+// The "Agent history" screen: the project's members, the selected one's work,
+// and everyone who worked here before.
+export function AgentHistory({ tab, error, focus, pm, workers, selectedId, selected, reviews, reviewsDisabled, past,
+  plansStore, catalogVersion, onTab, onSelect, onAssign, onOpenIssue, onOpenReview }) {
+  const list = { selectedId, focus, onSelect };
+  return (
+    <section className="agents-surface" aria-label="Agent history" data-catalog-version={catalogVersion}>
+      <header className="roster-heading"><h2>Agent history</h2><HistoryTabs tab={tab} onTab={onTab} /></header>
+      <p className="roster-error" role="status" hidden={!error}>{error}</p>
+      <section className="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team" hidden={tab !== "team"}>
+        <div className="roster-split">
+          <div>
+            <MemberList className="roster-fixed-pm" label="Project Manager" rows={pm} {...list} />
+            <MemberList className="roster-workers" label="Team members" rows={workers} {...list} />
+            <div className="roster-list roster-reviews" role="list" aria-label="Review windows" hidden={!reviews.length}>
+              {reviews.map(({ key, ...review }) => (
+                <ReviewRow key={key} {...review} disabled={reviewsDisabled} onOpen={onOpenReview}
+                  focus={focus?.reviewKey === key ? focus : null} />
+              ))}
+            </div>
+          </div>
+          <aside className="roster-detail" aria-label="Selected member">
+            {selected ? <SelectedMember {...selected} /> : "Nobody has worked here yet."}
+          </aside>
+        </div>
+        <MemoHistoryPlans store={plansStore} onAssign={onAssign} onOpenIssue={onOpenIssue} />
+      </section>
+      <section className="roster-past" id="roster-past" role="tabpanel" aria-labelledby="roster-tab-past" hidden={tab !== "past"}>
+        <PastContributors {...past} />
+      </section>
+    </section>
   );
 }

@@ -5782,9 +5782,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       function setRosterHost(host) {
         const changed = rosterHost !== host;
         rosterHost = host;
-        agentsSurface.element.hidden = !host;
-        const targetHost = host || document.querySelector(".surface-area");
-        if (agentsSurface.element.parentElement !== targetHost) targetHost.appendChild(agentsSurface.element);
+        agentsSurface.place(host, document.querySelector(".surface-area"));
         if (host && changed) { agentsSurface.sync(); requestAgentRoster(); requestAgentSchedule(); requestAgentSwitch();
           send({ kind: "list_supported_agents" }); send({ kind: "list_custom_agents" }); send({ kind: "get_execution_environments" }); }
       }
@@ -5810,8 +5808,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onRefreshSchedule: () => { requestAgentRoster(); requestAgentSchedule(); requestAgentSwitch(); },
         onOpenWork: openAssignedWork,
       });
-      agentsSurface.element.hidden = true;
-      document.querySelector(".surface-area").appendChild(agentsSurface.element);
+      agentsSurface.place(null, document.querySelector(".surface-area"));
       const projectsFolder = createProjectsFolder({ send,
         chooseFolder: () => chooseFolder((path, message) => projectsFolder.folderChosen(path, message)) });
       // Issue #7648: Execution environments is the one screen that shows
@@ -5998,7 +5995,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onSpecsHost: setSpecsHost,
         onNotificationsHost: host => notificationCenter.setHost(host),
         onTaskHost: host => taskScreen.setHost(host),
-        onKeysHost: (host, onKey) => mountIsland("terminal-keys", host, { onKey }),
         sendKey: terminalActions.sendKey,
         onChatHost: (tab, host) => {
           projectChat?.setHost(tab, host);

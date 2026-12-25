@@ -38,6 +38,7 @@ import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+export { parkLiveView, showLiveView } from "../hosts/live-view.js";
 export { createToastRegion, createIslandContainer, createDetachedIslandContainer, placeIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
 import { ThemeToggle } from "../surfaces/ThemeToggle.jsx";
@@ -61,7 +62,7 @@ import { StatusStrip } from "../surfaces/StatusStrip.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
 import { ProjectThemes } from "../surfaces/ProjectThemes.jsx";
 import { RepositoryScreen } from "../surfaces/RepositoryScreen.jsx";
-import { AgentHistoryPlans } from "../surfaces/AgentHistoryPlans.jsx";
+import { AgentHistory } from "../surfaces/AgentHistory.jsx";
 import { InitialSetup } from "../surfaces/InitialSetup.jsx";
 import { RegistrationNotice } from "../surfaces/RegistrationNotice.jsx";
 import { ProjectsFolder } from "../surfaces/ProjectsFolder.jsx";
@@ -71,7 +72,7 @@ import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
-import { TerminalKeys } from "../components/TerminalKeys.jsx";
+import { SplitSurfaces } from "../surfaces/SplitSurfaces.jsx";
 import { TaskConversation } from "../surfaces/TaskConversation.jsx";
 import { GithubAppDialogs, GithubAppSetup, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
@@ -132,7 +133,7 @@ const islands = Object.freeze({
   "project-specs": ProjectSpecs,
   "project-themes": ProjectThemes,
   "repository-screen": RepositoryScreen,
-  "agent-history-plans": AgentHistoryPlans,
+  "agent-history": AgentHistory,
   "first-run-setup": FirstRunSetup,
   "initial-setup": InitialSetup,
   "projects-folder": ProjectsFolder,
@@ -148,7 +149,7 @@ const islands = Object.freeze({
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
   "task-conversation": TaskConversation,
-  "terminal-keys": TerminalKeys,
+  "split-surfaces": SplitSurfaces,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,

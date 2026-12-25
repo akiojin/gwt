@@ -560,9 +560,6 @@ body {
   position: absolute;
   inset: 0;
 }
-.split-surfaces[hidden] {
-  display: none !important;
-}
 .split-pane {
   flex: 1 1 0;
   min-width: 0;

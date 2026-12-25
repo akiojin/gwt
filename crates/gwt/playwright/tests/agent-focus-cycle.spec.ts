@@ -120,9 +120,9 @@ test.describe("Agent-prioritized focus cycling", () => {
     await pressFocusCycle(page, "ArrowRight", "Control");
     await expectAgentWorkFocus(page, "agent-waiting");
 
-    const catalogVersion = await page.locator("#split-surfaces").getAttribute("data-catalog-version");
+    const catalogVersion = await page.locator(".split-pane").getAttribute("data-catalog-version");
     await page.evaluate(() => (window as any).__emitAgentFocusCycleFutureState("running"));
-    await expect(page.locator("#split-surfaces")).not.toHaveAttribute("data-catalog-version", catalogVersion!);
+    await expect(page.locator(".split-pane")).not.toHaveAttribute("data-catalog-version", catalogVersion!);
     await expect(page.locator("#split-surfaces")).toBeVisible();
     await expect(main).toHaveAttribute("data-surface", "agent");
     await expectAgentWorkFocus(page, "agent-waiting");

@@ -60,10 +60,9 @@ async function fixture() {
   const opened = [];
   const agentHosts = [];
   const agents = document.createElement("section");
-  const keys = { sent: [] };
+  const keys = { sent: [], press: name => document.querySelector(`.split-pane__keys button[aria-label="${name}"]`).click() };
   const controller = createSplitSurfaces({
     document,
-    onKeysHost: (host, press) => Object.assign(keys, { host, press }),
     sendKey: (id, data) => keys.sent.push([id, data]),
     windowCatalogModel: model,
     onAgentsHost: host => {
@@ -108,14 +107,14 @@ test("one pane shows one surface at a time and reset parks its live DOM", async 
 
 test("the keys under a terminal belong to the window on screen", async () => {
   const { controller, document, keys } = await fixture();
-  keys.press("early");
+  keys.press("Esc");
   controller.showWindow("a");
-  assert.equal(keys.host.previousElementSibling, document.querySelector(".split-pane__body"));
-  keys.press("\u001b");
+  assert.ok(document.querySelector(".split-pane__body + .split-pane__keys"));
+  keys.press("Esc");
   controller.showWindow("b");
-  keys.press("\t");
+  keys.press("Tab");
   controller.show("agents");
-  keys.press("no terminal");
+  keys.press("Up");
   assert.deepEqual(keys.sent, [["a", "\u001b"], ["b", "\t"]]);
 });
 
@@ -142,25 +141,26 @@ test("catalog bursts reconcile once, local navigation stays synchronous and disp
   assert.equal(settings.options[0].hasAttribute("disabled"), true);
   assertParked(element);
   assert.equal(controller.containsWindow("issues"), true, "the view on screen stays while another of its kind arrives");
-  assert.equal(document.getElementById("split-surfaces").dataset.catalogVersion, "50");
+  assert.equal(pane(document).dataset.catalogVersion, "50");
   assert.equal(agentHosts.length, notifications + 1, "the latest catalog reconciles once");
   model.update(state => ({ ...state, unrelated: 1 }));
   assert.equal(frames.size, 0);
   model.update(() => ({ catalog: { version: 51 } }));
   assert.equal(controller.showWindow(second.id), true, "local navigation reads the latest catalog immediately");
-  assert.equal(document.getElementById("split-surfaces").dataset.catalogVersion, "51");
+  assert.equal(pane(document).dataset.catalogVersion, "51");
   const afterNavigation = agentHosts.length;
   flush();
   assert.equal(agentHosts.length, afterNavigation, "the pending frame skips a synchronously rendered catalog");
   controller.sync();
   assert.equal(agentHosts.length, afterNavigation + 1, "explicit layout sync still runs at the same revision");
   model.update(() => ({ catalog: { version: 52 } }));
+  const last = pane(document);
   controller.dispose();
   assert.equal(frames.size, 0);
   windows.splice(windows.indexOf(second), 1);
   model.update(() => ({ catalog: { version: 53 } }));
   flush();
-  assert.equal(document.getElementById("split-surfaces").dataset.catalogVersion, "51");
+  assert.equal(last.dataset.catalogVersion, "51");
 });
 
 test("Agents hosts its dedicated grid and releases it when switching surfaces", async () => {
