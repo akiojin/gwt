@@ -6874,6 +6874,7 @@ a.gwt-hub__project:hover,
 }
 .issue-list-empty { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-5) var(--space-3); }
 .issue-list-empty p { margin: 0; max-width: 60ch; }
+.issue-search-gap { margin: 0; padding: var(--space-2) var(--space-3); color: var(--color-text-muted); font-size: var(--type-xs); }
 .issue-queue-feedback { font-size: var(--type-xs); color: var(--color-text-muted); }
 .issue-queue-feedback:not(:empty) { padding: var(--space-2); }
 .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(240px, 28%); }

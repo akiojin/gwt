@@ -299,7 +299,7 @@ impl std::fmt::Debug for PmWakeDelivery {
     }
 }
 
-/// Issue #8526: a row that waits for its member is the PM's own decision. When
+/// Issue #8526: a row that waits for a decision to start is the PM's own. When
 /// the work fails, the row leaves this state while it runs and returns to it,
 /// so each new wait is a new signal.
 fn waits_for_assignment(item: &gwt::IssueMonitorInboxItem) -> bool {
