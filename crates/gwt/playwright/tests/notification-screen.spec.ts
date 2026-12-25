@@ -96,10 +96,11 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `page at ${width}px`).toBeLessThanOrEqual(0);
     expect(await screen.evaluate(node => node.scrollWidth - node.clientWidth), `screen at ${width}px`).toBeLessThanOrEqual(0);
     if (width > 600) continue;
-    // Both marks are on the bell: a decision and a failure.
-    await expect(page.locator("#op-notifications-button .app-head__count")).toBeVisible();
-    await expect(page.locator("#op-notifications-button .app-head__error")).toBeVisible();
-    expect(await page.locator("#op-notifications-button").evaluate(bell => {
+    // Both marks are on the phone's tab: a decision and a failure.
+    const tab = page.locator('[data-destination="tab-notifications"]');
+    await expect(tab.locator(".app-head__count")).toBeVisible();
+    await expect(tab.locator(".app-head__error")).toBeVisible();
+    expect(await tab.evaluate(bell => {
       const box = (selector: string) => bell.querySelector(selector)!.getBoundingClientRect();
       const icon = box(".app-head__icon");
       return Math.max(...[".app-head__count", ".app-head__error"].map(mark => icon.right - box(mark).left)) / icon.width;

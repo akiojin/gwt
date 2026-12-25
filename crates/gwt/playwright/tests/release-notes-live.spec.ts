@@ -19,6 +19,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gotoLiveGwt, suppressInitialFrontendReady } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const RELEASE_NOTES_VISIBLE_TIMEOUT_MS = 15_000;
@@ -163,7 +164,7 @@ test.describe.serial("gwt updates screen (live backend)", () => {
     const window = page.locator("#release-notes-window");
     await page.locator("#app-version").click();
     await expect(window).toBeVisible({ timeout: RELEASE_NOTES_VISIBLE_TIMEOUT_MS });
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await expect(window).toBeHidden();
     // Use locator.press so Playwright handles focus + key dispatch atomically;
     // separate focus()+keyboard.press() races against any element that competes
@@ -210,7 +211,7 @@ test.describe.serial("gwt updates screen (live backend)", () => {
     });
     expect(burst).toEqual({ deferred: true, renders: 1, versions: ["9.0.50"], unrelatedPreserved: true, focusPreserved: true });
     await info.attach("release-notes-frame-burst", { body: JSON.stringify(burst), contentType: "application/json" });
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await expect(notes).toBeHidden();
     await page.evaluate(async () => {
       window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {

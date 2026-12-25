@@ -14,7 +14,7 @@ import { createProjectAutonomyControl } from "./project-autonomy.js";
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
 import { renderProjectCloneModal, createFolderPickerController, createOpenProjectPathForm } from "./project-clone-modal.js";
-import { HUB_DECISIONS_URL_PATH, HUB_URL_PATH, PROJECT_SCREENS, projectUrlPath, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
+import { HUB_URL_PATH, projectUrlPath, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { formatClockTime } from "./time-format.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
@@ -122,7 +122,7 @@ function initialCloneState() {
   };
 }
 
-function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setDevice = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setDevice = () => {}, setWaiting = () => {}, receiveSideList = () => {} }) {
   const node = (tag, className, text) => {
     const element = doc.createElement(tag);
     if (className) element.className = className;
@@ -139,6 +139,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   let queued = [];
   let cloneTab = null;
   const cloneResults = createUiStateStore(null);
+  // The navigation takes each change whole; its own store draws the rows.
+  const sideListEvents = createUiStateStore(null);
+  sideListEvents.subscribe(event => event, event => { if (event) receiveSideList(event); });
   const catalogResults = createUiStateStore(null);
   const openResults = createUiStateStore(null);
 
@@ -151,7 +154,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const header = node("header", "gwt-hub__header");
   const title = node("h1", "gwt-hub__title", "Projects");
   title.id = "gwt-hub-title";
-  header.append(title, node("p", "gwt-hub__lead", "Projects open in a new browser tab."));
+  header.append(title, node("p", "gwt-hub__lead", "The projects on this computer."));
   // Projects are found by name; a path never reaches this page's markup.
   const search = node("input", "gwt-hub__search");
   search.hidden = true;
@@ -279,7 +282,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const home = createHomeConversation({
     document: doc, window: win, send,
     onPmChange: setPm,
-    onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); drawProjectFacts(); },
+    onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); drawProjectFacts(); setWaiting(Object.fromEntries(notes.map(note => [note.key, note.waiting]))); },
     onOpenFolder: () => openFolderDialog(),
     onClone: mode => openCloneDialog(mode),
     onOpenProjects: () => showView("projects"),
@@ -447,14 +450,12 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     }
     // Home fills the screen and scrolls its own timeline.
     doc.body.classList.toggle("route-body--chat", view === "home");
-    setActiveSurface(view === "home" && decisionsRoute ? "decisions" : view === "open" ? "projects" : view);
+    setActiveSurface(view === "open" ? "projects" : view);
   }
 
   function projectLink(project, className = "gwt-hub__project") {
     const link = node("a", className, projectDisplayName(project));
     link.href = projectUrlPath(project.project_key);
-    link.target = "_blank";
-    link.rel = "noopener";
     link.dataset.projectKey = project.project_key;
     return link;
   }
@@ -533,8 +534,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function screenLink(project, screen, label) {
     const link = node("a", "text-button", label);
     link.href = `${projectUrlPath(project.project_key)}?view=${screen}`;
-    link.target = "_blank";
-    link.rel = "noopener";
     link.setAttribute("aria-label", `${label} of ${projectDisplayName(project)}`);
     return link;
   }
@@ -603,7 +602,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   function showNotice(project) {
     const link = projectLink(project, "gwt-hub__notice-link");
-    link.textContent = "Open in a new tab";
+    link.textContent = "Go to the project";
     notice.replaceChildren(node("span", "", `Opened ${projectDisplayName(project)}. `), link);
     notice.hidden = false;
   }
@@ -784,6 +783,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   });
 
   function receive(event) {
+    if (event?.kind === "side_list") { sideListEvents.update(() => ({ ...event })); return; }
     if (event && picker.receive(event)) return;
     if (event?.kind === 'home_conversation') tasksRefresh.update(() => event.request_id);
     if (event && home.receive(event)) return;
@@ -952,9 +952,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // Settings are served by a project page too.
   function openSettings() { openInProject("settings"); }
   // Home and the decisions list are one screen on two addresses.
-  function openHome(decisions) {
-    if (decisions === decisionsRoute) showView("home");
-    else win.location.assign(decisions ? HUB_DECISIONS_URL_PATH : HUB_URL_PATH);
+  function openHome() {
+    if (decisionsRoute) win.location.assign(HUB_URL_PATH);
+    else showView("home");
   }
   return { root, cloneModal, openInProject, openLedger, openSettings, openHome, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
@@ -966,18 +966,20 @@ export function mountHubApp({ window: win, document: doc }) {
   // entry is the picker. Issue #7646: its Agents entry is the agent ledger.
   let app = null;
   const chrome = createAppChrome({ document: doc, handlers: {
-    decisions: () => app?.openHome(true),
-    pm: () => app?.openHome(false),
+    pm: () => app?.openHome(),
     projects: () => app?.showView("projects"),
+    open: () => app?.showView("open"),
     agents: () => app?.openLedger(),
     environments: () => app?.showView("environments"),
     settings: () => app?.openSettings(),
-    ...Object.fromEntries(PROJECT_SCREENS.map(screen => [screen, () => app?.openInProject(screen)])),
+    // These are served by a project's page.
+    ...Object.fromEntries(["notifications", "updates", "bug"].map(screen => [screen, () => app?.openInProject(screen)])),
   } });
   // Mock v4: the theme is chosen from the header on every page.
   const page = chrome.mountPage({ theme: createThemeToggleModel(createThemeManager(createBrowserEnv(doc, win))) });
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
-    setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setDevice: chrome.setDevice });
+    setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setDevice: chrome.setDevice,
+    setWaiting: chrome.setWaiting, receiveSideList: chrome.receive });
   doc.body.className = "route-body";
   doc.body.replaceChildren(page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs);
   // Run once after mounting, before connecting: picker requests queue behind

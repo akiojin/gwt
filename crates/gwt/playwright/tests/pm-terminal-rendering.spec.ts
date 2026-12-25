@@ -386,7 +386,7 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
     await pm.screenshot({ path: after });
     await info.attach(`after redraw ${width}`, { path: after, contentType: "image/png" });
 
-    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await chooseInNavigation(page, '.project-screens [data-surface="board"]');
     await expect(pm).toBeHidden();
     await settle(page);
     const oldCols = (await metrics(page)).cols;
@@ -415,7 +415,7 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
 
   // Visit another surface, then return through the real entry and assert that
   // the same terminal retains its state.
-  await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
+  await chooseInNavigation(page, '.project-screens [data-surface="board"]');
   await expect(pm).toBeHidden();
   await openPmTerminal(page);
   await expectGridConverged(page);
@@ -844,7 +844,7 @@ test("real PTY receives one input and converges with the visible terminal grid",
       await grid("initial-1920x1080");
       await page.setViewportSize({ width: 960, height: 800 });
       await grid("resized-960x800");
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="board"]');
       await expect(shell).toBeHidden();
       await page.setViewportSize({ width: 1280, height: 900 });
       await showShell();
@@ -1066,7 +1066,7 @@ exit 67
       paused: JSON.parse(await readFile(join(preferences, "agents.json"), "utf8")).settings.paused,
     });
     const selectedPmSettings = await pmSettings();
-    await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await surface.locator('[data-tab="past"]').click();
     await chooseInNavigation(page, "[data-destination=agents]");
     await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
@@ -1380,7 +1380,7 @@ exit 67
       return { history: responseHistory(state), numbers: numberedLines(state.lines) };
     };
     const expectedResponseState = { history: capturedResponseHistory, numbers: expectedNumbers };
-    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await chooseInNavigation(page, '.project-screens [data-surface="board"]');
     await openPmTerminal(page);
     const reentryMetrics = await metrics();
     expect({ cols: reentryMetrics.cols, rows: reentryMetrics.rows }).toEqual({ cols: reading.cols, rows: reading.rows });
@@ -1393,7 +1393,7 @@ exit 67
     // A real resize lets the native TUI clear and redraw its width-dependent
     // decorations. Its complete response must remain in scrollback exactly once.
     await expect.poll(responseState).toEqual(expectedResponseState);
-    await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await openWorks(page);
     await expect(page.locator(".works-full")).toBeVisible();
     await expect.poll(responseState).toEqual(expectedResponseState);

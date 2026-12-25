@@ -4,6 +4,7 @@ import { readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
@@ -46,7 +47,7 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, BASE, { enableTestBridge: true });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await expect(page.locator("#op-rail")).toBeVisible({ timeout: 30_000 });
+      await expect(page.locator(".project-screens")).toBeVisible({ timeout: 30_000 });
       await expect.poll(async () => (await startupSamples()).length, { timeout: 30_000 }).toBe(1);
 
       // Keep the disposable Normal Git fixture intact while releasing its
@@ -60,10 +61,10 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
           state: { migrationModal: { open: false } } });
       });
 
-      const rail = page.locator("#op-rail");
+      const rail = page.locator(".project-screens");
       const entry = (surface: string) => rail.locator(`[data-surface="${surface}"]`);
-      await expect(rail.locator(".op-rail__surface .op-rail__surface-label")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs", "Notifications", "Search"]);
-      await page.locator('#app-tools [data-surface="settings"]').click();
+      await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Themes", "Monitor", "Agent history", "Board", "Specs", "Search", "Branches", "Logs", "Env vars", "Settings"]);
+      await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings).toBeVisible({ timeout: 30_000 });
       await settings.getByRole("tab", { name: "General", exact: true }).click();
@@ -74,11 +75,11 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
       await settings.getByRole("tab", { name: "This project", exact: true }).click();
       await expect(settings.getByRole("tab", { name: "This project", exact: true })).toHaveAttribute("aria-selected", "true");
       await expect(settings.locator('[data-settings-panel="issues"]')).toBeVisible();
-      await entry("agents").click();
-      await expect(entry("agents")).toHaveAttribute("aria-pressed", "true");
-      await entry("issues").click();
-      await expect(entry("issues")).toHaveAttribute("aria-pressed", "true");
-      await page.locator('#app-tools [data-surface="settings"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
+      await expect(entry("agents")).toHaveAttribute("aria-current", "page");
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+      await expect(entry("issues")).toHaveAttribute("aria-current", "page");
+      await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       await expect(settings).toBeVisible();
       await expect(settings).toHaveCount(1);
       await expect(page.locator("#split-surfaces")).toBeVisible();

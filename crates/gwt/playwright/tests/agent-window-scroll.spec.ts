@@ -277,20 +277,18 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       await expect(sheet).toBeHidden();
       const bar = (await page.locator(".project-bar").boundingBox())!;
       const surface = (await page.locator(".surface-area").boundingBox())!;
-      expect(surface.y, "the surface starts right below the header").toBe(bar.y + bar.height);
+      const screens = (await page.locator(".project-screens").boundingBox())!;
+      expect(screens.y, "the project's tabs start right below the header").toBe(bar.y + bar.height);
+      expect(surface.y, "the surface starts right below them").toBe(screens.y + screens.height);
       if (width === 390) {
         await releaseTouchKeys(page);
         await expect.poll(() => screenHeight(page, "agent-1"), "the terminal keeps the rows a rail across the top took")
           .toBeGreaterThanOrEqual(412);
       }
       await more.tap();
-      const items = page.locator(".op-rail__item:visible");
-      // #8519 removed the PM entry. Check each remaining action, not just the count.
-      const actions = await items.evaluateAll(nodes => nodes.map(node =>
-        node.getAttribute("data-surface") ?? node.getAttribute("data-cmd")));
-      expect(actions.sort()).toEqual([
-        "agents", "board", "branches", "issues", "notifications", "open-index", "open-logs", "open-profile", "settings", "specs", "themes", "works",
-      ]);
+      const items = page.locator(".workspace-tools .app-head__item:visible");
+      const actions = await items.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-destination")));
+      expect(actions).toEqual(["home", "projects", "open", "environments", "agents", "settings", "updates", "pm", "bug"]);
       expect(await sheet.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
       for (const item of await items.all()) {
         await item.scrollIntoViewIfNeeded();
@@ -307,7 +305,7 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       await more.tap();
     }
     await more.tap();
-    await page.getByRole("button", { name: "Logs", exact: true }).tap();
+    await sheet.locator('[data-destination="agents"]').tap();
     await expect(sheet, "choosing a screen closes the sheet").toBeHidden();
     await openWorks(page);
     await expect(agentTile(page, "agent-1")).toBeVisible();
@@ -412,35 +410,6 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await terminalInputs(page, "agent-1")).slice(before)).toEqual(["日本", "\r"]);
     await page.screenshot({ path: info.outputPath("soft-keyboard-520.png") });
-    expect(errors, "zero console/page errors").toEqual([]);
-  });
-
-  // SPEC #6476 T-005t (AC-1): tapping a rail entry raised its explanation from
-  // the compatibility mouseover a tap emits and, with no mouseout on touch,
-  // left it over the top of the opened surface. A mouse still hovers it open
-  // and a keyboard still focuses it open.
-  test("tapping the rail does not leave an explanation over the surface", async ({ page }, info) => {
-    const errors = await openAgentsFixture(page, info.project.name);
-    const explanation = page.locator("#rail-control-explanation");
-    // The shared header also has an Agent roster entry (Issue #7740); this is the rail's.
-    const rail = page.locator(".op-rail");
-    for (const name of ["Agent history", "Board"]) {
-      await page.locator('[data-destination="tab-more"]').tap();
-      await rail.getByRole("button", { name, exact: true }).tap();
-      await expect(rail.getByRole("button", { name, exact: true, includeHidden: true })).toHaveAttribute("aria-pressed", "true");
-      await page.waitForTimeout(300);
-      await expect(explanation, `no explanation after tapping ${name}`).toBeHidden();
-    }
-    await page.screenshot({ path: info.outputPath("rail-tap-no-explanation.png") });
-    await page.setViewportSize({ width: 1360, height: 900 });
-    await rail.getByRole("button", { name: "Agent history", exact: true }).hover();
-    await expect(explanation).toHaveText("Agent history: assignments and plans for this project");
-    await page.mouse.move(700, 450);
-    await expect(explanation).toBeHidden();
-    await page.getByRole("button", { name: "Board", exact: true }).focus();
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Shift+Tab");
-    await expect(explanation).toHaveText(/^Board:/);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 

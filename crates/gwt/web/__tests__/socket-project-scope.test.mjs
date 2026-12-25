@@ -40,7 +40,7 @@ function fixture({ routeProjectKey = null } = {}) {
     open() { this.readyState = 1; this.handlers.open(); }
   }
   const context = vm.createContext({
-    URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, hubReconnectTimer: null, pendingHubMessages: [],
+    URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, projectChat: null, hubReconnectTimer: null, pendingHubMessages: [],
     pendingMessages: [], reconnectTimer: null, socketReceiveDispatcherGeneration: 0, socketInputHandoff: null,
     startupAutoResumeReadySent: false, startupFrames: [], startupTimers: [], earlyReadySocket: null,
     performance: { now: () => 0 },

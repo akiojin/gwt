@@ -41,21 +41,3 @@ export function surfaceForWindow(windowData) {
   if (windowData?.preset === "shell") return "settings";
   return surfaceForPreset(windowData?.preset);
 }
-
-// `preset` is the window that is showing: Search, Logs and Env vars have an
-// entry of their own, which is marked instead of the surface that hosts them.
-export function applySurfaceSelection(document, surface, preset = null) {
-  const own = [...document.querySelectorAll(".workspace-tools [data-window-preset]")];
-  const marked = own.find(item => item.dataset.windowPreset === preset);
-  for (const item of own) item.setAttribute("aria-pressed", String(item === marked));
-  for (const item of document.querySelectorAll(".workspace-tools [data-surface]")) {
-    item.setAttribute("aria-pressed", String(!marked && item.dataset.surface === surface));
-  }
-}
-
-// PM and command buttons keep their own handlers.
-export function installSurfaceRail(document, { openSurface }) {
-  for (const item of document.querySelectorAll(".op-rail__surface[data-surface]")) {
-    item.addEventListener("click", () => openSurface(item.dataset.surface));
-  }
-}
