@@ -4380,15 +4380,24 @@ mod tests {
 
     #[test]
     fn a_passing_pointer_reaches_the_program_without_counting_as_input() {
+        use std::io::Read as _;
+
         let _pty_guard = lock_pty_test();
         let handle = PtyHandle::spawn(sleep_config("60")).expect("spawn sleeper");
         handle.write_input(b"draft").unwrap();
         let seen = handle.ordinary_input_revision();
-        let reader = handle.reader().expect("reader");
+        let mut reader = handle.reader().expect("reader");
         handle.write_input(b"\x1b[<35;10;4M\x1b[O").unwrap();
         assert_eq!(handle.ordinary_input_revision(), seen);
         assert!(handle.has_unsent_user_input(), "the draft is still there");
-        let echoed = read_until_contains(reader, "[O").expect("the report was written");
+        // The terminal echoes what reached the program. `read_until_contains`
+        // leaves control sequences out, and these are nothing else.
+        let mut echoed = Vec::new();
+        while !echoed.ends_with(b"[O") {
+            let mut byte = [0];
+            reader.read_exact(&mut byte).expect("the report was written");
+            echoed.push(byte[0]);
+        }
         assert!(String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
 
         handle.write_input(b"\x1b[<0;10;4M").unwrap();
