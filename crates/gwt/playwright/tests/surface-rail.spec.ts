@@ -1189,12 +1189,12 @@ test.describe("Surface rail", () => {
         kind: "issue_monitor_toast", level: "warn", issue_number: issue,
         notification_transition: "needs_human", notice_category: "decision", message: `Issue #${issue} needs an answer.`,
       }), width);
-      // A phone shows the two newest cards; the lower one is the older.
-      const card = page.locator(".toast-alerts__item:visible").last();
-      await expect(card).toBeVisible();
-      const composer = (await board.locator(".board-composer-bar").boundingBox())!;
-      await expect.poll(async () => { const box = (await card.boundingBox())!; return box.y + box.height; },
-        { message: `the notice card leaves the composer free at ${width}px` }).toBeLessThanOrEqual(composer.y);
+      await expect(page.locator(".toast-alerts__item", { hasText: `#${width}` })).toBeVisible();
+      // Older cards leave while this runs, so every measure reads the page once.
+      await expect.poll(() => page.evaluate(() => {
+        const cards = [...document.querySelectorAll(".toast-alerts__item")].map(card => card.getBoundingClientRect().bottom);
+        return Math.max(...cards) - document.querySelector(".split-pane:not([hidden]) .board-composer-bar")!.getBoundingClientRect().top;
+      }), { message: `the notice cards leave the composer free at ${width}px` }).toBeLessThanOrEqual(0);
       await page.screenshot({ path: info.outputPath(`board-controls-${width}.png`) });
     }
     expect(errors, "zero console/page errors").toEqual([]);
