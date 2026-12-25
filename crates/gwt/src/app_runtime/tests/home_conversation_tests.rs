@@ -294,7 +294,10 @@ fn a_read_that_names_a_project_returns_that_project_alone() {
             .collect()
     };
     // Home reads every project and draws no list of answers.
-    assert_eq!(read(None).iter().map(|(_, answers)| answers).sum::<usize>(), 0);
+    assert_eq!(
+        read(None).iter().map(|(_, answers)| answers).sum::<usize>(),
+        0
+    );
     assert_eq!(read(None).len(), 2);
     assert_eq!(read(Some(&two)), [(two.clone(), 1)]);
     assert!(read(Some("ffffffffffffffff")).is_empty());
