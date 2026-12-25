@@ -41,7 +41,17 @@ pub(super) fn executed_argvs(command: &str) -> Vec<Vec<String>> {
 pub(super) fn command_name(word: &str) -> String {
     let word = word.trim_matches(|ch| ch == '\'' || ch == '"');
     let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
-    name.strip_suffix(".exe").unwrap_or(name).to_string()
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    canonical_gwt_command(name).to_string()
+}
+
+/// The command has two names, and a policy must not depend on which is used
+/// (SPEC core/runtime-daemon FR-054).
+pub(super) fn canonical_gwt_command(name: &str) -> &str {
+    match name {
+        "gwtctl" | "gwtctl.cmd" => "gwtd",
+        name => name,
+    }
 }
 
 pub(super) fn is_env_assignment(word: &str) -> bool {
