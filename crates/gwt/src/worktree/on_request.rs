@@ -1,13 +1,13 @@
-//! Removing the worktrees a person picked in Issues.
+//! Removing the worktrees a person picked in Issues or on the Branches screen.
 //!
-//! "Clean Up" on an Issue row and "Clean Up Ready" send branches. The row was
-//! offered from a background scan, so the click authorizes nothing by itself:
-//! every branch is judged here, by the conditions `worktree.remove_merged` and
-//! the cleanup of completed tasks share (`worktree::removal`), and stays with
-//! the reason when one of them fails.
+//! "Clean Up" on an Issue row, "Clean Up Ready" and the Branches screen send
+//! branches. The row was offered from a background scan or a listing, so the
+//! click authorizes nothing by itself: every branch is judged here, by the
+//! conditions `worktree.remove_merged` and the cleanup of completed tasks share
+//! (`worktree::removal`), and stays with the reason when one of them fails.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::removal::{self, Outcome, Target};
 use crate::branch_cleanup::{emit_result_progress, is_gwt_workspace_branch};
@@ -57,6 +57,99 @@ pub fn remove_branches(
         .collect()
 }
 
+/// Where a picked branch lives.
+struct Place {
+    git_root: PathBuf,
+    /// workspace-initialization FR-060: the branch it must have landed in.
+    base: String,
+    /// The canonical root and the listed path of the worktree that holds it.
+    held: Option<(PathBuf, PathBuf)>,
+}
+
+/// Find `branch`, or say why it stays whatever its content is.
+fn locate(project_root: &Path, branch: &str) -> Result<Place, String> {
+    if !is_gwt_workspace_branch(branch) {
+        return Err("not a gwt work/ branch".to_string());
+    }
+    let repo_path =
+        dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let git_root = worktree_gc::git_root_for(&repo_path);
+    let worktrees = gwt_git::WorktreeManager::new(&git_root)
+        .list()
+        .map_err(|error| format!("git worktree list failed: {error}"))?;
+    let base = gwt_git::known_integration_base_branch(&git_root)
+        .ok_or_else(|| "no base branch on origin to compare with".to_string())?;
+    let held = worktrees
+        .iter()
+        .enumerate()
+        .find(|(_, info)| info.branch.as_deref() == Some(branch));
+    let held = if let Some((index, info)) = held {
+        if info.prunable {
+            // Moved, or on a disk that is not connected: it cannot be judged.
+            return Err(format!("its folder is missing: {}", info.path.display()));
+        }
+        let root = dunce::canonicalize(&info.path).unwrap_or_else(|_| info.path.clone());
+        if index == 0 {
+            return Err("main worktree".to_string());
+        }
+        if let Some(guard) = worktree_gc::protected_roots(&repo_path, std::slice::from_ref(&root))
+            .into_iter()
+            .find(|guard| guard.root == root)
+        {
+            return Err(guard.reason);
+        }
+        Some((root, info.path.clone()))
+    } else {
+        None
+    };
+    Ok(Place {
+        git_root,
+        base,
+        held,
+    })
+}
+
+fn idle(branch: &str, active_branches: &HashSet<String>) -> Result<(), String> {
+    if active_branches.contains(branch) {
+        return Err("an agent is working on it".to_string());
+    }
+    Ok(())
+}
+
+/// Why [`remove_branches`] would keep `branch` right now. Reads only: nothing
+/// is copied, deleted or locked, and the answer authorizes nothing. The
+/// removal judges everything again.
+pub fn check_branch(
+    project_root: &Path,
+    branch: &str,
+    active_branches: &HashSet<String>,
+) -> Result<(), String> {
+    let place = locate(project_root, branch)?;
+    let idle = || idle(branch, active_branches);
+    if let Some((root, listed_path)) = &place.held {
+        let target = Target {
+            project_root,
+            git_root: &place.git_root,
+            root,
+            listed_path,
+            branch,
+            base: &place.base,
+            force_filesystem_delete: false,
+        };
+        return removal::check(&target, &idle).map(|_| ());
+    }
+    idle()?;
+    match worktree_gc::commit_is_merged_into(
+        &place.git_root,
+        &format!("refs/heads/{branch}"),
+        &place.base,
+    ) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("not merged into origin/{}", place.base)),
+        Err(error) => Err(format!("merge state unknown: {error}")),
+    }
+}
+
 fn remove_branch(
     project_root: &Path,
     branch: &str,
@@ -64,54 +157,21 @@ fn remove_branch(
     options: BranchCleanupOptions,
 ) -> Result<(BranchCleanupResultStatus, String), String> {
     let kept = |reason: String| format!("Kept: {reason}");
-    if !is_gwt_workspace_branch(branch) {
-        return Err(kept("not a gwt work/ branch".to_string()));
-    }
-    let repo_path =
-        dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
-    let git_root = worktree_gc::git_root_for(&repo_path);
-    let manager = gwt_git::WorktreeManager::new(&git_root);
-    let worktrees = manager
-        .list()
-        .map_err(|error| kept(format!("git worktree list failed: {error}")))?;
-    // workspace-initialization FR-060: the branch a worktree must have landed in.
-    let base = gwt_git::known_integration_base_branch(&git_root)
-        .ok_or_else(|| kept("no base branch on origin to compare with".to_string()))?;
+    let Place {
+        git_root,
+        base,
+        held,
+    } = locate(project_root, branch).map_err(kept)?;
     let base = base.as_str();
-    let idle = || {
-        if active_branches.contains(branch) {
-            return Err("an agent is working on it".to_string());
-        }
-        Ok(())
-    };
+    let manager = gwt_git::WorktreeManager::new(&git_root);
+    let idle = || idle(branch, active_branches);
 
-    let held = worktrees
-        .iter()
-        .enumerate()
-        .find(|(_, info)| info.branch.as_deref() == Some(branch));
-    let deleted = if let Some((index, info)) = held {
-        if info.prunable {
-            // Moved, or on a disk that is not connected: it cannot be judged.
-            return Err(kept(format!(
-                "its folder is missing: {}",
-                info.path.display()
-            )));
-        }
-        let root = dunce::canonicalize(&info.path).unwrap_or_else(|_| info.path.clone());
-        if index == 0 {
-            return Err(kept("main worktree".to_string()));
-        }
-        if let Some(guard) = worktree_gc::protected_roots(&repo_path, std::slice::from_ref(&root))
-            .into_iter()
-            .find(|guard| guard.root == root)
-        {
-            return Err(kept(guard.reason));
-        }
+    let deleted = if let Some((root, listed_path)) = &held {
         let target = Target {
             project_root,
             git_root: &git_root,
-            root: &root,
-            listed_path: &info.path,
+            root,
+            listed_path,
             branch,
             base,
             force_filesystem_delete: options.force_filesystem_delete,

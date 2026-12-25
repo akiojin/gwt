@@ -74,11 +74,6 @@ function ResultText({ result }) {
     : <span className="index-detail-empty">No text to show.</span>;
 }
 
-function CannotOpen({ result }) {
-  return result.opensLater
-    ? <p className="index-detail-note">{result.scope === "specs" ? "Specifications without an issue" : "Files"} can't be opened from search yet.</p> : null;
-}
-
 function Result({ result, index, selected, expanded, actions, rowRef }) {
   return (
     <>
@@ -98,7 +93,7 @@ function Result({ result, index, selected, expanded, actions, rowRef }) {
         </span>
         {result.openable ? <Icon name="open" /> : <span />}
       </button>
-      {expanded ? <div className="index-result-inline"><ResultText result={result} /><CannotOpen result={result} /></div> : null}
+      {expanded ? <div className="index-result-inline"><ResultText result={result} /></div> : null}
     </>
   );
 }
@@ -144,7 +139,6 @@ function Preview({ view, actions }) {
         <div className="index-detail-subtitle">{result.subtitle}</div>
         <Evidence result={result} />
         <div className="index-detail-preview" tabIndex={0} role="region" aria-label="Text of the selected result"><ResultText result={result} /></div>
-        <CannotOpen result={result} />
         <div className="index-detail-actions">
           {result.openable ? <button type="button" className="wizard-button primary is-compact"
             data-action="open-index-result" onClick={() => actions.open(view.selected)}>Open</button> : null}

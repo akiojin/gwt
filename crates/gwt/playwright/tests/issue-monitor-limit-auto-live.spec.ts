@@ -44,15 +44,15 @@ test.describe("Issue #6732: Agent limit Auto recovery (live backend)", () => {
       const roster = JSON.parse(await readFile(preferences, "utf8")).agent_roster;
       expect(roster.members.length).toBeGreaterThan(0);
       await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
-      await page.locator('[data-settings-tab="system"]:visible').click();
-      const system = page.locator('[data-settings-panel="system"]:visible');
-      await expect(system.getByLabel("Agent limit", {exact:true})).toHaveValue("8");
-      const auto = system.getByRole("button", { name: "Set Agent limit to Auto", exact: true });
+      await page.locator('[data-settings-tab="work"]:visible').click();
+      const work = page.locator('[data-settings-panel="work"]:visible');
+      await expect(work.getByLabel("Agent limit", {exact:true})).toHaveValue("8");
+      const auto = work.getByRole("button", { name: "Set Agent limit to Auto", exact: true });
       await auto.scrollIntoViewIfNeeded();
       await expect(auto).toBeVisible();
       await expect(auto).toBeEnabled();
       await testInfo.attach(`agent-limit-manual-${testInfo.project.name}`, {
-        body: await system.screenshot({ path: testInfo.outputPath("agent-limit-manual.png") }), contentType: "image/png",
+        body: await work.screenshot({ path: testInfo.outputPath("agent-limit-manual.png") }), contentType: "image/png",
       });
       await auto.click();
       await expect.poll(policy).toMatchObject({ mode: "auto", manual_limit: null,
@@ -62,14 +62,14 @@ test.describe("Issue #6732: Agent limit Auto recovery (live backend)", () => {
       expect((await latestStatus(page)).last_error ?? "").not.toMatch(/authority recovery|accepted control|control rejected/i);
       await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.endsWith("light") ? "light" : "dark");
       await testInfo.attach(`agent-limit-auto-${testInfo.project.name}`, {
-        body: await system.screenshot({ path: testInfo.outputPath("agent-limit-auto.png") }), contentType: "image/png",
+        body: await work.screenshot({ path: testInfo.outputPath("agent-limit-auto.png") }), contentType: "image/png",
       });
       await page.reload();
       await expect.poll(() => latestStatus(page)).toMatchObject({ enabled: false, max_active_agents_override: null });
-      if (!await system.isVisible()) {
+      if (!await work.isVisible()) {
         await page.locator('button[data-surface="issues"]').click();
         await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
-        await page.locator('[data-settings-tab="system"]:visible').click();
+        await page.locator('[data-settings-tab="work"]:visible').click();
       }
       await expect(auto).toBeDisabled();
       expect(await policy()).toMatchObject({ mode: "auto", manual_limit: null });

@@ -124,7 +124,7 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
         AgentId::Copilot => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Enter a fine-grained token in Accounts to sign in to Copilot.",
+                "Enter a fine-grained token in Execution environments to sign in to Copilot.",
             ));
         }
         _ => unreachable!("supported pool tool"),
@@ -163,6 +163,20 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
         args: args.iter().map(|arg| (*arg).into()).collect(),
         env,
         remove_env,
+    })
+}
+
+/// Sign `tool` in the way it does on its own, without an account home of
+/// gwt's.
+pub fn own_login_command(tool: &str) -> io::Result<AccountLogin> {
+    login_command(&crate::execution_environments::Account {
+        id: tool.to_owned(),
+        name: tool.to_owned(),
+        tool: tool.to_owned(),
+        credential_home: None,
+        added_at: None,
+        origin: None,
+        sign_in_identity: None,
     })
 }
 

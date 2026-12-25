@@ -38,7 +38,7 @@ function AccountDialog({ title, initialFocus, onDismiss, terminal = false, child
   );
 }
 
-function CopilotTokenFields({ login }) {
+export function CopilotTokenFields({ login }) {
   return (
     <>
       <label className="exec-env__field">
@@ -55,71 +55,25 @@ function CopilotTokenFields({ login }) {
   );
 }
 
-function submitCopilot(form, callback) {
+export function submitCopilot(form, callback) {
   const login = form.querySelector('[name="login"]').value;
   const token = form.querySelector('[name="token"]').value;
   form.reset();
   callback(login, token);
 }
 
-export function CopilotSignIn({ account, saving, onSave, onDismiss }) {
-  const login = account.signInIdentity?.split("/")[1];
+export function CopilotSignIn({ row, saving, onSave, onDismiss }) {
+  const login = row.account.signInIdentity?.split("/")[1];
   return (
-    <AccountDialog title={`Sign in to ${account.name}`} initialFocus={login ? '[name="token"]' : '[name="login"]'} onDismiss={onDismiss}>
+    <AccountDialog title={`Sign in to ${row.name}`} initialFocus={login ? '[name="token"]' : '[name="login"]'} onDismiss={onDismiss}>
       <form onSubmit={event => {
         event.preventDefault();
-        if (!saving) submitCopilot(event.currentTarget, (login, token) => onSave(account.id, login, token));
+        if (!saving) submitCopilot(event.currentTarget, (login, token) => onSave(row.id, login, token));
       }}>
         <div className="modal-body"><CopilotTokenFields login={login} /></div>
         <div className="modal-footer">
           <button type="button" className="text-button" onClick={onDismiss}>Cancel</button>
-          <button type="submit" className="wizard-button primary" disabled={saving}>Save Copilot account</button>
-        </div>
-      </form>
-    </AccountDialog>
-  );
-}
-
-export function AddPoolAccount({ options, saving, error, onAdd, onSaveCopilot, onDismiss }) {
-  const [chosen, choose] = useState(null);
-  const allowed = options.filter(option => !option.blocked_reason);
-  const blocked = options.filter(option => option.blocked_reason);
-  const tool = allowed.find(option => option.tool === chosen) || allowed[0];
-  const copilot = tool?.tool === "gh";
-  return (
-    <AccountDialog title="Add an account" initialFocus={tool ? "select" : "[data-account-cancel]"} onDismiss={onDismiss}>
-      <form onSubmit={event => {
-        event.preventDefault();
-        if (!tool || saving) return;
-        if (copilot) submitCopilot(event.currentTarget, (login, token) => onSaveCopilot(null, login, token));
-        else onAdd(tool.tool);
-      }}>
-        <div className="modal-body">
-          <label className="exec-env__field">
-            <span>Provider</span>
-            <select value={tool?.tool || ""} disabled={!tool || saving} onChange={event => choose(event.target.value)}>
-              {options.map(option => (
-                <option key={option.tool} value={option.tool} disabled={Boolean(option.blocked_reason)}>
-                  {option.tool_name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {copilot ? <CopilotTokenFields /> : null}
-          {blocked.length ? (
-            <ul className="exec-env__reasons" aria-label="Providers that cannot be added">
-              {blocked.map(option => (
-                <li key={option.tool}><strong>{option.tool_name}</strong>{" · "}{option.blocked_reason}</li>
-              ))}
-            </ul>
-          ) : null}
-          {error ? <p className="exec-env__error" role="alert">{error}</p> : null}
-        </div>
-        <div className="modal-footer">
-          <button type="button" className="text-button" data-account-cancel onClick={onDismiss}>Cancel</button>
-          <button type="submit" className="wizard-button primary" disabled={!tool || saving}>
-            {copilot ? "Save Copilot account" : saving ? "Opening terminal…" : "Open login terminal"}
-          </button>
+          <button type="submit" className="wizard-button primary" disabled={saving}>Save sign-in</button>
         </div>
       </form>
     </AccountDialog>
@@ -147,29 +101,36 @@ export function DeletionImpact({ impact }) {
   );
 }
 
-export function DeletePoolAccount({ account, onDelete, onDismiss }) {
+export function DeleteRow({ row, onDelete, onDismiss }) {
+  const projects = row.environment.projects || [];
+  // The projects keep the tool while another sign-in of it remains.
+  const listed = projects.length > 0 && !(row.account && row.name !== row.environment.name);
   return (
-    <AccountDialog title={`Delete ${account.name}?`} initialFocus="[data-account-cancel]" onDismiss={onDismiss}>
-      <div className="modal-body"><DeletionImpact impact={account.deleteImpact} /></div>
+    <AccountDialog title={`Delete ${row.name}?`} initialFocus="[data-account-cancel]" onDismiss={onDismiss}>
+      <div className="modal-body">
+        <p>{row.account ? "gwt stops using this sign-in. Environments that use the same plan are deleted too." : `The sign-in inside ${row.toolName} stays.`}</p>
+        {listed ? <p>{`Taken off the list of ${projects.map(project => project.title).join(", ")}.`}</p> : null}
+        <DeletionImpact impact={row.deleteImpact} />
+      </div>
       <div className="modal-footer">
         <button type="button" className="text-button" data-account-cancel onClick={onDismiss}>Cancel</button>
-        <button type="button" className="wizard-button destructive" onClick={onDelete}>Delete account</button>
+        <button type="button" className="wizard-button destructive" onClick={onDelete}>Delete</button>
       </div>
     </AccountDialog>
   );
 }
 
-export function AccountLogin({ login, account, error, onMount, onClose }) {
+export function AccountLogin({ login, row, error, onMount, onClose }) {
   const terminal = useRef(null);
   useEffect(() => onMount(terminal.current, login.id), [login.id, onMount]);
   let status = "Complete sign-in in the terminal.";
   if (login.finished) {
     status = error ? "The terminal has closed."
       : login.checking ? "Checking sign-in…"
-        : account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
+        : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
   return (
-    <AccountDialog title={`Login terminal${account ? ` for ${account.name}` : ""}`} terminal
+    <AccountDialog title={row ? `Sign in to ${row.name}` : "Sign in"} terminal
       initialFocus="[data-account-close-login]" onDismiss={onClose}>
       <div className="modal-body">
         <div className="exec-env__login-terminal" data-account-login-terminal ref={terminal} />
@@ -183,10 +144,10 @@ export function AccountLogin({ login, account, error, onMount, onClose }) {
   );
 }
 
-export function AccountSessions({ sessions, accounts, saving, onResume }) {
+export function AccountSessions({ sessions, rows, saving, onResume }) {
   const usingAccounts = sessions.filter(session => session.execution_account?.account_id);
   if (!usingAccounts.length) return null;
-  const name = id => accounts.find(account => account.id === id)?.name || id;
+  const name = id => rows.find(row => row.id === id)?.name || id;
   return (
     <section className="exec-env__manage" aria-label="Active sessions">
       <h2>Active sessions</h2>
@@ -196,7 +157,7 @@ export function AccountSessions({ sessions, accounts, saving, onResume }) {
             <div className="exec-env__card-head"><h2>{session.title}</h2></div>
             <p className="exec-env__meta">{`Using ${name(session.execution_account.account_id)}`}</p>
             {session.account_switches?.length ? (
-              <ul className="exec-env__reasons" aria-label="Account switches">
+              <ul className="exec-env__reasons" aria-label="Changes of sign-in">
                 {session.account_switches.map(change => (
                   <li key={`${change.at}:${change.from}:${change.to}`}>
                     {`${name(change.from)} → ${name(change.to)} (${change.reason === "rate_limit" ? "rate limit" : "manual"})`}
@@ -207,11 +168,11 @@ export function AccountSessions({ sessions, accounts, saving, onResume }) {
             <div className="exec-env__actions">
               <button type="button" disabled={saving || session.account_switch_pending || Boolean(session.resume_blocked_reason)}
                 onClick={() => onResume(session.id)}>
-                {session.is_pm ? "Resume PM with the next account" : "Resume with the next account"}
+                {session.is_pm ? "Resume PM on the next sign-in" : "Resume on the next sign-in"}
               </button>
             </div>
             {session.resume_blocked_reason ? <p className="exec-env__reason">{session.resume_blocked_reason}</p> : null}
-            {session.account_switch_pending ? <p className="exec-env__hint" role="status">Waiting to resume with the next account</p> : null}
+            {session.account_switch_pending ? <p className="exec-env__hint" role="status">Waiting to resume on the next sign-in</p> : null}
           </li>
         ))}
       </ul>
