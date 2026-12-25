@@ -6210,11 +6210,18 @@ impl AppRuntime {
         }
         cache.last_inputs = None;
         cache.measured = true;
+        let (inputs, status) = (&cache.inputs, &mut cache.status);
+        status.retain_watched(inputs);
         let (event, successful) = Self::measure_work_merge_status_scan(
             project_root,
             &mut cache.readiness,
             &targets,
             live_process_branches,
+            |target| {
+                work_branch_dirty_state(target, |path| {
+                    status.dirty(inputs, path, || worktree_is_dirty(path))
+                })
+            },
         );
         if successful && revision.is_some() && revision == cache.inputs.current_revision() {
             cache.snapshot = Some(WorkMergeScanSnapshot::from_event(&event));
@@ -6228,6 +6235,7 @@ impl AppRuntime {
         merge_cache: &mut gwt_git::branch::CleanupReadinessCache,
         targets: &[WorkBranchScanTarget],
         live_process_branches: HashSet<String>,
+        mut dirty_state: impl FnMut(&WorkBranchScanTarget) -> gwt_core::Result<bool>,
     ) -> (UserEvent, bool) {
         // One ref snapshot replaces the former per-target `rev-parse`
         // probes. Historical Work rows routinely outlive their branches;
@@ -6304,7 +6312,7 @@ impl AppRuntime {
             if !work_merge_scan_needs_dirty_check(readiness.as_ref(), target.has_merged_pr) {
                 continue;
             }
-            let dirty = work_branch_dirty_state(target).unwrap_or_else(|_| {
+            let dirty = dirty_state(target).unwrap_or_else(|_| {
                 successful = false;
                 true
             });
@@ -15909,6 +15917,7 @@ impl WorkMergeScanQueue {
 pub(crate) struct WorkMergeScanCache {
     readiness: gwt_git::branch::CleanupReadinessCache,
     inputs: work_scans::WorkScanInputs,
+    status: work_scans::WorktreeStatusCache,
     last_inputs: Option<(Vec<WorkBranchScanTarget>, u64, ProjectContext)>,
     snapshot: Option<WorkMergeScanSnapshot>,
     measured: bool,
@@ -16060,42 +16069,50 @@ fn work_merge_scan_needs_dirty_check(
 
 #[cfg(test)]
 fn work_branch_has_dirty_worktree(target: &WorkBranchScanTarget) -> bool {
-    work_branch_dirty_state(target).unwrap_or(true)
+    work_branch_dirty_state(target, worktree_is_dirty).unwrap_or(true)
 }
 
-fn work_branch_dirty_state(target: &WorkBranchScanTarget) -> gwt_core::Result<bool> {
+fn work_branch_dirty_state(
+    target: &WorkBranchScanTarget,
+    mut is_dirty: impl FnMut(&Path) -> gwt_core::Result<bool>,
+) -> gwt_core::Result<bool> {
     for path in &target.worktree_paths {
         // A projected worktree may belong to another host or be removed.
         // Its absence is a stable input and must keep cleanup conservative.
         if matches!(path.try_exists(), Ok(false)) {
             return Ok(true);
         }
-        // This scan only reads status. Refreshing/writing the index would
-        // invalidate its own inputs (including creation of an empty index).
-        let output = gwt_core::process::run_git_logged(
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-            ],
-            Some(path),
-        )
-        .map_err(|error| gwt_core::GwtError::Git(format!("status: {error}")))?;
-        if !output.status.success() {
-            return Err(gwt_core::GwtError::Git(format!(
-                "status: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        if gwt_git::diff::parse_porcelain_status(&String::from_utf8_lossy(&output.stdout))
-            .iter()
-            .any(|entry| !work_branch_status_entry_is_gwt_write(path, entry))
-        {
+        if is_dirty(path)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn worktree_is_dirty(path: &Path) -> gwt_core::Result<bool> {
+    // This scan only reads status. Refreshing/writing the index would
+    // invalidate its own inputs (including creation of an empty index).
+    let output = gwt_core::process::run_git_logged(
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+        ],
+        Some(path),
+    )
+    .map_err(|error| gwt_core::GwtError::Git(format!("status: {error}")))?;
+    if !output.status.success() {
+        return Err(gwt_core::GwtError::Git(format!(
+            "status: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(
+        gwt_git::diff::parse_porcelain_status(&String::from_utf8_lossy(&output.stdout))
+            .iter()
+            .any(|entry| !work_branch_status_entry_is_gwt_write(path, entry)),
+    )
 }
 
 /// Issue #4009: gwt rewrites the merged hook configs on every materialization
