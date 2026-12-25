@@ -406,6 +406,7 @@ fn each_tool_is_asked_only_in_the_way_its_vendor_documents() {
         let known = Saved {
             installed: vec!["zcode"],
             signed_in: if signed_in { vec![tool] } else { vec![] },
+            ..Saved::default()
         };
         let checks = run(&[tool], machine(answers), Arc::new(known));
         let check = checks.into_iter().find(|check| check.id == tool).unwrap();
