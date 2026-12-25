@@ -393,9 +393,10 @@ pub(crate) fn search_project_index_attempt(
                     .and_then(Value::as_f64)
                     .and_then(|ms| Duration::try_from_secs_f64(ms / 1_000.0).ok())
                 {
-                    crate::perf::record_route_phase(
+                    crate::perf::record_route_phase_part(
                         crate::perf::PerfRoute::Search,
-                        &format!("runner.{phase}"),
+                        "runner",
+                        phase,
                         elapsed,
                     );
                 }
@@ -1419,9 +1420,10 @@ fn run_batch_scope_search(
     // Issue #8112 AC-1: the same wait again under the holder that caused it,
     // only for a search that actually waited.
     if let Some(cause) = waited_behind {
-        crate::perf::record_route_phase(
+        crate::perf::record_route_phase_part(
             crate::perf::PerfRoute::Search,
-            &format!("admission.{}", cause.as_str()),
+            "admission",
+            cause.as_str(),
             admission,
         );
     }

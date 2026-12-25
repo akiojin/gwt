@@ -25,7 +25,7 @@ pub use budget::PerfBudgets;
 pub use global::{
     install, install_appending_to_established_log_from_settings, install_from_settings,
     is_installed, record_operation, record_operation_phase, record_route, record_route_phase,
-    ProjectionIoPhases, RoutePhaseClock, RouteTimer,
+    record_route_phase_part, ProjectionIoPhases, RoutePhaseClock, RouteTimer,
 };
 pub use route::{PerfRoute, WORK_MERGE_STATUS_PHASE};
 

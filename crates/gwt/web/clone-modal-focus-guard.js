@@ -17,7 +17,7 @@
 // blurred.
 
 const TEXT_INPUT_TAGS = new Set(["INPUT", "TEXTAREA"]);
-const XTERM_HELPER_TEXTAREA_CLASS = "xterm-helper-textarea";
+const XTERM_HELPER_TEXTAREA = ".xterm-helper-textarea";
 
 function modalOwnsFocus(modalElements) {
   if (!Array.isArray(modalElements)) {
@@ -42,7 +42,7 @@ function textInputOwnsFocus(doc) {
   if (!active) {
     return false;
   }
-  if (active.classList?.contains?.(XTERM_HELPER_TEXTAREA_CLASS)) {
+  if (active.matches?.(XTERM_HELPER_TEXTAREA)) {
     return false;
   }
   if (TEXT_INPUT_TAGS.has(active.tagName)) {

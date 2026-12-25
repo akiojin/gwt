@@ -50,7 +50,9 @@ import {
   visibleBoardThreads,
 } from "/board-surface.js";
 import { createUiStateStore, defaultScheduleFrame } from "/ui-state-store.js";
-import { mountIsland } from "/react/islands.js";
+import {
+  focusElement, focusWithoutScroll, mountIsland, restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop,
+} from "/react/islands.js";
 
 export function createBoardLogsSurface({
   send,
@@ -746,10 +748,10 @@ export function createBoardLogsSurface({
         else state.logsIsland = mountIsland("logs-window", mountBody, props);
         const row = openRow();
         if (row && state.revealSelected) {
-          row.scrollIntoView?.({ block: "center" });
-          row.querySelector(".logs-entry-main").focus({ preventScroll: true });
+          scrollIntoCenter(row);
+          focusWithoutScroll(row.querySelector(".logs-entry-main"));
         } else if (row && openTop != null) {
-          row.closest(".logs-timeline").scrollTop += row.getBoundingClientRect().top - openTop;
+          restoreScrollAnchor(row.closest(".logs-timeline"), row, openTop);
         }
         state.revealSelected = false;
       }
@@ -880,13 +882,9 @@ export function createBoardLogsSurface({
         return read;
       }
 
-      function forceBoardScrollToBottom(scroller) {
-        scroller.scrollTop = scroller.scrollHeight;
-      }
-
       function preserveBoardScrollPosition(scroller, previousScrollTop, previousScrollHeight) {
         const delta = scroller.scrollHeight - previousScrollHeight;
-        scroller.scrollTop = previousScrollTop + Math.max(0, delta);
+        setScrollTop(scroller, previousScrollTop + Math.max(0, delta));
       }
 
       function mergeBoardEntries(existingEntries, incomingEntries) {
@@ -1071,8 +1069,8 @@ export function createBoardLogsSurface({
           )
           : null;
         const anchorTop = scrollAnchor?.getBoundingClientRect().top;
-        if (scroller && scroller.dataset.boardScrollBound !== "true") {
-          scroller.dataset.boardScrollBound = "true";
+        if (scroller && state.boundScroller !== scroller) {
+          state.boundScroller = scroller;
           scroller.addEventListener("scroll", () => {
             const scrollMax = scroller.scrollHeight - scroller.clientHeight;
             const isNearBottom =
@@ -1089,7 +1087,7 @@ export function createBoardLogsSurface({
           // Coming back to the Board shows, and so reads, what arrived meanwhile.
           if (globalThis.IntersectionObserver) new IntersectionObserver((changes) => {
             if (!changes.at(-1).isIntersecting) return;
-            if (state.shouldFollowBoardBottom) forceBoardScrollToBottom(scroller);
+            if (state.shouldFollowBoardBottom) scrollToEnd(scroller);
             if (readVisibleBoardPosts(state, timeline, scroller)) renderBoard(windowId);
           }).observe(scroller);
         }
@@ -1109,7 +1107,7 @@ export function createBoardLogsSurface({
             reply(id) {
               state.replyParentId = id;
               renderBoard(windowId);
-              body.querySelector(".board-reply-textarea")?.focus();
+              focusElement(body.querySelector(".board-reply-textarea"));
             },
             replyDraft: (id, text) => state.replyDrafts.set(id, text),
             submitReply: () => submitBoardEntry(windowId, true),
@@ -1156,26 +1154,26 @@ export function createBoardLogsSurface({
         const focusTarget = state.pendingFocusScroll && timeline.querySelector(".focus-target");
         if (scroller) {
           if (focusTarget && state.pendingFocusScroll) {
-            focusTarget.scrollIntoView({ block: "center" });
-            focusTarget.focus({ preventScroll: true });
+            scrollIntoCenter(focusTarget);
+            focusWithoutScroll(focusTarget);
             state.pendingFocusScroll = false;
             pendingBoardEntryFocusId = null;
           } else if (state.pendingSelfPostScroll || state.pendingBottomScroll) {
-            forceBoardScrollToBottom(scroller);
+            scrollToEnd(scroller);
             state.pendingSelfPostScroll = false;
             state.pendingBottomScroll = false;
             state.newEntriesAvailable = false;
           } else if (scrollAnchor?.isConnected) {
-            scroller.scrollTop += scrollAnchor.getBoundingClientRect().top - anchorTop;
+            restoreScrollAnchor(scroller, scrollAnchor, anchorTop);
             state.preserveBoardScrollPosition = false;
           } else if (state.preserveBoardScrollPosition) {
             preserveBoardScrollPosition(scroller, previousScrollTop, previousScrollHeight);
             state.preserveBoardScrollPosition = false;
           } else if (shouldFollowBoardBottom) {
-            forceBoardScrollToBottom(scroller);
+            scrollToEnd(scroller);
             state.newEntriesAvailable = false;
           } else {
-            scroller.scrollTop = previousScrollTop;
+            setScrollTop(scroller, previousScrollTop);
           }
         }
 
@@ -1219,26 +1217,12 @@ export function createBoardLogsSurface({
       }
       function mountBoardWindow(windowData, body) {
           const state = ensureBoardState(windowData.id);
-          for (const island of ["toolbarIsland", "worksIsland"]) {
+          // The parts first: they are drawn inside the frame.
+          for (const island of ["toolbarIsland", "worksIsland", "timelineIsland", "composerIsland", "frameIsland"]) {
             state[island]?.unmount();
             state[island] = null;
           }
-          body.innerHTML = `
-            <div class="board-root">
-              <div class="board-layout">
-                <div class="board-chat-shell">
-                  <div class="board-toolbar"></div>
-                  <div class="board-timeline-scroll board-scroll-surface workspace-scroll">
-                    <div class="board-timeline"></div>
-                  </div>
-                  <div class="board-composer-bar">
-                    <div class="board-composer-pane"></div>
-                  </div>
-                </div>
-                <aside class="board-works" aria-label="Posts by work"></aside>
-              </div>
-            </div>
-          `;
+          state.frameIsland = mountIsland("board-frame", body);
           body.addEventListener("mousedown", () => {
             focusWindowLocally(windowData.id);
             sendWindowFocus(windowData.id);
