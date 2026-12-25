@@ -300,8 +300,10 @@ fn long_pr_ci_polling_sleep_block_decision(command: &str) -> HookOutput {
         "Long PR/CI polling sleeps are not allowed",
         format!(
             "Do not keep Claude Code idle while waiting for PR or CI state changes.\n\n\
-Run JSON operation `pr.checks` with `params.number:<pr>` once. If checks are still pending or queued, post the wait state with \
-JSON operation `board.post` and `params.kind:\"blocked\"` plus `params.body`, then hand off instead of sleeping indefinitely.\n\n\
+Run JSON operation `pr.checks` with `params.number:<pr>` once. If checks are still pending or queued, post the PR number and the pending check names with \
+JSON operation `board.post` and `params.kind:\"status\"` plus `params.body`. In a window launched for an Issue, also declare the wait with \
+JSON operation `issue.monitor.wait` and `params.number`, `params.reason`, `params.resume_condition`. Then end the turn instead of sleeping. \
+Waiting for checks is not a blocker, so do not report it as blocked.\n\n\
 Blocked command: {command}"
         ),
     )
@@ -882,6 +884,9 @@ mod tests {
             "Long PR/CI polling sleeps are not allowed"
         );
         assert!(decision.detail().contains("JSON operation `pr.checks`"));
+        // The skills say the same: a wait is declared, not reported as a blocker.
+        assert!(decision.detail().contains("`issue.monitor.wait`"));
+        assert!(!decision.detail().contains("\"blocked\""));
     }
 
     #[test]

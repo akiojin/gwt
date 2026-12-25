@@ -200,7 +200,7 @@ pub(crate) fn locate(worktree: &Path) -> (DaemonAvailability, Option<DaemonEndpo
             || endpoint.scope.target != scope.target
             || endpoint.bind.trim().is_empty()
             || endpoint.auth_token.trim().is_empty()
-            || !endpoint.has_live_owner(crate::process::is_process_alive)
+            || !has_live_writer(&endpoint)
         {
             continue;
         }
@@ -225,6 +225,27 @@ pub(crate) fn locate(worktree: &Path) -> (DaemonAvailability, Option<DaemonEndpo
         ),
         (None, None) => (DaemonAvailability::Absent, None),
     }
+}
+
+/// Whether the daemon that wrote this descriptor still runs.
+///
+/// A pid alone does not say so: after a crash or a restart the same number can
+/// belong to an unrelated process. A process that started after the descriptor
+/// was written cannot be its writer. Because a clock step looks the same, the
+/// bind address has the last word.
+fn has_live_writer(endpoint: &DaemonEndpoint) -> bool {
+    const CLOCK_SLACK_MS: i64 = 5_000;
+    if !endpoint.has_live_owner(crate::process::is_process_alive) {
+        return false;
+    }
+    let started_later =
+        crate::process::host_process_start_epoch_secs(endpoint.pid).is_some_and(|started| {
+            i64::try_from(started).is_ok_and(|started| {
+                started.saturating_mul(1_000)
+                    > endpoint.updated_at_unix_ms.saturating_add(CLOCK_SLACK_MS)
+            })
+        });
+    !started_later || super::transport::bind_is_served(endpoint.bind.trim())
 }
 
 /// Every live daemon in this project, by pid (Issue #4561).
@@ -280,7 +301,7 @@ fn live_daemon_pids_in(scope: &RuntimeScope) -> Vec<u32> {
         };
         if endpoint.scope.repo_hash != scope.repo_hash
             || endpoint.scope.target != scope.target
-            || !endpoint.has_live_owner(crate::process::is_process_alive)
+            || !has_live_writer(&endpoint)
             || pids.contains(&endpoint.pid)
         {
             continue;
@@ -999,5 +1020,35 @@ mod tests {
             found.expect("sibling endpoint").scope.worktree_hash,
             "a-different-checkout"
         );
+    }
+
+    /// After a crash the number of the daemon can belong to another process.
+    #[test]
+    fn a_process_that_started_after_the_descriptor_is_not_its_daemon() {
+        let root = scratch();
+        let mut endpoint = fixture_endpoint(root.path());
+        let written = u64::try_from(endpoint.updated_at_unix_ms).unwrap() / 1_000;
+        assert!(has_live_writer(&endpoint));
+
+        let _later =
+            crate::process::test_clock::ProcessClock::new(endpoint.pid, 100, written + 3_600);
+        endpoint.bind = root
+            .path()
+            .join("nobody.sock")
+            .to_string_lossy()
+            .into_owned();
+        assert!(!has_live_writer(&endpoint));
+
+        // A clock step looks the same, so an address that answers decides.
+        #[cfg(unix)]
+        {
+            let socket = root.path().join("served.sock");
+            let _served = std::os::unix::net::UnixListener::bind(
+                gwt_core::test_support::checked_socket_path(&socket),
+            )
+            .unwrap();
+            endpoint.bind = socket.to_string_lossy().into_owned();
+            assert!(has_live_writer(&endpoint));
+        }
     }
 }
