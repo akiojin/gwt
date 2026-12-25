@@ -41,6 +41,10 @@ pub(crate) struct ImagePasteFile {
 pub(crate) enum ImagePasteError {
     UnsupportedMimeType(String),
     EmptyPayload,
+    SizeMismatch {
+        declared: u64,
+        actual: u64,
+    },
     #[cfg(test)]
     InvalidBase64(String),
     WriteFailed(String),
@@ -53,6 +57,10 @@ impl std::fmt::Display for ImagePasteError {
                 write!(formatter, "unsupported image MIME type: {mime_type}")
             }
             Self::EmptyPayload => formatter.write_str("image paste payload is empty"),
+            Self::SizeMismatch { declared, actual } => write!(
+                formatter,
+                "image paste size mismatch: declared {declared}, received {actual}"
+            ),
             #[cfg(test)]
             Self::InvalidBase64(error) => write!(formatter, "invalid image paste payload: {error}"),
             Self::WriteFailed(error) => write!(formatter, "failed to save pasted image: {error}"),
@@ -331,6 +339,7 @@ pub(crate) fn prepare_file_attachment(
                 .map_err(FileAttachmentError::ReadFailed)?
                 .ok_or_else(|| FileAttachmentError::UploadedFileMissing(upload_id.clone()))?;
             if uploaded.size != *size {
+                uploaded.discard();
                 return Err(FileAttachmentError::SizeMismatch {
                     declared: *size,
                     actual: uploaded.size,
@@ -626,7 +635,15 @@ pub(crate) fn prepare_uploaded_image_paste_file(
             ImagePasteError::WriteFailed(format!("uploaded image missing: {upload_id}"))
         })?;
     if uploaded.size == 0 || declared_size == 0 {
+        uploaded.discard();
         return Err(ImagePasteError::EmptyPayload);
+    }
+    if uploaded.size != declared_size {
+        uploaded.discard();
+        return Err(ImagePasteError::SizeMismatch {
+            declared: declared_size,
+            actual: uploaded.size,
+        });
     }
     let stem = sanitize_image_paste_stem(filename.or(Some(uploaded.filename.as_str())));
     let file_name = format!("{unique_token}-{stem}.{extension}");

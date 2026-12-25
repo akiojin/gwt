@@ -1320,8 +1320,8 @@ runtime 状態、ABA 履歴は対象外です。guard を省略した既存呼�
 使用率の読み値による予測ではなく、起動を拒否した時点でプールから外れる。
 詳細な規則は SPEC [#3914](https://github.com/akiojin/gwt/issues/3914) に定義）
 ため、1 つの provider が rate limit に入ってもキューは止まりません。
-`issue.monitor.status` は provider ごとの最新の使用率の読み値を `provider_usage` に
-返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
+`issue.monitor.status` は provider ごとの最新の使用率の読み値を、アカウントごとに 1 行ずつ
+`provider_usage` に返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
 hold し、全候補が hold 中なら最も早い既知の reset 時刻に自動再開します。
 reset がすべて不明なら定期再試行せず、`needs_human_fleet` の
 `launch_candidates_exhausted` として通知します。GUI にはこのプールの編集欄が
@@ -2477,7 +2477,8 @@ Slack や Teams に投稿した内容は、それぞれのサービスで読め�
 
 ホームで端末の Project Manager に相談できます。未回答の判断には、ホームの会話に
 ある選択肢か、共通ヘッダーの PM ボタンで開く **Decisions** から回答できます。
-どちらから回答しても同じ判断が解決済みになります。プロジェクトの PM の報告は
+どちらから回答しても同じ判断が解決済みになります。PM 自身の質問も同じ判断として
+出ます。PM の端末の中だけに出る選択画面は、gwt が開く前に断ります。プロジェクトの PM の報告は
 **Board** で確認できます。PM のセッション出力は、課題詳細やプロジェクトの
 エージェント画面からターミナルで開けます。
 

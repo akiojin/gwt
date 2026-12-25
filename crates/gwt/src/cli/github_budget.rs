@@ -42,7 +42,7 @@ fn run_with<E: CliEnv>(
     now: UtcTimestamp,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let policy = ThrottlePolicy::current();
+    let (policy, policy_error) = ThrottlePolicy::load();
     let mut snapshot = ledger.snapshot(now);
     let mut probe_error = None;
     if refresh || github_budget::probe_is_stale(&snapshot, &policy) {
@@ -81,6 +81,9 @@ fn run_with<E: CliEnv>(
             "reserve_fraction": policy.reserve_fraction,
             "burst_calls_per_minute": policy.burst_calls_per_minute,
             "probe_max_age_secs": policy.probe_max_age_secs,
+            // Set when the settings file could not be read and these are the
+            // default limits.
+            "settings_error": policy_error,
         },
         "ledger_dir": ledger.dir().display().to_string(),
     });

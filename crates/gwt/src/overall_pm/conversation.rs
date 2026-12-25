@@ -506,6 +506,10 @@ pub fn report_outcome(key: &str, answers: Vec<String>, text: &str) -> io::Result
 /// The owner answered a waiting decision. The answer already goes to whoever
 /// waited; the overall PM learns of it with its next turn (FR-017).
 pub fn note_decision(key: &str, question: &str, answer: &str) -> io::Result<()> {
+    if home_key().is_ok_and(|home| home == key) {
+        // The overall PM asked it, so the answer itself reaches it.
+        return Ok(());
+    }
     with_lock(|| {
         add_outcome(
             key,
