@@ -66,12 +66,11 @@ function Sessions({ sessions }) {
         {sessions.items.map(session => (
           <li key={session.id}>
             <a className="gwt-home__row" data-home-session={session.id} href={session.url}>
-              <Face avatar={session.avatar} />
               <span className="gwt-home__row-main">
                 <b>{session.number != null ? `#${session.number} ` : ""}{session.title}</b>
                 <span className="gwt-home__row-facts">
                   <span>{session.theme ? `${session.project} · ${session.theme}` : session.project}</span>
-                  {session.agent ? <span>{session.agent}</span> : null}
+                  {session.tool ? <span>{session.tool}</span> : null}
                   <span>{session.stateLabel}</span>
                   {relativeTimeLabel(session.updatedAt) ? <time dateTime={session.updatedAt} title={localTimeLabel(session.updatedAt) ?? undefined}>{relativeTimeLabel(session.updatedAt)}</time> : null}
                 </span>

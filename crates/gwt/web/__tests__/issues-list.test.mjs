@@ -243,18 +243,17 @@ test("AC-042: a failed issue says what happened, its impact and the next step wi
   assert.doesNotMatch(page.body.textContent, /issue\.monitor\.|workspace\./);
 });
 
-test("AC-042: the detail lists everyone on the issue by name and opens each one's terminal", async t => {
-  const names = { a: "Aster", b: "Birch" };
+test("AC-042: the detail lists every run on the issue and opens each one's terminal", async t => {
   const focused = [];
   const page = await mount({ windows: [agent("a", 3), agent("b", 3, { status: "waiting" })],
-    surface: { agentForWindow: item => ({ name: names[item.id], avatar: { glyph: "🐱" } }), focusWindowLocally: id => focused.push(id) } });
+    surface: { focusWindowLocally: id => focused.push(id) } });
   t.after(page.close);
   const entry = issue(3, "launched");
   page.show([entry]);
   assert.deepEqual([...page.body.querySelectorAll('.knowledge-row [data-key="who"]')].map(node => node.textContent), ["Codex"], "a row names the tools");
   const rows = [...page.openDetail(entry).querySelectorAll(".issue-detail-agent")];
   assert.deepEqual(rows.map(row => [row.querySelector(".issue-detail-agent-name").textContent, row.querySelector(".knowledge-row-badge").textContent]),
-    [["Aster", "Running"], ["Birch", "Needs input"]]);
+    [["a", "Running"], ["b", "Needs input"]]);
   rows[1].querySelector('[data-action="open-agent-terminal"]').click();
   assert.deepEqual(focused, ["b"]);
 });

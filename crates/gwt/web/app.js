@@ -28,7 +28,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderRouteNotFound,
         routeWebSocketUrl,
       } from "/frontend-route.js";
-      import { agentAvatar } from "/agent-avatar.js";
       import { keepHomeQuote } from "/home-quote.js";
       import { createStartupMetrics } from "/startup-metrics.js";
 
@@ -273,7 +272,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       appChrome.mountContext(document.getElementById("app-head-context"));
       appChrome.mountNav(document.getElementById("app-head-nav"));
       appChrome.mountProjectScreens(document.getElementById("project-screens"));
-      appChrome.mountFooterPm(document.getElementById("app-foot-pm"));
       // The navigation takes each change whole; its own store draws the rows.
       const sideListEvents = createUiStateStore(null);
       sideListEvents.subscribe(event => event, event => { if (event) appChrome.receive(event); });
@@ -1908,8 +1906,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (windowData?.is_pm) {
           // Issue #3823: only the registered PM's typed operation activity
           // can change its title. Worker purpose, reports and chat stay out.
-          // Issue #8012: the PM's name is the ledger's, as in the header.
-          const name = projectPm(rosterModel.read(), windowData).name;
           const activity = {
             __proto__: null,
             starting: "Starting",
@@ -1920,15 +1916,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             waiting: "Waiting for work",
             stalled: "Not receiving wakes",
           }[windowData.pm_activity] || "Starting";
-          const identity = name ? `${PM_WINDOW_TITLE} · ${name}` : PM_WINDOW_TITLE;
-          return `${identity} — ${activity}`;
-        }
-        if (isAgentWindowPreset(windowData?.preset)) {
-          const member = windowData?.session_id && rosterModel.read().members.find(member => !member.is_pm
-            && member.assignment?.session_id === windowData.session_id);
-          const name = String(member?.name || windowData?.agent_name || "").trim();
-          const purpose = String(windowData?.dynamic_title || windowData?.purpose_title || "").trim();
-          if (name) return purpose ? `${name} — ${purpose}` : name;
+          return `${PM_WINDOW_TITLE} — ${activity}`;
         }
         for (const value of candidates) {
           const title = String(value || "").trim();
@@ -2704,6 +2692,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const state = pmState?.kind === "starting" ? "starting"
             : running ? "running" : pmWindow ? "stopped" : "absent";
           footer.dataset.pmState = state;
+          footer.textContent = `PM: ${{ starting: "Starting", running: "Running", stopped: "Stopped", absent: "Not running" }[state]}`;
           footer.dataset.pmPaused = String(paused);
           footer.title = [pmState?.text || `Project Manager (${state})`, pmState?.patrol,
             paused && "Autonomous loop paused"].filter(Boolean).join(" · ");
@@ -4013,11 +4002,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         },
         formatTime: formatObservedTime,
         formatResume: formatClockTime,
-        agentForWindow: windowData => {
-          const member = windowData?.session_id && rosterModel.read().members.find(member =>
-            !member.is_pm && member.assignment?.session_id === windowData.session_id);
-          return member ? { name: member.name, avatar: agentAvatar(member) } : null;
-        },
       });
       issueMonitorModel.subscribe(model => model.status, status =>
         updateCtaController.handleIssueMonitorStatus(status));
@@ -4126,9 +4110,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const id = flavor === "error"
           ? notificationCenter.recordSurfaceNotice({ key: notice.id, category, ...alert })
           : notificationCenter.record({ kind: "attention", category, ...alert });
-        const member = windowData?.session_id && rosterModel.read().members.find(member => member.assignment?.session_id === windowData.session_id);
-        showNoticeCard({ ...alert, source: noticeSource(issueNumber), onActivate: () => notificationCenter.activate(id),
-          agent: member ? { name: member.name, ...agentAvatar(member) } : null });
+        showNoticeCard({ ...alert, source: noticeSource(issueNumber), onActivate: () => notificationCenter.activate(id) });
         if (category === "decision") notificationSettings.decisionArrived();
       }
 
@@ -6164,16 +6146,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         updateWorksTelemetry(sessions);
       });
       rosterModel.subscribe(state => state, () => updateWorksTelemetry());
-      // Issue #7740: the header's PM entry and the footer name the PM (the
-      // running window, else the ledger's designated PM) and count the
-      // decisions waiting for the user.
-      // Issue #7646 AC-6: the project settings' PM row follows the same PM.
+      // Issue #7740: the PM's entry counts the decisions waiting for the user.
+      // Issue #7646 AC-6: the project settings' PM row names the running PM.
       function syncAppChromePm() {
         const pmWindow = (pmLauncherModel.read().workspace?.windows || []).find(windowData => windowData?.is_pm);
         const roster = rosterModel.read();
         const { name, avatar } = projectPm(roster, pmWindow);
         const { total, atLeast } = decisionCountsModel.read();
-        appChrome.setPm({ name, avatar, decisions: total, decisionsAtLeast: atLeast });
+        appChrome.setPm({ decisions: total, decisionsAtLeast: atLeast });
         // Issue #8639 AC-2: projectPm answers "" until the roster arrives.
         const known = roster?.revision != null;
         pmSettingsPanel.setPmMember({ name, avatar, known });

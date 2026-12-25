@@ -875,7 +875,7 @@ export function createIssueOtherSurface({
         createNode(
           "div",
           "workspace-overview-agent-name",
-          agent.agent_name || agent.title_summary || agent.current_focus || agent.branch
+          agent.title_summary || agent.current_focus || agent.branch
             || agent.display_name || "Agent",
         ),
       );
@@ -1264,10 +1264,6 @@ export function createIssueOtherSurface({
 
       let renderedSessionCount = 0;
       for (const agent of displayedAgents) {
-        if (agent.agent_name) {
-          group.appendChild(createNode("div", "workspace-detail-work-heading",
-            `${agent.agent_name} (${agent.display_name || "Agent"})`));
-        }
         const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
         if (sessions.length === 0) continue;
         // Multiple Session rows per agent read as noise — render only that

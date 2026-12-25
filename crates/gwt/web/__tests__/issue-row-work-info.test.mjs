@@ -305,7 +305,7 @@ test("app.js feeds the Issue surface from the shared Work projection and helpers
 });
 
 
-test("Issue detail uses the related agent name with provider context", async (t) => {
+test("Issue detail names a related run by its tool", async (t) => {
   const fixture = await makeFixture();
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)]);
@@ -317,5 +317,5 @@ test("Issue detail uses the related agent name with provider context", async (t)
       related_works: [{ title: "Implementation", agents: [{ session_id: "session-1",
         agent_name: "ミオ", display_name: "Codex", agent_id: "codex", sessions: [] }] }] } });
   fixture.body.querySelector("[data-issue-detail-view='issue']").click();
-  assert.equal(fixture.body.querySelector(".knowledge-related-agent-name").textContent, "ミオ (Codex)");
+  assert.equal(fixture.body.querySelector(".knowledge-related-agent-name").textContent, "Codex");
 });

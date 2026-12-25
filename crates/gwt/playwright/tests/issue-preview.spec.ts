@@ -52,7 +52,7 @@ test.describe("Issue preview placement", () => {
     await page.goto(liveUrl || APP_URL);
     await page.locator(".surface-knowledge [data-issue-number='3671'] .knowledge-row-select").click();
     await page.locator("[data-issue-detail-view='issue']").click();
-    await expect(page.locator(".knowledge-related-agent-name")).toHaveText("Aster (Codex)");
+    await expect(page.locator(".knowledge-related-agent-name")).toHaveText("Codex");
     const screenshot = info.outputPath("issue-assigned-agent.png");
     await page.screenshot({ path: screenshot });
     await info.attach("Issue assigned agent", { path: screenshot, contentType: "image/png" });
@@ -161,7 +161,7 @@ test.describe("Issue preview placement", () => {
     const preview = page.locator(".surface-knowledge .issue-preview");
     await expect(preview).toHaveCount(1);
     await expect(preview).toHaveAttribute("data-window-id", "tab-issue::agent-preview");
-    await expect(preview.locator(".issue-preview-title")).toHaveText("Aster — Issue #3671 agent");
+    await expect(preview.locator(".issue-preview-title")).toHaveText("Issue #3671 agent");
 
     const terminal = preview.locator(".issue-preview-terminal .terminal-root");
     await expect(terminal).toBeVisible();

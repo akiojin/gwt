@@ -38,33 +38,32 @@ test.describe("Agent title role and worktree badges", () => {
     await page.getByRole("button", { name: "Open PM terminal" }).click();
     const pane = page.locator('.workspace-window[data-id="agent-1"]');
     const title = pane.locator(".title-text");
-    // Issue #8012: until the ledger loads, neither the header nor the pane
-    // paints the PM window's catalog name; the ledger's PM then names both.
+    // The PM is the PM: no name the ledger holds shows, before or after it loads.
     const headerPm = page.locator('[data-destination="pm"] .app-head__label');
-    const footerPm = page.locator("#app-foot-pm .app-foot__pm");
+    const footerPm = page.locator("#app-foot-pm");
     await expect(title).toHaveText("Project Manager — Starting");
     await expect(headerPm).toHaveText("PM");
-    await expect(footerPm).toHaveText("PM: —");
+    await expect(footerPm).toHaveText("PM: Running");
     await page.screenshot({ path: info.outputPath("pm-title-before-ledger.png") });
     await page.evaluate(() => (window as any).__releaseRoster());
-    await expect(title).toHaveText("Project Manager · Ozawa — Starting");
-    await expect(headerPm).toHaveText("Ozawa");
-    await expect(footerPm).toHaveText("PM: Ozawa");
+    await expect(title).toHaveText("Project Manager — Starting");
+    await expect(headerPm).toHaveText("PM");
+    await expect(footerPm).toHaveText("PM: Running");
     await expect(pane.locator(".window-role-badge")).toHaveText("PM");
     await page.evaluate(() => (window as any).__injectPmTitle("driving_pr", "running"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Driving PRs");
+    await expect(title).toHaveText("Project Manager — Driving PRs");
     await page.evaluate(() => (window as any).__injectPmTitle("driving_pr", "error"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Driving PRs");
-    await expect(title).toHaveAttribute("title", "Project Manager · Ozawa — Driving PRs");
+    await expect(title).toHaveText("Project Manager — Driving PRs");
+    await expect(title).toHaveAttribute("title", "Project Manager — Driving PRs");
     await page.evaluate(() => (window as any).__injectPmTitle("reconciling", "idle"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Reconciling");
+    await expect(title).toHaveText("Project Manager — Reconciling");
     // Issue #7922 AC-4: a recorded wake stall replaces the last operation.
     await page.evaluate(() => (window as any).__injectPmTitle("stalled", "waiting"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Not receiving wakes");
+    await expect(title).toHaveText("Project Manager — Not receiving wakes");
     await page.screenshot({ path: info.outputPath("pm-stalled-title.png") });
     // A restored runtime has no activity wire value until its own operation.
     await page.evaluate(() => (window as any).__injectPmTitle(null, "idle"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Starting");
+    await expect(title).toHaveText("Project Manager — Starting");
     await page.screenshot({ path: info.outputPath("pm-operation-title.png") });
   });
 

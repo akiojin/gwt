@@ -2203,14 +2203,11 @@ pub struct LogMessageView {
 
 impl From<&gwt_core::coordination::BoardEntry> for LogMessageView {
     fn from(entry: &gwt_core::coordination::BoardEntry) -> Self {
-        let author = match &entry.origin_agent_name {
-            Some(name) if !name.trim().is_empty() => format!("{} ({})", name.trim(), entry.author),
-            _ => entry.author.clone(),
-        };
         Self {
             id: entry.id.clone(),
             created_at: entry.created_at,
-            author,
+            // The tool; the task it worked on is said by `issue`.
+            author: entry.author.clone(),
             kind: entry.kind.clone(),
             title: entry.title.clone(),
             body: entry.body.clone(),
@@ -2283,7 +2280,8 @@ pub struct HomeSessionView {
     pub issue_number: Option<u64>,
     pub title: String,
     pub theme: Option<String>,
-    pub agent: HomePmView,
+    /// The tool it runs on. A session is known by its task, not by a name.
+    pub tool: String,
     pub state: crate::WindowProcessStatus,
     pub window_id: Option<String>,
     pub updated_at: Option<String>,

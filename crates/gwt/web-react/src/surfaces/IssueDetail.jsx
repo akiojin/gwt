@@ -230,18 +230,11 @@ function CloseConfirm({ view, actions }) {
   </section>;
 }
 
-function Avatar({ agent }) {
-  return <span className="issue-agent-avatar" role="img" aria-label={agent.avatarName} title={agent.avatarName}>
-    {agent.imageUrl ? <img alt="" src={agent.imageUrl} /> : agent.glyph}
-  </span>;
-}
-
 function Agents({ view, actions }) {
   return <section className="knowledge-section issue-detail-agents" aria-label={`Agents on Issue #${view.number}`}>
     <div className="knowledge-section-title">{`Agents · ${view.agents.length}`}</div>
     <ul className="issue-detail-agent-list">{view.agents.map(agent =>
       <li key={agent.windowId} className="issue-detail-agent" data-window-id={agent.windowId}>
-        <Avatar agent={agent} />
         <div className="issue-detail-agent-copy">
           <span className="issue-detail-agent-name">{agent.name}</span>
           <span className="issue-detail-agent-tool">{agent.tool}</span>

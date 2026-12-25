@@ -1460,9 +1460,8 @@ test.describe("Works and Agents approved baseline", () => {
     await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(detail.locator('[data-action="select-pm"]')).toBeHidden();
-    // Issue #7646 AC-6 (A-26): the footer and the project settings' PM row
-    // follow the designation.
-    await expect(page.locator(".app-foot__pm")).toHaveText("PM: Cedar");
+    // Issue #7646 AC-6 (A-26): the project settings' PM row follows the
+    // designation.
     await expect(page.locator('[data-role="pm-watching"]').first()).toContainText("Cedar is this device's Project Manager.");
     await expect(roster(page).locator(".roster-fixed-pm .roster-row")).toHaveAttribute("data-member-id", "m-idle");
     await expect(roster(page).locator(".roster-fixed-pm .roster-order")).toBeHidden();
@@ -1475,7 +1474,6 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(detail.locator('[data-action="select-pm"]')).toHaveCount(0);
     await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-added"));
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
-    await expect(page.locator(".app-foot__pm")).toHaveText("PM: Dahlia");
     await expect(page.locator('[data-role="pm-watching"]').first()).toContainText("Dahlia is this device's Project Manager.");
     await roster(page).getByRole("button", { name: "Delete Cedar", exact: true }).click();
     await expect(dialog.getByRole("heading")).toHaveText("Delete Cedar?");
@@ -1769,7 +1767,6 @@ test.describe("Works and Agents approved baseline", () => {
     await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
-    const headerAvatar = page.locator('[data-destination="pm"] .app-head__avatar');
     const saved = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "set_avatar").map(message => message.action);
     await row.click();
     const picker = roster(page).locator(".roster-detail [data-member-avatar]");
@@ -1783,7 +1780,6 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(error).toContainText("PNG, JPEG, WebP or GIF");
     expect(await saved()).toEqual([]);
     await expect(row.locator(".roster-avatar")).toHaveText("C");
-    await expect(headerAvatar).toHaveText("C");
 
     // A wide image is cropped to a small square PNG and drawn everywhere.
     const wide = await page.evaluate(() => {
@@ -1801,7 +1797,7 @@ test.describe("Works and Agents approved baseline", () => {
     const size = await page.evaluate(src => new Promise<number[]>(resolve => { const img = new Image(); img.onload = () => resolve([img.naturalWidth, img.naturalHeight]); img.src = src; }), upload.avatar.image);
     expect(size).toEqual([128, 128]);
     await expect(error).toBeHidden();
-    for (const node of [row.locator(".roster-avatar img"), heading.locator("img"), picker.getByRole("radio", { name: "Upload image" }).locator("img"), headerAvatar.locator("img")]) {
+    for (const node of [row.locator(".roster-avatar img"), heading.locator("img"), picker.getByRole("radio", { name: "Upload image" }).locator("img")]) {
       await expect(node).toHaveAttribute("src", upload.avatar.image);
       await expect(node).toBeVisible();
       await expect(node).toHaveJSProperty("naturalWidth", 128);
@@ -1822,7 +1818,6 @@ test.describe("Works and Agents approved baseline", () => {
     await picker.getByRole("radio", { name: "Owl" }).click();
     await expect(row.locator(".roster-avatar")).toHaveText("🦉");
     await expect(row.locator(".roster-avatar img")).toHaveCount(0);
-    await expect(headerAvatar).toHaveText("🦉");
     expect((await saved())[1]).toEqual({ kind: "set_avatar", member_id: "m-idle", avatar: { kind: "preset", preset_id: "owl" } });
     expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedRevisions)).toEqual([]);
 

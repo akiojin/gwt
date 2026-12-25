@@ -444,15 +444,15 @@ test("Workspace Overview keeps unassigned agents in an explicit queue outside Wo
   );
 });
 
-test("Active Work agents show assigned names with provider as secondary context", () => {
+test("Active Work agents are named by their task, with the tool beside it", () => {
   const fixture = createFixture();
   const projection = sampleProjection();
-  projection.unassigned_agents[0].agent_name = "Lumen";
+  Object.assign(projection.unassigned_agents[0], { agent_name: "Lumen", title_summary: "Fix cache" });
   const surface = createSurface(fixture, projection);
   surface.renderInto(fixture.body, fixture.windowData.id);
-  assert.equal(fixture.body.querySelector(".workspace-overview-agent-name").textContent, "Lumen");
+  assert.equal(fixture.body.querySelector(".workspace-overview-agent-name").textContent, "Fix cache");
   assert.match(fixture.body.querySelector(".workspace-overview-agent-meta").textContent, /Codex/);
-  projection.unassigned_agents[0].agent_name = null;
+  projection.unassigned_agents[0].title_summary = null;
   surface.renderInto(fixture.body, fixture.windowData.id);
   assert.equal(fixture.body.querySelector(".workspace-overview-agent-name").textContent, "work/20260511-0100");
 });
@@ -3656,7 +3656,7 @@ test("Other remote rows deduplicate Issue-linked branches and use the Issue lane
 });
 
 
-test("Work detail keeps named windows distinct even when their provider matches", () => {
+test("Work detail keeps the windows distinct even when their provider matches", () => {
   const projection = continuationProjection();
   const work = projection.active_works[0].works[0];
   work.agents = ["ミオ", "ハヤテ"].map((name, index) => ({
@@ -3666,8 +3666,7 @@ test("Work detail keeps named windows distinct even when their provider matches"
   const fixture = createFixture();
   createSurface(fixture, projection).renderInto(fixture.body, fixture.windowData.id);
   assert.equal(fixture.body.querySelectorAll(".workspace-detail-session").length, 2);
-  assert.match(fixture.body.textContent, /ミオ \(Codex\)/);
-  assert.match(fixture.body.textContent, /ハヤテ \(Codex\)/);
+  assert.doesNotMatch(fixture.body.textContent, /ミオ|ハヤテ/);
 });
 
 test("Work detail retains separate sessions and Resume actions with the same assigned name", () => {

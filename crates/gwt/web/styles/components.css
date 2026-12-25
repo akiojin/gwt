@@ -1831,18 +1831,6 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   color: var(--color-text-disabled);
 }
 
-.app-head__avatar {
-  display: grid;
-  place-items: center;
-  width: var(--space-5);
-  height: var(--space-5);
-  border: 1px solid var(--color-accent);
-  border-radius: var(--radius-pill);
-  color: var(--color-accent);
-  line-height: 1;
-  overflow: hidden;
-}
-
 /* Issue 7636: an uploaded avatar fills its round frame wherever it is drawn. */
 .agent-avatar-image {
   display: block;

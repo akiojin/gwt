@@ -6,7 +6,6 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { createPmSettingsPanel } from "../pm-settings-panel.js";
 import { installSettingsOpenHandler } from "../settings-surface.js";
 import { createAgentsSurface } from "../agents-surface.js";
-import { projectPm } from "../app-chrome.js";
 import { createAgentRosterModel, createMemberTuningModel } from "../agent-activity-model.js";
 
 // Times follow the reader's clock.
@@ -129,28 +128,6 @@ test("selection changes never commit an interrupted IME draft through trailing n
   f.surface.selectMember("m1"); assert.equal(input.value, "み");
   input.value = "実"; input.dispatchEvent(new f.window.Event("input"));
   assert.equal(f.renamed.length, 1, "a later explicit completed edit can resume autosave"); f.surface.dispose();
-});
-
-test("Project window titles follow current member names only for an exact assigned Session", () => {
-  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  const definition = app.match(/      function windowDisplayTitle\(windowData\) \{[\s\S]*?\n      \}/)[0];
-  const member = { member_id: "m1", name: "Maple", assignment: { session_id: "s1" } };
-  const rosterModel = { read: () => ({ project_key: "p1", revision: "1", members: [member] }) };
-  const title = new Function("rosterModel", "isAgentWindowPreset", "PM_WINDOW_TITLE", "projectPm", `${definition}; return windowDisplayTitle;`)(rosterModel, preset => preset === "agent", "Project Manager", projectPm);
-  const data = { preset: "agent", session_id: "s1", agent_name: "Historical name", dynamic_title: "Current issue" };
-  assert.equal(title(data), "Maple — Current issue");
-  assert.equal(title({ ...data, session_id: "s2", agent_member_id: "m1" }), "Historical name — Current issue");
-  assert.equal(title({ ...data, is_pm: true }), "Project Manager · Historical name — Starting");
-  assert.equal(data.agent_name, "Historical name", "current display never mutates Session or window history");
-  const renderKeyFunctions = ["appendRenderKeyPart", "appendWindowPlacementRenderKey", "workspaceWindowsRenderKey"]
-    .map(name => app.match(new RegExp(`      function ${name}\\([^]*?\\n      \\}`))[0]).join("\n");
-  const renderKey = new Function("windowDisplayTitle", "worksHost", "appState", "allProjectWindowIds", "windowWorktreeForm",
-    `${renderKeyFunctions}; return workspaceWindowsRenderKey;`)(title, null, { active_tab_id: "p" }, () => ["w"], () => "");
-  const workspace = { windows: [{ ...data, id: "w" }] }, previousKey = renderKey(workspace);
-  member.name = "Birch";
-  assert.notEqual(renderKey(workspace), previousKey, "roster rename invalidates the existing title render key without mutating a window");
-  assert.match(app, /applyAgentRosterSnapshot\(event\.roster, event\.request_id\)/);
-  assert.match(app, /onRenameMember:\s*editAgentMemberName/);
 });
 
 test("Agents replaces the old terminal surface with the approved roster contract", () => {

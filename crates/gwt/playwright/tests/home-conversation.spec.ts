@@ -218,8 +218,8 @@ for (const width of [1440, 1024, 390, 360]) {
         overallMessage("4", 12, "owner", "Use the white photo at the top", { sent_to: [passedTo(alpha, "Winter page")] }),
       ] },
       sessions: [
-        { project_key: beta.project_key, project_name: "Beta", issue_number: 31, title: "Fix the mapping of the import", theme: "Import that never stops", agent: { name: "Ren" }, state: "waiting", window_id: null, updated_at: minutesAgo(3) },
-        { project_key: alpha.project_key, project_name: "Alpha", issue_number: 12, title: "Put the eight photos in order", theme: "Winter page", agent: { name: "Aoi" }, state: "running", window_id: "w-1", updated_at: minutesAgo(8) },
+        { project_key: beta.project_key, project_name: "Beta", issue_number: 31, title: "Fix the mapping of the import", theme: "Import that never stops", tool: "Claude Code", state: "waiting", window_id: null, updated_at: minutesAgo(3) },
+        { project_key: alpha.project_key, project_name: "Alpha", issue_number: 12, title: "Put the eight photos in order", theme: "Winter page", tool: "Codex", state: "running", window_id: "w-1", updated_at: minutesAgo(8) },
       ],
     });
     const places = page.locator(".gwt-places");
@@ -358,51 +358,6 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(entry).toBeVisible();
     await page.goto(new URL("?view=tasks", page.url()).href);
     await expect(themes).toBeVisible();
-  });
-
-  test("Issue #7638 Home and the shared header refresh the designated PM avatar", async ({ page }, testInfo) => {
-    const errors = collectBrowserErrors(page);
-    await page.clock.install();
-    await openHome(page, themeOf(testInfo.project.name), {
-      ...twoProjects,
-      pm: { name: "Cedar", avatar: { kind: "preset", preset_id: "fox" } },
-    });
-    const faces = page.locator("[data-home] .gwt-home__face, [data-destination=pm] .app-head__avatar");
-    await expect(page.locator(".gwt-home__head").getByRole("heading", { name: "Cedar" })).toBeVisible();
-    await expect(faces.first()).toBeVisible();
-    await expect(faces.last()).toBeVisible();
-    await expect.poll(() => faces.allTextContents()).toEqual(["🦊", "🦊", "🦊", "🦊", "🦊", "🦊"]);
-
-    const image = await page.evaluate(() => {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 128;
-      const context = canvas.getContext("2d")!;
-      context.fillStyle = "#2980b9";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL("image/png");
-    });
-    await page.evaluate(image => (window as any).__setHomePm({ name: "Cedar", avatar: { kind: "upload", image } }), image);
-    await page.clock.runFor(5_100);
-    await expect(faces.locator("img")).toHaveCount(6);
-    for (const avatar of await faces.locator("img").all()) {
-      await expect(avatar).toHaveAttribute("src", image);
-      await expect(avatar).toHaveJSProperty("naturalWidth", 128);
-      const box = await avatar.boundingBox();
-      expect(box?.width).toBeGreaterThan(0);
-      expect(box?.width).toBe(box?.height);
-    }
-    await page.evaluate(() => (window as any).__setHomePm(undefined));
-    await page.clock.runFor(5_100);
-    const alerts = page.locator("[data-home]").getByRole("alert");
-    await expect(alerts).toHaveCount(2);
-    for (const alert of await alerts.all()) {
-      await expect(alert).toBeVisible();
-      await expect(alert).toContainText(/could not be read.*incomplete.*Open/);
-      await expect(alert).not.toContainText("Home read deferred");
-    }
-    await expect(page.locator("[data-home-waitjump]")).toHaveText("Decision count unavailable");
-    await expect(faces.locator("img")).toHaveCount(3);
-    expect(errors).toEqual([]);
   });
 
   test("Issue #8704 Tasks and Decisions lead with Back to Home at phone width", async ({ page }, testInfo) => {
@@ -839,8 +794,8 @@ for (const width of [1440, 390]) {
 
 // Issue #8086 AC-1/AC-2/AC-4: two tabs of one gwt. The host projects the
 // owner's message into the native history every client reads, so the tab
-// that did not send it shows both sides in order, and both tabs name the PM.
-test("Issue #8086 two tabs show both sides of the PM conversation and the PM name", async ({ context }, testInfo) => {
+// that did not send it shows both sides in order.
+test("Issue #8086 two tabs show both sides of the PM conversation", async ({ context }, testInfo) => {
   const theme = themeOf(testInfo.project.name);
   const text = "Ship the nightly fix";
   const pm = { name: "Ozawa Hino", avatar: { kind: "preset" as const, preset_id: "fox" } };
@@ -879,7 +834,6 @@ test("Issue #8086 two tabs show both sides of the PM conversation and the PM nam
     await expect(entries.nth(1)).toContainText(new RegExp(`You.*to Alpha.*${text}`));
     await expect(entries.nth(2)).toContainText("Shipping it now.");
     await expect(page.locator("[data-home-sent]")).toHaveCount(0);
-    await expect(page.locator("footer.app-foot .app-foot__pm")).toHaveText(`PM: ${pm.name}`);
   }
   await other.screenshot({ path: testInfo.outputPath(`home-two-tabs-${theme}.png`) });
   expect(errors.flat()).toEqual([]);

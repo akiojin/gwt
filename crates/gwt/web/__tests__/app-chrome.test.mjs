@@ -58,7 +58,6 @@ function projectPage() {
   chrome.mountContext(document.getElementById("app-head-context"));
   chrome.mountNav(document.getElementById("app-head-nav"));
   chrome.mountProjectScreens(document.getElementById("project-screens"));
-  chrome.mountFooterPm(document.getElementById("app-foot-pm"));
   const item = id => document.querySelector(`[data-destination="${id}"]`);
   return { document, chrome, calls, item };
 }
@@ -239,31 +238,28 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   assert.equal(footer.firstElementChild.getAttribute("role"), "status");
   assert.equal(footer.firstElementChild.textContent, "Not connected");
   const info = footer.querySelector(".app-foot__info");
-  assert.deepEqual([...info.children].map(node => node.textContent), ["PM: —"]);
+  assert.deepEqual([...info.children].map(node => node.textContent), []);
   chrome.setVersion("v9.9.9");
-  assert.deepEqual([...info.children].map(node => node.textContent), ["v9.9.9", "PM: —"]);
+  assert.deepEqual([...info.children].map(node => node.textContent), ["v9.9.9"]);
 });
 
-test("the PM entry and the footer name the PM; the phone's Projects tab counts every waiting decision", () => {
+test("the phone's Projects tab counts every waiting decision", () => {
   const { document, chrome, item } = projectPage();
   const count = () => item("tab-projects").querySelector(".app-head__count");
   assert.equal(item("pm").querySelector(".app-head__count"), null, "one entry carries the count");
   assert.equal(count().hidden, true, "a count that has not arrived is no number");
-  assert.equal(document.querySelector("#app-foot-pm .app-foot__pm").textContent, "PM: —");
-  chrome.setPm({ name: "Hikari", decisions: 3 });
+  chrome.setPm({ decisions: 3 });
   const pm = item("pm");
-  assert.equal(pm.querySelector(".app-head__avatar").textContent, "H");
-  assert.equal(pm.querySelector(".app-head__label").textContent, "Hikari");
+  assert.equal(pm.querySelector(".app-head__label").textContent, "PM");
   assert.equal(count().textContent, "3");
   assert.equal(count().hidden, false);
   assert.equal(item("tab-projects").getAttribute("aria-label"), "Projects: 3 decisions waiting");
-  assert.equal(pm.getAttribute("aria-label"), "Project Manager Hikari: 3 decisions waiting");
-  assert.equal(document.querySelector("#app-foot-pm .app-foot__pm").textContent, "PM: Hikari");
-  chrome.setPm({ name: "Hikari", decisions: null, decisionsAtLeast: 2 });
+  assert.equal(pm.getAttribute("aria-label"), "Project Manager: 3 decisions waiting");
+  chrome.setPm({ decisions: null, decisionsAtLeast: 2 });
   assert.equal(count().textContent, "2+", "the readable part is a minimum");
-  chrome.setPm({ name: "Hikari", decisions: null });
+  chrome.setPm({ decisions: null });
   assert.equal(count().hidden, true);
-  chrome.setPm({ name: "Hikari", decisions: 0 });
+  chrome.setPm({ decisions: 0 });
   assert.equal(count().hidden, true);
 
   chrome.setActiveSurface("agents");
@@ -344,32 +340,6 @@ test("AC-3: the header is one row that scrolls sideways when it must", async () 
   const row = componentsCss.match(/\.app-head__row\s*\{[^}]*\}/)?.[0] || "";
   assert.match(row, /flex-wrap:\s*nowrap/, "entries never wrap onto another row");
   assert.match(row, /overflow-x:\s*auto/, "entries that do not fit scroll sideways");
-});
-
-// Issue #7635 AC-1 / AC-2: the PM entry draws the PM agent's avatar through
-// the shared avatar part, and falls back to the initial when none is set.
-test("the PM entry draws the PM's avatar and follows a preset change", () => {
-  const { chrome, item } = projectPage();
-  chrome.setPm({ name: "Hikari", decisions: 0, avatar: { kind: "preset", preset_id: "fox" } });
-  const avatar = () => item("pm").querySelector(".app-head__avatar");
-  assert.equal(avatar().textContent, "🦊");
-  chrome.setPm({ name: "Hikari", decisions: 0, avatar: { kind: "preset", preset_id: "owl" } });
-  assert.equal(avatar().textContent, "🦉");
-  chrome.setPm({ name: "Hikari", decisions: 0, avatar: { kind: "preset", preset_id: "retired" } });
-  assert.equal(avatar().textContent, "H", "an unknown preset falls back to the initial");
-  chrome.setPm({ name: "Hikari", decisions: 0 });
-  assert.equal(avatar().textContent, "H");
-});
-
-// Issue #7636 AC-1: an uploaded avatar is drawn as an image on the PM entry.
-test("the PM entry draws an uploaded avatar image", () => {
-  const { chrome, item } = projectPage();
-  const image = "data:image/png;base64,iVBORw0KGgo=";
-  chrome.setPm({ name: "Hikari", decisions: 0, avatar: { kind: "upload", image } });
-  assert.equal(item("pm").querySelector(".app-head__avatar img.agent-avatar-image")?.getAttribute("src"), image);
-  chrome.setPm({ name: "Hikari", decisions: 0, avatar: { kind: "preset", preset_id: "fox" } });
-  assert.equal(item("pm").querySelector(".app-head__avatar img"), null);
-  assert.equal(item("pm").querySelector(".app-head__avatar").textContent, "🦊");
 });
 
 // Issue #7646 AC-6 (A-26, items 44 and 100): the footer and the project

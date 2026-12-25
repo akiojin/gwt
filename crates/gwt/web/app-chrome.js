@@ -1,6 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
-import { agentAvatar } from "./agent-avatar.js";
 import { createSideList } from "./side-list.js";
 
 // Issue #7740 (SPEC #7007 slice F-1): the frame every page shares: the header,
@@ -60,7 +59,7 @@ const COPY = {
     needsProject: "Open a project to use this.",
     prefix: "Unavailable",
   },
-  footer: { pm: "PM", pmUnknown: "—", connection: {
+  footer: { connection: {
     unavailable: "Not connected", connecting: "Connecting", connected: "Connected", disconnected: "Disconnected",
   } },
 };
@@ -133,17 +132,12 @@ function chromeView(shown, handlers) {
       current: Boolean(destination.surface) && destination.surface === state.surface,
     };
   };
-  const pmName = String(state.pmName || "").trim();
   const entries = DESTINATIONS.map(destination => {
     const view = entry(destination);
     if (destination.kind === "pm") {
       const waiting = countOf(state.decisions);
-      view.label = pmName || view.label;
-      const avatar = agentAvatar({ name: view.label, avatar: state.pmAvatar });
-      view.avatar = avatar.glyph;
-      if (avatar.imageUrl) view.avatarImage = avatar.imageUrl;
       if (!view.reason) {
-        view.title = `${COPY.pm.title}${pmName ? ` ${pmName}` : ""}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
+        view.title = `${COPY.pm.title}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
         view.ariaLabel = view.title;
       }
     } else if (destination.kind === "decisions" || destination.kind === "needs") {
@@ -199,12 +193,12 @@ function chromeView(shown, handlers) {
     tabsLabel: COPY.tabsLabel,
     navigationOpen: state.navigationOpen,
     entries,
-    footer: { connection: COPY.footer.connection[state.connection], version: state.version, pm: `${COPY.footer.pm}: ${pmName || COPY.footer.pmUnknown}` },
+    footer: { connection: COPY.footer.connection[state.connection], version: state.version },
   };
 }
 
 // Issue #7646 AC-6 (A-26, items 44 and 100): the PM a project page names in
-// its footer and its settings. The ledger's designation for this project
+// its settings. The ledger's designation for this project
 // decides it, so a reassignment shows at once. Issue #8012: the running PM
 // window's name can be a catalog name the ledger does not use, so the PM
 // stays unnamed until the ledger has loaded; a loaded ledger without a
@@ -226,7 +220,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   const sideList = createSideList({ currentKey });
   let state = {
     connection: "unavailable", notice: null,
-    pmName: "", pmAvatar: null, decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
+    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
@@ -270,7 +264,6 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     },
     mountProjectScreens: container => mount("project-screens", container),
     mountContext: container => mount("app-header-context", container),
-    mountFooterPm: container => mount("app-footer-pm", container),
     // Any other page gets the whole frame to place around its content.
     // `theme` (a store and a setter) adds the theme switch beside the PM.
     mountPage: ({ theme } = {}) => {
@@ -278,8 +271,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
       const part = (name, props) => mount(name, createDetachedIslandContainer(document), props);
       return { header: part("app-header"), side: part("app-side", { theme }), footer: part("app-footer"), tabs: part("app-tabs") };
     },
-    setPm: ({ name = "", decisions = null, decisionsAtLeast = 0, avatar = null } = {}) =>
-      set({ pmName: name, decisions, decisionsAtLeast, pmAvatar: avatar }),
+    setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),
     // The waiting decisions by project key, and those of this page's project.
     setWaiting: counts => {
       sideList.setWaiting(counts);

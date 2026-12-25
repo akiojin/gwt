@@ -6,7 +6,6 @@ import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
-import { projectPm } from "../app-chrome.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
@@ -983,20 +982,18 @@ test("Agent window chrome resolves dynamic purpose titles before legacy titles",
   );
 });
 
-test("Agent window title starts with assigned identity before its current purpose", () => {
-  const rosterModel = { read: () => ({ project_key: "p1", revision: "1", members: [] }) };
-  const displayTitle = (windowData, isAgentWindowPreset, title) => new Function("windowData", "isAgentWindowPreset", "PM_WINDOW_TITLE", "projectPm", "rosterModel",
-    extractFunctionBody(appSource, "windowDisplayTitle"))(windowData, isAgentWindowPreset, title, projectPm, rosterModel);
-  const agentPreset = preset => ["agent", "claude", "codex"].includes(preset);
+test("An agent window is titled by its current purpose, whoever works in it", () => {
+  const displayTitle = windowData => new Function("windowData", "PM_WINDOW_TITLE",
+    extractFunctionBody(appSource, "windowDisplayTitle"))(windowData, "Project Manager");
   const data = { preset: "agent", agent_id: "codex", title: "Codex", purpose_title: "Initial task", dynamic_title: "Fix cache" };
-  assert.equal(displayTitle({ ...data, agent_name: "Lumen" }, agentPreset, "Project Manager"), "Lumen — Fix cache");
-  assert.equal(displayTitle(data, agentPreset, "Project Manager"), "Fix cache");
-  assert.equal(displayTitle({ ...data, dynamic_title: null }, agentPreset, "Project Manager"), "Initial task");
-  assert.equal(displayTitle({ preset: "agent", title: "Restore cache" }, agentPreset, "Project Manager"), "Restore cache");
-  assert.equal(displayTitle({ preset: "agent", branch: "work/task" }, agentPreset, "Project Manager"), "work/task");
-  assert.equal(displayTitle({ ...data, is_pm: true }, agentPreset, "Project Manager"), "Project Manager — Starting");
-  assert.equal(displayTitle({ ...data, agent_name: "Yuu", is_pm: true }, agentPreset, "Project Manager"), "Project Manager · Yuu — Starting");
-  assert.equal(displayTitle({ preset: "shell", title: "Shell" }, agentPreset, "Project Manager"), "Shell");
+  assert.equal(displayTitle({ ...data, agent_name: "Lumen" }), "Fix cache");
+  assert.equal(displayTitle(data), "Fix cache");
+  assert.equal(displayTitle({ ...data, dynamic_title: null }), "Initial task");
+  assert.equal(displayTitle({ preset: "agent", title: "Restore cache" }), "Restore cache");
+  assert.equal(displayTitle({ preset: "agent", branch: "work/task" }), "work/task");
+  assert.equal(displayTitle({ ...data, is_pm: true }), "Project Manager — Starting");
+  assert.equal(displayTitle({ ...data, agent_name: "Yuu", is_pm: true }), "Project Manager — Starting");
+  assert.equal(displayTitle({ preset: "shell", title: "Shell" }), "Shell");
 });
 
 test("Branches preset is removed — branch browsing is part of the Work surface", () => {

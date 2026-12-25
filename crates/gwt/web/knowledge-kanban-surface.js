@@ -889,8 +889,6 @@ export function createKnowledgeKanbanSurface({
   askProjectManager = () => {},
   openTheme = () => {},
   openSpec = () => {},
-  // The label of the agent in a window: its name and how its avatar is drawn.
-  agentForWindow = () => null,
   // (iso) => { text, title }: a time as the other screens write it.
   formatTime = value => ({ text: value, title: value }),
   formatResume = value => ({ text: `at ${value}`, title: value }),
@@ -3111,16 +3109,9 @@ export function createKnowledgeKanbanSurface({
         else detail?.focus();
       }
 
-      const issueAgentName = target => agentForWindow(target)?.name || windowDisplayTitle?.(target);
-
       function issueDetailAgent(target) {
-        const agent = agentForWindow(target);
-        const avatarName = agent?.name || windowRoleBadgeLabel?.(target) || "Agent";
-        const avatar = agent?.avatar || { glyph: Array.from(avatarName)[0] };
         return {
-          windowId: target.id, avatarName, imageUrl: avatar.imageUrl, glyph: avatar.glyph,
-          name: issueAgentName(target) || target.id,
-          // The tool belongs to the run on this issue, not to the agent.
+          windowId: target.id, name: windowDisplayTitle?.(target) || target.id,
           tool: `This run uses ${windowRoleBadgeLabel?.(target) || target.agent_id || "an unknown tool"}`,
           activity: String(windowActivityDetail?.(target) || "").trim(),
           status: issuePreviewStatusView(target),
@@ -3250,7 +3241,7 @@ export function createKnowledgeKanbanSurface({
             close: closable ? { blocked: own.manual_close_allowed === true ? undefined : own.close_blocked_reason } : null,
             agents: (Array.isArray(work.agents) ? work.agents : []).map(agent => {
               const tool = agent.display_name || agent.agent_id || "Agent";
-              return { name: agent.agent_name ? `${agent.agent_name} (${tool})` : tool,
+              return { name: tool,
                 sessions: (Array.isArray(agent.sessions) ? agent.sessions : []).map(item => session(agent, item)) };
             }),
           };
@@ -3276,7 +3267,7 @@ export function createKnowledgeKanbanSurface({
         const editable = !entry.is_spec && detail.state?.toLowerCase() !== "closed" && !state.detailLoading && !state.error;
         const view = {
           closing: closing ? { busy, error: issueEditError(state, number, "close"),
-            agents: agents.map(target => issueAgentName(target) || target.title || "The agent").join(", ") } : null,
+            agents: agents.map(target => windowDisplayTitle?.(target) || target.title || "The agent").join(", ") } : null,
           closed: detail.state?.toLowerCase() === "closed",
           agents: agents.map(issueDetailAgent),
           pullRequest: work?.pr_number ? { number: work.pr_number, url: String(work.pr_url || "").trim(),
