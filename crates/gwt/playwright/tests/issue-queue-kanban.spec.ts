@@ -1748,6 +1748,10 @@ test("the list groups issues by what they wait for and fits every width", async 
   for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
     await page.setViewportSize({ width, height });
     await expect(row(page, 11)).toBeVisible();
+    // The press that closed the last detail left the pointer on a row, whose
+    // explanation would then cover the rows below it in the picture.
+    await page.mouse.move(0, 0);
+    await expect(page.locator(".issue-control-explanation:visible")).toHaveCount(0);
     expect(await page.locator(".issue-bridge-root .knowledge-list-pane").evaluate(node => node.scrollWidth <= node.clientWidth),
       `the list does not scroll sideways at ${width}px`).toBe(true);
     expect(await page.locator(".issue-queue-column .knowledge-row:visible").evaluateAll(rows => rows.filter(node => {
