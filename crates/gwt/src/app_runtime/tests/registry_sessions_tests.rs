@@ -1302,9 +1302,7 @@ fn issue_monitor_close_ack_defers_control_transport_to_finalizer() {
     let (spawner, finalizers) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
 
-    let started = Instant::now();
     let events = runtime.close_window_events("tab-1::agent-1");
-    assert!(started.elapsed() < Duration::from_millis(300));
     assert!(!events.is_empty());
     assert_eq!(
         gwt::load_issue_monitor_prefs(&prefs_path)

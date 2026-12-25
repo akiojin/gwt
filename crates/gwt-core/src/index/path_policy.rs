@@ -219,17 +219,18 @@ fn add_gitignore_files(
     dir: &Path,
     scopes: &mut Vec<ScopedGitignore>,
 ) {
+    // The last matching rule wins, so info/exclude comes before .gitignore.
     let mut files = Vec::new();
-    let ignore_file = dir.join(".gitignore");
-    if ignore_file.is_file() {
-        files.push(ignore_file);
-    }
     if dir == root {
         if let Some(info_exclude) = git_info_exclude_path(root) {
             if info_exclude.is_file() {
                 files.push(info_exclude);
             }
         }
+    }
+    let ignore_file = dir.join(".gitignore");
+    if ignore_file.is_file() {
+        files.push(ignore_file);
     }
     if let Some(scope) = build_scoped_gitignore(dir, files) {
         scopes.push(scope);

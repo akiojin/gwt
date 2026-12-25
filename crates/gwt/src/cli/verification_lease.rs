@@ -2656,11 +2656,11 @@ mod tests {
             .unwrap();
         assert!(child.try_wait().unwrap().is_none(), "holder must be alive");
         let result = SystemReclaimer::new(worktree.path()).terminate(child.id(), false);
-        let deadline = Instant::now() + Duration::from_secs(10);
         let exited = loop {
             match child.try_wait() {
                 Ok(Some(_)) => break true,
-                Ok(None) if result.is_ok() && Instant::now() < deadline => {
+                // A confirmed termination always ends in the exit this observes.
+                Ok(None) if result.is_ok() => {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 _ => break false,

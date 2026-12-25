@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 16
+version: 17
 revision: 1
 status: current
 depends_on: []
@@ -386,7 +386,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-4158-7: 通常 scan の live listing がラベル追加/削除を反映する。手動 issue.view refresh は不要
 - FR-8169-1（#8169 実装に入れない親）: open の sub-issue を持ち、機械が読める受け入れ基準の無い open Issue は、自動補充で端末の待ち行列に入れない。自動補充がすでに入れた行は、起動が始まっていなければ外す。利用者や PM が明示して積んだ行は、そのままにする。親子の関係は scan が読んだ一覧から取り、GitHub の読み取りを増やさない。本文を読めていない Issue は、基準が無いとはみなさない。除外した番号と理由は status の `terminal_queue_refill.excluded` に出す。積む指示そのものを断る規則は specs/core/scheduler.md の FR-040 が定める（自動補充は PM の割り当てに置き換わるまでの当面の方式）。（v16 で廃止、2026-12-25：自動補充を実装からも外した。根拠はオーナーの決定（2026-12-25）。後継は specs/gui/issue-kanban-queue-surface.md FR-018。削除せず明記して残す）
 - FR-8169-2（#8169 配送の状態が分からないときの起動文）: 作業ブランチと配信先の比較に失敗したときの起動文は、配信先より進んでいるとも、未配送のソースがあるとも書かない。先に取得して `git log origin/<base>..HEAD` で確かめることと、ソースのコミットがあれば verify.run、PR、マージで届けることを書き、分からない間は Issue を閉じないと書く。未配送と書くのは、比較に成功して差分があったときだけとする。（specs/monitor/issue-monitor-autonomous-mode.md FR-119 の「unknown delivery」の扱いを、起動文について具体にしたもの）
-- FR-5080-1（#5080 queue-label inbox completeness）: REST `state=open&labels=gwt-queued` の HTTP continuation を終端まで読む。一般 Issue 一覧の10ページ予算は維持し、queue label の完全集合だけを合成する。一般一覧が capped の場合は全open集合の LiveIncomplete provenance を維持する。途中失敗は部分集合をcompleteにせず、full refreshのfreshnessを進めない。
+- FR-5080-1（#5080 queue-label inbox completeness）: REST `state=open&labels=gwt-queued` の HTTP continuation を終端まで読む。一般 Issue 一覧の10ページ予算は維持し、queue label の完全集合だけを合成する。一般一覧が capped の場合は全open集合の LiveIncomplete provenance を維持する。途中失敗は部分集合をcompleteにせず、full refreshのfreshnessを進めない。（2026-12-25 追記）読み直しの途中でほかのプロセスが同じ Issue を書いたときは、その 1 件だけを数回読み直す。それでも書けないときは残りの Issue を終えてから失敗とし、freshness を進めない。
 - FR-5080-2: scan は queue-labelled open Issue を membership の有無にかかわらず state row として観測する。未admitted行は既存 Skipped と exclusion_reason で説明し、launch queue/claim/needs_human を増やさない。hold/readiness/実行中binding/terminal state と既存 claim owner/expiry/reason を保持する。
 - FR-5080-3: canonical `issue.label add gwt-queued confirm_queue:true` が changed:true を返した後の scan/status にその行を持たせる。ラベル付与を暗黙的な launch admission としない
 - FR-5080-4: `inbox_coverage` に観測したopen queue-label対象件数、対象のinbox行数、欠落Issue番号と母集団のprovenanceを載せる。last_errorとは独立して計算する。
@@ -528,7 +528,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-223: a directly confirmed MERGED/CLOSED held PR must release in the same scan even when branch/linked discovery fails. Completed per-Issue timeline observations must survive another timeline/page timeout; only uncompleted Issues remain unknown.（原典「Issue #4157: Do not relaunch work waiting on an open PR」の「Issue #4157 AC-9–11: timeout-safe PR hold recovery (2026-10-22)」。元は ID なし、転記時に付番）
 - FR-224: Existing open/Draft holds, CI-RED/CONFLICTED repair and other known open/unknown PR evidence remain conservative.（原典「Issue #4157: Do not relaunch work waiting on an open PR」の「Issue #4157 AC-9–11: timeout-safe PR hold recovery (2026-10-22)」。元は ID なし、転記時に付番）
 - FR-225: A scan aborted at any IssueMonitorScanStage records a scan_failure error ledger row with the original failure and stage. Agent status exposes persisted last_scan_error { message, phase, recorded_at }, an explicit scan_aborted flag, and last_error_source to distinguish historical failed_issues banners from current scan failures. The latest scan failure outranks per-Issue banners; a successful scan clears it. Daemon publication and prefs/cache reconstruction preserve the same structured diagnostic. Historical failed_issues alone do not make the Monitor state error.（原典「Issue #3924: Scan failure diagnostics」。元は ID なし、転記時に付番）
-- FR-226: Stage failures that continue with degraded data still emit scan_failure ledger rows with stage, original detail and continuation; they must not be labelled aborted. Watchdog and worker-join aborts use explicit phases and the same persisted abort diagnostics. GUI observers adopt the committed scan snapshot, including successful clears, while the daemon keeps its current uncommitted scan proposal.（原典「Issue #3924: Scan failure diagnostics」の「Issue #3924 investigation: every scan outcome preserves observability」。元は ID なし、転記時に付番）
+- FR-226: Stage failures that continue with degraded data still emit scan_failure ledger rows with stage, original detail and continuation; they must not be labelled aborted. Watchdog and worker-join aborts use explicit phases and the same persisted abort diagnostics. GUI observers adopt the committed scan snapshot, including successful clears, while the daemon keeps its current uncommitted scan proposal.（原典「Issue #3924: Scan failure diagnostics」の「Issue #3924 investigation: every scan outcome preserves observability」。元は ID なし、転記時に付番）（2026-12-25 追記）scan の結果を捨てたとき、また結果から claim だけを外したときは、その理由を記録に残す。起動先の候補が 1 つに減ったという観測は、scan が終わりを見たら消え、続いている間は知らせを繰り返さない。
 - FR-227: A retained quota/recovery pane may remain Waiting with its Session and uncommitted work. Release its native conversation holder only when local PTY status or the actual child exit receipt proves exit; an overlay alone is insufficient. Running, Starting, Idle, Waiting, Interrupted, reader errors without exit proof, and current launch preparations/completions retain their native writer reservation.（原典「Issue #4222 — quota recovery and pending native writer reservations」。元は ID なし、転記時に付番）
 - FR-228: Ordinary deliveries for the same Issue must remain in the existing FIFO while its replacement launch is pending, including facts captured before that reservation. Revalidate before adopting or acknowledging the old runtime, preserve answered-handoff settlement, and advance after completion or failure. Adopting an existing pane must not record a newly selected profile tier that was never launched. Preserve distinct missing/foreign/unknown/corrupt conversation and live-holder fallback reasons.（原典「Issue #4222 — quota recovery and pending native writer reservations」。元は ID なし、転記時に付番）
 - FR-229: Autoではユーザー督促なしで正常handoff・候補再評価・利用可能slotへのadmissionへ進むことを要求する。（原典「Autonomous正常handoff/空枠再評価の限定修復（2026-10-26）」。元は ID なし、転記時に付番）
@@ -1049,6 +1049,7 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
+- v17 r1（2026-12-25、#8526）：意味変更。FR-5080-1 に、読み直し中に書き換えられた 1 件の扱いを足した。FR-226 に、捨てた scan の理由の記録と、起動先の候補が減ったという観測の終わりを足した。
 - v16 r1（2026-12-25、#8526）：意味変更。自動補充を実装から外したのに合わせ、FR-8169-1、AC-8169-1、AC-4158-4、AS-D0910-124 に廃止・置き換えを明記した。
 - v15 r1（2026-12-25、#8526）：意味変更。後の裁定と食い違っていた 2 点を合わせ、2 点を足した。PM が同居として頼んだ担当を重複に数えない（FR-197）。担当が Blocked を宣言して終えた課題を、黙って外したり数えずに起動し直したりせず、PM の割当を待たせる（FR-4446-1・FR-214・AC-8121）。途中で切れた担当の切り替えは、終わったと証明できる時だけ取り消せる（FR-8006-R2）。自動更新の設定の移行は、読めないプロジェクトを警告を残して飛ばす（FR-4271-2、#4271）。
 - v14 r1（2026-12-25、#8526）：意味変更。v12 で変えた `urgent` の扱いと合わない FR-232・FR-233 の部分に、置き換えと後継を明記した。文面は変えていない。

@@ -373,12 +373,21 @@ fn preserve_corrupt_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
             .and_then(|name| name.to_str())
             .unwrap_or("pm-planning.json")
     );
-    let mut backup = tempfile::Builder::new()
-        .prefix(&prefix)
-        .tempfile_in(parent_directory(path))?;
+    // Named after its bytes: every write that meets the same broken file keeps
+    // the one copy instead of adding another.
+    let retained_path = parent_directory(path).join(format!(
+        "{prefix}{}",
+        gwt_core::pm_authorization::digest(bytes)
+    ));
+    if fs::read(&retained_path).is_ok_and(|kept| kept == bytes) {
+        return Ok(retained_path);
+    }
+    let mut backup = tempfile::NamedTempFile::new_in(parent_directory(path))?;
     backup.write_all(bytes)?;
     backup.as_file().sync_all()?;
-    let (_, retained_path) = backup.keep().map_err(|error| error.error)?;
+    backup
+        .persist(&retained_path)
+        .map_err(|error| error.error)?;
     sync_directory(parent_directory(path))?;
     Ok(retained_path)
 }
