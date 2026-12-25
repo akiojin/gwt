@@ -509,6 +509,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
     finishedWork: { disconnected() {} },
     requestDecisionCounts() {}, taskScreen: { connected() {} },
+    projectsFolder: { connected() {}, connectionLost() {} },
     executionEnvironmentsModel: {
       read: executionEnvironmentsModel.read,
       // The actual handlers run in the VM, but the store belongs to this realm.

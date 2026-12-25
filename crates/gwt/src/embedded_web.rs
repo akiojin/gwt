@@ -284,6 +284,7 @@ root_js_modules! {
     // (project tabs + close-tab confirm, recent projects + open-project
     // menu, picker/onboarding, maximized viewport
     // sync, clone/migration modal glue) extracted from app.js.
+    "projects-folder.js" => "createProjectsFolder",
     "project-shell-surface.js" => "createProjectShellSurface",
     // Issue #4777 T-1 — the rail picks Issues / Agents / Board / Settings and
     // presses the surface of the focused window. app.js imports it at module
