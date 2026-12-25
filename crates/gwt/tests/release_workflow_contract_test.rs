@@ -249,7 +249,7 @@ fn every_build_job_builds_the_candidate_version_or_skips() {
             body.contains("if: needs.create-tag.outputs.tag_name != ''"),
             "{job} must skip when the push publishes no candidate"
         );
-        if job == "build-dmg" {
+        if job != "build-gwt" {
             // Packages the binaries build-gwt stamped; pinned below.
             continue;
         }
@@ -311,6 +311,21 @@ fn the_dmg_job_packages_the_binaries_build_gwt_built() {
             "build-gwt must upload {archive} for the DMG job"
         );
     }
+}
+
+/// The MSI carries the same files as the portable Windows archive.
+#[test]
+fn the_msi_job_packages_the_binaries_build_gwt_built() {
+    let workflow = release_workflow();
+    let msi = release_job(&workflow, "build-msi");
+    assert!(msi.contains("needs: [create-tag, build-gwt]"));
+    assert!(
+        !msi.contains("cargo build"),
+        "build-msi must not compile the binaries a second time"
+    );
+    assert!(msi.contains("name: gwt-windows-x86_64.zip\n"));
+    assert!(release_job(&workflow, "build-gwt").contains("archive_name: gwt-windows-x86_64.zip\n"));
+    assert!(msi.contains("-DestinationPath bin\n") && msi.contains("-bindpath gwt=bin\n"));
 }
 
 /// A candidate closes no report and is not a formal release: the merge guard
