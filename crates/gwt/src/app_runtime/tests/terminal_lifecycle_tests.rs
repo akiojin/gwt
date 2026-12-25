@@ -2562,6 +2562,9 @@ fn work_merge_scan_unchanged_inputs_spawn_no_git() {
                 &mut cache.readiness,
                 &targets,
                 HashSet::new(),
+                |target| {
+                    super::super::work_branch_dirty_state(target, super::super::worktree_is_dirty)
+                },
             );
             gwt_git::refs::branch_tip_subjects(&repo).unwrap();
         }

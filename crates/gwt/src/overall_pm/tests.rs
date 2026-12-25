@@ -265,6 +265,7 @@ fn home_ties_the_chat_to_the_channels() {
         // The owner used the same words in the channel before.
         older_messages: vec![shown("u1", said.delivered(), "2001-01-01T00:00:00.000Z")],
         has_older: false,
+        work: Vec::new(),
     };
     let project = home::Project {
         key: fixture.key("a"),

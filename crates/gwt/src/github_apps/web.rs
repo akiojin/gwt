@@ -375,6 +375,14 @@ fn take_key(
     if let Some(error) = answer.error {
         return Err(("The key was not added", error));
     }
+    // GitHub took the key and refused it a moment later.
+    if answer.next == Some(NextStep::AddKey) {
+        return Err((
+            "The key was not added",
+            "GitHub no longer accepts this key. Generate a new one and choose its file."
+                .to_string(),
+        ));
+    }
     pages().remove(&ticket);
     Ok(answer.next)
 }
