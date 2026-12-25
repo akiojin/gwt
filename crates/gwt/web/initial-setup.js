@@ -48,7 +48,7 @@ const toolName = id => NAMES[id] || id;
 const isTool = id => id !== "github" && id !== "git";
 
 // What installing does, said before the person agrees to it.
-function planText(plan) {
+export function planText(plan) {
   return [
     `gwt runs this command. It comes from ${plan.source}.`,
     plan.also_installs ? `It also installs ${plan.also_installs}.` : "",

@@ -141,7 +141,7 @@ test("Settings usage panel only links to Accounts", async () => {
     const opened = [];
     document.addEventListener("environments:open", event => opened.push(event.detail?.view));
     const button = panel.querySelector("button");
-    assert.equal(button.textContent, "Open execution environments");
+    assert.equal(button.textContent, "Open accounts");
     button.click();
     assert.deepEqual(opened, ["accounts"]);
   } finally {

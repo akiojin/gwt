@@ -415,6 +415,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),
+    (
+        "ModelServer",
+        "Add or change a local model on gwt's Accounts screen. The user chooses where the work is sent.",
+    ),
     ("PoolAccountLoginInput", SIGN_IN),
     ("RenamePoolAccount", SIGN_IN_NAME),
     ("RepairPmRegistration", CHOOSE_PM),

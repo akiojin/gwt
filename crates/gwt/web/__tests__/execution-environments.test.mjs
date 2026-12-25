@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { accountPools, accountRows, environmentRows, providerRows, usagePoolAccountId, addChoices, connectionRows, moveRequest } from "../execution-environments.js";
+import { accountPools, accountRows, environmentRows, providerRows, toolRows, usagePoolAccountId, accountColumn, addChoices, connectionRows, moveRequest } from "../execution-environments.js";
 
 // Issue #7648 (SPEC #7007 T-030): rows of the Execution environments screen
 // are derived from the provider usage snapshot and the tool catalog.
@@ -280,37 +280,89 @@ const pooled = () => {
   return { view, rows: connectionRows(view, accountPools(view, []), environmentRows(view, { accounts: [] }, null)) };
 };
 
-test("each sign-in is a row in the machine's order, and what the PM leaves out comes last", () => {
+test("each sign-in and each other tool on its plan has its own details", () => {
   const { rows } = pooled();
-  assert.deepEqual(rows.map(row => [row.place, row.id, row.name, row.connection]), [
-    [1, "codex", "codex", "ChatGPT sign-in"],
-    [2, "claude", "Claude Code 1", "Claude sign-in"],
-    [3, "claude-2", "Claude Code 2", "Claude sign-in"],
-    [null, "codex:hermes", "codex:hermes", "ChatGPT plan, set up in hermes"],
+  assert.deepEqual(rows.map(row => [row.id, row.name, row.connection, row.listed]), [
+    ["codex", "codex", "ChatGPT sign-in", true],
+    ["claude", "Claude Code 1", "Claude sign-in", true],
+    ["claude-2", "Claude Code 2", "Claude sign-in", true],
+    ["codex:hermes", "codex:hermes", "ChatGPT plan, set up in hermes", false],
   ]);
-  assert.deepEqual(rows.map(row => [row.canMoveUp, row.canMoveDown]), [[false, true], [true, true], [true, false], [false, false]]);
+  assert.deepEqual(rows.map(row => row.shares?.map(item => [item.toolName, item.blockedReason])), [
+    [["OpenClaw", null]], [["OpenClaw", "No."]], [], undefined,
+  ]);
 });
 
-test("a row moves among the sign-ins of its tool, and past them with the whole tool", () => {
-  const { rows } = pooled();
-  assert.deepEqual(moveRequest(rows[2], rows, "up"), { kind: "move_pool_account", account_id: "claude-2", direction: "up" });
-  assert.deepEqual(moveRequest(rows[1], rows, "up"), { kind: "set_pm_execution_environments", environment_ids: ["claude", "codex"] });
-  assert.deepEqual(moveRequest(rows[0], rows, "down"), { kind: "set_pm_execution_environments", environment_ids: ["claude", "codex"] });
-  assert.equal(moveRequest(rows[0], rows, "up"), null);
-  assert.equal(moveRequest(rows[3], rows, "up"), null);
+// tools-and-accounts FR-020 and FR-021
+const inOrder = (extra = {}) => {
+  const { view } = pooled();
+  const server = {
+    id: "model-server-1", name: "192.168.0.20:1234", address: "http://192.168.0.20:1234", model: "qwen3-coder", key_end: "9c1d",
+    tools: [{ tool: "claude", name: "Claude Code", installed: true }], not_ready: null,
+  };
+  const key = { id: "claude-3", tool: "claude", name: "API key", tool_name: "Claude Code", service_name: "Claude", sign_in: "signed_in", key_end: "4f2a" };
+  const whole = {
+    ...view, accounts: [...view.accounts, key], model_servers: [server],
+    account_order: ["claude", "codex", "claude-2", "claude-3", "model-server-1"], accounts_off: [], ...extra,
+  };
+  return { whole, column: accountColumn(whole, connectionRows(whole, accountPools(whole, []), environmentRows(whole, { accounts: [] }, null))) };
+};
+
+test("every account is one row in the order of use, whatever its tool or its maker", () => {
+  const { column } = inOrder();
+  assert.deepEqual(column.map(row => [row.place, row.id, row.maker, row.product, row.name, row.tools.map(tool => tool.id)]), [
+    [1, "claude", "Anthropic", "Claude", "Claude Code 1", ["claude"]],
+    [2, "codex", "OpenAI", "ChatGPT", "Codex 1", ["codex", "hermes"]],
+    [3, "claude-2", "Anthropic", "Claude", "Claude Code 2", ["claude"]],
+    [4, "claude-3", "Anthropic", "API", "API key ••••4f2a", ["claude"]],
+    [5, "model-server-1", "", "Local model", "192.168.0.20:1234", ["claude"]],
+  ]);
+  assert.equal(column.at(-1).detail, "qwen3-coder · API key ••••9c1d");
+  assert.deepEqual(column.map(row => [row.canMoveUp, row.canMoveDown]), [[false, true], [true, true], [true, true], [true, true], [true, false]]);
+  assert.deepEqual(accountColumn(null, []), [], "nothing is shown before the backend answers");
 });
 
-test("adding offers each tool with everything it can connect to", () => {
-  assert.deepEqual(addChoices(pooled().view).map(tool => [tool.id, tool.connections.map(item => [item.label, item.blockedReason])]), [
-    ["claude", [["Sign in to Claude", null]]],
-    ["openclaw", [["Claude plan (Claude Code 1)", "No."], ["ChatGPT plan", null]]],
+test("an account goes by its mail address, or by the name the person gave it", () => {
+  const { whole } = inOrder();
+  const accounts = whole.accounts.map(account => account.id === "claude" ? { ...account, email: "one@example.test" }
+    : account.id === "claude-2" ? { ...account, email: "two@example.test", given_name: "Night work" } : account);
+  const { column } = inOrder({ accounts });
+  assert.deepEqual([column[0], column[2]].map(row => [row.name, row.detail]), [["one@example.test", ""], ["Night work", "two@example.test"]]);
+  assert.deepEqual(column.map(row => row.title), ["Claude one@example.test", "Codex 1", "Claude Night work", "API key ••••4f2a", "Local model 192.168.0.20:1234"]);
+});
+
+test("the last account that can start work by itself stays on", () => {
+  const { column } = inOrder({ accounts_off: ["codex", "claude-2", "claude-3"] });
+  assert.deepEqual(column.map(row => [row.on, row.onlyOne]), [[true, true], [false, false], [false, false], [false, false], [true, false]],
+    "a local model is used only when it is chosen, so it does not count");
+});
+
+test("a move sends the whole order", () => {
+  const { column } = inOrder();
+  assert.deepEqual(moveRequest(column, "claude-2", 0), { kind: "set_account_order", account_ids: ["claude-2", "claude", "codex", "claude-3", "model-server-1"] });
+  assert.deepEqual(moveRequest(column, "claude", 4).account_ids, ["codex", "claude-2", "claude-3", "model-server-1", "claude"]);
+  for (const [id, to] of [["claude", 0], ["claude", -1], ["claude", 5], ["gone", 1]]) assert.equal(moveRequest(column, id, to), null);
+});
+
+test("adding offers each maker with its ways, and a local model last", () => {
+  const { view } = pooled();
+  const pool_providers = [
+    { ...view.pool_providers[0], api_key: { service: "Anthropic" } },
+    { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" },
+    { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", blocked_reason: "Install it first." },
+  ];
+  assert.deepEqual(addChoices({ ...view, pool_providers }).map(item => [item.maker, item.product, item.ways.map(way => way.kind), item.blockedReason]), [
+    ["Anthropic", "Claude", ["sign_in", "api_key"], null],
+    ["", "GitHub Copilot", ["token"], null],
+    ["", "Google", ["sign_in"], "Install it first."],
+    ["", "Local model", ["local"], null],
   ]);
+  assert.deepEqual(addChoices(null), []);
 });
 
 test("a tool gwt's hooks do not reach says so where it is chosen and where it is shown", () => {
   const { view } = pooled();
-  const plain = addChoices(view).map(tool => tool.note);
-  assert.ok(plain.every(note => note === null));
+  assert.ok(addChoices(view).every(choice => !choice.note));
   const id = view.environments[0].via_tool;
   const marked = { ...view, tools_without_hooks: [id] };
   const notes = addChoices(marked).filter(tool => tool.note).map(tool => tool.id);
@@ -318,4 +370,59 @@ test("a tool gwt's hooks do not reach says so where it is chosen and where it is
   const rows = connectionRows(marked, accountPools(marked, []), environmentRows(marked, { accounts: [] }, null));
   assert.deepEqual([...new Set(rows.filter(row => row.hookNote).map(row => row.tool))], [id]);
   assert.match(rows.find(row => row.hookNote).hookNote, /cannot stop a forbidden command/);
+});
+
+// tools-and-accounts FR-028: one row per tool, its name and its buttons only.
+const plan = { command: "npm install -g opencode-ai", source: "npm", may_edit_shell_startup: false };
+const catalog = {
+  autoUpdate: false, maintenanceByAgent: {},
+  agents: [
+    { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", available_version: "2.1.3", up_to_date: true, update_available: false },
+    { id: "codex", name: "Codex", installed: true, installed_version: "0.164.0", available_version: "0.165.0", up_to_date: false, update_available: true },
+    { id: "opencode", name: "OpenCode", installed: false, install: plan },
+    { id: "qwen", name: "Qwen Code", installed: false, install: plan, needs_node: true },
+    { id: "zcode", name: "ZCode", installed: false, install_page: "https://zcode.z.ai/en/docs/install" },
+  ],
+};
+const used = [{ id: "claude", title: "me@example.test", name: null, state: { kind: "available", label: "" }, tools: [{ id: "claude" }] }];
+const canAdd = [{ id: "claude", tool: "claude" }, { id: "codex", tool: "codex" }];
+const kinds = row => row.actions.map(action => action.kind);
+const tool = (rows, id) => rows.find(row => row.id === id);
+
+test("a tool's row holds its name and what can be done with it", () => {
+  const rows = toolRows(catalog, used, canAdd);
+  assert.deepEqual(rows.map(row => [row.name, row.accounts?.label ?? null, row.actions.map(action => action.label)]), [
+    ["Claude Code", "1 account", ["Add account"]],
+    ["Codex", null, ["Update", "Add account"]],
+    ["OpenCode", null, ["Install"]],
+    ["Qwen Code", null, ["Install"]],
+    ["ZCode", null, ["How to install"]],
+  ]);
+  assert.ok(rows.every(row => !row.help && !row.command && !row.error && !row.detail), "nothing else until a press");
+  assert.deepEqual(tool(toolRows(catalog, used, canAdd, { accounts: "claude" }), "claude").accounts.names.map(item => item.title), ["me@example.test"]);
+});
+
+test("installing says what it does first, and offers no command that would fail", () => {
+  const open = toolRows(catalog, used, canAdd, { plan: "opencode" });
+  assert.deepEqual(kinds(tool(open, "opencode")), ["cancelPlan", "install"]);
+  assert.equal(tool(open, "opencode").command, plan.command);
+  assert.match(tool(open, "opencode").help, /It comes from npm\./);
+  const node = tool(toolRows(catalog, used, canAdd, { plan: "qwen" }), "qwen");
+  assert.deepEqual(kinds(node), ["cancelPlan"]);
+  assert.match(node.help, /needs Node\.js/);
+  assert.equal(node.command, undefined);
+  const byHand = tool(toolRows(catalog, used, canAdd, { plan: "zcode" }), "zcode");
+  assert.deepEqual(kinds(byHand), ["cancelPlan"]);
+  assert.equal(byHand.command, "https://zcode.z.ai/en/docs/install");
+});
+
+test("one tool is installed at a time and a failure stays on its row", () => {
+  const pending = toolRows({ ...catalog, maintenanceByAgent: { opencode: { pending: true, message: "" } } }, used, canAdd, { plan: "opencode" });
+  assert.equal(tool(pending, "opencode").busy, "Installing");
+  assert.equal(tool(pending, "codex").actions.find(action => action.kind === "update").disabled, true);
+  assert.equal(tool(pending, "codex").actions.find(action => action.kind === "addAccount").disabled, false, "adding an account does not wait");
+  const failed = toolRows({ ...catalog, maintenanceByAgent: { opencode: { pending: false, success: false, message: "Registry unavailable." } } }, used, canAdd);
+  assert.deepEqual(failed.filter(row => row.error).map(row => row.id), ["opencode"]);
+  assert.equal(tool(failed, "opencode").actions[0].label, "Try again");
+  assert.equal(tool(failed, "opencode").command, plan.command);
 });

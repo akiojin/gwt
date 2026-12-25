@@ -12592,6 +12592,7 @@ impl AppRuntime {
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
             | FrontendEvent::SaveApiKeyAccount { .. }
+            | FrontendEvent::ModelServer { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
@@ -14132,6 +14133,7 @@ impl AppRuntime {
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
             | FrontendEvent::SaveApiKeyAccount { .. }
+            | FrontendEvent::ModelServer { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }

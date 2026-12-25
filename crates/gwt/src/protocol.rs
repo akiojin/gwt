@@ -1432,6 +1432,11 @@ pub enum FrontendEvent {
         tool: String,
         key: SecretInput,
     },
+    /// Look at, add or change a local model. A look answers with
+    /// [`BackendEvent::ModelServerLook`], a change with the list of accounts.
+    ModelServer {
+        action: ModelServerAction,
+    },
     MovePoolAccount {
         account_id: String,
         direction: PoolAccountDirection,
@@ -2845,6 +2850,16 @@ pub struct SupportedAgentView {
     pub update_available: bool,
     pub up_to_date: bool,
     pub install_supported: bool,
+    /// What installing it from gwt does, while it is not installed
+    /// (tools-and-accounts FR-012).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install: Option<crate::agent_maintenance::InstallPlan>,
+    /// Node.js has to be installed first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_node: bool,
+    /// The vendor's page, for a tool gwt cannot install.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_page: Option<String>,
 }
 
 /// Issue #3906 AC-7 / AC-12: phases of the automatic apply announced through
@@ -3066,6 +3081,9 @@ pub struct PoolAccountProviderView {
     pub tool_name: String,
     /// The service the tool signs in to.
     pub service_name: String,
+    /// The other way to pay, for a tool that takes an API key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<crate::setup_checks::ApiKeyWay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
 }
@@ -3111,6 +3129,15 @@ pub struct ExecutionAccountView {
     pub tool_name: String,
     /// The service the account belongs to.
     pub service_name: String,
+    /// The end of the API key it pays by use with, instead of a sign-in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_end: Option<String>,
+    /// The name the person gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub given_name: Option<String>,
+    /// Who is signed in, as an email address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
     pub sign_in: AccountSignInView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in_identity: Option<String>,
@@ -3120,6 +3147,86 @@ pub struct ExecutionAccountView {
     pub delete_blocked_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete_impact: Option<PoolAccountDeletionImpact>,
+}
+
+/// A tool that can use a local model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelServerToolView {
+    pub tool: String,
+    pub name: String,
+    pub installed: bool,
+}
+
+/// A local model among the accounts (tools-and-accounts FR-015 to FR-018).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelServerView {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    /// The end of its key, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_end: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `None` for a server that lists none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+    pub tools: Vec<ModelServerToolView>,
+    /// Why no work can start with it, when none can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_ready: Option<String>,
+}
+
+/// What the person is told about a server before adding it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelServerLookView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+    pub tools: Vec<ModelServerToolView>,
+    /// Another computer, without encryption: a key would be readable on the way.
+    pub sends_in_clear: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModelServerAction {
+    /// Ask a server what it offers. Nothing is saved.
+    Look {
+        address: String,
+        #[serde(default)]
+        key: Option<SecretInput>,
+    },
+    Add {
+        address: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        key: Option<SecretInput>,
+        #[serde(default)]
+        model: Option<String>,
+    },
+    ChooseModel {
+        id: String,
+        model: String,
+    },
+    /// Read the list of models again.
+    Refresh {
+        id: String,
+    },
+    /// Replace the key, or remove it without one.
+    SetKey {
+        id: String,
+        #[serde(default)]
+        key: Option<SecretInput>,
+    },
+    /// An empty name is the address again.
+    Rename {
+        id: String,
+        name: String,
+    },
+    Delete {
+        id: String,
+    },
 }
 
 /// A project that has an execution environment on its list.
@@ -3248,6 +3355,7 @@ pub struct ExecutionEnvironmentsView {
     pub account_order: Vec<String>,
     /// The ones among them that are turned off on this computer.
     pub accounts_off: std::collections::BTreeSet<String>,
+    pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,
@@ -3784,6 +3892,14 @@ pub enum BackendEvent {
     },
     PoolAccountLoginFinished {
         login_id: String,
+    },
+    /// What a look at a local model's server found, or why there is nothing.
+    ModelServerLook {
+        address: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        look: Option<ModelServerLookView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// An execution environment request was refused. `message` says why and
     /// what to do instead.
@@ -5469,6 +5585,7 @@ impl BackendEvent {
             BackendEvent::PoolAccountLoginStarted { .. } => "pool_account_login_started",
             BackendEvent::PoolAccountLoginOutput { .. } => "pool_account_login_output",
             BackendEvent::PoolAccountLoginFinished { .. } => "pool_account_login_finished",
+            BackendEvent::ModelServerLook { .. } => "model_server_look",
             BackendEvent::ExecutionEnvironmentError { .. } => "execution_environment_error",
             BackendEvent::IssueMonitorProfilesWriteFailed { .. } => {
                 "issue_monitor_profiles_write_failed"

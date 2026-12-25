@@ -78,7 +78,7 @@ fn add_checked(
             .iter_mut()
             .find(|account| account.id == added.id)
             .expect("just added account");
-        account.name = format!("{} …{end}", service.name());
+        account.name = default_name(&tool, &end);
         account.api_key_end = Some(end.clone());
         let account = account.clone();
         // A plan goes before the keys; a key goes last.
@@ -90,6 +90,14 @@ fn add_checked(
         let _ = account_homes::remove(&tool, id);
     }
     result.map(|(_, account)| account)
+}
+
+/// What gwt calls the account of a key until the person renames it.
+pub(super) fn default_name(tool: &str, end: &str) -> String {
+    service_for(tool).map_or_else(
+        || format!("…{end}"),
+        |service| format!("{} …{end}", service.name()),
+    )
 }
 
 /// The key of an account, for the start of a session.
@@ -159,7 +167,7 @@ mod tests {
         let keys = Keys::default();
         let account = add_checked(&keys, "claude", &format!(" {KEY}\n"), taken).unwrap();
         assert_eq!(account.name, "Anthropic …1234");
-        assert!(account.has_given_name());
+        assert!(!account.has_given_name(), "gwt made this name");
         assert_eq!(key_of(&keys, &account.id).unwrap().as_deref(), Some(KEY));
         assert!(account_homes::pool_sign_in(&account).is_some());
         assert!(account_homes::pool_login_refusal(&account).is_some());
@@ -220,6 +228,11 @@ mod tests {
         let (_, first) = mutate(|store| store.add_pool_account("claude")).unwrap();
         mutate(|store| Ok(store.set_account_order(std::slice::from_ref(&first.id), &[])?)).unwrap();
         let key = add_checked(&keys, "claude", KEY, taken).unwrap().id;
+        assert!(!crate::execution_environments::load()
+            .unwrap()
+            .account(&key)
+            .unwrap()
+            .has_given_name());
         let (store, plan) = mutate(|store| store.add_pool_account("codex")).unwrap();
         assert_eq!(
             store.account_order(&[]),

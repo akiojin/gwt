@@ -27,6 +27,7 @@ import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js"
 import { createCrewSettings } from "./crew-settings.js";
 import { createInitialSetup } from "./initial-setup.js";
 import { createGithubApps } from "./github-apps.js";
+import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createProjectsFolder } from "./projects-folder.js";
 import { createOpenProject, isOpenProjectRequest } from "./open-project.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
@@ -340,7 +341,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // its ledger on a project's page.
   const crewSettings = createCrewSettings({
     document: doc, send, events: setupEvents, createCanvas: () => doc.createElement("canvas"),
-    toolActions: { tools: () => win.location.assign(firstRunSetupUrlPath("tools")), envs: () => showView("environments") },
+    toolActions: { tools: () => showTools(), envs: () => showView("environments") },
   });
   const { element: agentsView } = crewSettings;
   agentsView.classList.add("gwt-hub__environments");
@@ -355,17 +356,16 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   // the usage snapshot and the tool catalog reach this page as they reach a
   // project page; nothing here is project-scoped, so it has no priority list.
   const { applyProviderUsageUi, getAccountUsage, usageModel } = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
-  const supportedAgentsModel = createUiStateStore({ agents: null });
-  const environmentDefinitions = createUiStateStore({ view: null, refusal: null });
+  const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS);
+  const supportedAgents = createSupportedAgents({ send, model: supportedAgentsModel });
+  const environmentDefinitions = createUiStateStore({ view: null, refusal: null, look: null });
   const poolLoginEvents = createUiStateStore(null);
   const environments = createExecutionEnvironments({
-    document: doc, projectUrl: projectUrlPath, usageModel, supportedAgentsModel, getAccountUsage, send,
+    document: doc, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
-    // Tool management lives in a project's Settings; here the setup's Tools step registers them.
     toolActions: { agents: openLedger },
-    onOpenToolManagement: () => win.location.assign(firstRunSetupUrlPath("tools")),
     onSetUsageCollection: (provider, enabled) => {
       if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
     },
@@ -378,6 +378,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     switch (event?.kind) {
       case "execution_environments":
         environmentDefinitions.update(state => ({ ...state, view: event.view }));
+        return true;
+      case "model_server_look":
+        environmentDefinitions.update(state => ({ ...state, look: event }));
         return true;
       case "execution_environment_error":
         environmentDefinitions.update(state => ({ ...state, refusal: { message: event.message } }));
@@ -397,7 +400,10 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
         });
         return true;
       case "supported_agent_list":
-        supportedAgentsModel.update(state => ({ ...state, agents: event.agents || [] }));
+        supportedAgentsModel.update(state => supportedAgentsListed(state, event));
+        return true;
+      case "supported_agent_maintenance":
+        supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
         return true;
       default:
         return false;
@@ -419,6 +425,11 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const { element: openView } = openProject;
   projectsView.append(header, search, orphanSection.element, openSection.element, recentSection.element, addSection);
   root.append(offline, notice, error, homeView, tasksView, projectsView, setupView, environmentsView, openView, agentsView);
+
+  function showTools() {
+    showView("environments");
+    environments.open("tools");
+  }
 
   function showView(next) {
     view = HUB_VIEWS.includes(next) ? next : "home";
