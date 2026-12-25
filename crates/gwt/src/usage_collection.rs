@@ -12,9 +12,10 @@
 //! Per-session rows are gathered by [`collect_sessions`], which enumerates the
 //! gwt session store and reads each session's local rollout / transcript.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gwt_agent::{AgentId, AgentStatus};
 use gwt_config::{usage_config::UsageConfig, Settings};
@@ -23,8 +24,8 @@ use gwt_core::usage::{
     cache::UsageCache,
     claude, codex,
     state::{age_secs, apply_staleness, should_fetch_claude, DEFAULT_STALE_AFTER_SECS},
-    ProviderConsumption, ProviderUsage, SessionUsage, UsageProvider, UsageSnapshot, UsageState,
-    WindowKind,
+    ProviderConsumption, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
+    UsageSnapshot, UsageState, WindowKind,
 };
 use time::Duration as SignedDuration;
 
@@ -204,6 +205,7 @@ pub struct Poller {
     cached_user_agent: Option<String>,
     cached_consumption: Vec<ProviderConsumption>,
     last_consumption_at: Option<UtcTimestamp>,
+    known_past: Option<KnownPast>,
 }
 
 /// No official usage source exists for this provider yet (Issue #7841 AC-2).
@@ -439,14 +441,14 @@ impl Poller {
             .as_ref()
             .map(|read| codex_owners(read.sessions()))
             .unwrap_or_default();
-        self.transcripts.note_open_conversations(
-            ledger
-                .iter()
-                .flat_map(|read| read.sessions())
-                .filter(|session| is_active_status(session.status))
-                .filter_map(|session| session.agent_session_id.clone())
-                .collect(),
-        );
+        let open_conversations = ledger
+            .iter()
+            .flat_map(|read| read.sessions())
+            .filter(|session| is_active_status(session.status))
+            .filter_map(|session| session.agent_session_id.clone())
+            .collect::<HashSet<_>>();
+        self.transcripts
+            .note_open_conversations(open_conversations.clone());
         if force {
             self.transcripts.look_at_every_transcript();
         }
@@ -483,8 +485,33 @@ impl Poller {
             ),
         );
         let consumption = self.consumption(&config, &accounts, now, force);
-        let sessions = collect_sessions(&config, &mut self.transcripts, ledger);
-        self.transcripts.end_poll();
+        let known_past = self.known_past.take().filter(|known| {
+            !force
+                && known.looked_at.elapsed() < PAST_SESSIONS_INTERVAL
+                && known.open_conversations == open_conversations
+                && known.codex_enabled == config.codex_enabled
+        });
+        let rows = collect_sessions(
+            &config,
+            &mut self.transcripts,
+            ledger,
+            known_past.as_ref().map(|known| &known.open_conversations),
+        );
+        let (mut sessions, polled, past) = split_past(rows, &open_conversations);
+        let known_past = known_past.unwrap_or_else(|| {
+            // Only a look at every Session shows which transcripts to forget.
+            self.transcripts.end_poll();
+            KnownPast {
+                looked_at: Instant::now(),
+                open_conversations,
+                codex_enabled: config.codex_enabled,
+                sessions: past,
+            }
+        });
+        let mut past = known_past.sessions.clone();
+        polled.iter().for_each(|session| past.add(session));
+        sessions.extend(past.0.into_values());
+        self.known_past = Some(known_past);
         UsageSnapshot {
             accounts,
             sessions,
@@ -728,6 +755,144 @@ fn session_provider(agent_id: &AgentId) -> Option<UsageProvider> {
 }
 
 /// Whether a session is currently active enough to show per-session usage.
+/// Sessions that ended, added up for each project, provider and member. The
+/// windows only show sums of them, and a machine keeps tens of thousands
+/// (Issue #8121). A value that one Session does not know is unknown for the sum
+/// too, and so is a measurement that failed.
+#[derive(Clone, Default)]
+struct PastSessions(BTreeMap<(PathBuf, &'static str, Option<String>), SessionUsage>);
+
+impl PastSessions {
+    fn add(&mut self, session: &SessionUsage) {
+        // Without a project it belongs to no window.
+        let Some(project) = session.project_path.clone() else {
+            return;
+        };
+        let member = session.agent_member_id.clone();
+        let session_id = format!("past-{}", member.as_deref().unwrap_or("unassigned"));
+        let key = (project, session.provider.as_str(), member);
+        match self.0.entry(key) {
+            Entry::Occupied(mut total) => add_session(total.get_mut(), session),
+            Entry::Vacant(total) => {
+                total.insert(SessionUsage {
+                    session_id,
+                    provider_session_id: None,
+                    model: None,
+                    substituted_for: None,
+                    reported_context_left_pct: None,
+                    context_used_tokens: None,
+                    context_limit_tokens: None,
+                    context_left_pct: None,
+                    ..session.clone()
+                });
+            }
+        }
+    }
+}
+
+/// The past Sessions as of the last look at all of them.
+struct KnownPast {
+    looked_at: Instant,
+    /// What the look depended on.
+    open_conversations: HashSet<String>,
+    codex_enabled: bool,
+    sessions: PastSessions,
+}
+
+/// Look at every past Session again after this long. The open conversations
+/// are read on every poll, and one that opens or ends asks for a look at once,
+/// so what waits is a conversation that went on outside gwt.
+const PAST_SESSIONS_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// Split off the past Sessions, whose conversations are not open now, from
+/// those that every poll reads. A conversation counts once, and a running
+/// Session comes before a past one.
+fn split_past(
+    rows: Vec<SessionUsage>,
+    open_conversations: &HashSet<String>,
+) -> (Vec<SessionUsage>, Vec<SessionUsage>, PastSessions) {
+    let conversation = |session: &SessionUsage| {
+        let id = session.provider_session_id.as_ref();
+        (session.provider, id.unwrap_or(&session.session_id).clone())
+    };
+    let (active, inactive): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.active);
+    let mut seen = active.iter().map(conversation).collect::<HashSet<_>>();
+    let mut past = PastSessions::default();
+    let mut polled = Vec::new();
+    for row in inactive {
+        if !seen.insert(conversation(&row)) {
+            continue;
+        }
+        let id = row.provider_session_id.as_ref();
+        if id.is_some_and(|id| open_conversations.contains(id)) {
+            polled.push(row);
+        } else {
+            past.add(&row);
+        }
+    }
+    (active, polled, past)
+}
+
+fn add_session(total: &mut SessionUsage, session: &SessionUsage) {
+    fn add(total: &mut Option<u64>, tokens: Option<u64>) {
+        *total = total
+            .zip(tokens)
+            .map(|(total, tokens)| total.saturating_add(tokens));
+    }
+    total.input_tokens = total.input_tokens.saturating_add(session.input_tokens);
+    total.output_tokens = total.output_tokens.saturating_add(session.output_tokens);
+    total.total_tokens = total.total_tokens.saturating_add(session.total_tokens);
+    add(&mut total.cache_read_tokens, session.cache_read_tokens);
+    add(
+        &mut total.cache_creation_tokens,
+        session.cache_creation_tokens,
+    );
+    let severity = |state: &UsageState| match state {
+        UsageState::Ok => 0,
+        UsageState::NoData | UsageState::Unknown { .. } => 1,
+        UsageState::Unavailable { .. } | UsageState::Stale { .. } | UsageState::Disabled => 2,
+    };
+    if severity(&session.state) > severity(&total.state) {
+        total.state = session.state.clone();
+    }
+    let known = session.telemetry.as_ref();
+    if total.telemetry.is_none() {
+        total.telemetry = known.map(|known| SessionTelemetry {
+            today_tokens: None,
+            today_input_tokens: None,
+            today_cache_read_tokens: None,
+            today_cache_creation_tokens: None,
+            today_output_tokens: None,
+            ..known.clone()
+        });
+    } else if let Some(total) = &mut total.telemetry {
+        for (total, tokens) in [
+            (
+                &mut total.today_tokens,
+                known.and_then(|known| known.today_tokens),
+            ),
+            (
+                &mut total.today_input_tokens,
+                known.and_then(|known| known.today_input_tokens),
+            ),
+            (
+                &mut total.today_cache_read_tokens,
+                known.and_then(|known| known.today_cache_read_tokens),
+            ),
+            (
+                &mut total.today_cache_creation_tokens,
+                known.and_then(|known| known.today_cache_creation_tokens),
+            ),
+            (
+                &mut total.today_output_tokens,
+                known.and_then(|known| known.today_output_tokens),
+            ),
+        ] {
+            add(total, tokens);
+        }
+    }
+}
+
 fn is_active_status(status: AgentStatus) -> bool {
     matches!(
         status,
@@ -742,8 +907,9 @@ fn collect_sessions(
     config: &UsageConfig,
     cache: &mut UsageCache,
     ledger: Option<gwt_agent::session_ledger::SessionLedgerRead>,
+    only: Option<&HashSet<String>>,
 ) -> Vec<SessionUsage> {
-    collect_sessions_with_clock(config, cache, ledger, UtcTimestamp::now)
+    collect_sessions_with_clock(config, cache, ledger, only, UtcTimestamp::now)
 }
 
 /// Whether all these Sessions are one Session and its restores, in one
@@ -788,19 +954,22 @@ fn one_restore_chain(
 /// their Session/member identity for Today; only the current active conversation
 /// participates in the existing per-agent table. Missing or ambiguous evidence
 /// stays NoData instead of silently becoming a measured zero.
+///
+/// With `only`, the Sessions of other conversations are left out.
 #[cfg(test)]
 fn collect_sessions_at(
     config: &UsageConfig,
     cache: &mut UsageCache,
     now: UtcTimestamp,
 ) -> Vec<SessionUsage> {
-    collect_sessions_with_clock(config, cache, None, || now)
+    collect_sessions_with_clock(config, cache, None, None, || now)
 }
 
 fn collect_sessions_with_clock(
     config: &UsageConfig,
     cache: &mut UsageCache,
     ledger: Option<gwt_agent::session_ledger::SessionLedgerRead>,
+    only: Option<&HashSet<String>>,
     clock: impl FnOnce() -> UtcTimestamp,
 ) -> Vec<SessionUsage> {
     #[derive(PartialEq, Eq)]
@@ -818,9 +987,10 @@ fn collect_sessions_with_clock(
     };
     // Borrowed from the ledger's Sessions: a host keeps tens of thousands of
     // them, and every poll walks them all (Issue #8121).
-    let mut references = Vec::with_capacity(sessions.len());
+    let expected = if only.is_some() { 0 } else { sessions.len() };
+    let mut references = Vec::with_capacity(expected);
     let mut owners: HashMap<(UsageProvider, &str), Vec<&gwt_agent::Session>> =
-        HashMap::with_capacity(sessions.len());
+        HashMap::with_capacity(expected);
     // What each Session was restored from.
     let mut restored_from: HashMap<&str, &str> = HashMap::new();
     for session in &sessions {
@@ -845,7 +1015,9 @@ fn collect_sessions_with_clock(
                 ids.push(id);
             }
         }
-        if ids.is_empty() && is_active_status(session.status) {
+        let has_conversation = !ids.is_empty();
+        ids.retain(|id| only.is_none_or(|only| only.contains(*id)));
+        if !has_conversation && is_active_status(session.status) {
             ids.push("");
         }
         for id in ids {
@@ -1210,7 +1382,7 @@ mod tests {
         };
         let mut cache = UsageCache::default();
         let identity_calls_before = CONFIRMED_IDENTITY_CALLS.get();
-        let rows = collect_sessions_with_clock(&config, &mut cache, None, || {
+        let rows = collect_sessions_with_clock(&config, &mut cache, None, None, || {
             // This append occurs after observation ends and belongs to the next poll.
             for (provider, _, path) in &paths {
                 std::fs::OpenOptions::new()
@@ -1310,7 +1482,7 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        let rows = collect_sessions(&config, &mut UsageCache::default(), Some(ledger));
+        let rows = collect_sessions(&config, &mut UsageCache::default(), Some(ledger), None);
         assert_eq!(
             rows.len(),
             6,
@@ -1595,6 +1767,145 @@ mod tests {
         );
     }
 
+    #[test]
+    fn past_sessions_are_added_up_and_what_one_does_not_know_stays_unknown() {
+        let project = PathBuf::from("/project");
+        let telemetry = |input: Option<u64>| {
+            serde_json::from_value::<SessionTelemetry>(serde_json::json!({
+                "source": "codex_rollout", "quality": "measured", "observed_at": null,
+                "today_tokens": input, "today_input_tokens": input,
+                "today_cache_read_tokens": 1, "today_cache_creation_tokens": null,
+                "today_output_tokens": 2, "minute_buckets": [],
+            }))
+            .unwrap()
+        };
+        let row = |conversation: &str, member: Option<&str>, active: bool| {
+            let mut usage = codex::parse_codex_session(conversation, "");
+            usage.session_id = format!("session-{conversation}");
+            usage.provider_session_id = Some(conversation.into());
+            usage.agent_member_id = member.map(str::to_owned);
+            usage.project_path = Some(project.clone());
+            usage.active = active;
+            usage.state = UsageState::Ok;
+            usage.input_tokens = 10;
+            usage.output_tokens = 1;
+            usage.cache_read_tokens = Some(5);
+            usage.cache_creation_tokens = None;
+            usage.telemetry = Some(telemetry(Some(3)));
+            usage
+        };
+        let mut rows = vec![
+            row("live", Some("ada"), true),
+            row("a", Some("ada"), false),
+            row("b", Some("ada"), false),
+            // Counted already: the same conversation, and a running one.
+            row("b", Some("ada"), false),
+            row("live", Some("ada"), false),
+            row("c", None, false),
+        ];
+        let totals = |rows: &[SessionUsage]| {
+            let (active, polled, past) = split_past(rows.to_vec(), &HashSet::from(["live".into()]));
+            assert_eq!((active.len(), polled.len()), (1, 0));
+            past.0.into_values().collect::<Vec<_>>()
+        };
+        let found = totals(&rows);
+        assert_eq!(found.len(), 2);
+        let (other, ada) = (&found[0], &found[1]);
+        assert_eq!(other.input_tokens, 10);
+        assert_eq!(ada.agent_member_id.as_deref(), Some("ada"));
+        assert_eq!((ada.input_tokens, ada.output_tokens), (20, 2));
+        assert_eq!(ada.cache_read_tokens, Some(10));
+        assert_eq!(ada.cache_creation_tokens, None);
+        assert_eq!(ada.state, UsageState::Ok);
+        let today = ada.telemetry.as_ref().unwrap();
+        assert_eq!(today.today_input_tokens, Some(6));
+        assert_eq!(today.today_cache_read_tokens, Some(2));
+        assert_eq!(today.today_cache_creation_tokens, None);
+        assert_eq!(today.today_output_tokens, Some(4));
+
+        // One conversation without a reading.
+        rows[2].telemetry = None;
+        rows[2].state = UsageState::NoData;
+        let ada = totals(&rows).remove(1);
+        assert_eq!(ada.state, UsageState::NoData);
+        assert_eq!(ada.telemetry.as_ref().unwrap().today_input_tokens, None);
+        rows[1].state = UsageState::Disabled;
+        rows[1].telemetry = None;
+        rows[2].telemetry = Some(telemetry(Some(3)));
+        let ada = totals(&rows).remove(1);
+        assert_eq!(ada.state, UsageState::Disabled);
+        assert_eq!(ada.telemetry.as_ref().unwrap().today_input_tokens, None);
+    }
+
+    /// Issue #8121: past Sessions are not read on every poll, and one that ends
+    /// joins them at once.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // isolated env must survive the worker's reads
+    async fn a_poll_reads_open_conversations_and_adds_the_known_past() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let claude_home = home.path().join("claude");
+        let _codex =
+            gwt_core::test_support::ScopedEnvVar::set("CODEX_HOME", home.path().join("codex"));
+        let _claude = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude_home);
+        let transcripts = claude_home.join("projects/project");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let answer = |conversation: &str| {
+            use std::io::Write;
+            let line = serde_json::json!({"timestamp": now(), "type": "assistant",
+                "message": {"usage": {"input_tokens": 10, "output_tokens": 1,
+                    "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}});
+            let path = transcripts.join(format!("{conversation}.jsonl"));
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            writeln!(file, "{line}").unwrap();
+        };
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let session = |conversation: &str, status| {
+            let mut session =
+                gwt_agent::Session::new(home.path(), "work/past", AgentId::ClaudeCode);
+            session.agent_session_id = Some(conversation.to_owned());
+            session.agent_member_id = Some("ada".to_owned());
+            session.status = status;
+            session.save(&sessions_dir).unwrap();
+            answer(conversation);
+            session
+        };
+        session("ended", AgentStatus::Stopped);
+        let mut open = session("open", AgentStatus::Running);
+
+        let mut poller = Poller::default();
+        let mut poll = async |force| {
+            let snapshot = poller.poll_once(now(), force).await;
+            let input = |active: bool| {
+                snapshot
+                    .sessions
+                    .iter()
+                    .filter(|row| row.active == active)
+                    .map(|row| row.input_tokens)
+                    .collect::<Vec<_>>()
+            };
+            (input(true), input(false))
+        };
+        assert_eq!(poll(false).await, (vec![10], vec![10]));
+
+        // gwt runs neither, so only the open one is expected to go on.
+        answer("open");
+        answer("ended");
+        assert_eq!(poll(false).await, (vec![20], vec![10]));
+        assert_eq!(poll(true).await, (vec![20], vec![20]), "a refresh");
+
+        open.status = AgentStatus::Stopped;
+        open.save(&sessions_dir).unwrap();
+        assert_eq!(poll(false).await, (vec![], vec![40]));
+    }
+
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // isolated env must survive the worker's reads
     async fn complete_poll_collects_on_a_blocking_thread_and_keeps_its_cache() {
@@ -1792,6 +2103,7 @@ mod tests {
                         claude_account_enabled: false,
                     },
                     &mut UsageCache::default(),
+                    None,
                     None,
                 );
             }
