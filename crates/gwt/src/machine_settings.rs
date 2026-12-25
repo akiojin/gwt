@@ -1,7 +1,9 @@
 //! Machine-wide General and Measurement settings (SPEC settings-and-profiles
 //! FR-027, FR-028 and FR-030).
 //!
-//! One read and one partial update over `~/.gwt/config.toml`:
+//! One read and one partial update over `~/.gwt/config.toml`, how much work
+//! runs at once, which [`crate::machine_agent_settings`] keeps, and its speed,
+//! which [`crate::execution_environments`] keeps:
 //!
 //! - [`crate::protocol::FrontendEvent::GetMachineSettings`]
 //! - [`crate::protocol::FrontendEvent::UpdateMachineSettings`]
@@ -14,10 +16,14 @@ use std::path::{Path, PathBuf};
 use gwt_config::{PerfConfig, Settings};
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::BackendEvent;
+use crate::{agent_names::TraitSpeed, protocol::BackendEvent};
 
 /// Longest log retention the setting accepts. Zero stays a config-file choice.
 const MAX_RETENTION_DAYS: u32 = 3_650;
+
+/// The most tasks at once that this setting accepts. A larger number that an
+/// earlier version saved stays until another one is chosen.
+const MAX_WORKERS: usize = 32;
 
 const INTERACTIVE_SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "ksh", "dash", "nu", "pwsh"];
 
@@ -34,6 +40,22 @@ pub struct MachineSettingsChange {
     pub measurement_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement_retention_days: Option<u32>,
+    /// How many tasks run at once on this computer (work-slots FR-004).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_count: Option<usize>,
+    /// Start fewer of them while the computer is busy (work-slots FR-005).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower_when_busy: Option<bool>,
+    /// The speed of the Project Manager and of every task (work-slots FR-016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<TraitSpeed>,
+    /// Allow a speed that is paid on top of the plan. Only the person's own
+    /// press gets here: no Project Manager operation takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_speed_allowed: Option<bool>,
+    /// The person has read that agents are no longer registered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_notice_read: Option<bool>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -48,6 +70,8 @@ pub enum MachineSettingsError {
     NotWritable,
     #[error("keep measurements for 1 to {MAX_RETENTION_DAYS} days")]
     InvalidRetention,
+    #[error("choose a number from 1 to {MAX_WORKERS}")]
+    InvalidWorkerCount,
     #[error("config storage error: {0}")]
     Storage(String),
 }
@@ -235,6 +259,12 @@ pub fn apply_change(
     {
         return Err(MachineSettingsError::InvalidRetention);
     }
+    if change
+        .worker_count
+        .is_some_and(|count| !(1..=MAX_WORKERS).contains(&count))
+    {
+        return Err(MachineSettingsError::InvalidWorkerCount);
+    }
     Settings::update_at_path(path, |settings| {
         if let Some(shell) = shell {
             settings.terminal.shell = shell;
@@ -261,6 +291,43 @@ fn display_path(path: &Path, home: Option<&PathBuf>) -> String {
     }
 }
 
+/// Save how much runs at once, and have as many places for it.
+fn set_workers(change: &MachineSettingsChange) -> Result<(), MachineSettingsError> {
+    if change.worker_count.is_none() && change.lower_when_busy.is_none() {
+        return Ok(());
+    }
+    crate::machine_agent_settings::set_workers(
+        change.worker_count,
+        change.lower_when_busy,
+        &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+    )
+    .and_then(|policy| {
+        policy
+            .worker_count
+            .map_or(Ok(()), crate::agent_names::ensure_places)
+    })
+    .map_err(|error| MachineSettingsError::Storage(error.to_string()))
+}
+
+fn set_speed(change: &MachineSettingsChange) -> Result<(), MachineSettingsError> {
+    let read = change.registration_notice_read == Some(true);
+    if change.speed.is_none() && change.paid_speed_allowed.is_none() && !read {
+        return Ok(());
+    }
+    crate::execution_environments::mutate(|store| {
+        store.speed = change.speed.or(store.speed);
+        store.paid_speed_allowed = change
+            .paid_speed_allowed
+            .unwrap_or(store.paid_speed_allowed);
+        if read {
+            store.registration_notice = Some(false);
+        }
+        Ok(())
+    })
+    .map(|_| ())
+    .map_err(|error| MachineSettingsError::Storage(error.to_string()))
+}
+
 fn snapshot(
     path: &Path,
     last_used: Option<&Path>,
@@ -274,7 +341,16 @@ fn snapshot(
     let directory = path.parent().unwrap_or(path);
     let home = gwt_config::home::user_home();
     let folder = projects_folder(path, last_used, home.as_deref());
+    // Unknown until every project could be read once, as after an update.
+    let workers = crate::machine_agent_settings::load().ok().flatten();
+    let store = crate::execution_environments::load().unwrap_or_default();
     BackendEvent::MachineSettings {
+        worker_count: workers.as_ref().and_then(|policy| policy.worker_count),
+        lower_when_busy: workers.is_none_or(|policy| policy.lowers_when_busy()),
+        speed: store.speed.unwrap_or(TraitSpeed::Normal),
+        paid_speed_allowed: store.paid_speed_allowed,
+        registration_notice: store.registration_notice == Some(true),
+        earlier_personalities: crate::earlier_agents::personalities().unwrap_or_default(),
         settings_directory: display_path(directory, home.as_ref()),
         projects_folder_note: folder
             .as_deref()
@@ -305,7 +381,7 @@ pub fn update_event(
             if change.measurement_enabled.is_some() || change.measurement_retention_days.is_some() {
                 crate::perf::global::reconfigure(&perf);
             }
-            None
+            set_workers(change).and_then(|()| set_speed(change)).err()
         }
         Err(error) => Some(error),
     };
@@ -464,10 +540,116 @@ mod tests {
                 },
                 MachineSettingsError::InvalidRetention,
             ),
+            (
+                MachineSettingsChange {
+                    worker_count: Some(MAX_WORKERS + 1),
+                    measurement_enabled: Some(false),
+                    ..Default::default()
+                },
+                MachineSettingsError::InvalidWorkerCount,
+            ),
         ] {
             assert_eq!(apply_change(&path, &change, &shells()), Err(expected));
         }
         assert!(!path.exists());
+    }
+
+    /// work-slots FR-004 and FR-005: this computer has one number and one
+    /// switch, and each is saved without the other.
+    #[test]
+    fn how_much_runs_at_once_is_saved_beside_the_other_settings() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let path = home.path().join("config.toml");
+        let answered = |change: &MachineSettingsChange| match update_event(&path, None, change) {
+            BackendEvent::MachineSettings {
+                worker_count,
+                lower_when_busy,
+                error,
+                ..
+            } => (worker_count, lower_when_busy, error.is_some()),
+            other => panic!("{other:?}"),
+        };
+        let count = |count| MachineSettingsChange {
+            worker_count: Some(count),
+            ..Default::default()
+        };
+        assert_eq!(answered(&count(3)), (Some(3), true, false));
+        let fixed = MachineSettingsChange {
+            lower_when_busy: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(answered(&fixed), (Some(3), false, false));
+        assert_eq!(answered(&count(0)), (Some(3), false, true));
+        assert_eq!(
+            answered(&MachineSettingsChange::default()),
+            (Some(3), false, false)
+        );
+    }
+
+    /// work-slots FR-025: said until it is read, and then never again.
+    #[test]
+    fn the_registration_notice_is_said_once() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let path = home.path().join("config.toml");
+        let said = |change: serde_json::Value| {
+            let change = serde_json::from_value(change).unwrap();
+            match update_event(&path, None, &change) {
+                BackendEvent::MachineSettings {
+                    registration_notice,
+                    error: None,
+                    ..
+                } => registration_notice,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(!said(serde_json::json!({})));
+        crate::execution_environments::mutate(|store| {
+            store.registration_notice = Some(true);
+            Ok(())
+        })
+        .unwrap();
+        assert!(said(serde_json::json!({})));
+        assert!(said(serde_json::json!({"speed": "fast"})));
+        assert!(!said(serde_json::json!({"registration_notice_read": true})));
+        assert!(!said(serde_json::json!({})));
+    }
+
+    /// work-slots FR-016: one speed, and paying for one is a choice of its own.
+    #[test]
+    fn the_speed_is_one_for_this_computer_and_never_pays_by_itself() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let path = home.path().join("config.toml");
+        let answered = |change: serde_json::Value| {
+            let change = serde_json::from_value(change).unwrap();
+            match update_event(&path, None, &change) {
+                BackendEvent::MachineSettings {
+                    speed,
+                    paid_speed_allowed,
+                    error: None,
+                    ..
+                } => (speed, paid_speed_allowed),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(answered(serde_json::json!({})), (TraitSpeed::Normal, false));
+        assert_eq!(
+            answered(serde_json::json!({"speed": "fast"})),
+            (TraitSpeed::Fast, false)
+        );
+        assert_eq!(
+            answered(serde_json::json!({"paid_speed_allowed": true})),
+            (TraitSpeed::Fast, true)
+        );
+        assert_eq!(
+            answered(serde_json::json!({"speed": "normal"})),
+            (TraitSpeed::Normal, true)
+        );
     }
 
     #[test]

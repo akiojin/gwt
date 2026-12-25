@@ -2318,7 +2318,7 @@ body {
 }
 
 /* Project settings: sections with a title, a line of help and one card. */
-.settings-issues-panel :is(.settings-card, .project-environments, .project-agents, .settings-project-work) {
+.settings-issues-panel :is(.settings-card, .project-environments, .settings-project-work) {
   min-width: 0;
   margin-inline: 0;
   padding: 0;
@@ -2327,33 +2327,23 @@ body {
 
 .settings-issues-panel :is([data-settings-environments], [data-settings-issues-controls]) .settings-card-title,
 .settings-issues-panel > div + div > .settings-card-title,
-.project-agents .settings-card-title {
-  margin-top: var(--space-6);
-}
 
-.project-agents .settings-card-title span {
-  margin-left: var(--space-2);
-  font-weight: 400;
-}
 
-:root[data-theme] .settings-issues-panel :is(.project-agents, .project-environments) > .settings-help {
+:root[data-theme] .settings-issues-panel .project-environments > .settings-help {
   margin: 0 0 var(--space-3);
 }
 
-:is(.project-agents, .project-environments) > .settings-card {
+.project-environments > .settings-card {
   margin-top: 0;
   margin-bottom: var(--space-3);
 }
 
-.project-agents__actions {
+.project-environments__actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
 
-.project-agents [data-off] :is(.gwt-face, .settings-row-title) {
-  opacity: 0.6;
-}
 
 .project-environments__choice > .settings-row:has(+ :is(.project-environments__docker, .project-environments__sign-ins)) {
   box-shadow: none;
@@ -2388,7 +2378,7 @@ body {
   margin-top: var(--space-2);
 }
 
-.project-environments__ask + .project-agents__actions {
+.project-environments__ask + .project-environments__actions {
   margin-top: var(--space-2);
 }
 
@@ -2573,6 +2563,11 @@ body {
 .settings-row-control .settings-link-row {
   justify-content: flex-end;
 }
+
+.settings-earlier ul { display: grid; gap: var(--space-2); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
+.settings-earlier li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); align-items: start; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.settings-earlier p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.settings-earlier li p { grid-row: 2; grid-column: 1 / -1; color: var(--color-text-muted); }
 
 .settings-segment {
   display: flex;
@@ -6277,6 +6272,25 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
   overflow: auto;
 }
 
+.gwt-hub__change {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.gwt-hub__change :is(h2, ul) {
+  margin: 0;
+}
+
+.gwt-hub__change h2 {
+  font-size: var(--type-md);
+}
+
+.gwt-hub__change ul {
+  padding-left: var(--space-4);
+}
+
+.gwt-hub__change,
 .gwt-hub-page > .gwt-hub__notice,
 .gwt-hub-page > .gwt-hub__offline,
 .gwt-hub-page > .gwt-hub__error {
@@ -6396,13 +6410,12 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial__terminal { overflow: auto; max-width: 100%; padding: var(--space-2); border-radius: var(--radius-md); background: var(--color-canvas-dark); }
 .gwt-initial__identity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
 .gwt-initial__identity label,
-.gwt-agent-editor__field { display: flex; flex-direction: column; gap: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
-:is(.gwt-initial__identity, .gwt-agent-editor__field) :is(input, textarea) { width: 100%; box-sizing: border-box; min-height: 36px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-canvas); color: var(--color-text); font: 400 var(--type-sm) var(--font-body); }
+.gwt-initial__identity :is(input, textarea) { width: 100%; box-sizing: border-box; min-height: 36px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-canvas); color: var(--color-text); font: 400 var(--type-sm) var(--font-body); }
 .gwt-initial__identity button { justify-self: start; }
 .gwt-initial__identity [data-setup-key-save] { align-self: end; }
 .gwt-initial__nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-top: var(--space-3); }
 .gwt-initial__nav p { flex: 1 1 200px; color: var(--color-text-muted); font-size: var(--type-xs); }
-:is(.gwt-initial, .gwt-agent-editor) button:disabled { cursor: not-allowed; opacity: 0.55; }
+.gwt-initial button:disabled { cursor: not-allowed; opacity: 0.55; }
 .gwt-open__heading { font-size: var(--type-xl); font-weight: 600; }
 .gwt-open__sources { display: flex; gap: 2px; align-self: flex-start; margin-top: var(--space-4); padding: 2px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-canvas); }
 .gwt-open__sources button { min-height: 32px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); font: 600 var(--type-xs) var(--font-body); cursor: pointer; }
@@ -6512,46 +6525,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   .gwt-env__usage:empty { display: none; }
   .gwt-env__controls button { min-width: 44px; min-height: 44px; }
 }
-.gwt-crew__group { display: flex; flex-direction: column; gap: var(--space-2); }
-.gwt-crew__group :is(h2, p) { margin: 0; }
-.gwt-crew__group h2 { font-size: var(--type-md); }
-.gwt-crew__group h2 span { margin-left: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 400; }
-.gwt-crew__group .gwt-initial__list { margin: 0; background: var(--color-surface); }
-.gwt-crew__speed { margin-left: var(--space-2); padding: 0 var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 400; }
-.gwt-crew__now { flex: none; color: var(--color-text-muted); font-size: var(--type-xs); }
 @media (max-width: 720px) {
-  .gwt-crew__group .gwt-initial__row { flex-wrap: wrap; }
-  .gwt-crew__now { order: 1; width: 100%; padding-left: 40px; }
 }
-.gwt-agent-editor .gwt-open__sources { width: fit-content; margin: 0; }
-.gwt-agent-editor .gwt-open__sources + p { margin-top: var(--space-2); }
-.gwt-face { display: grid; flex: none; place-items: center; overflow: hidden; width: 28px; height: 28px; border-radius: var(--radius-md); background: var(--color-neutral-soft); color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
-.gwt-face[data-large] { width: 48px; height: 48px; font-size: var(--type-xl); }
-.gwt-face img { width: 100%; height: 100%; object-fit: cover; }
-.gwt-face[data-color] { color: var(--color-surface); }
-.gwt-face[data-color="1"] { background: var(--color-accent); }
-.gwt-face[data-color="2"] { background: var(--color-state-active); }
-.gwt-face[data-color="3"] { background: var(--color-warning); }
-.gwt-face[data-color="4"] { background: var(--color-state-blocked); }
-.gwt-face[data-color="5"] { background: var(--color-state-remote); }
-.gwt-face[data-color="6"] { background: var(--agent-codex); }
-.modal-backdrop.gwt-agent-editor { position: fixed; }
-.gwt-agent-editor :is(h3, p) { margin: 0; }
-.gwt-agent-editor__label { margin-bottom: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
-.gwt-agent-editor__icon { display: flex; align-items: flex-start; gap: var(--space-4); margin-top: var(--space-2); }
-.gwt-agent-editor__choices { display: flex; flex: 1; flex-wrap: wrap; gap: var(--space-2); }
-.gwt-agent-editor__choice { padding: 2px; border: 2px solid transparent; border-radius: var(--radius-lg); background: transparent; cursor: pointer; }
-.gwt-agent-editor__choice[aria-checked="true"] { border-color: var(--color-accent); }
-.gwt-agent-editor__choice:focus-visible,
-.gwt-agent-editor__image:focus-within { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
-.gwt-agent-editor__image { position: relative; display: inline-flex; align-items: center; }
-.gwt-agent-editor__image input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-.gwt-agent-editor__note { color: var(--color-text-muted); font-size: var(--type-xs); }
-.gwt-agent-editor__note[data-over],
-.gwt-agent-editor__error { color: var(--color-state-blocked); font-size: var(--type-xs); }
-.gwt-agent-editor__reason { color: var(--color-text-muted); font-size: var(--type-xs); text-align: end; }
-.gwt-agent-editor .gwt-agent-editor__remove { margin-right: auto; color: var(--color-state-blocked); }
-.gwt-agent-editor .gwt-face:not([data-color]) { background: var(--color-surface); }
 @media (max-width: 600px) {
   .gwt-initial { padding-top: var(--space-5); }
   .gwt-initial__card { padding: var(--space-4); }
@@ -6563,8 +6538,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   .gwt-initial__row .gwt-initial__count { margin-right: auto; padding-left: 0; }
   .gwt-initial__nav p { flex-basis: 100%; }
   .gwt-open__facts dl > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  :is(.gwt-initial, .gwt-agent-editor) :is(button, input, .gwt-agent-editor__image) { min-height: 44px; }
-  .gwt-agent-editor__choice { min-width: 44px; display: grid; place-items: center; }
+  .gwt-initial :is(button, input) { min-height: 44px; }
 }
 
 /* First-run setup (Issue #7731): the Hub's setup view. */
@@ -7648,6 +7622,8 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 
 /* Branches screen (specs/gui/repository-browser-window.md FR-077..FR-093). */
 .repo-screen { container: repo-screen / inline-size; display: flex; flex-direction: column; gap: var(--space-8); width: 100%; height: 100%; min-width: 0; min-height: 0; box-sizing: border-box; padding: var(--space-6) var(--space-10) var(--space-16); overflow-x: hidden; overflow-y: auto; color: var(--color-text); background: var(--color-surface); font: 400 13px/1.5 var(--font-body); }
+:root[data-theme="dark"] .settings-input { color-scheme: dark; }
+:root[data-theme="light"] .settings-input { color-scheme: light; }
 :root[data-theme="dark"] .repo-screen { color-scheme: dark; }
 :root[data-theme="light"] .repo-screen { color-scheme: light; }
 .repo-screen > * { width: 100%; max-width: 1120px; box-sizing: border-box; flex-shrink: 0; }

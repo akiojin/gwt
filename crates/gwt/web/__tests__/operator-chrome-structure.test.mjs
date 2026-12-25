@@ -2938,14 +2938,13 @@ test("Per-window render key avoids JSON stringify and mapped tab allocation", ()
   );
 });
 
-test("Issue #8704 PM return controls precede the title and keep both fixed destinations", () => {
+test("Issue #8704 PM return controls precede the title and keep Home", () => {
   const source = extractFunctionBody(appSource, "ensureWindow");
   const { document } = parseHTML(source.match(/<div class="titlebar">[\s\S]*?(?=<div class="window-body">)/)[0]);
   const bar = document.querySelector(".titlebar");
-  assert.deepEqual([...bar.children].slice(0, 3).map(child => child.dataset.action || child.className),
-    ["pm-home", "pm-agents", "title"]);
+  assert.deepEqual([...bar.children].slice(0, 2).map(child => child.dataset.action || child.className),
+    ["pm-home", "title"]);
   assert.match(source, /pm-home.*window\.location\.assign\(HUB_URL_PATH\)/);
-  assert.match(source, /pm-agents.*openAgents\("ledger"\)/);
 });
 
 test("fixed window template keeps actions without a resize handle", () => {
@@ -3470,15 +3469,6 @@ test("window navigation publishes the selected pane without changing layout", ()
   assert.match(body, /navigation:\s*\{/);
   assert.match(body, /windowId, notifyFocus, terminal, serial:/);
   assert.doesNotMatch(body, /activate_window_tab|splitSurfaces\.close|pendingFrameWindowId/);
-});
-
-// Issue #7646 AC-1: the agent ledger opens from the header. Issue #7740 moved
-// the entry into the shared header's nav (app-chrome.test.mjs).
-test("Issue #7646: the navigation opens the agent ledger, and a project its own history", () => {
-  assert.equal(document.getElementById("open-agents-button"), null, "the old top-bar entry is gone");
-  assert.match(appSource, /agents: \(\) => openAgents\("ledger"\),/);
-  // Issue #7649: Agent history is the project's agents screen.
-  assert.match(appSource, /history: \(\) => openAgents\("project"\),/);
 });
 
 // Issue #8516: the strip never wraps or overflows; long values are cut with an

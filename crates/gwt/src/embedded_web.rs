@@ -241,8 +241,6 @@ root_js_modules! {
     "initial-setup.js" => "createInitialSetup",
     // What a person decides about an agent, shared by the setup and the page
     // that changes the crew later.
-    "agent-editor-model.js" => "editorView",
-    "crew-settings.js" => "createCrewSettings",
     // Opening a project for the first time; hub-app.js imports it at top level.
     "open-project.js" => "createOpenProject",
     // Issue #7741 — host of a project's available execution environments
@@ -266,7 +264,6 @@ root_js_modules! {
     // registered or the ES module load fails and the splash hangs.
     "notification-center.js" => "createNotificationCenter",
     "notification-settings.js" => "createNotificationSettings",
-    "project-agents.js" => "createProjectAgents",
     "notification-storage.js" => "createNotificationStorage",
     // SPEC-3064 Phase 3 (E6b) — Branches window & branch cleanup surface
     // (branch list state, cleanup modal flow, window mount) extracted from
@@ -287,6 +284,7 @@ root_js_modules! {
     // (project tabs + close-tab confirm, recent projects + open-project
     // menu, picker/onboarding, maximized viewport
     // sync, clone/migration modal glue) extracted from app.js.
+    "registration-notice.js" => "createRegistrationNotice",
     "projects-folder.js" => "createProjectsFolder",
     "project-shell-surface.js" => "createProjectShellSurface",
     // Issue #4777 T-1 — the rail picks Issues / Agents / Board / Settings and

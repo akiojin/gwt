@@ -4604,6 +4604,20 @@ pub enum BackendEvent {
         measurement_enabled: bool,
         /// Zero keeps every record.
         measurement_retention_days: u32,
+        /// How many tasks run at once, once gwt has decided the first number.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worker_count: Option<usize>,
+        lower_when_busy: bool,
+        /// The one speed of the Project Manager and of every task.
+        speed: crate::agent_names::TraitSpeed,
+        paid_speed_allowed: bool,
+        /// Say once that agents are no longer registered.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        registration_notice: bool,
+        /// How agents registered earlier were told to work. New work does not
+        /// get it; the person can copy it.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        earlier_personalities: Vec<crate::earlier_agents::Personality>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },

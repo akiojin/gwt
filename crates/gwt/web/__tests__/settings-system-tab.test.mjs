@@ -17,7 +17,6 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
-import { createAgentsSurface } from "../agents-surface.js";
 import { createInteractionGuard } from "../interaction-guard.js";
 import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation } from "../control-explanations.js";
 import { renderCustomAgentEnvEditor } from "../custom-agent-env-editor.js";
@@ -27,7 +26,6 @@ import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "../first-run-setup.js"
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 const settingsSource = readFileSync(resolve(here, "../settings-surface.js"), "utf8");
-const agentsSource = readFileSync(resolve(here, "../agents-surface.js"), "utf8");
 const componentsCss = readFileSync(
   resolve(here, "../styles/components.css"),
   "utf8",
@@ -748,7 +746,7 @@ test("Autostart snapshots jointly render mounted Settings and remain immutable a
 });
 
 test("Issue #5531: mounted Settings recovers all lost reads without replaying writes or replacing input", () => {
-  const { surface, body, document, sent } = createSettingsHarness();
+  const { surface, body, document, window, sent } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
   assert.equal(sent.filter(message => message.kind === "get_autostart_status").length, 1);
   assert.equal(surface.systemSettingsModel.read().autostartChecking, true);
@@ -760,8 +758,9 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
   assert.equal(sent.filter(message => message.kind === "get_autostart_status").length, 1,
     "another mount does not duplicate a pending status read");
   secondBody.remove();
-  const draft = body.querySelector('[data-action="monitor-limit"]');
+  const draft = body.querySelector('[data-machine-setting="workers"]');
   draft.value = "7";
+  draft.dispatchEvent(new window.Event("input"));
   assert.equal(surface.customAgentsModel.read().catalog.loading, true);
   sent.length = 0;
   surface.resyncSettings();
@@ -775,7 +774,7 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
     { kind: "list_agent_backends", agent: "codex" },
     { kind: "get_setup_checks" },
   ]);
-  assert.equal(body.querySelector('[data-action="monitor-limit"]'), draft);
+  assert.equal(body.querySelector('[data-machine-setting="workers"]'), draft);
   assert.equal(draft.value, "7");
   sent.length = 0;
   body.remove();
@@ -1183,20 +1182,6 @@ test("settings-select uses --color-focus-ring on focus-visible", () => {
   assert.match(block[1], /var\(--color-focus-ring\)/);
 });
 
-function createAgentsPmSettingsHarness(pmSettingsPanel = null) {
-  const { document } = parseHTML("<!doctype html><body><main></main></body>");
-  const options = { scheduleFrame: () => () => {} };
-  const surface = createAgentsSurface({
-    document,
-    rosterModel: createUiStateStore({ revision: 1, members: [], past_contributors: [] }, options),
-    activityModel: createUiStateStore({ agents: [], count: 0 }, options),
-    windowCatalogModel: createUiStateStore({ catalog: { appState: { tabs: [] }, version: 1 } }, options),
-    pmSettingsPanel,
-  });
-  document.querySelector("main").append(surface.element);
-  return { document, surface };
-}
-
 test("Settings opens on General with the machine tabs first, then tools and the project", () => {
   const { surface, body } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
@@ -1226,8 +1211,8 @@ test("every machine setting has one place", () => {
   const titles = id => [...body.querySelectorAll(`[data-settings-panel="${id}"] .settings-row-title`)].map(title => title.textContent);
   assert.deepEqual(titles("general"), ["Theme", "Output Language", "Terminal shell", "Settings folder",
     "Auto-apply updates", "Keyboard shortcuts", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
-  assert.deepEqual(titles("pm"), ["Agents"]);
-  assert.deepEqual(titles("work"), ["Agent limit", "Isolate agent process trees", "Resource preset", "Agent process priority",
+  assert.deepEqual(titles("pm"), []);
+  assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Isolate agent process trees", "Resource preset", "Agent process priority",
     "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks"]);
   assert.deepEqual(titles("board"), ["Stored in"]);
   assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for"]);
@@ -1310,20 +1295,70 @@ test("the environment tab mounts its sets once, when it opens for the first time
   assert.deepEqual(mounted, ["settings"]);
 });
 
-test("Agent limit says what Auto allows now and what holds it there", () => {
-  const { surface, body, flush } = createSettingsHarness();
+// core/work-slots FR-016 and FR-018.
+test("one speed for this computer, and paying for one is asked apart", () => {
+  const { surface, body, sent } = createSettingsHarness();
   surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
-  const note = status => {
-    surface.applyIssueSettingsStatus(status, "/projects/A");
+  const speed = body.querySelector("[data-machine-setting='speed']");
+  const paid = body.querySelector("[data-machine-setting='paid-speed']");
+  assert.ok([...speed.querySelectorAll("button"), paid].every(control => control.disabled), "nothing to choose before the answer");
+  surface.applyMachineSettings({ ...MACHINE, speed: "fast" });
+  const pressed = () => [...speed.querySelectorAll('[aria-pressed="true"]')].map(button => button.textContent);
+  assert.deepEqual(pressed(), ["Fast"]);
+  assert.equal(paid.checked, false);
+  assert.match(body.querySelector("[data-machine-setting='speed-help']").textContent, /uses your plan up faster/);
+  [...speed.querySelectorAll("button")].at(-1).click();
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", speed: "fastest" });
+  assert.deepEqual(pressed(), ["Fast"], "the saved speed stays until the answer");
+  const earlier = body.querySelector("[data-machine-setting='earlier-personalities']");
+  assert.equal(earlier.hidden, true);
+  surface.applyMachineSettings({ ...MACHINE, earlier_personalities: [{ name: "Cedar", text: "Measure first." }] });
+  assert.equal(earlier.hidden, false);
+  assert.match(earlier.textContent, /no longer registers agents.*CedarMeasure first\.Copy/s);
+});
+
+// core/work-slots FR-004 and FR-005: one number and one switch for this computer.
+test("how many tasks run at once is one number and one switch", () => {
+  const { surface, body, window, sent, flush } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  const setting = name => body.querySelector(`[data-settings-panel="work"] [data-machine-setting="${name}"]`);
+  const [count, lower, note] = ["workers", "lower-when-busy", "workers-note"].map(setting);
+  const answer = more => surface.applyMachineSettings({ ...MACHINE, worker_count: 3, lower_when_busy: true, ...more });
+  assert.ok(count.disabled && lower.disabled);
+  surface.applyMachineSettings(MACHINE);
+  assert.ok(count.disabled && lower.disabled, "gwt has not decided the first number yet");
+  assert.match(note.textContent, /once it has read every project/);
+  answer();
+  assert.deepEqual([count.value, lower.checked, note.hidden], ["3", true, true]);
+
+  count.value = "5";
+  count.dispatchEvent(new window.Event("input"));
+  answer();
+  assert.equal(count.value, "5", "an answer does not take away what is being typed");
+  count.dispatchEvent(new window.Event("change"));
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", worker_count: 5 });
+  answer({ error: "choose a number from 1 to 32" });
+  assert.equal(count.value, "3");
+  lower.checked = false;
+  lower.dispatchEvent(new window.Event("change"));
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", lower_when_busy: false });
+  const asked = sent.length;
+  count.value = "";
+  count.dispatchEvent(new window.Event("change"));
+  assert.deepEqual([sent.length, count.value], [asked, "3"]);
+
+  const busy = capacity => {
+    surface.applyIssueSettingsStatus({ agent_capacity: { measurement_complete: true, limiting_constraint: "ram", ...capacity } }, "/projects/A");
     flush();
-    return body.querySelector("[data-agent-limit-note]").textContent;
+    return note.textContent;
   };
-  const capacity = { measurement_complete: true, recommended_worker_limit: 3, limiting_constraint: "ram" };
-  assert.equal(note({ max_active_agents: 3, agent_capacity: capacity }), "Auto now allows 3 agents, held by memory.");
-  assert.equal(note({ max_active_agents: 1, agent_capacity: { measurement_complete: false } }),
-    "Auto now allows 1 agent. Measuring what this computer can carry…");
-  assert.equal(note({ max_active_agents: 8, max_active_agents_override: 8, agent_capacity: capacity }),
-    "Fixed at 8 agents. Auto would allow 3 agents now. Lower it if this computer slows down.");
+  assert.equal(busy({ recommended_worker_limit: 1 }), "Up to 1 for now, because this computer is short of memory.");
+  assert.equal(busy({ recommended_worker_limit: 0, other_live_agents: 3, other_pm_agents: 1 }),
+    "Up to 2 for now, because this computer is short of memory.", "what other projects do counts too");
+  assert.equal(busy({ recommended_worker_limit: 3 }), "");
+  busy({ recommended_worker_limit: 1 });
+  answer({ lower_when_busy: false });
+  assert.equal(note.textContent, "", "the number holds, busy or not");
 });
 
 test("General says what gwt lacks and how to fix it, and checks only when shown or asked", () => {
@@ -1395,74 +1430,13 @@ test("a saved message leaves with the tab it belongs to and an error stays", () 
   assert.equal(message(), "Disk full");
 });
 
-test("Settings keeps Custom Agents while Agents owns Project Manager operations", () => {
+test("Settings holds Custom Agents and one Project Manager tab", () => {
   const renderSource = extractFunctionSource(settingsSource, "renderSettingsWindow");
   assert.match(renderSource, /toolbar\.className\s*=\s*"settings-toolbar"/);
   assert.match(renderSource, /tabs\.setAttribute\("role",\s*"tablist"\)/);
   assert.match(settingsSource, /\["custom-agents", "Custom Agents"\]/);
   assert.doesNotMatch(settingsSource, /\["project-manager",/);
-  const { surface } = createAgentsPmSettingsHarness();
-  assert.ok(surface.element.querySelector('[data-role="pm-project-operations"]'));
-  surface.dispose();
-});
-
-test("Agents mounts and unmounts the shared Project Manager editor controller", () => {
-  const mounted = [], unmounted = [];
-  const { surface } = createAgentsPmSettingsHarness({
-    mount: node => mounted.push(node), unmount: node => unmounted.push(node),
-  });
-  const host = surface.element.querySelector('[data-role="pm-project-operations"]');
-  assert.equal(mounted.length, 1);
-  assert.equal(mounted[0], host);
-  assert.equal(host.parentElement, surface.element.querySelector(".roster-team"));
-  assert.equal(host.isConnected, true);
-  assert.match(agentsSource, /pmSettingsPanel\?\.mount\(element\.querySelector\('\[data-role="pm-project-operations"\]'\)\)/);
-  assert.doesNotMatch(agentsSource, /set_pm_(?:auto_start|launch_profile|loop_interval)/,
-    "Agents must mount the shared editor without duplicating PM event construction");
-  surface.dispose();
-  assert.deepEqual(unmounted, [host]);
-});
-
-test("Project Manager operations belong to an accessible Agents Team tabpanel", () => {
-  const { document, surface } = createAgentsPmSettingsHarness();
-  const host = surface.element.querySelector('[data-role="pm-project-operations"]');
-  assert.equal(host.getAttribute("aria-label"), "Project Manager operations");
-  const panel = host.closest('[role="tabpanel"]');
-  const tab = document.getElementById(panel.getAttribute("aria-labelledby"));
-  assert.equal(tab.getAttribute("role"), "tab");
-  assert.equal(tab.getAttribute("aria-controls"), panel.id);
-  assert.equal(tab.dataset.tab, "team");
-  assert.equal(tab.getAttribute("aria-selected"), "true");
-  assert.equal(panel.hidden, false);
-  surface.element.querySelector('[data-tab="past"]').click();
-  assert.equal(tab.getAttribute("aria-selected"), "false");
-  assert.equal(panel.hidden, true);
-  tab.click();
-  assert.equal(tab.getAttribute("aria-selected"), "true");
-  assert.equal(panel.hidden, false);
-  surface.dispose();
-});
-
-test("settings:open routes Project Manager settings to the existing Agents editor", () => {
-  const { document, surface } = createAgentsPmSettingsHarness();
-  const framed = [];
-  surface.element.querySelector('[data-tab="past"]').click();
-  const installSettingsOpenHandler = loadFunctionWithDeps("installSettingsOpenHandler", ["switchSettingsTab"]);
-  installSettingsOpenHandler({
-    document,
-    settingsWindowBodies: new Set(),
-    onOpenAgents: () => { framed.push("agents"); surface.openPmSettings(); },
-    focusOrSpawnPreset: () => assert.fail("the shared Agents editor must own PM settings"),
-    setPendingTarget: () => assert.fail("PM settings must not pend a Settings tab"),
-  });
-  document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", {
-    detail: { target: "project-manager" },
-  }));
-  assert.deepEqual(framed, ["agents"]);
-  assert.equal(surface.element.querySelector('[data-tab="team"]').getAttribute("aria-selected"), "true");
-  assert.equal(surface.element.querySelector(".roster-team").hidden, false);
-  assert.equal(surface.element.querySelector(".roster-past").hidden, true);
-  surface.dispose();
+  assert.match(settingsSource, /\["pm", "PM"\]/);
 });
 
 test("System tab Language select offers Auto / English / 日本語", () => {

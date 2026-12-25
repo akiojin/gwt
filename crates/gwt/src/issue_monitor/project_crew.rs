@@ -568,7 +568,7 @@ mod tests {
             let mut profile = IssueMonitorLaunchProfile::for_tool("claude");
             profile.agent_member_id = Some(mio.clone());
             change(Some(TraitSpeed::Fast), None);
-            crate::agent_names::apply_member_speed(&prefs(a), &mut profile);
+            crate::agent_names::apply_speed(&prefs(a), None, &mut profile);
             assert!(profile.fast_mode);
 
             change(None, None);

@@ -1,70 +1,15 @@
-import { shortIdentifier } from "./time-format.js";
-import { renderMemberTuningControls } from "./settings-surface.js";
-import { createFocusTrap } from "./focus-trap.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
-import { AVATAR_PRESETS, AVATAR_UPLOAD_TYPES, agentAvatar, prepareAvatarUpload } from "./agent-avatar.js";
+import { agentAvatar } from "./agent-avatar.js";
 
 const configuredPm = member => member?.traits?.dedicated_pm === true;
-// Issue #8514: a disabled control says why, on hover and to assistive tech.
-const IN_PROGRESS = "Another ledger change is in progress.";
-function explainDisabled(button, title, reason) {
-  button.disabled = Boolean(reason);
-  button.title = reason ? `${title} — ${reason}` : title;
-  if (reason) button.setAttribute("aria-description", reason); else button.removeAttribute("aria-description");
-}
 const holdsPmRole = member => !!member && (member.is_pm || configuredPm(member) || member.assignment?.role === "pm");
-// Draw `member`'s avatar (Issues #7635 / #7636) into an existing node: an
-// uploaded image as an <img>, otherwise its glyph.
-function renderAgentAvatar(node, member) {
-  const view = agentAvatar(member);
-  const img = node.querySelector(":scope > img.agent-avatar-image");
-  if (view.imageUrl) {
-    if (!img) {
-      const created = node.ownerDocument.createElement("img"); created.className = "agent-avatar-image"; created.alt = "";
-      created.src = view.imageUrl; node.replaceChildren(created);
-    } else if (img.getAttribute("src") !== view.imageUrl) img.src = view.imageUrl;
-  } else if (img || node.textContent !== view.glyph) node.textContent = view.glyph;
-  node.dataset.avatarKind = view.kind;
-  if (view.presetId) node.dataset.avatarPreset = view.presetId;
-  else delete node.dataset.avatarPreset;
-  return node;
-}
 const rosterReady = roster => roster.revision !== null && roster.revision !== undefined;
 const finite = value => typeof value === "number" && Number.isFinite(value);
 const number = value => finite(value) ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value) : "—";
 const activityPresentation = state => JSON.stringify([state.count, state.snapshot?.host_id, state.snapshot?.project_key, (state.agents || []).map(agent =>
   [agent.window_id, agent.session_id, agent.runtime_incarnation, agent.issue_number, agent.is_pm, agent.review_dispatch, agent.agent_name])
   .sort((left, right) => String(left[0]).localeCompare(String(right[0])))]);
-// Issue #7647: an agent's fixed traits. The steps are common to every tool; the
-// launched tool takes the nearest step it has at or below the chosen one.
-const TRAIT_CHOICES = {
-  preset_kind: [["implementation", "Implementation"], ["bug_fix", "Bug fix"], ["design", "Design"], ["verification", "Verification"]],
-  proficiency: [["level_1", "Level 1"], ["level_2", "Level 2"], ["level_3", "Level 3"]],
-  reasoning_level: [["low", "Low"], ["standard", "Standard"], ["high", "High"], ["max", "Max"]],
-  speed: [["normal", "Normal"], ["fast", "Fast"], ["fastest", "Fastest"]] };
-const PERSONALITY_MAX_CHARS = 4000;
-const ENVIRONMENT_ORDER_RESTORED = "Returned to the project's order";
-const savedTraits = member => ({
-  preset_kind: member?.traits?.preset_kind || "", proficiency: member?.traits?.proficiency || "",
-  reasoning_level: member?.traits?.reasoning_level || "", speed: member?.traits?.speed || "", personality: member?.traits?.personality || "" });
-const traitLabel = (name, value) => TRAIT_CHOICES[name].find(([id]) => id === value)?.[1] || "";
-const traitsSummary = member => {
-  const traits = savedTraits(member), excerpt = traits.personality.split("\n")[0].trim();
-  return [traitLabel("preset_kind", traits.preset_kind), traitLabel("proficiency", traits.proficiency), traits.reasoning_level && `Reasoning ${traitLabel("reasoning_level", traits.reasoning_level)}`,
-    traits.speed && `Speed ${traitLabel("speed", traits.speed)}`, excerpt].filter(Boolean).join(" · ");
-};
-// Issue #9052: the model each tool starts for a proficiency level, as gwt
-// resolves it now. Tools without a row choose their own model.
-const levelModelsText = (level, choices) => {
-  const tools = (choices || []).filter(tool => tool.level_models);
-  if (!level || !tools.length) return "";
-  const parts = tools.map(tool => {
-    const model = tool.level_models[level];
-    return `${tool.name}: ${model ? tool.models.find(option => option.value === model)?.label || model : "no model listed now"}`;
-  });
-  return `Model for ${traitLabel("proficiency", level)}. ${parts.join(". ")}. Other tools use the model set in the tool. A higher level uses up the plan's limits faster; choose a lower level for this agent to save them.`;
-};
 // Times read by the reader's own clock.
 function date(value) {
   const time = value ? Date.parse(value) : NaN;
@@ -73,68 +18,22 @@ function date(value) {
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
-export function createAgentsSurface({ document, mountToolNavigation, storage, executionEnvironmentsModel, rosterModel, activityModel, windowCatalogModel,
-  tuningController, pmSettingsPanel, scheduleModel, switchModel, onSwitch = () => {}, onOpenSavedWork = () => {}, onContinueSavedWork = () => {}, isContinuePending = () => false, onReassign = () => {}, onRefreshSchedule = () => {},
-  onAddMember = () => {}, onMoveMember = () => {}, onRemoveMember = () => {}, onSetTraits = () => {}, onSetEnvironmentPriority = () => {}, onSetAvatar = () => {}, onRenameMember = () => {}, onRetryName = () => {}, onNavigateProject = () => {}, onReloadProfile = null, onOpenWork = () => {}, onOpenPmTerminal = () => {}, onOpenIssue }) {
+export function createAgentsSurface({ document, storage, rosterModel, activityModel, windowCatalogModel,
+  scheduleModel, switchModel, onSwitch = () => {}, onOpenSavedWork = () => {}, onContinueSavedWork = () => {}, isContinuePending = () => false, onReassign = () => {}, onRefreshSchedule = () => {},
+  onOpenWork = () => {}, onOpenIssue }) {
   const element = document.createElement("section"); element.className = "agents-surface";
-  element.innerHTML = `<header class="roster-heading"><h2></h2><div class="roster-tabs" role="tablist" aria-label="Agent history views" data-project-only><button type="button" id="roster-tab-team" data-tab="team" role="tab" aria-controls="roster-team" aria-selected="true">Team</button><button type="button" id="roster-tab-past" data-tab="past" role="tab" aria-controls="roster-past" aria-selected="false" tabindex="-1">Past</button></div></header>
-    <div class="roster-pm-identity" role="group" aria-label="Project Manager" hidden></div>
-    <p class="roster-error" role="status" hidden></p><section class="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team"><section data-role="pm-project-operations" data-ledger-only aria-label="Project Manager operations"></section><div class="roster-capacity" data-ledger-only><div class="roster-capacity-summary"></div><div class="roster-capacity-scale"></div><label class="settings-field">Name for new member<input class="settings-input" type="text" aria-label="Name for new member" aria-describedby="roster-registration-error" autocomplete="off" required></label><button type="button" data-action="add">Register</button><p id="roster-registration-error" class="roster-error" role="status" hidden></p></div>
-    <p class="roster-description" data-project-only>To register or edit members, open Agent roster in the header.</p>
-    <p class="roster-description" data-ledger-only>Named members are reused across issues. Sessions use the project's available execution environments in the agent's order, when set. Current work and terminals are in Tasks.</p><div class="roster-split"><div><div class="roster-list roster-fixed-pm" role="list" aria-label="Project Manager" hidden></div><div class="roster-list roster-workers" role="list" aria-label="Team members"></div><div class="roster-list roster-reviews" role="list" aria-label="Review windows" hidden></div><button type="button" class="roster-add" data-ledger-only data-action="add"><span aria-hidden="true">＋</span> Register a member · Choose a name above</button></div><aside class="roster-detail" aria-label="Selected member"></aside></div><div class="react-island agent-history-plans-host" data-project-only></div></section>
-    <section class="roster-past" id="roster-past" role="tabpanel" aria-labelledby="roster-tab-past" data-project-only hidden></section>`;
-  const nameInput = element.querySelector('[aria-label="Name for new member"]');
-  let nameTouched = false, registeredDraft = null;
-  const registrationComposing = new Set();
-  const registrationError = element.querySelector("#roster-registration-error");
-  const registrationMessage = document.createElement("span");
-  const showConflict = document.createElement("button");
-  showConflict.type = "button"; showConflict.textContent = "Show member"; showConflict.hidden = true;
-  registrationError.append(registrationMessage, showConflict);
-  const registrationConflict = () => rosterModel.read().members.find(member =>
-    member.name.trim().toLowerCase() === nameInput.value.trim().toLowerCase());
-  showConflict.addEventListener("click", () => {
-    const member = registrationConflict();
-    if (!member || !selectMember(member.member_id)) return;
-    memberRows.get(member.member_id)?.row.scrollIntoView?.({ block: "nearest" });
-  });
-  function syncRegistration() {
-    const roster = rosterModel.read(), name = nameInput.value.trim();
-    if (roster.error) registeredDraft = null;
-    if (registeredDraft && roster.members.some(member => !registeredDraft.ids.has(member.member_id)
-      && member.name === registeredDraft.name)) {
-      if (!registrationComposing.has(nameInput) && name === registeredDraft.name) { nameInput.value = ""; nameTouched = false; }
-      registeredDraft = null;
-    }
-    const draft = nameInput.value.trim();
-    const conflict = registrationConflict();
-    const error = !draft ? "Enter a display name." : conflict
-      ? `${conflict.name} is already registered and uses this name. ` : "";
-    registrationMessage.textContent = nameTouched ? error : "";
-    showConflict.hidden = !nameTouched || !conflict;
-    registrationError.hidden = !nameTouched || !error;
-    nameInput.setAttribute("aria-invalid", String(nameTouched && !!error));
-    for (const button of element.querySelectorAll('[data-action="add"]')) {
-      explainDisabled(button, "Register this name.", !rosterReady(roster) ? "Registered members are still loading."
-        : registrationComposing.size > 0 ? "Finish typing the name first." : error.trim() || null);
-    }
-  }
+  element.setAttribute("aria-label", "Agent history");
+  element.innerHTML = `<header class="roster-heading"><h2>Agent history</h2><div class="roster-tabs" role="tablist" aria-label="Agent history views"><button type="button" id="roster-tab-team" data-tab="team" role="tab" aria-controls="roster-team" aria-selected="true">Team</button><button type="button" id="roster-tab-past" data-tab="past" role="tab" aria-controls="roster-past" aria-selected="false" tabindex="-1">Past</button></div></header>
+    <p class="roster-error" role="status" hidden></p><section class="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team"><div class="roster-split"><div><div class="roster-list roster-fixed-pm" role="list" aria-label="Project Manager" hidden></div><div class="roster-list roster-workers" role="list" aria-label="Team members"></div><div class="roster-list roster-reviews" role="list" aria-label="Review windows" hidden></div></div><aside class="roster-detail" aria-label="Selected member"></aside></div><div class="react-island agent-history-plans-host"></div></section>
+    <section class="roster-past" id="roster-past" role="tabpanel" aria-labelledby="roster-tab-past" hidden></section>`;
   const selectionKey = "gwt:ui:agents-selected-member";
   const savedSelection = storage?.get(selectionKey);
   let selectedId = typeof savedSelection === "string" && savedSelection ? savedSelection : null, tab = "team", disposed = false;
   let renderedRoster, renderedActivity, renderedCatalog, renderedSchedule, renderedSwitch;
   let renderedPlans = null;
-  // Issue #7649 (SPEC #7007 T-031, design item 25): one roster, two screens.
-  // "project" is the project's agents screen, which adds every member's
-  // history and the assignment plan. "ledger" is the machine-wide ledger,
-  // which shows no history, current work or planned assignment.
-  const toolNavigation = mountToolNavigation?.(element);
-  let view = "project";
   const historyPlansStore = createUiStateStore({ members: [], pmMemberIds: [], rosterRevision: null, schedule: {} });
   const historyPlans = mountIsland("agent-history-plans", element.querySelector(".agent-history-plans-host"), { store: historyPlansStore, onOpenIssue });
   const memberRows = new Map();
-  const nameFields = new Map();
-  const memberPriority = memberId => executionEnvironmentsModel?.read().view?.agent_priorities?.[memberId];
   let submittedSnapshot = null, scheduleNotice = "", pendingSource = null;
   const emptySwitch = { intents: [], pending: null, error: null, disconnected: false };
   const switchState = () => switchModel?.read() || emptySwitch;
@@ -162,8 +61,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   const actionsHost = document.createElement("div");
   actionsHost.className = "roster-actions";
   const pastHost = element.querySelector(".roster-past");
-  const summaryHost = element.querySelector(".roster-capacity-summary");
-  const scaleHost = element.querySelector(".roster-capacity-scale");
   const reviewHost = element.querySelector(".roster-reviews");
   function exactTarget(target, agents) {
     const { count, snapshot } = activityModel.read();
@@ -172,15 +69,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         && agent.runtime_incarnation === target.runtime_incarnation);
   }
   const exactReview = target => exactTarget(target, liveReviews());
-  const exactPm = target => exactTarget(target, (activityModel.read().agents || []).filter(agent => agent.is_pm));
-  function selectPm(target) {
-    if (disposed || !exactPm(target)) return false;
-    sync();
-    const identity = element.querySelector(".roster-pm-identity");
-    if (identity.hidden || identity.dataset.sessionId !== target.session_id) return false;
-    identity.querySelector(".roster-pm-name").focus();
-    return true;
-  }
   function selectReview(target) {
     const review = exactReview(target);
     if (!review) return false;
@@ -216,35 +104,17 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     const current = liveWork(member);
     if (current && exactTarget(expected, [current])) onOpenWork(current);
   }
-  function avatar(member) {
-    const result = document.createElement("span"); result.className = "roster-avatar"; result.setAttribute("aria-hidden", "true"); return renderAgentAvatar(result, member);
-  }
   function setSelectedMember(memberId) {
     if (memberId === selectedId) return;
-    if (nameFields.has(selectedId)) nameFields.get(selectedId).composing = false;
     selectedId = memberId;
     if (memberId) storage?.set(selectionKey, memberId);
     else storage?.delete(selectionKey);
   }
   function selectMember(memberId) {
     if (disposed || !rosterModel.read().members.some(member => member.member_id === memberId)) return false;
-    // Removing an IME target is not a commit. Preserve that unfinished draft
-    // until a later input explicitly supplies a completed value.
     setSelectedMember(memberId); tab = "team"; sync();
     [...element.querySelectorAll(".roster-row")].find(row => row.dataset.memberId === memberId)?.focus({ preventScroll: true });
     return true;
-  }
-  function openPmSettings(memberId) {
-    if (disposed) return;
-    if (memberId && !rosterReady(rosterModel.read())) {
-      setSelectedMember(memberId); tab = "team"; sync();
-      return;
-    }
-    if (memberId && memberId !== selectedId && rosterModel.read().members.some(member => member.member_id === memberId)) {
-      selectMember(memberId);
-      return;
-    }
-    if (tab !== "team") { tab = "team"; sync(); }
   }
   function switchControls(member, current) {
     const switching = switchState(), intent = switching.intents.find(intent => intent.member_id === member.member_id);
@@ -347,228 +217,22 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       },
     };
   }
-  function renderDetail(member, current, activityUnavailable, head) {
+  function renderDetail(member, current, activityUnavailable) {
     const panel = element.querySelector(".roster-detail");
     // Retain mounted hosts so presentation updates preserve native focus.
-    const retained = new Set([head, statsHost, plansHost, assignmentHost]);
+    const retained = new Set([statsHost, plansHost, assignmentHost]);
     if (activityUnavailable) retained.add(activityHost);
     if (current) { retained.add(currentHost); retained.add(actionsHost); }
     for (const child of [...panel.childNodes]) if (!retained.has(child)) child.remove();
-    if (!member) { panel.textContent = view === "ledger" ? "No registered members. Add a member to begin." : "No registered members."; return; }
+    if (!member) { panel.textContent = "Nobody has worked here yet."; return; }
     if (assignmentHost.parentElement !== panel) panel.append(assignmentHost);
     if (activityUnavailable && activityHost.parentElement !== panel) panel.insertBefore(activityHost, assignmentHost);
     if (plansHost.parentElement !== panel) panel.insertBefore(plansHost, activityUnavailable ? activityHost : assignmentHost);
-    if (head.parentElement !== panel) panel.prepend(head);
     if (current && currentHost.parentElement !== panel) panel.insertBefore(currentHost, plansHost);
     if (statsHost.parentElement !== panel) panel.insertBefore(statsHost, current ? currentHost : plansHost);
     if (current && actionsHost.parentElement !== panel) panel.append(actionsHost);
   }
-  function memberNameField(member) {
-    let field = nameFields.get(member.member_id);
-    if (!field) {
-      const head = document.createElement("header"); head.className = "roster-detail-heading";
-      const reasoningHost = document.createElement("div"); reasoningHost.className = "react-island";
-      const who = document.createElement("div"), identityHost = document.createElement("div");
-      const label = document.createElement("label"); label.className = "settings-field roster-name-field"; label.textContent = "Display name";
-      const input = document.createElement("input"); input.type = "text"; input.className = "settings-input";
-      input.setAttribute("aria-label", "Display name"); input.setAttribute("autocomplete", "off"); input.required = true;
-      const status = document.createElement("p"); status.className = "roster-name-status"; status.id = `roster-name-status-${member.member_id}`;
-      status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite"); input.setAttribute("aria-describedby", status.id);
-      const retry = document.createElement("button"); retry.type = "button"; retry.dataset.action = "retry-name"; retry.textContent = "Retry name";
-      retry.addEventListener("click", () => { onRetryName(member.member_id); sync(); });
-      field = { head, identityHost, reasoningHost, input, status, retry, composing: false }; nameFields.set(member.member_id, field);
-      const edit = composing => { onRenameMember(member.member_id, input.value, { composing }); sync(); };
-      input.addEventListener("compositionstart", () => { field.composing = true; edit(true); });
-      input.addEventListener("compositionend", () => {
-        const completed = field.composing && selectedId === member.member_id && input.isConnected;
-        field.composing = false; if (completed) edit(false);
-      });
-      input.addEventListener("input", event => {
-        if (selectedId === member.member_id && input.isConnected) edit(field.composing || event.isComposing === true);
-      });
-      const tuning = document.createElement("section"); tuning.dataset.memberTuning = "";
-      const traits = document.createElement("section"); traits.className = "roster-traits"; traits.dataset.memberTraits = ""; traits.setAttribute("aria-label", "Traits");
-      traits.innerHTML = `<h4>Traits</h4><p class="settings-help" data-traits-help></p>${
-        Object.entries({ preset_kind: "Preset", proficiency: "Proficiency", reasoning_level: "Reasoning level", speed: "Speed" }).map(([name, title]) => `<label class="settings-field roster-name-field">${title}<select aria-label="${title}" data-trait="${name}"><option value="">${["proficiency", "preset_kind"].includes(name) ? "Not set" : "Tool default"}</option>${
-          TRAIT_CHOICES[name].map(([value, text]) => `<option value="${value}">${text}</option>`).join("")}</select></label>${name === "proficiency" ? '<p class="settings-help" data-level-models hidden></p>' : ""}`).join("")
-      }<label class="settings-field roster-name-field">Personality<textarea aria-label="Personality" data-trait="personality" rows="4" maxlength="${PERSONALITY_MAX_CHARS}" placeholder="Instructions this agent reads when a session starts"></textarea></label><p class="settings-help">The tool takes the nearest reasoning and speed step it has at or below the chosen one.</p><button type="button" data-action="save-traits">Save traits</button>`;
-      field.traits = traits; field.traitsDraft = null;
-      const draft = () => Object.fromEntries([...traits.querySelectorAll("[data-trait]")].map(control => [control.dataset.trait, control.value || ""]));
-      for (const control of traits.querySelectorAll("[data-trait]")) for (const type of ["change", "input"]) control.addEventListener(type, () => {
-        field.traitsDraft = draft();
-        if (control.dataset.trait === "preset_kind" && control.value) {
-          field.traitsDraft.reasoning_level = control.value === "implementation" ? "standard" : "high";
-        }
-        sync();
-      });
-      traits.querySelector('[data-action="save-traits"]').addEventListener("click", () => {
-        const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
-        if (disposed || !latest || !field.traitsDraft || !rosterReady(roster) || roster.pending_roster) return;
-        const next = { ...field.traitsDraft, personality: field.traitsDraft.personality.trim() };
-        if (configuredPm(latest)) delete next.preset_kind;
-        if (latest.traits?.dedicated_pm) next.dedicated_pm = true;
-        onSetTraits(latest.member_id, Object.fromEntries(Object.entries(next).filter(([, value]) => value)));
-      });
-      if (executionEnvironmentsModel) {
-        const priority = document.createElement("fieldset");
-        priority.className = "settings-section project-environments"; priority.dataset.memberEnvironments = "";
-        field.environmentPriority = priority;
-      }
-      // Issue #7635: the avatar is the agent's own; choosing one changes every display of it.
-      const avatarPicker = document.createElement("section"); avatarPicker.className = "roster-avatar-picker"; avatarPicker.dataset.memberAvatar = "";
-      const avatarTitle = document.createElement("h4"); avatarTitle.id = `roster-avatar-title-${member.member_id}`; avatarTitle.textContent = "Avatar";
-      const avatarChoices = document.createElement("div"); avatarChoices.className = "roster-avatar-choices"; avatarChoices.setAttribute("role", "radiogroup"); avatarChoices.setAttribute("aria-labelledby", avatarTitle.id);
-      for (const choice of [{ id: "default", label: "Initial" }, ...AVATAR_PRESETS]) {
-        const button = document.createElement("button"); button.type = "button"; button.className = "roster-avatar roster-avatar-choice";
-        button.dataset.avatarChoice = choice.id; button.setAttribute("role", "radio"); button.setAttribute("aria-label", choice.label); button.title = choice.label;
-        button.addEventListener("click", () => {
-          const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
-          if (disposed || !latest || !rosterReady(roster) || roster.pending_roster || button.getAttribute("aria-checked") === "true") return;
-          showAvatarError(""); onSetAvatar(latest.member_id, choice.id === "default" ? { kind: "default" } : { kind: "preset", preset_id: choice.id });
-        });
-        avatarChoices.append(button);
-      }
-      // Issue #7636 (T-018): an image picked from this machine. It is cropped
-      // and scaled here and saved only in the local ledger; a refused file
-      // shows why and leaves the saved avatar untouched.
-      const upload = document.createElement("button"); upload.type = "button"; upload.className = "roster-avatar roster-avatar-choice";
-      upload.dataset.avatarChoice = "upload"; upload.setAttribute("role", "radio"); upload.setAttribute("aria-label", "Upload image"); upload.title = "Upload image";
-      const file = document.createElement("input"); file.type = "file"; file.accept = AVATAR_UPLOAD_TYPES.join(","); file.hidden = true; file.tabIndex = -1; file.dataset.avatarFile = "";
-      const avatarError = document.createElement("p"); avatarError.className = "roster-avatar-error"; avatarError.setAttribute("role", "alert"); avatarError.hidden = true;
-      const showAvatarError = message => { avatarError.textContent = message || ""; avatarError.hidden = !message; };
-      upload.addEventListener("click", () => { if (!disposed && !upload.disabled) file.click(); });
-      file.addEventListener("change", async () => {
-        const picked = file.files?.[0]; file.value = "";
-        if (!picked || disposed) return;
-        const prepared = await prepareAvatarUpload(picked, { createCanvas: () => document.createElement("canvas") });
-        const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
-        if (disposed || !latest) return;
-        if (prepared.error) { showAvatarError(prepared.error); return; }
-        if (!rosterReady(roster) || roster.pending_roster) { showAvatarError("Another ledger change is in progress. Try again."); return; }
-        showAvatarError(""); onSetAvatar(latest.member_id, prepared.avatar);
-      });
-      avatarChoices.append(upload);
-      // Issue #8514: choosing and removing an image are explicit controls.
-      const chooseImage = document.createElement("button"); chooseImage.type = "button"; chooseImage.className = "text-button";
-      chooseImage.dataset.action = "choose-avatar-image"; chooseImage.textContent = "Choose image…";
-      chooseImage.addEventListener("click", () => { if (!disposed && !chooseImage.disabled) file.click(); });
-      const removeImage = document.createElement("button"); removeImage.type = "button"; removeImage.className = "text-button";
-      removeImage.dataset.action = "remove-avatar-image"; removeImage.textContent = "Remove image"; removeImage.hidden = true;
-      removeImage.addEventListener("click", () => {
-        const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
-        if (disposed || !latest || removeImage.disabled || !rosterReady(roster) || roster.pending_roster) return;
-        showAvatarError(""); onSetAvatar(latest.member_id, { kind: "default" });
-      });
-      avatarPicker.append(avatarTitle, avatarChoices, chooseImage, removeImage, file, avatarError); field.avatarPicker = avatarPicker; field.showAvatarError = showAvatarError;
-      label.append(input); who.append(identityHost, label, status, retry, avatarPicker, traits, tuning);
-      if (field.environmentPriority) who.append(field.environmentPriority);
-      traits.querySelector('[data-trait="reasoning_level"]').closest("label").after(reasoningHost);
-      field.avatar = avatar(member); head.append(field.avatar, who);
-    }
-    const edit = rosterModel.read().name_edits?.[member.member_id];
-    const value = edit?.value ?? member.name;
-    if (field.input.value !== value) field.input.value = value;
-    field.input.disabled = !rosterReady(rosterModel.read());
-    field.input.setAttribute("aria-invalid", String(!!edit?.error));
-    field.status.textContent = edit?.error || ({ saving: "Saving…", queued: "Saving…", saved: "Saved" }[edit?.status] || "");
-    field.status.hidden = !field.status.textContent;
-    field.retry.hidden = !edit?.blocked;
-    field.retry.disabled = edit?.composing || edit?.status === "invalid" || !!rosterModel.read().pending_name;
-    const foreign = member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key;
-    // Issue #8514: the configured Project Manager is a state, shown as a badge.
-    let pmBadge = field.head.querySelector("[data-pm-badge]");
-    if (!pmBadge) { pmBadge = document.createElement("span"); pmBadge.className = "window-role-badge"; pmBadge.dataset.pmBadge = ""; pmBadge.textContent = "Configured Project Manager"; field.traits.before(pmBadge); }
-    const badge = !foreign && configuredPm(member);
-    pmBadge.hidden = !badge;
-    const dedicated = configuredPm(member);
-    field.traits.querySelector('[data-trait="preset_kind"]').closest("label").hidden = dedicated;
-    field.traits.querySelector("[data-traits-help]").textContent = dedicated
-      ? "On the next Project Manager start, the saved profile sets the tool, and the model if one is chosen there; otherwise Proficiency sets it. Traits control reasoning and override profile speed when you choose a speed here."
-      : "These settings are saved for every tool this agent uses.";
-    field.traits.querySelector('[data-trait="speed"] option').textContent = dedicated ? "Use profile speed" : "Tool default";
-    const saved = savedTraits(member), same = draft => !!draft && Object.keys(saved).every(name => (name === "personality" ? draft[name].trim() : draft[name]) === saved[name]);
-    // A draft stays until the ledger holds the same values, so a refused save loses nothing.
-    if (same(field.traitsDraft)) field.traitsDraft = null;
-    const held = !rosterReady(rosterModel.read()) || !!rosterModel.read().pending_roster;
-    for (const control of field.traits.querySelectorAll("[data-trait]")) {
-      const value = (field.traitsDraft || saved)[control.dataset.trait];
-      if ((control.value || "") !== value) {
-        // Selecting one option of a single select deselects the others.
-        if (control.tagName === "SELECT") [...control.options].find(option => option.value === value).selected = true;
-        else control.value = value;
-      }
-      control.disabled = !rosterReady(rosterModel.read());
-    }
-    const levelModels = field.traits.querySelector("[data-level-models]");
-    levelModels.textContent = levelModelsText((field.traitsDraft || saved).proficiency, rosterModel.read().tuning_choices);
-    levelModels.hidden = !levelModels.textContent;
-    explainDisabled(field.traits.querySelector('[data-action="save-traits"]'), "Save traits", held ? IN_PROGRESS : !field.traitsDraft ? "No changes to save." : null);
-    const shown = renderAgentAvatar(field.avatar, member).dataset;
-    for (const button of field.avatarPicker.querySelectorAll("[data-avatar-choice]")) {
-      const id = button.dataset.avatarChoice;
-      if (id === "default") renderAgentAvatar(button, { name: member.name });
-      else if (id === "upload") { if (shown.avatarKind === "upload") renderAgentAvatar(button, member); else if (button.textContent !== "＋") button.textContent = "＋"; }
-      else button.textContent = AVATAR_PRESETS.find(preset => preset.id === id).glyph;
-      button.setAttribute("aria-checked", String(id === (shown.avatarKind === "upload" ? "upload" : shown.avatarPreset || "default")));
-      button.disabled = held;
-    }
-    const removeImage = field.avatarPicker.querySelector('[data-action="remove-avatar-image"]');
-    removeImage.hidden = shown.avatarKind !== "upload"; removeImage.disabled = held;
-    explainDisabled(field.avatarPicker.querySelector('[data-action="choose-avatar-image"]'), "Choose an image from this computer", held ? IN_PROGRESS : null);
-    // Issue #7647 (SPEC #7007 item 27): a member has no tool of its own, so
-    // the ledger offers none, nor a model or reasoning for it. Only the
-    // Project Manager keeps those here, until it has its own list of
-    // execution environments (item 194).
-    const role = configuredPm(member) ? "pm" : "implementation";
-    renderMemberTuningControls(field.head.querySelector("[data-member-tuning]"), { launchFields: role === "pm", target: foreign ? null : tuningController?.model.read().targets[`${role}:${member.member_id}`], choices: rosterModel.read().tuning_choices, onReload: foreign ? null : onReloadProfile, onReloadCatalog: foreign ? null : onReloadProfile,
-      onEdit: (patch, options) => tuningController?.editTuning(role, member.member_id, patch, options),
-      onRetry: () => tuningController?.retryTuning(role, member.member_id) });
-    return field;
-  }
-  function setView(next) {
-    if (next === view || !["ledger", "project"].includes(next)) return;
-    view = next;
-    toolNavigation?.show(view === "ledger" ? "agents" : null);
-    sync();
-  }
-  // Issue #7646 (A-26): one shared dialog confirms a deletion. What blocks it
-  // is read from the live roster each time, so reassigning the Project Manager
-  // lifts the guard without a reload.
-  const removal = document.createElement("div"); removal.className = "modal-backdrop"; removal.id = "roster-delete-modal"; removal.setAttribute("aria-hidden", "true");
-  const removalShell = document.createElement("div"); removalShell.className = "modal-shell"; removalShell.setAttribute("role", "dialog"); removalShell.setAttribute("aria-modal", "true");
-  removalShell.setAttribute("aria-labelledby", "roster-delete-title"); removalShell.tabIndex = -1; removal.append(removalShell); document.body.append(removal);
-  let removalId = null, releaseRemovalTrap = null, removalReturnFocus = null;
-  const removalBlocker = member => holdsPmRole(member)
-    ? `${member.name} is the Project Manager${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` for project ${member.pm_project_key}` : " for this project"}. It cannot be removed.`
-    : member.assignment || member.active_assignments?.length ? `${member.name} is assigned to work. Wait for that work to finish, then delete this member.` : null;
-  function closeRemoval() {
-    if (removalId === null) return;
-    removalId = null; removal.classList.remove("open"); removal.setAttribute("aria-hidden", "true");
-    releaseRemovalTrap?.(); releaseRemovalTrap = null; removalReturnFocus?.focus?.(); removalReturnFocus = null;
-  }
-  let removalContent = null;
-  function confirmRemoval() {
-    const roster = rosterModel.read(), latest = roster.members.find(member => member.member_id === removalId);
-    if (!latest || removalBlocker(latest) || !rosterReady(roster) || roster.pending_roster) { renderRemoval(); return; }
-    closeRemoval(); onRemoveMember(latest.member_id);
-  }
-  function renderRemoval() {
-    const member = rosterModel.read().members.find(member => member.member_id === removalId);
-    if (!member) { closeRemoval(); return; }
-    const props = { name: member.name, blocker: removalBlocker(member), onCancel: closeRemoval, onConfirm: confirmRemoval };
-    if (removalContent) removalContent.update(props);
-    else removalContent = mountIsland("member-removal", removalShell, props);
-    releaseRemovalTrap?.(); releaseRemovalTrap = createFocusTrap(removalShell, { document });
-    removalShell.querySelector('[data-role="roster-delete-cancel"]').focus();
-  }
-  function openRemoval(memberId, opener) {
-    removalReturnFocus = opener; removalId = memberId;
-    removal.classList.add("open"); removal.removeAttribute("aria-hidden"); renderRemoval();
-  }
-  removal.addEventListener("click", event => { if (event.target === removal) closeRemoval(); });
-  const removalEscape = event => { if (removalId !== null && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRemoval(); } };
-  document.addEventListener("keydown", removalEscape);
-  function memberRow(member, index, count, rowContents) {
+  function memberRow(member, rowContents) {
     const current = liveWork(member), target = workTarget(current), key = JSON.stringify(target);
     let cached = memberRows.get(member.member_id);
     if (!cached || cached.key !== key) {
@@ -580,33 +244,21 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     }
     const { row } = cached, unavailable = member.assignment?.session_id && activityModel.read().count === null;
     row.setAttribute("aria-selected", String(member.member_id === selectedId));
-    const roster = rosterModel.read();
     const reason = current && windowCatalogModel.read().catalog.waitingDetails?.[current.window_id];
     const purpose = reason ? `Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? "Activity unavailable" : "Waiting for the next issue";
-    const summaries = (member.active_assignments || []).filter(summary =>
-      view === "ledger" || summary.project_key === rosterModel.read().project_key);
+    const summaries = (member.active_assignments || []).filter(summary => summary.project_key === rosterModel.read().project_key);
     rowContents.push({
       host: row, memberId: member.member_id, name: member.name, avatar: agentAvatar(member),
-      purpose, traits: traitsSummary(member), ledger: view === "ledger",
-      priorityNotice: view === "ledger" && memberPriority(member.member_id)?.reverted_to_project ? ENVIRONMENT_ORDER_RESTORED : "",
+      purpose,
       state: current ? `Working${current.issue_number ? ` on #${current.issue_number}` : ""}`
         : holdsPmRole(member) ? "" : unavailable ? "Activity unavailable" : "Waiting",
       onWork: current ? () => openCurrent(member.member_id, target) : null,
-      index, count, fixed: configuredPm(member), removalReason: removalBlocker(member),
-      pendingReason: !rosterReady(roster) || roster.pending_roster ? IN_PROGRESS : null,
-      onAction(action, button) {
-        const roster = rosterModel.read(), latest = roster.members.find(item => item.member_id === member.member_id);
-        if (disposed || !latest || !rosterReady(roster) || roster.pending_roster || configuredPm(latest)) return;
-        if (action === "remove") openRemoval(latest.member_id, button);
-        else onMoveMember(latest.member_id, action === "move-up" ? "up" : "down");
-      },
       summaries,
-      currentSession: current?.session_id, projectKey: rosterModel.read().project_key,
+      currentSession: current?.session_id,
       onOpen(summary) {
         const roster = rosterModel.read();
         const latest = roster.members.find(item => item.member_id === member.member_id);
         if (!latest?.active_assignments?.some(item => item.project_key === summary.project_key && item.session_id === summary.session_id)) return;
-        if (summary.project_key !== roster.project_key) { onNavigateProject(summary.project_key, { issue: summary.issue_number, session: summary.session_id }); return; }
         if (liveWork(latest)?.session_id === summary.session_id) openCurrent(member.member_id, target);
         else selectMember(member.member_id);
       },
@@ -616,21 +268,9 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   function sync() {
     if (disposed) return;
     const roster = rosterModel.read(), activity = activityModel.read(), catalog = windowCatalogModel.read().catalog;
-    const windows = (catalog.appState.tabs || []).filter(tab => !activity.snapshot?.project_key
-      || tab.project_key === activity.snapshot.project_key).flatMap(tab => tab.workspace?.windows || []);
-    const livePm = (activity.agents || []).find(agent => agent.is_pm && agent.session_id);
-    const currentPm = livePm && windows.find(window => window.is_pm && window.id === livePm.window_id
-      && window.session_id === livePm.session_id);
-    const pm = currentPm || windows.find(window => window.is_pm && window.session_id && ["stopped", "error"].includes(window.status));
-    const identity = element.querySelector(".roster-pm-identity");
-    identity.hidden = view !== "ledger" || !pm;
-    identity.dataset.sessionId = currentPm?.session_id || "";
-    const pmTarget = currentPm && finite(activity.count)
-      ? { ...livePm, hostId: activity.snapshot?.host_id, projectKey: activity.snapshot?.project_key } : null;
     const schedule = scheduleState();
     if (submittedSnapshot && (schedule.error || schedule.snapshot !== submittedSnapshot)) submittedSnapshot = null;
     const members = roster.members || [];
-    const memberCount = members.length;
     if (rosterReady(roster) && !members.some(member => member.member_id === selectedId)) {
       setSelectedMember(members[0]?.member_id || null);
     }
@@ -650,47 +290,23 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
       const rows = members.filter(member => configuredPm(member) === (list === fixed));
       list.hidden = !rows.length;
       let anchor = null;
-      for (const [index, member] of [...rows.entries()].reverse()) {
-        const row = memberRow(member, index, rows.length, rowContents);
+      for (const member of rows.toReversed()) {
+        const row = memberRow(member, rowContents);
         if (row.parentElement !== list || (row !== focusedRow && row.nextElementSibling !== anchor)) list.insertBefore(row, anchor);
         anchor = row;
       }
     }
     // Commit before selectReview looks up the button.
-    const field = selected && memberNameField(selected);
     historyPlans.update({
       store: historyPlansStore, onAssign, onOpenIssue, rowContents, reviewHost, onOpenReview: openReview,
-      pmIdentity: pm && {
-        host: identity, name: pm.agent_name || "Project Manager", reason: catalog.waitingDetails?.[pm.id],
-        onOpenWork: pmTarget && (() => {
-          const current = exactPm(pmTarget);
-          if (current) onOpenWork(current);
-        }),
-        onOpenTerminal: () => onOpenPmTerminal(pm.id, pm.session_id),
-      },
       assignment: selected && {
         plansHost, plans: memberPlans(selected, current),
-        environmentHost: field.environmentPriority,
-        environments: field.environmentPriority && {
-          model: executionEnvironmentsModel, memberId: selected.member_id,
-          restoredMessage: ENVIRONMENT_ORDER_RESTORED, onSave: onSetEnvironmentPriority,
-          pick: field.environmentPick, onPick: id => { field.environmentPick = id; },
-        },
-        reasoningHost: field.reasoningHost, isConfiguredPm: configuredPm(selected),
-        reasoningLabel: traitLabel("reasoning_level", selected.traits?.reasoning_level),
-        identityHost: field.identityHost, shortId: shortIdentifier(selected.member_id),
         activityHost, activityUnavailable,
         host: assignmentHost, statsHost, number, member: selected, current, date, recordedConfig, recordedRole,
         currentHost, actionsHost, detailKey, title: current && workTitle(current), onOpen: () => openCurrent(selected.member_id, target),
       },
       past: { host: pastHost, contributors: roster.past_contributors || [], complete: roster.past_complete,
         projectName: roster.project_name, repository: roster.repository, date, number },
-      capacity: {
-        summaryHost, scaleHost, memberCount, available: roster.capacity, recommended: roster.recommended_capacity,
-        registered: rosterReady(roster) ? memberCount : null,
-        busy: activity.count === null ? null : members.filter(member => liveWork(member)).length + reviews.length,
-        format: number,
-      },
       disabled: !finite(activity.count),
       reviews: reviews.map(review => ({
         target: { ...review, hostId: activity.snapshot?.host_id, projectKey: activity.snapshot?.project_key },
@@ -699,17 +315,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
           item.role === "implementation" && !item.other_repository && item.issue_number === review.issue_number)).map(member => member.name),
       })),
     });
-    if (removalId !== null) renderRemoval();
-    renderDetail(selected, current, activityUnavailable, field?.head);
-    const ledger = view === "ledger";
-    if (ledger) tab = "team";
-    element.dataset.view = view;
-    const heading = ledger ? "Agent roster" : "Agent history";
-    element.querySelector(".roster-heading h2").textContent = heading;
-    element.setAttribute("aria-label", heading);
-    for (const node of element.querySelectorAll(".roster-detail > .roster-plans, .roster-detail > .roster-history")) node.dataset.projectOnly = "";
-    for (const node of element.querySelectorAll("[data-ledger-only], .roster-detail-heading")) node.hidden = !ledger;
-    for (const node of element.querySelectorAll("[data-project-only]")) node.hidden = ledger;
+    renderDetail(selected, current, activityUnavailable);
     const assignBlockedReason = schedule.pending || submittedSnapshot ? "Updating plans. Wait before assigning." : undefined;
     historyPlansStore.update(state => state.members === members && state.schedule === schedule && state.rosterRevision === roster.revision
       && state.assignBlockedReason === assignBlockedReason && state.projectName === roster.project_name && state.repository === roster.repository ? state
@@ -718,34 +324,15 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     for (const button of element.querySelectorAll("[data-tab]")) { const active = button.dataset.tab === tab; button.setAttribute("aria-selected", String(active)); button.tabIndex = active ? 0 : -1; }
     element.querySelector(".roster-team").hidden = tab !== "team"; pastHost.hidden = tab !== "past";
     element.dataset.catalogVersion = String(catalog.version);
-    syncRegistration();
     renderedRoster = roster; renderedActivity = activityPresentation(activity); renderedCatalog = catalog; renderedSchedule = schedule; renderedSwitch = switchState();
-  }
-  for (const button of element.querySelectorAll('[data-action="add"]')) button.addEventListener("click", () => {
-    nameTouched = true; syncRegistration();
-    if (button.disabled) return;
-    registeredDraft = { name: nameInput.value.trim(), ids: new Set(rosterModel.read().members.map(member => member.member_id)) };
-    onAddMember(registeredDraft.name);
-  });
-  for (const input of [nameInput]) {
-    input.addEventListener("compositionstart", () => { registrationComposing.add(input); syncRegistration(); });
-    input.addEventListener("compositionend", () => { registrationComposing.delete(input); syncRegistration(); });
-    input.addEventListener("input", event => {
-      if (input === nameInput) nameTouched = true;
-      if (event.isComposing === true) registrationComposing.add(input);
-      syncRegistration();
-    });
   }
   for (const button of element.querySelectorAll("[data-tab]")) {
     button.addEventListener("click", () => { tab = button.dataset.tab; sync(); });
     button.addEventListener("keydown", event => { if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); tab = event.key === "Home" ? "team" : event.key === "End" ? "past" : tab === "team" ? "past" : "team"; sync(); element.querySelector(`[data-tab="${tab}"]`).focus(); });
   }
-  pmSettingsPanel?.mount(element.querySelector('[data-role="pm-project-operations"]'));
   sync();
   const unsubscribers = [rosterModel.subscribeFrame(state => state, value => { if (value !== renderedRoster) sync(); }), activityModel.subscribeFrame(activityPresentation, value => { if (value !== renderedActivity) sync(); }), windowCatalogModel.subscribeFrame(state => state.catalog, value => { if (value !== renderedCatalog) sync(); })];
-  if (tuningController) unsubscribers.push(tuningController.model.subscribeFrame(state => state, sync));
-  if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, selectMember, selectReview, selectPm, openPmSettings, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); plansHost.remove(); statsHost.remove(); currentHost.remove(); activityHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); closeRemoval(); removalContent?.unmount(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, selectMember, selectReview, dispose() { if (disposed) return; historyPlans.unmount(); plansHost.remove(); statsHost.remove(); currentHost.remove(); activityHost.remove(); assignmentHost.remove(); actionsHost.remove(); for (const unsubscribe of unsubscribers) unsubscribe(); disposed = true; } };
 }

@@ -8,6 +8,7 @@ import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embe
 import { startWorksManagedSource } from "./_helpers/works-managed-source";
 import { agentTerminal, openAgent } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { openPmSettings } from "./_helpers/pm-settings";
 
 const appUrl = process.env.GWT_PLAYWRIGHT_BASE_URL
   ? new URL(new URL(APP_URL).pathname, process.env.GWT_PLAYWRIGHT_BASE_URL).href
@@ -85,15 +86,17 @@ test.describe("Agents approved baseline", () => {
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-waiting")).toHaveText("1");
     await page.evaluate(() => (window as any).__agentsFixture.output("agent-one", "Waiting for background terminal\r\n"));
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
-    await expect(roster(page).locator('.roster-row[data-member-id="m-one"] .roster-state')).toContainText("Working");
+    await openRail(page, "agents");
+    const state = (id: string) => roster(page).locator(`.roster-row[data-member-id="${id}"] .roster-state`);
+    await expect(state("m-one")).toHaveText("Working on #4777");
+    await expect(state("m-two")).toHaveText("Working on #4001");
     await page.screenshot({ path: info.outputPath("issue-6362-background-busy.png") });
     await page.evaluate(() => (window as any).__agentsFixture.census(null));
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy — / Team 3");
+    await expect(state("m-one")).toHaveText("Activity unavailable");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await page.evaluate(() => (window as any).__agentsFixture.census(["pm-window", "agent-one"]));
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
+    await expect(state("m-one")).toHaveText("Working on #4777");
+    await expect(state("m-two")).toHaveText("Waiting");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-waiting")).toHaveText("1");
     await page.screenshot({ path: info.outputPath("issue-6362-shared-census.png") });
@@ -101,35 +104,38 @@ test.describe("Agents approved baseline", () => {
     // The PM is live and RUNNING, outside the implementation member pool.
     await page.evaluate(() => (window as any).__agentsFixture.census(["pm-window"]));
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 0 / Team 3");
+    await openRail(page, "agents");
+    await expect(state("m-one")).toHaveText("Waiting");
 
     // An assigned idle child is still Busy while its runtime is counted as IDLE.
     await page.evaluate(() => {
       (window as any).__agentsFixture.activityFor("s-one", 1);
       (window as any).__agentsFixture.status("agent-one", "idle");
     });
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
+    await expect(state("m-one")).toHaveText("Working on #4777");
+    await expect(state("m-two")).toHaveText("Waiting");
     await expect(page.locator("#op-strip-running")).toHaveText("2");
     await expect(page.locator("#op-strip-idle")).toHaveText("1");
     await page.evaluate(() => (window as any).__agentsFixture.workspaceStatus("waiting"));
     await expect(page.locator("#op-strip-waiting")).toHaveText("2");
     await page.evaluate(() => (window as any).__agentsFixture.status("agent-one", "running"));
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
+    await openRail(page, "agents");
+    await expect(state("m-one")).toHaveText("Working on #4777");
+    await expect(state("m-two")).toHaveText("Waiting");
 
     // A Issues reservation retains its slot without inventing a live member.
     await page.evaluate(() => {
       (window as any).__agentsFixture.census([]);
       (window as any).__agentsFixture.monitorActive(1);
     });
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 0 / Team 3");
+    await expect(state("m-one")).toHaveText("Waiting");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 0 queued · 1 of 3 active");
   });
 
-  test("Issue #7035 Agents lists slot-occupying review windows and counts them as busy", async ({ page }, info) => {
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
+  test("Issue #7035 Agents lists the review windows that hold a slot", async ({ page }, info) => {
+    await openRail(page, "agents");
     const reviews = roster(page).getByRole("list", { name: "Review windows" });
     await expect(reviews).toBeHidden();
     await page.evaluate(() => (window as any).__agentsFixture.reviewWindow(4000));
@@ -138,7 +144,6 @@ test.describe("Agents approved baseline", () => {
     await expect(row.locator("h3")).toHaveText("Uta");
     await expect(row.locator(".roster-purpose")).toHaveText("Review · Issue #4000");
     await expect(row.locator(".roster-state")).toHaveText("Reviewing #4000");
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 3 / Team 3");
     const button = await row.locator("button").elementHandle();
     await button.focus();
     await page.evaluate(() => (window as any).__agentsFixture.updateReview(4001, 1));
@@ -162,7 +167,7 @@ test.describe("Agents approved baseline", () => {
       await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi!.bufferText("review-window"))).toContain("Review output");
       await terminal.locator(".xterm-helper-textarea").press("r");
       expect((await sent(page)).some(message => message.kind === "terminal_input" && message.id === "review-window" && message.data === "r")).toBe(true);
-      await chooseInNavigation(page, "[data-destination=agents]");
+      await openRail(page, "agents");
       await expectNoHorizontalOverflow(page, ".agents-surface");
       await page.screenshot({ path: info.outputPath(`review-navigation-${width}.png`) });
     }
@@ -170,15 +175,13 @@ test.describe("Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("issue-7035-review-windows.png") });
     await page.evaluate(() => (window as any).__agentsFixture.bindReviewer());
     await expect(reviews).toBeHidden();
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 3 / Team 3");
     const reviewer = roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-purpose');
     await expect(reviewer).toContainText("Review · Issue #4000");
     await reviewer.click();
     await expect(agentTerminal(page, "review-window")).toBeVisible();
-    await chooseInNavigation(page, "[data-destination=agents]");
+    await openRail(page, "agents");
     await page.evaluate(() => (window as any).__agentsFixture.census(["pm-window", "agent-one"]));
     await expect(reviews).toBeHidden();
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
   });
 
   test("a member's row and its current work open the same live terminal, also when its text changes under a held key", async ({ page }) => {
@@ -189,7 +192,7 @@ test.describe("Agents approved baseline", () => {
     await expect.poll(async () => (await sent(page)).filter(message => message.kind === "terminal_input").map(message => message.data)).toEqual(["\u001b", "q"]);
     const row = roster(page).locator('.roster-row[data-member-id="m-one"]'), now = roster(page).locator(".roster-now button");
     const openRoster = async () => {
-      await chooseInNavigation(page, "[data-destination=agents]");
+      await openRail(page, "agents");
       await row.locator("h3").click();
       await openRail(page, "agents");
     };
@@ -214,40 +217,32 @@ test.describe("Agents approved baseline", () => {
     }
   });
 
-  test("Project assignments retain focused buttons across additions and removals and release them on disposal", async ({ page }) => {
+  test("A current-work control rejects the successor of the session it was drawn for", async ({ page }) => {
     const result = await page.evaluate(async () => {
       const load = (path: string) => import(path);
       const { createAgentsSurface } = await load("/agents-surface.js");
       const { createUiStateStore } = await load("/ui-state-store.js");
       const frames = new Set<() => void>();
       const options = { scheduleFrame(fn: () => void) { frames.add(fn); return () => frames.delete(fn); } };
-      const foreign = { project_key: "other", project_name: "Beta", session_id: "remote" };
       const local = { project_key: "here", project_name: "Alpha", session_id: "s1" };
       const member = { member_id: "one", name: "One", assignment: { session_id: "s1" } };
       const roster = (active_assignments: typeof local[]) => ({ project_key: "here", revision: 1, members: [{ ...member, active_assignments }] });
-      const rosterModel = createUiStateStore(roster([foreign]), options);
+      const rosterModel = createUiStateStore(roster([local]), options);
       const activityModel = createUiStateStore({ agents: [{ window_id: "w", session_id: "s1", runtime_incarnation: 4 }], count: 1 }, options);
       const windowCatalogModel = createUiStateStore({ catalog: { appState: { tabs: [{ workspace: {
         windows: [{ id: "w", session_id: "s1", agent_member_id: "one" }],
       } }] } } }, options);
       const actions: string[] = [];
       const surface = createAgentsSurface({ document, rosterModel, activityModel, windowCatalogModel,
-        onOpenWork: ({ session_id }: { session_id: string }) => actions.push(session_id),
-        onNavigateProject: (project: string) => actions.push(project) });
+        onOpenWork: ({ session_id }: { session_id: string }) => actions.push(session_id) });
       document.body.append(surface.element);
-      surface.setView("ledger");
-      const button = (key: string) => surface.element.querySelector(`[data-assignment-project="${key}"]`);
-      const original = button("other");
+      const button = () => surface.element.querySelector('[data-assignment-project="here"]');
+      const original = button();
       original.focus();
-      const update = (items: typeof local[]) => {
-        rosterModel.update(() => roster(items));
-        for (const frame of [...frames]) { frames.delete(frame); frame(); }
-        return original === button("other") && document.activeElement === original;
-      };
-      const added = update([local, foreign]);
-      button("here").click();
-      const removed = update([foreign]);
-      button("other").click();
+      rosterModel.update(() => ({ ...roster([{ ...local, project_name: "Renamed" }]), revision: 2 }));
+      for (const frame of [...frames]) { frames.delete(frame); frame(); }
+      const kept = original === button() && document.activeElement === original;
+      button().click();
 
       const terminal = surface.element.querySelector(".roster-open");
       activityModel.update(() => ({ agents: [{ window_id: "w", session_id: "s1", runtime_incarnation: 5 }], count: 1 }));
@@ -263,9 +258,9 @@ test.describe("Agents approved baseline", () => {
       windowCatalogModel.update(() => ({ catalog: { appState: {} } }));
       const left = surface.element.querySelectorAll("[data-assignment-project]").length;
       surface.element.remove();
-      return { added, removed, actions, replaced, released, left, pending: frames.size };
+      return { kept, actions, replaced, released, left, pending: frames.size };
     });
-    expect(result).toEqual({ added: true, removed: true, actions: ["s1", "other", "s1"], replaced: true, released: true, left: 0, pending: 0 });
+    expect(result).toEqual({ kept: true, actions: ["s1", "s1"], replaced: true, released: true, left: 0, pending: 0 });
   });
 
   test("Assignment history retains updated sessions and clears activity notices on disposal", async ({ page }) => {
@@ -279,21 +274,12 @@ test.describe("Agents approved baseline", () => {
       const windowCatalogModel = createUiStateStore({ catalog: { appState: {} } });
       const surface = createAgentsSurface({ document, rosterModel, activityModel, windowCatalogModel });
       document.body.append(surface.element);
-      surface.setView("ledger");
       const row = () => surface.element.querySelector(".roster-history li");
       const original = row();
-      const heading = surface.element.querySelector(".roster-detail-heading h3");
-      const id = surface.element.querySelector(".roster-member-id");
-      const reasoning = surface.element.querySelector("[data-effective-reasoning]");
-      const defaultShown = reasoning.getBoundingClientRect().height > 0 && reasoning.textContent === "Reasoning at launch: tool default.";
-      const visible = heading.textContent === "One" && id.title === "one" && id.getBoundingClientRect().height > 0;
-      rosterModel.update(() => ({ revision: 2, members: [{ ...member, name: "Two", traits: { dedicated_pm: true, reasoning_level: "high" }, history: [{ ...member.history[0], title: "Updated" }] }] }));
+      rosterModel.update(() => ({ revision: 2, members: [{ ...member, name: "Two", history: [{ ...member.history[0], title: "Updated" }] }] }));
       surface.sync();
-      const retained = original === row() && row().textContent.includes("Updated")
-        && defaultShown && reasoning.isConnected && reasoning.textContent === "Reasoning at launch: High, from Traits."
-        && visible && heading.isConnected && heading.textContent === "Two";
+      const retained = original === row() && row().textContent.includes("Updated");
       const notice = () => surface.element.querySelector(".roster-detail p.roster-description");
-      surface.setView("project");
       const activity = (count: number | null) => {
         activityModel.update(() => ({ agents: [], count }));
         surface.sync();
@@ -308,7 +294,7 @@ test.describe("Agents approved baseline", () => {
       const recovered = activity(0) === null;
       const restored = activity(null)?.textContent;
       surface.dispose();
-      const cleared = row() === null && notice() === null && !heading.isConnected && !id.isConnected && !reasoning.isConnected;
+      const cleared = row() === null && notice() === null;
       surface.element.remove();
       return { retained, ordered, stable, recovered, restored, cleared };
     });
@@ -353,23 +339,10 @@ test.describe("Agents approved baseline", () => {
   test("Team/Past, revision readback, idle-safe links and 400px layouts retain the approved roster", async ({ page }, info) => {
     await openRail(page, "agents");
     await expect(roster(page).getByRole("tab", { name: "Team", exact: true })).toHaveAttribute("aria-selected", "true");
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await expect(roster(page).locator(".roster-count")).toHaveText("3");
-    await expect(roster(page).locator(".roster-capacity-value")).toHaveText("3");
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Recommended capacity 6");
+    await expect(roster(page).locator(".roster-row")).toHaveCount(3);
     await expect(roster(page).locator(".roster-detail .roster-stat")).toHaveCount(4);
-    // Issue #7647 AC-3: a member has no tool, model or reasoning of its own.
-    await expect(roster(page).locator(".roster-detail-heading")).toContainText("Member since 2026-10-20");
-    await expect(roster(page).locator(".roster-detail-heading")).not.toContainText("Registered tool");
-    for (const label of ["Tool for new member", "Model for new member", "Reasoning for new member"])
-      await expect(roster(page).getByLabel(label, { exact: true })).toHaveCount(0);
-    for (const key of ["agent_id", "model", "reasoning"])
-      await expect(roster(page).locator(`.roster-detail [data-member-tuning-field="${key}"]`)).toBeHidden();
-    await expect(roster(page).locator(".roster-description[data-ledger-only]").first()).toContainText("available execution environments");
-    await expect(roster(page).locator(".roster-detail-heading")).not.toContainText("Fixture model");
-    await expect(roster(page).locator(".roster-saved-settings")).toHaveCount(0);
-    await expect(roster(page).locator(".roster-detail")).not.toContainText("saved-manual-model");
-    await openRail(page, "agents");
+    await expect(roster(page)).not.toContainText("saved-manual-model");
+    await expect(roster(page).locator("input, .roster-row [data-action]"), "agents are not edited here").toHaveCount(0);
     await expect(roster(page).locator(".roster-current-start")).toHaveText("Started: 2026-10-23 00:00");
     await expect(roster(page).locator(".roster-current-config")).toHaveText("Recorded name: Launch author · Tool: codex · Recorded model: launch-model");
     expect(await roster(page).locator(".roster-history li").allTextContents()).toEqual([
@@ -377,7 +350,7 @@ test.describe("Agents approved baseline", () => {
     ]);
     await page.screenshot({ path: info.outputPath("agents-approved-team.png") });
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').focus(); await page.keyboard.press("Enter");
-    await expect(roster(page).locator(".roster-detail h3")).toHaveText("Cedar");
+    await expect(roster(page).locator('.roster-row[data-member-id="m-idle"]')).toHaveAttribute("aria-selected", "true");
     await expect(roster(page).locator('.roster-row[data-member-id="m-idle"]')).toBeFocused();
     await expect(roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-purpose')).not.toHaveAttribute("role", "button");
     expect(await roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-purpose').evaluate(node => node.tagName)).toBe("SPAN");
@@ -393,17 +366,13 @@ test.describe("Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-past tbody tr")).toContainText("2026-10-20");
     await page.screenshot({ path: info.outputPath("agents-approved-past.png") });
     await roster(page).getByRole("tab", { name: "Team", exact: true }).click();
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await roster(page).getByLabel("Name for new member", { exact: true }).fill("Dahlia");
-    await roster(page).locator('.roster-capacity [data-action="add"]').click();
-    await expect(roster(page).locator(".roster-count")).toHaveText("4");
-    await expect(roster(page).locator(".roster-capacity-value")).toHaveText("4");
-    expect(await page.evaluate(() => (window as any).__agentsFixture.members.find(member => member.agent_member_id === "m-added").agent_id)).toBe("codex");
     // This is the fixture WebSocket roster, not a native backend Session.
     await page.evaluate(() => {
       const fixture = (window as any).__agentsFixture;
-      const member = fixture.members.find((value: any) => value.agent_member_id === "m-added");
-      member.enabled = false; // Legacy roster data must never hide a registered member.
+      // Legacy roster data must never hide a recorded agent.
+      const member = { agent_member_id: "m-added", agent_id: "codex", name: "Dahlia", enabled: false, assignment: null,
+        created_at: "2026-10-25T00:00:00Z", history: [] } as any;
+      fixture.members.push(member);
       member.saved_manual_profile = { agent_id: "codex", agent_member_id: "m-added", model: "retained-model", reasoning: "high", runtime_target: "Host", skip_permissions: false };
       member.saved_implementation_core = { agent_id: "codex", model: "retained-model", reasoning: "high", version: null, fast_mode: false };
       member.saved_implementation_core_revision = "core-added-1";
@@ -426,16 +395,11 @@ test.describe("Agents approved baseline", () => {
     const added = roster(page).locator('.roster-row[data-member-id="m-added"]');
     await expect(added.locator(".roster-state")).toHaveText("Waiting");
     await expect(added.locator(".roster-purpose")).toHaveText("Waiting for the next issue");
-    await expect(roster(page).getByRole("button", { name: /Rest member|Reactivate/ })).toHaveCount(0);
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4");
-    const mutations = (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read");
-    expect(mutations.map(message => [message.action, message.expected_revision])).toEqual([[{ kind: "add", name: "Dahlia" }, 3]]);
-    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
+    const changes = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read");
+    expect(await changes()).toEqual([]);
     await page.evaluate(() => (window as any).__agentsFixture.census(null));
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy —");
     await expect(added).toBeVisible();
     await page.evaluate(() => (window as any).__agentsFixture.census(["agent-one", "agent-two", "pm-window"]));
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2");
 
     await roster(page).locator('.roster-row[data-member-id="m-one"]').click();
     await roster(page).locator(".roster-now button").evaluate(button => {
@@ -446,83 +410,62 @@ test.describe("Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-now, .roster-row[data-member-id='m-one'] .roster-current")).toHaveCount(0);
     await page.evaluate(() => (window as any).__agentsFixture.error("Roster readback unavailable"));
     await expect(roster(page).locator(":scope > .roster-error")).toHaveText("Roster readback unavailable");
-    await expect(roster(page).locator(".roster-count")).toHaveText("4");
+    await expect(roster(page).locator(".roster-row")).toHaveCount(4);
 
     await page.setViewportSize({ width: 400, height: 1000 });
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("agents-approved-400.png") });
-    // The roster itself has no tabs: Past is on the project's agent history.
-    await openRail(page, "agents");
     await roster(page).getByRole("tab", { name: "Past", exact: true }).click();
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await roster(page).getByRole("tab", { name: "Team", exact: true }).click();
     await added.click();
     await expect(added).toHaveAttribute("aria-selected", "true");
     await page.reload();
-    await chooseInNavigation(page, "[data-destination=agents]");
+    await openRail(page, "agents");
     await expect(added).toBeVisible();
     await expect(added.locator(".roster-state")).toHaveText("Waiting");
     expect(await page.evaluate(() => (window as any).__agentsFixture.members.find(member => member.agent_member_id === "m-added"))).toEqual(registeredRecord);
     await expect(added).toHaveAttribute("aria-selected", "true");
-    await expect(roster(page).locator(".roster-detail h3")).toHaveText("Dahlia");
-    const beforeReconnect = (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read");
+    await expect(added.locator("h3")).toHaveText("Dahlia");
     const readyBeforeReconnect = (await sent(page)).filter(message => message.kind === "frontend_ready").length;
     await page.evaluate(() => (window as any).__agentsFixture.reconnectCatalogs());
     await expect.poll(() => page.evaluate(() => (window as any).__agentsFixture.sent.filter(message => message.kind === "frontend_ready").length)).toBeGreaterThan(readyBeforeReconnect);
     await expect(added).toHaveAttribute("aria-selected", "true");
     expect(await page.evaluate(() => (window as any).__agentsFixture.members.find(member => member.agent_member_id === "m-added"))).toEqual(registeredRecord);
-    expect((await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read")).toEqual(beforeReconnect);
+    expect(await changes()).toEqual([]);
     expect(await roster(page).locator(".roster-history li").allTextContents()).toEqual([
       expect.stringContaining("Later retained"), expect.stringContaining("Earlier retained"),
     ]);
-    await expect(roster(page).locator(".roster-count")).toHaveText("4");
-    await expect(roster(page).locator(".roster-capacity-value")).toHaveText("4");
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4");
+    await expect(roster(page).locator(".roster-row")).toHaveCount(4);
     expect(await roster(page).locator(".roster-row").evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset.memberId)))
       .toEqual(["m-one", "m-two", "m-idle", "m-added"]);
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await added.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("agents-registered-reload-400.png") });
-    // The collision route reveals the registered identity without a write.
-    const beforeCollision = (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read");
-    await roster(page).getByLabel("Name for new member", { exact: true }).fill(" DAHLIA ");
-    const conflict = roster(page).locator("#roster-registration-error");
-    await expect(conflict).toContainText("Dahlia is already registered");
-    await expect(roster(page).locator('.roster-capacity [data-action="add"]')).toBeDisabled();
-    await conflict.getByRole("button", { name: "Show member", exact: true }).click();
-    await expect(added).toBeFocused();
-    expect((await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read")).toEqual(beforeCollision);
     const busy = roster(page).locator('.roster-row[data-member-id="m-one"]');
     // Select by the name: the row center can be its current-work link (Issue #8512 removed the row stats).
     await busy.locator("h3").click();
-    const beforeWorkEnded = await sent(page);
     await expect(busy.locator(".roster-state")).toHaveText("Working on #4777");
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4 · Busy 2 / Team 4");
-    await openRail(page, "agents");
     await roster(page).locator(".roster-now button").click();
     await expect(main(page).locator(".task-talk")).toBeVisible();
     await page.evaluate(() => (window as any).__agentsFixture.census(["agent-two", "pm-window"]));
     await openRail(page, "agents");
     await expect(busy).toHaveAttribute("aria-selected", "true");
     await expect(busy.locator(".roster-state")).toHaveText("Waiting");
-    await expect(roster(page).locator(".roster-count")).toHaveText("4");
-    await expect(roster(page).locator(".roster-capacity-value")).toHaveText("4");
-    await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4 · Busy 1 / Team 4");
+    await expect(roster(page).locator(".roster-row")).toHaveCount(4);
     await expect(roster(page).locator(".roster-history")).toContainText("Later slice");
     await expect(roster(page).locator(".roster-now, .roster-detail .roster-open")).toHaveCount(0);
-    expect((await sent(page)).slice(beforeWorkEnded.length).filter(message => message.kind === "agent_roster" && message.action.kind !== "read")).toEqual([]);
+    expect(await changes()).toEqual([]);
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("agents-registered-after-work-400.png") });
-
   });
 
   // SPEC #6476 T-005g (AC-1): on a phone the Agents controls kept their
-  // desktop size (Team/Past 28px, settings, register, name and tool
-  // 31-32px), below a 44px tap target. Below 601px every control on Team and
+  // desktop size (Team/Past 28px), below a 44px tap target. Below 601px every control on Team and
   // Past is at least 44px; wider layouts keep their sizes.
   test("Agents controls are 44px tap targets on a phone and keep their desktop size", async ({ page }, info) => {
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await expect(roster(page).locator(".roster-count")).toHaveText("3");
+    await openRail(page, "agents");
+    await expect(roster(page).locator(".roster-row")).toHaveCount(3);
     const controls = ".agents-surface :is(button, input, select, textarea):visible";
     const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
       const box = node.getBoundingClientRect();
@@ -537,9 +480,8 @@ test.describe("Agents approved baseline", () => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       await openRail(page, "agents");
-      for (const tab of ["Past", "Team", "Roster"]) {
-        if (tab === "Roster") await chooseInNavigation(page, "[data-destination=agents]");
-        else await roster(page).getByRole("tab", { name: tab, exact: true }).click();
+      for (const tab of ["Past", "Team"]) {
+        await roster(page).getByRole("tab", { name: tab, exact: true }).click();
         const measured = await sizes();
         if (tab === "Past") expect(measured.map(control => control.name)).toEqual(["Team", "Past"]);
         else expect(measured.length, `${tab} has controls at ${width}px`).toBeGreaterThan(2);
@@ -551,93 +493,6 @@ test.describe("Agents approved baseline", () => {
         await page.screenshot({ path: info.outputPath(`agents-${tab.toLowerCase()}-${width}.png`) });
       }
     }
-  });
-
-  test("Agents registration needs no tool catalog and keeps the name draft across a reconnect", async ({ page }, info) => {
-    await page.evaluate(() => (window as any).__agentsFixture.holdCatalogs());
-    await chooseInNavigation(page, "[data-destination=agents]");
-    const name = roster(page).getByLabel("Name for new member", { exact: true });
-    const register = roster(page).locator('.roster-capacity [data-action="add"]');
-    await name.fill("Maple");
-    await expect(register).toBeEnabled();
-    await name.evaluate(node => { (window as any).__catalogDraftInput = node; });
-    await page.evaluate(() => (window as any).__agentsFixture.reconnectCatalogs());
-    await expect(register).toBeEnabled();
-    await expect(name).toHaveValue("Maple");
-    expect(await name.evaluate(node => node === (window as any).__catalogDraftInput)).toBe(true);
-    expect((await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read")).toEqual([]);
-    await page.screenshot({ path: info.outputPath("agents-reconnected-catalogs.png") });
-  });
-
-  test("inline member names preserve drafts, IME, current work and history through conflict retry", async ({ page }, info) => {
-    await chooseInNavigation(page, "[data-destination=agents]");
-    const name = roster(page).getByRole("textbox", { name: "Display name", exact: true });
-    const status = roster(page).locator(".roster-name-status");
-    const writes = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "rename");
-    const identity = await page.evaluate(() => (window as any).__agentsFixture.currentIdentity());
-    await page.evaluate(() => (window as any).__agentsFixture.deferRename());
-    await name.fill("Maple current");
-    await expect(status).toContainText("Saving");
-    await name.fill("Oak current");
-    expect(await writes()).toHaveLength(1);
-    await name.focus();
-    await page.evaluate(() => (window as any).__agentsFixture.workspaceStatus("idle"));
-    await expect(name).toBeFocused();
-    await expect(name).toHaveValue("Oak current");
-    // A rejected CAS can read back the requested name already saved by another
-    // writer. Confirm that result and continue the newer draft without Retry.
-    await page.evaluate(() => {
-      (window as any).__agentsFixture.renameElsewhere("Maple current");
-      (window as any).__agentsFixture.releaseRename();
-    });
-    await expect.poll(async () => (await writes()).length).toBe(2);
-    await page.evaluate(() => (window as any).__agentsFixture.releaseRename());
-    await expect(status).toHaveText("Saved");
-    await page.evaluate(() => (window as any).__agentsFixture.replayRename());
-    await expect(name).toHaveValue("Oak current");
-    await expect(status).toHaveText("Saved");
-    await expect(roster(page).getByRole("button", { name: "Retry name", exact: true })).toHaveCount(0);
-    await expect(roster(page).locator(":scope > .roster-error")).toBeHidden();
-    await expect(roster(page).locator(".roster-detail h3")).toHaveText("Oak current");
-    await name.fill("  ");
-    await expect(name).toHaveAttribute("aria-invalid", "true");
-    await name.fill(" BIRCH ");
-    await expect(name).toHaveAttribute("aria-invalid", "true");
-    expect(await writes()).toHaveLength(2);
-    await name.dispatchEvent("compositionstart");
-    await name.fill("楓");
-    expect(await writes()).toHaveLength(2);
-    await name.dispatchEvent("compositionend");
-    await expect.poll(async () => (await writes()).length).toBe(3);
-    await page.evaluate(() => (window as any).__agentsFixture.releaseRename());
-    await expect(status).toHaveText("Saved");
-    await name.fill("Draft after conflict");
-    await expect.poll(async () => (await writes()).length).toBe(4);
-    await page.evaluate(() => { (window as any).__agentsFixture.renameElsewhere("Remote name"); (window as any).__agentsFixture.releaseRename(); });
-    await expect(status).toContainText("changed");
-    await expect(name).toHaveValue("Draft after conflict");
-    await expect(roster(page).locator(".roster-detail h3")).toHaveText("Remote name");
-    await roster(page).getByRole("button", { name: "Retry name", exact: true }).click();
-    await expect.poll(async () => (await writes()).length).toBe(5);
-    await page.evaluate(() => (window as any).__agentsFixture.releaseRename());
-    await expect(status).toHaveText("Saved");
-    const renamedIdentity = await page.evaluate(() => (window as any).__agentsFixture.currentIdentity());
-    // The fixture's explicit status refresh is unrelated to the rename.
-    expect(renamedIdentity.agents).toEqual(identity.agents);
-    expect(renamedIdentity.assignments).toEqual(identity.assignments);
-    await openRail(page, "agents");
-    await expect(roster(page).locator(".roster-history-config")).toHaveText([
-      "Recorded name: — · Tool: — · Recorded model: —",
-      "Recorded name: Recorded author · Tool: claude · Recorded model: recorded-model",
-    ]);
-    await roster(page).getByRole("tab", { name: "Past", exact: true }).click();
-    await expect(roster(page).locator(".roster-past tbody")).toContainText("Earlier author");
-    await roster(page).getByRole("tab", { name: "Team", exact: true }).click();
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await page.setViewportSize({ width: 400, height: 1000 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
-    await name.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: info.outputPath("inline-name-400.png") });
   });
 
   test("#8920 explains why switching is disabled without requiring a reassignment", async ({ page }) => {
@@ -729,85 +584,21 @@ test.describe("Agents approved baseline", () => {
     await expect(plan(5004).getByRole("button", { name: "Reassign issue #5004", exact: true })).toBeInViewport();
     await page.screenshot({ path: info.outputPath("agents-plans-400.png") });
   });
-  // Issue #7646 AC-7: the Hub's header opens a project page on the ledger.
-  test("Issue #7646 a project page opened with ?view=agents shows the agent ledger", async ({ page }) => {
+  // Issue #7646 AC-7: a page can be opened on the project's agents.
+  test("Issue #7646 a project page opened with ?view=agents shows the agent history", async ({ page }) => {
     const url = new URL(page.url()); url.searchParams.set("view", "agents");
     await page.goto(url.href);
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     await expect(roster(page).locator('.roster-list[aria-label="Team members"] .roster-row').first()).toBeVisible();
     expect(new URL(page.url()).searchParams.has("view")).toBe(false);
   });
-  // Issue #7646: the header opens the ledger, its order is the assignee
-  // priority, and deletion follows the live Project Manager assignment.
-  test("Issue #7646 header opens the agent ledger with reorder and guarded deletion", async ({ page }, info) => {
-    await chooseInNavigation(page, '[data-destination="agents"]');
-    await expect(main(page)).toHaveAttribute("data-surface", "agents");
-    const order = () => roster(page).locator('.roster-list[aria-label="Team members"] .roster-row').evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.memberId));
-    const mutations = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && !["read", "set_pm_eligibility", "select_pm", "add"].includes(message.action.kind)).map(message => message.action);
-    expect(await order()).toEqual(["m-one", "m-two", "m-idle"]);
-    await expect(roster(page).getByRole("button", { name: "Move Aster up", exact: true })).toBeDisabled();
-    await expect(roster(page).getByRole("button", { name: "Move Cedar down", exact: true })).toBeDisabled();
-    await roster(page).getByRole("button", { name: "Move Cedar up", exact: true }).click();
-    await expect.poll(order).toEqual(["m-one", "m-idle", "m-two"]);
-    await expect(roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-order-position')).toHaveText("2");
-    expect(await mutations()).toEqual([{ kind: "move", member_id: "m-idle", direction: "up" }]);
-
-    const dialog = page.locator("#roster-delete-modal .modal-shell");
-    // Issue #8514: a member that cannot be deleted says why before any dialog.
-    const deleteAster = roster(page).getByRole("button", { name: "Delete Aster", exact: true });
-    await expect(deleteAster).toBeDisabled();
-    await expect(deleteAster).toHaveAttribute("aria-description", /Aster is assigned to work/);
-
-    const detail = roster(page).locator(".roster-detail");
-    await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
-    await expect(detail.locator('[data-action="pm-eligible"], [data-action="select-pm"]')).toHaveCount(0);
-    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
-    await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
-    await expect(detail.locator('[data-action="select-pm"]')).toBeHidden();
-    // Issue #7646 AC-6 (A-26): the project settings' PM row follows the
-    // designation.
-    await expect(page.locator('[data-role="pm-watching"]').first()).toContainText("Cedar is this device's Project Manager.");
-    await expect(roster(page).locator(".roster-fixed-pm .roster-row")).toHaveAttribute("data-member-id", "m-idle");
-    await expect(roster(page).locator(".roster-fixed-pm .roster-order")).toBeHidden();
-    await page.screenshot({ path: info.outputPath("agent-ledger-pm-guard.png") });
-
-    // Reassigning the Project Manager lifts the guard from the live state.
-    await roster(page).getByLabel("Name for new member", { exact: true }).fill("Dahlia");
-    await roster(page).locator('.roster-capacity [data-action="add"]').click();
-    await roster(page).locator('.roster-row[data-member-id="m-added"]').click();
-    await expect(detail.locator('[data-action="select-pm"]')).toHaveCount(0);
-    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-added"));
-    await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
-    await expect(page.locator('[data-role="pm-watching"]').first()).toContainText("Dahlia is this device's Project Manager.");
-    await roster(page).getByRole("button", { name: "Delete Cedar", exact: true }).click();
-    await expect(dialog.getByRole("heading")).toHaveText("Delete Cedar?");
-    await expect(dialog).toContainText("for every project");
-    await page.screenshot({ path: info.outputPath("agent-ledger-delete-confirm.png") });
-    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-    await expect(dialog).toBeHidden();
-    await expect.poll(order).toEqual(["m-one", "m-two"]);
-    expect(await mutations()).toEqual([{ kind: "move", member_id: "m-idle", direction: "up" }, { kind: "remove", member_id: "m-idle" }]);
-    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
-
-    // Application settings keep only a link to the ledger.
-    await openRail(page, "settings");
-    await page.locator('[data-settings-tab="pm"]').click();
-    const link = page.locator('[data-settings-panel="pm"] [data-action="open-agent-ledger"]');
-    await expect(link).toHaveText("Open agent ledger");
-    await expect(page.locator('[data-settings-panel]:not([data-settings-panel="issues"]) :is([data-action="move-up"], [data-action="remove"], [aria-label="Name for new member"])')).toHaveCount(0);
-    await link.click();
-    await expect(main(page)).toHaveAttribute("data-surface", "agents");
-    await page.setViewportSize({ width: 400, height: 900 });
-    await expectNoHorizontalOverflow(page, ".agents-surface");
-  });
 
   test("Issue #8623 offers a new PM conversation after a restore failure", async ({ page }, info) => {
-    await chooseInNavigation(page, '[data-destination="agents"]');
+    const panel = await openPmSettings(page);
     await page.evaluate(() => (window as any).__agentsFixture.pmRestoreFailure());
-    const panel = roster(page).locator('[data-role="pm-project-operations"]');
     const status = panel.locator('[data-role="pm-running-as"]');
     await expect(status).toContainText("The saved Session is no longer marked for restore");
-    await expect(status).toContainText("Restart with New Conversation in Agents");
+    await expect(status).toContainText("choose Restart with New Conversation there");
     const restart = panel.getByRole("button", { name: "Restart with New Conversation" });
     await expect(restart).toBeEnabled();
     await page.screenshot({ path: info.outputPath("pm-restore-failure.png") });
@@ -817,12 +608,12 @@ test.describe("Agents approved baseline", () => {
       .toEqual([{ kind: "restart_pm_agent", new_conversation: true }]);
   });
 
-  test("#8521 strip and Agent roster follow PM and project changes without another Monitor event", async ({ page }, info) => {
+  test("#8521 strip and Settings follow PM and project changes without another Monitor event", async ({ page }, info) => {
     await page.setViewportSize({ width: 1278, height: 800 });
-    await chooseInNavigation(page, "[data-destination=agents]");
+    const panel = await openPmSettings(page);
     const strip = page.locator("#op-strip-issue-monitor");
     const value = page.locator("#op-strip-issue-monitor-value");
-    const patrol = roster(page).locator('[data-role="pm-autonomy-status"]');
+    const patrol = panel.locator('[data-role="pm-autonomy-status"]');
     await page.evaluate(() => {
       const f = (window as any).__agentsFixture;
       f.setDedicatedPm("m-idle");
@@ -832,7 +623,6 @@ test.describe("Agents approved baseline", () => {
     await expect(patrol).toBeVisible();
     await expect(patrol).toHaveText("Autonomous loop active");
     await expect(strip).toHaveAttribute("title", /Autonomous loop active/);
-    const panel = roster(page).locator('[data-role="pm-project-operations"]');
     await page.evaluate(() => (window as any).__agentsFixture.pmStarting());
     const line = panel.locator('[data-role="pm-running-as"]');
     await expect(line).not.toContainText("Running as:");
@@ -856,31 +646,9 @@ test.describe("Agents approved baseline", () => {
     await expect(strip).toHaveAttribute("title", /Autonomous loop stopped with the project/);
   });
 
-  test("Issue #8506 keeps PM status in the operations panel across launch failure and reassignment", async ({ page }) => {
-    await page.setViewportSize({ width: 1278, height: 800 });
-    await openRail(page, "agents");
-    await expect(page.locator('[data-destination="agents"]')).toHaveText("Agent roster");
-    const agents = roster(page);
-    const row = agents.locator('.roster-row[data-member-id="m-idle"]');
-    const panel = agents.locator('[data-role="pm-project-operations"]');
-    await expect(row.locator(".roster-state")).toHaveText("Waiting");
-    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
-    await expect(panel.locator('[data-role="pm-running-as"]')).toContainText("Running as:");
-    await expect(row.locator(".roster-purpose")).toHaveText("Project Manager");
-    await expect(row.locator(".roster-state")).toBeHidden();
-    await page.evaluate(() => (window as any).__agentsFixture.pmRestoreFailure());
-    await expect(panel.locator('[data-role="pm-running-as"]')).toContainText("no longer marked for restore");
-    await expect(panel.locator('[data-role="pm-autonomy-status"]')).toBeHidden();
-    await expect(row.locator(".roster-state")).toBeHidden();
-    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-one"));
-    await expect(row.locator(".roster-state")).toHaveText("Waiting");
-    await expect(row.locator(".roster-state")).toBeVisible();
-  });
-
   test("Issue #8530 shows the PM restart refusal next to the repair action", async ({ page }, info) => {
-    await chooseInNavigation(page, '[data-destination="agents"]');
+    const panel = await openPmSettings(page);
     await page.evaluate(() => (window as any).__agentsFixture.pmRestoreFailure());
-    const panel = roster(page).locator('[data-role="pm-project-operations"]');
     page.once("dialog", dialog => dialog.accept());
     await panel.locator('[data-role="pm-restart"]').click({ timeout: 6000 });
     await expect.poll(async () => (await sent(page)).some(event => event.kind === "restart_pm_agent")).toBe(true);
@@ -891,9 +659,8 @@ test.describe("Agents approved baseline", () => {
   });
 
   test("Issue #8553 repairs only the selected PM Session and confirms an overdue force stop", async ({ page }, info) => {
-    await chooseInNavigation(page, '[data-destination="agents"]');
+    const panel = await openPmSettings(page);
     await page.evaluate(() => (window as any).__agentsFixture.pmRecovery());
-    const panel = roster(page).locator('[data-role="pm-project-operations"]');
     await panel.getByRole("button", { name: "Repair PM registration" }).click();
     const register = panel.getByRole("button", { name: "Register selected Session" });
     await expect(register).toBeDisabled();
@@ -915,7 +682,7 @@ test.describe("Agents approved baseline", () => {
     await expect.poll(() => choices.evaluate(node => node.clientWidth)).toBeGreaterThan(200);
     await page.screenshot({ path: info.outputPath("pm-registration-repair.png") });
     await page.setViewportSize({width: 400, height: 1000});
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
+    await expectNoHorizontalOverflow(page, '[data-settings-panel="pm"]');
     page.once("dialog", dialog => dialog.accept());
     await register.click();
     await expect(register).toHaveCount(0);
@@ -946,288 +713,6 @@ test.describe("Agents approved baseline", () => {
     ]);
   });
 
-  test("Issue #7647 the ledger shows and saves an agent's fixed traits", async ({ page }, info) => {
-    await chooseInNavigation(page, '[data-destination="agents"]');
-    await expect(main(page)).toHaveAttribute("data-surface", "agents");
-    const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
-    await row.click();
-    const traits = roster(page).locator(".roster-detail [data-member-traits]");
-    const save = traits.getByRole("button", { name: "Save traits", exact: true });
-    const saved = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "set_traits").map(message => message.action);
-    await expect(traits.getByRole("heading", { name: "Traits", exact: true })).toBeVisible();
-    await expect(traits.getByLabel("Reasoning level", { exact: true })).toHaveValue("");
-    await expect(traits.getByLabel("Reasoning level", { exact: true }).locator("option")).toHaveText(["Tool default", "Low", "Standard", "High", "Max"]);
-    await expect(traits.getByLabel("Speed", { exact: true }).locator("option")).toHaveText(["Tool default", "Normal", "Fast", "Fastest"]);
-    await expect(traits).toContainText("saved for every tool");
-    await expect(save).toBeDisabled();
-    await expect(row.locator(".roster-row-traits")).toBeHidden();
-
-    await traits.getByLabel("Reasoning level", { exact: true }).selectOption("max");
-    await traits.getByLabel("Speed", { exact: true }).selectOption("fast");
-    await traits.getByLabel("Personality", { exact: true }).fill("Measure first, then change.\nReport blockers early.");
-    expect(await saved()).toEqual([]);
-    await expect(save).toBeEnabled();
-    await page.screenshot({ path: info.outputPath("agent-ledger-traits-draft.png") });
-    await save.click();
-    await expect(save).toBeDisabled();
-    expect(await saved()).toEqual([{ kind: "set_traits", member_id: "m-idle",
-      traits: { reasoning_level: "max", speed: "fast", personality: "Measure first, then change.\nReport blockers early." } }]);
-    await expect(row.locator(".roster-row-traits")).toHaveText("Reasoning Max · Speed Fast · Measure first, then change.");
-    await expect(traits.getByLabel("Personality", { exact: true })).toHaveValue("Measure first, then change.\nReport blockers early.");
-
-    // Each agent keeps its own traits, and the saved ones return with the agent.
-    await roster(page).locator('.roster-row[data-member-id="m-two"]').click();
-    await expect(traits.getByLabel("Reasoning level", { exact: true })).toHaveValue("");
-    await expect(traits.getByLabel("Personality", { exact: true })).toHaveValue("");
-    await row.click();
-    await expect(traits.getByLabel("Reasoning level", { exact: true })).toHaveValue("max");
-    await expect(traits.getByLabel("Speed", { exact: true })).toHaveValue("fast");
-
-    // Clearing a trait returns it to the tool's own setting.
-    await traits.getByLabel("Speed", { exact: true }).selectOption("");
-    await save.click();
-    await expect(row.locator(".roster-row-traits")).toHaveText("Reasoning Max · Measure first, then change.");
-    expect((await saved())[1].traits).toEqual({ reasoning_level: "max", personality: "Measure first, then change.\nReport blockers early." });
-    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
-    await page.screenshot({ path: info.outputPath("agent-ledger-traits-saved.png") });
-
-    await page.setViewportSize({ width: 400, height: 900 });
-    await expectNoHorizontalOverflow(page, ".agents-surface");
-    const box = await traits.getByLabel("Personality", { exact: true }).boundingBox();
-    expect(box!.height).toBeGreaterThanOrEqual(44);
-  });
-
-  test("Issue #7846 an agent can order environments and sees when deletion restores the project order", async ({ page }) => {
-    await chooseInNavigation(page, '[data-destination="agents"]');
-    const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
-    await row.click();
-    const panel = roster(page).getByRole("group", { name: "Execution environment priority" });
-    const priority = panel.getByRole("list", { name: "Execution environments in priority order" });
-    const picker = panel.getByLabel("Add an execution environment");
-    const add = panel.getByRole("button", { name: "Add to the end" });
-
-    await expect(panel).toContainText("Using the project's order");
-    await picker.selectOption("codex");
-    await add.click();
-    await expect(priority.getByRole("listitem")).toHaveCount(1);
-    const allow = priority.getByRole("checkbox", { name: "Allow downgrade for Codex pool" });
-    await expect(allow).not.toBeChecked();
-    await allow.check();
-    await picker.selectOption("claude");
-    await add.click();
-    await panel.getByRole("button", { name: "Move up Claude pool" }).click();
-    await expect(priority.locator(".project-environments__name")).toHaveText(["Claude pool", "Codex pool"]);
-    await expect(allow).toBeChecked();
-    await panel.getByRole("button", { name: "Remove Codex pool" }).click();
-    await expect(priority.locator(".project-environments__name")).toHaveText(["Claude pool"]);
-    expect((await sent(page)).filter(message => message.kind === "set_agent_execution_environments")).toEqual(
-      [["codex"], ["codex"], ["codex", "claude"], ["claude", "codex"], ["claude"]].map((environment_ids, index) => ({
-        kind: "set_agent_execution_environments", member_id: "m-idle", environment_ids,
-        downgrade_environment_ids: index > 0 && environment_ids.includes("codex") ? ["codex"] : [],
-      })),
-    );
-
-    await page.evaluate(() => (window as any).__agentsFixture.deleteEnvironment("claude"));
-    await expect(priority.getByRole("listitem")).toHaveCount(0);
-    await expect(row).toContainText("Returned to the project's order");
-    await expect(panel).toContainText("Returned to the project's order");
-    await expect(picker.locator("option")).toHaveText(["Codex pool"]);
-  });
-
-  test("Issue #7635 the ledger draws each agent's avatar and saves a chosen preset", async ({ page }, info) => {
-    await chooseInNavigation(page, '[data-destination="agents"]');
-    await expect(main(page)).toHaveAttribute("data-surface", "agents");
-    const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
-    const saved = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "set_avatar").map(message => message.action);
-    // A member with no avatar shows its initial, in every row.
-    await expect(row.locator(".roster-avatar")).toHaveText("C");
-    await expect(roster(page).locator('.roster-row[data-member-id="m-two"] .roster-avatar')).toHaveText("B");
-    await row.click();
-    const picker = roster(page).locator(".roster-detail [data-member-avatar]");
-    const heading = roster(page).locator(".roster-detail .roster-detail-heading > .roster-avatar");
-    await expect(picker.getByRole("radiogroup", { name: "Avatar" })).toBeVisible();
-    await expect(picker.getByRole("radio")).toHaveCount(8);
-    await expect(picker.getByRole("radio", { name: "Initial" })).toHaveAttribute("aria-checked", "true");
-
-    await picker.getByRole("radio", { name: "Fox" }).click();
-    await expect(row.locator(".roster-avatar")).toHaveText("🦊");
-    await expect(heading).toHaveText("🦊");
-    await expect(picker.getByRole("radio", { name: "Fox" })).toHaveAttribute("aria-checked", "true");
-    expect(await saved()).toEqual([{ kind: "set_avatar", member_id: "m-idle", avatar: { kind: "preset", preset_id: "fox" } }]);
-    await expect(roster(page).locator('.roster-row[data-member-id="m-two"] .roster-avatar')).toHaveText("B");
-    await page.screenshot({ path: info.outputPath("agent-ledger-avatar-preset.png") });
-
-    await picker.getByRole("radio", { name: "Initial" }).click();
-    await expect(row.locator(".roster-avatar")).toHaveText("C");
-    expect((await saved())[1]).toEqual({ kind: "set_avatar", member_id: "m-idle", avatar: { kind: "default" } });
-    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
-
-    await page.setViewportSize({ width: 400, height: 900 });
-    await expectNoHorizontalOverflow(page, ".agents-surface");
-  });
-
-  test("Issue #7636 the ledger uploads an avatar image, refuses a bad file and returns to a preset", async ({ page }, info) => {
-    await page.evaluate(() => (window as any).__agentsFixture.setRunningPmName("Cedar"));
-    await chooseInNavigation(page, '[data-destination="agents"]');
-    await expect(main(page)).toHaveAttribute("data-surface", "agents");
-    const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
-    const saved = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "set_avatar").map(message => message.action);
-    await row.click();
-    const picker = roster(page).locator(".roster-detail [data-member-avatar]");
-    const heading = roster(page).locator(".roster-detail .roster-detail-heading > .roster-avatar");
-    const file = picker.locator("input[type=file][data-avatar-file]");
-    const error = picker.locator(".roster-avatar-error");
-
-    // A file that is not an image is refused in place and saves nothing.
-    await file.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("not an image") });
-    await expect(error).toBeVisible();
-    await expect(error).toContainText("PNG, JPEG, WebP or GIF");
-    expect(await saved()).toEqual([]);
-    await expect(row.locator(".roster-avatar")).toHaveText("C");
-
-    // A wide image is cropped to a small square PNG and drawn everywhere.
-    const wide = await page.evaluate(() => {
-      const canvas = document.createElement("canvas"); canvas.width = 300; canvas.height = 200;
-      const context = canvas.getContext("2d")!; context.fillStyle = "#c0392b"; context.fillRect(0, 0, 300, 200);
-      context.fillStyle = "#2980b9"; context.fillRect(100, 50, 100, 100);
-      return canvas.toDataURL("image/png").split(",")[1];
-    });
-    await file.setInputFiles({ name: "me.png", mimeType: "image/png", buffer: Buffer.from(wide, "base64") });
-    await expect.poll(async () => (await saved()).length).toBe(1);
-    const upload = (await saved())[0];
-    expect(upload.member_id).toBe("m-idle");
-    expect(upload.avatar.kind).toBe("upload");
-    expect(upload.avatar.image).toMatch(/^data:image\/png;base64,/);
-    const size = await page.evaluate(src => new Promise<number[]>(resolve => { const img = new Image(); img.onload = () => resolve([img.naturalWidth, img.naturalHeight]); img.src = src; }), upload.avatar.image);
-    expect(size).toEqual([128, 128]);
-    await expect(error).toBeHidden();
-    for (const node of [row.locator(".roster-avatar img"), heading.locator("img"), picker.getByRole("radio", { name: "Upload image" }).locator("img")]) {
-      await expect(node).toHaveAttribute("src", upload.avatar.image);
-      await expect(node).toBeVisible();
-      await expect(node).toHaveJSProperty("naturalWidth", 128);
-    }
-    await expect(picker.getByRole("radio", { name: "Upload image" })).toHaveAttribute("aria-checked", "true");
-    await expect(row.locator(".roster-avatar img")).toHaveJSProperty("complete", true);
-    await page.screenshot({ path: info.outputPath("agent-ledger-avatar-upload.png") });
-
-    await openRail(page, "agents");
-    await expect(roster(page)).toHaveAttribute("data-view", "project");
-    await expect(row.locator(".roster-avatar img")).toBeVisible();
-    await expect(row.locator(".roster-avatar img")).toHaveAttribute("src", upload.avatar.image);
-    await chooseInNavigation(page, '[data-destination="agents"]');
-    await expect(roster(page)).toHaveAttribute("data-view", "ledger");
-    if (!(await picker.isVisible())) await row.click();
-
-    // A preset can be chosen again at any time.
-    await picker.getByRole("radio", { name: "Owl" }).click();
-    await expect(row.locator(".roster-avatar")).toHaveText("🦉");
-    await expect(row.locator(".roster-avatar img")).toHaveCount(0);
-    expect((await saved())[1]).toEqual({ kind: "set_avatar", member_id: "m-idle", avatar: { kind: "preset", preset_id: "owl" } });
-    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
-
-    await page.setViewportSize({ width: 400, height: 900 });
-    await expectNoHorizontalOverflow(page, ".agents-surface");
-    await openRail(page, "agents");
-    await expect(roster(page)).toHaveAttribute("data-view", "project");
-    await expect(row.locator(".roster-avatar")).toHaveText("🦉");
-    await expect(row.locator(".roster-avatar")).toBeVisible();
-  });
-
-  test("shared member and PM tuning retain identity, history and narrow layout", async ({ page }, info) => {
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
-    const detail = roster(page).locator('.roster-detail');
-    // Issue #7647 AC-3: an implementation member's ledger entry offers where
-    // it runs, but no tool, model or reasoning.
-    await expect(detail.locator('[data-member-tuning-field="model"]')).toBeHidden();
-    // #4777: permissions are not an agent's setting; the line below only says
-    // whether the tool can skip prompts.
-    await expect(detail.locator('[data-member-tuning-field="skip_permissions"]')).toHaveCount(0);
-    const permissionScope = detail.locator("[data-permissions-support]");
-    await expect(permissionScope).toContainText("unknown until the tool catalog loads");
-    await permissionScope.scrollIntoViewIfNeeded();
-    await expect(permissionScope).toBeVisible();
-    await page.screenshot({ path: info.outputPath("agent-permissions-scope.png") });
-    await detail.locator('[data-member-tuning-field="runtime_target"]').selectOption("Docker");
-    await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-    let writes = (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "set_tuning");
-    expect(writes).toHaveLength(1); expect(writes[0].action.member_id).toBe("m-idle");
-    expect(writes[0].action).not.toHaveProperty("agent_id"); expect(writes[0]).not.toHaveProperty("expected_revision");
-    await expect(detail.locator('[data-action="select-pm"]')).toHaveCount(0);
-    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
-    await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
-    await expect(roster(page).locator('.roster-row[data-member-id="m-idle"]')).toContainText("Project Manager");
-    await detail.locator('[aria-label="Display name"]').fill("Cedar PM");
-    await expect(detail.locator('.roster-name-status')).toHaveText("Saved");
-    await detail.locator('[data-member-tuning-field="model"]').fill("opusplan");
-    await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-    const pmWrites = (await sent(page)).filter(message => message.kind === "set_pm_launch_profile");
-    expect(pmWrites).toHaveLength(1); expect(pmWrites[0]).toMatchObject({ project_key: APP_PROJECT_KEY, member_id: "m-idle", model: "opusplan" });
-    expect(pmWrites[0].expected_profile_revision).toBeTruthy(); expect(pmWrites[0].request_id).toBeTruthy();
-    await page.evaluate(() => (window as any).__agentsFixture.pmUnknown());
-    await expect(detail.locator('[data-member-tuning-field="model"]')).toBeDisabled();
-    await expect(detail.locator('[data-member-tuning-field="model"]')).toHaveValue("opusplan");
-    await detail.locator('[data-action="reload-tuning"]').click();
-    await expect(detail.locator('[data-member-tuning-field="model"]')).toBeEnabled();
-    await openRail(page, "agents");
-    await expect(detail.locator('.roster-history').filter({ hasText: "Assignment history" })).toBeVisible();
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await page.setViewportSize({ width: 400, height: 1000 });
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
-    await detail.locator('[data-trait="reasoning_level"]').scrollIntoViewIfNeeded();
-    await expect(detail.locator('[data-trait="reasoning_level"]')).toBeInViewport();
-    await page.screenshot({ path: info.outputPath("agents-shared-pm-tuning-400.png") });
-  });
-
-  test("Issue #4777 the PM editor offers Ultrafast only when Codex reports it", async ({ page }, info) => {
-    await page.setViewportSize({ width: 400, height: 1000 });
-    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
-    await openRail(page, "agents");
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
-    const detail = roster(page).locator('.roster-detail');
-    const speed = detail.locator('[data-member-tuning-field="speed"]');
-    const support = detail.locator("[data-ultrafast-support]");
-    const reason = "Codex does not offer Ultrafast for tiered on this account.";
-    await page.evaluate(reason => (window as any).__agentsFixture.setCodexPm(reason), reason);
-    await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast"]);
-    await expect(support).toHaveText(reason);
-    await support.scrollIntoViewIfNeeded();
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
-    await page.screenshot({ path: info.outputPath("agents-ultrafast-unavailable-400.png") });
-    await page.evaluate(() => (window as any).__agentsFixture.setCodexPm(null, null));
-    await expect(support).toHaveText("Choose a model to see whether Codex offers Ultrafast for it.");
-    await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast"]);
-    await page.evaluate(() => (window as any).__agentsFixture.setCodexPm(null));
-    await expect(support).toBeHidden();
-    await speed.selectOption("ultrafast");
-    await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-    expect((await sent(page)).filter(message => message.kind === "set_pm_launch_profile").at(-1)).toMatchObject({ agent_id: "codex", codex_speed: "ultrafast" });
-    await page.evaluate(reason => (window as any).__agentsFixture.setCodexTiers(reason), reason);
-    await expect(speed).toHaveValue("ultrafast");
-    await expect(speed.locator('option[value="ultrafast"]')).toHaveText("Ultrafast (unavailable)");
-  });
-
-  test("Issue #9052 Traits name the model each tool starts for the chosen proficiency", async ({ page }, info) => {
-    await page.evaluate(() => (window as any).__agentsFixture.setCodexPm(null));
-    await openRail(page, "agents");
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
-    await page.setViewportSize({ width: 400, height: 1000 });
-    const detail = roster(page).locator('.roster-detail');
-    const proficiency = detail.locator('[data-trait="proficiency"]'), models = detail.locator("[data-level-models]");
-    await expect(models).toBeHidden();
-    await proficiency.selectOption("level_2");
-    await expect(models).toHaveText("Model for Level 2. Claude Code: opus. Codex: gpt-8-sol. Other tools use the model set in the tool. A higher level uses up the plan's limits faster; choose a lower level for this agent to save them.");
-    await proficiency.selectOption("level_3");
-    await expect(models).toContainText("Claude Code: fable. Codex: no model listed now.");
-    await models.scrollIntoViewIfNeeded();
-    await expect(models).toBeInViewport();
-    const [level, note] = [await proficiency.boundingBox(), await models.boundingBox()];
-    expect(note!.y - (level!.y + level!.height)).toBeLessThan(24);
-    await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
-    await page.screenshot({ path: info.outputPath("agents-proficiency-models-400.png") });
-  });
 });
 
 async function installAgentsBackend(page: Page) {
@@ -1379,27 +864,6 @@ async function installAgentsBackend(page: Page) {
             profile_revision: `pm-${pmProfileRevision}`, profile: pmProfile, message: success ? null : "Profile changed" }); this.emit(pmStatus());
         }
         if (message.kind === "agent_roster") {
-          if (message.action.kind === "set_tuning") {
-            const member = members.find(member => member.agent_member_id === message.action.member_id);
-            if (!member || member.saved_implementation_core_revision !== message.action.expected_core_revision) {
-              this.emit({ kind: "agent_roster_error", project_key: projectKey, request_id: message.request_id, message: "Core changed" }); return;
-            }
-            member.saved_implementation_core = { ...member.saved_implementation_core, model: message.action.model, reasoning: message.action.reasoning,
-              ...Object.fromEntries(["runtime_target"].filter(field => Object.hasOwn(message.action, field)).map(field => [field, message.action[field]])) };
-            revision++; member.saved_implementation_core_revision = `core-${member.agent_member_id}-${revision}`;
-            this.emit({ ...rosterSnapshot(), request_id: message.request_id }); return;
-          }
-          if (message.action.kind === "rename") {
-            if (deferredRename) pendingRename = message;
-            else applyRename(message);
-            return;
-          }
-          if (message.action.kind !== "read" && message.expected_revision !== revision) { rejectedRevisions.push(message); this.emit(rosterSnapshot()); return; }
-          if (message.action.kind === "add") { members.push({ agent_member_id: "m-added", agent_id: message.action.agent_id || "codex", name: message.action.name, pm_eligible: message.action.pm_eligible === true, created_at: "2026-10-25T00:00:00Z", last_issue_number: null, last_spec_number: null, assignment: null, provider: null, model: null, history: [], issue_count: 0, landed_count: 0, active_seconds: 0, tokens: 0 }); revision++; }
-          if (message.action.kind === "move") { const index = members.findIndex(member => member.agent_member_id === message.action.member_id), target = index + (message.action.direction === "up" ? -1 : 1); if (index >= 0 && target >= 0 && target < members.length) { [members[index], members[target]] = [members[target], members[index]]; revision++; } }
-          if (message.action.kind === "set_traits") { const member = members.find(member => member.agent_member_id === message.action.member_id); if (member) { member.traits = message.action.traits; revision++; } }
-          if (message.action.kind === "set_avatar") { const member = members.find(member => member.agent_member_id === message.action.member_id); if (member) { member.avatar = message.action.avatar; revision++; } }
-          if (message.action.kind === "remove") { const index = members.findIndex(member => member.agent_member_id === message.action.member_id); if (index >= 0 && members[index].agent_member_id !== pmMemberId && !members[index].assignment) { members.splice(index, 1); revision++; } }
           if (message.action.kind !== "read") sessionStorage.setItem("fixture:works-roster", JSON.stringify({ members, revision }));
           this.emit({ ...rosterSnapshot(), request_id: message.request_id });
           if (message.action.kind === "read" && pmMemberId) this.emit(pmStatus());
@@ -1481,12 +945,12 @@ async function installAgentsBackend(page: Page) {
         socket.emit({ ...pmStatus(), is_running: false, start_block: {
           kind: "launch_failed", reason: "The saved Session is no longer marked for restore",
           restart_clears_it: true,
-          required_operation: "Use Restart Project Manager in Agents to retry. If the saved conversation cannot be resumed, choose Restart with New Conversation in Agents.",
+          required_operation: "Use Restart Project Manager in Settings, under PM, to retry. If the saved conversation cannot be resumed, choose Restart with New Conversation there.",
         } });
       },
       restartRejected() {
         socket.emit({ kind: "pm_restart_rejected", project_key: pmStatus().project_key,
-          message: "Restart request declined. PM Session repo_hash mismatch. Use Repair PM registration in Agents." });
+          message: "Restart request declined. PM Session repo_hash mismatch. Use Repair PM registration in Settings, under PM." });
       },
       pmRecovery() {
         socket.emit({ ...pmStatus(), is_running: false, paused: true, start_block: {

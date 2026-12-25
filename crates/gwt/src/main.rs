@@ -11842,12 +11842,26 @@ fn main() -> std::io::Result<()> {
             let mut previous = BTreeMap::new();
             let mut memory_guard = gwt::machine_memory_guard::MachineMemoryGuard::default();
             let (mut places, mut settle_at) = (0, std::time::Instant::now());
+            let mut speed_is_settled = false;
+            // Before this version can add a project here (work-slots FR-025).
+            if let Err(error) = gwt::earlier_agents::settle_notice() {
+                tracing::warn!(%error, "whether agents were registered here is not known yet");
+            }
             loop {
                 std::thread::sleep(gwt::agent_capacity::CAPACITY_TICK_INTERVAL);
                 // The number of this computer and its places (work-slots FR-007).
                 // While a project cannot be read it is tried again each minute.
                 if settle_at <= std::time::Instant::now() {
                     settle_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    // The one speed (work-slots FR-017), taken over once.
+                    if !speed_is_settled {
+                        match gwt::earlier_agents::settle_speed() {
+                            Ok(()) => speed_is_settled = true,
+                            Err(error) => {
+                                tracing::warn!(%error, "the speed of this computer is not taken over yet");
+                            }
+                        }
+                    }
                     let settled =
                         gwt::machine_agent_settings::settle_worker_count().and_then(|policy| {
                             let count = policy.worker_count.filter(|count| *count != places);

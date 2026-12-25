@@ -23,7 +23,7 @@ const click = async node => {
 const FRAME = {
   ".app-head__nav": ["notifications"],
   ".app-side__main": ["home", "projects", "open"],
-  "#app-side-machine": ["environments", "agents", "settings", "updates"],
+  "#app-side-machine": ["environments", "settings", "updates"],
   "#app-side-pm": ["pm"],
   "#app-side-bug": ["bug"],
   ".app-tabs": ["tab-home", "tab-projects", "tab-tasks", "tab-notifications", "tab-more"],
@@ -51,7 +51,7 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "agents", "environments", "updates", "settings", "bug", "chat", "needs", "issues", "works", "index"]
+  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "bug", "chat", "needs", "issues", "works", "index"]
     .map(id => [id, () => calls.push(id)]));
   handlers.openTask = task => calls.push(["openTask", task.id]);
   const chrome = createAppChrome({ document, handlers, currentKey: KEY });
@@ -66,7 +66,7 @@ test("AC-1: the header lists its destinations in one fixed order and opens each 
   const { document, calls, item } = projectPage();
   assert.equal(document.querySelector(".app-head .app-head__brand").textContent, "gwt");
   for (const [part, ids] of Object.entries(FRAME)) assert.deepEqual(drawn(document, part), ids, part);
-  const own = ["pm", "notifications", "projects", "open", "agents", "environments", "updates", "bug", "chat", "needs", "issues"];
+  const own = ["pm", "notifications", "projects", "open", "environments", "updates", "bug", "chat", "needs", "issues"];
   for (const id of own) item(id).click();
   assert.deepEqual(calls, own);
   for (const id of ["home", "tab-home", "tab-projects", "tab-notifications", "project-settings"]) item(id).click();
@@ -194,16 +194,16 @@ test("AC-2: a destination the page cannot open stays visible, disabled, and expl
   const page = chrome.mountPage();
   document.body.append(page.header, page.side, page.footer, page.tabs);
   const item = id => document.querySelector(`[data-destination="${id}"]`);
-  const agents = item("agents");
-  assert.equal(agents.getAttribute("aria-disabled"), "true");
-  assert.equal(agents.disabled, false, "the entry stays focusable so its reason can be reached");
-  assert.match(agents.getAttribute("title"), /Open a project/);
-  assert.match(agents.getAttribute("aria-label"), /^Agent roster\. Unavailable: /);
-  await click(agents);
+  const updates = item("updates");
+  assert.equal(updates.getAttribute("aria-disabled"), "true");
+  assert.equal(updates.disabled, false, "the entry stays focusable so its reason can be reached");
+  assert.match(updates.getAttribute("title"), /Open a project/);
+  assert.match(updates.getAttribute("aria-label"), /^gwt updates\. Unavailable: /);
+  await click(updates);
   assert.deepEqual(calls, []);
   const popover = document.querySelector('body > .app-head-popover[role="status"]');
   assert.match(popover.textContent, /Open a project/, "the reason is shown where the entry was chosen");
-  await click(agents);
+  await click(updates);
   assert.equal(document.querySelector(".app-head-popover"), null, "choosing it again dismisses the reason");
   for (const id of ["pm", "projects"]) {
     assert.equal(item(id).hasAttribute("aria-disabled"), false, id);
@@ -227,7 +227,7 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   assert.deepEqual(drawn(document, ".app-tools"), FRAME["#app-side-machine"]);
   assert.deepEqual(drawn(document, ".app-side__pm"), ["pm", "bug"]);
   assert.equal(document.querySelector(".project-screens"), null, "a page without a project has no project tabs");
-  for (const id of ["pm", "notifications", "projects", "open", "agents", "environments", "updates", "settings", "bug", "tab-projects"]) {
+  for (const id of ["pm", "notifications", "projects", "open", "environments", "updates", "settings", "bug", "tab-projects"]) {
     assert.equal(item(id).getAttribute("aria-disabled"), "true", id);
     assert.match(item(id).getAttribute("title"), /Open a project/, id);
   }
@@ -262,11 +262,11 @@ test("the phone's Projects tab counts every waiting decision", () => {
   chrome.setPm({ decisions: 0 });
   assert.equal(count().hidden, true);
 
-  chrome.setActiveSurface("agents");
-  assert.equal(item("agents").getAttribute("aria-current"), "page");
+  chrome.setActiveSurface("updates");
+  assert.equal(item("updates").getAttribute("aria-current"), "page");
   for (const surface of ["issues", "themes", "task"]) {
     chrome.setActiveSurface(surface);
-    assert.equal(item("agents").hasAttribute("aria-current"), false);
+    assert.equal(item("updates").hasAttribute("aria-current"), false);
     assert.equal(item("issues").getAttribute("aria-current"), "page", surface);
   }
 });
@@ -343,32 +343,4 @@ test("AC-3: the header is one row that scrolls sideways when it must", async () 
   const row = componentsCss.match(/\.app-head__row\s*\{[^}]*\}/)?.[0] || "";
   assert.match(row, /flex-wrap:\s*nowrap/, "entries never wrap onto another row");
   assert.match(row, /overflow-x:\s*auto/, "entries that do not fit scroll sideways");
-});
-
-// Issue #7646 AC-6 (A-26, items 44 and 100): the footer and the project
-// settings name the PM the ledger designates for this project, not a stale
-// window, and follow a reassignment.
-test("the project's PM is the ledger's designation, ahead of the running window", async () => {
-  const { projectPm } = await import("../app-chrome.js");
-  const roster = { project_key: "p1", revision: "1", members: [
-    { member_id: "a", name: "Aoi", avatar: { kind: "preset", preset: "owl" } },
-    { member_id: "h", name: "Hikari", pm_project_key: "p1" },
-    { member_id: "o", name: "Other", pm_project_key: "p2" },
-  ] };
-  assert.deepEqual(projectPm(roster, { agent_name: "Aoi" }), { name: "Hikari", avatar: undefined });
-  const dedicated = { ...roster, members: [...roster.members, { member_id: "d", name: "Dedicated", traits: { dedicated_pm: true } }] };
-  assert.deepEqual(projectPm(dedicated, { agent_name: "Hikari" }), { name: "Dedicated", avatar: undefined });
-  const reassigned = { ...roster, members: roster.members.map(member => ({ ...member, pm_project_key: member.member_id === "a" ? "p1" : member.pm_project_key === "p1" ? undefined : member.pm_project_key })) };
-  assert.deepEqual(projectPm(reassigned, { agent_name: "Hikari" }), { name: "Aoi", avatar: { kind: "preset", preset: "owl" } });
-  // A loaded ledger without a designation falls back to the running PM window.
-  assert.deepEqual(projectPm({ project_key: "p1", revision: "1", members: [] }, { agent_name: "Aoi" }), { name: "Aoi", avatar: null });
-  assert.deepEqual(projectPm({ project_key: "p1", revision: "1", members: [] }, null), { name: "", avatar: null });
-});
-
-// Issue #8012: on reload the PM window's catalog name painted first and the
-// ledger's PM replaced it later. Until the ledger loads, the PM stays unnamed.
-test("the PM stays unnamed until the ledger loads", async () => {
-  const { projectPm } = await import("../app-chrome.js");
-  assert.deepEqual(projectPm({ project_key: "p1", revision: null, members: [] }, { agent_name: "Hikari" }), { name: "", avatar: null });
-  assert.deepEqual(projectPm(null, { agent_name: "Hikari" }), { name: "", avatar: null });
 });

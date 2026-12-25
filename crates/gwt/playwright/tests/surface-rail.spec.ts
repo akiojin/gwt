@@ -10,6 +10,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { openPmSettings, openPmTerminal } from "./_helpers/pm-settings";
 
 // browser-check supplies an isolated checkout server; fixture mode remains
 // useful for fast development while both modes exercise the same UI code.
@@ -36,7 +37,7 @@ test.describe("Surface rail", () => {
     viewport: { width: 1440, height: 900 },
   });
 
-  test("Issue #8708 keeps project navigation local after visiting the shared ledger", async ({ page }) => {
+  test("Issue #8708 keeps project navigation local after visiting a shared screen", async ({ page }) => {
     const errors = captureBrowserErrors(page);
     await installSurfaceAssets(page);
     await installSurfaceRailBackend(page);
@@ -44,10 +45,8 @@ test.describe("Surface rail", () => {
     await expect(windowById(page, "logs-window")).toBeVisible();
     const rail = page.locator(".project-screens");
     await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Agent history", "Specs", "Search", "Branches", "Logs", "Env vars", "Settings"]);
-    await chooseInNavigation(page, '[data-destination="agents"]');
-    await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
     await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-    await expect(page.locator('.agents-surface[data-view="project"]')).toBeVisible();
+    await expect(page.locator('.agents-surface')).toBeVisible();
     await expect(rail.locator('[data-surface="agents"]')).toHaveAttribute("aria-current", "page");
     await chooseInNavigation(page, '[data-destination="environments"]');
     await expect(rail.locator('[aria-current="page"]')).toHaveCount(0);
@@ -193,7 +192,6 @@ test.describe("Surface rail", () => {
       if (id === "pm-window") {
         const header = content.locator(".titlebar");
         await expect(header.locator(':scope > [data-action="pm-home"]:first-child')).toBeVisible();
-        await expect(header.locator(':scope > [data-action="pm-agents"]:nth-child(2)')).toBeVisible();
         const before = await content.boundingBox();
         await header.click();
         const box = await header.boundingBox();
@@ -301,7 +299,7 @@ test.describe("Surface rail", () => {
     });
   }
 
-  test("PM owns only its terminal and opens the Agent roster across reload with nearby agents and Start Work", async ({ page }, testInfo) => {
+  test("PM owns only its terminal, and Settings opens it across reload with nearby agents and Start Work", async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     page.on("pageerror", error => errors.push(String(error)));
@@ -310,9 +308,7 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     const main = page.getByRole("region", { name: "Main pane", exact: true });
     const openPm = async () => {
-      await chooseInNavigation(page, "[data-destination=agents]");
-      await expect(main.locator(".agents-surface")).toHaveAttribute("data-view", "ledger");
-      await page.getByRole("button", { name: "Open PM terminal" }).click();
+      await openPmTerminal(page);
     };
     const expectPm = async () => {
       await expect(main).toHaveAttribute("data-surface", "pm");
@@ -330,9 +326,9 @@ test.describe("Surface rail", () => {
     } }));
     await expectPm();
     await main.locator('[data-id="pm-window"] .xterm').evaluate(node => { (window as any).__ownedPmTerminal = node; });
-    const operations = main.locator('.agents-surface [data-role="pm-project-operations"]');
+    const operations = main.locator('[data-settings-panel="pm"]');
     const expectPmOperations = async () => {
-      await expect(main).toHaveAttribute("data-surface", "agents");
+      await expect(main).toHaveAttribute("data-surface", "settings");
       await expect(operations).toBeVisible();
       await expect(windowById(page, "pm-window")).toBeHidden();
       await expect(operations.locator('[data-action="close"]')).toHaveCount(0);
@@ -340,39 +336,28 @@ test.describe("Surface rail", () => {
       await expectSurfaceOnly(page);
     };
     await expect(page.locator(".project-screens [data-surface=pm], #op-pm-settings-button")).toHaveCount(0);
-    const back = main.locator('[data-action="pm-agents"]');
-    await expect.soft(back).toHaveAccessibleName("Back to Agent roster");
-    await expect.soft(back).toHaveAttribute("title", "Back to Agent roster");
-    await back.click();
-    await expect(main.locator(".agents-surface")).toHaveAttribute("data-view", "ledger");
-    await expectPmOperations();
     await openPm();
-    await chooseInNavigation(page, "[data-destination=agents]");
+    await openPmSettings(page);
     await expectPmOperations();
     await operations.evaluate(node => { (window as any).__ownedPmOperations = node; });
     await openPm();
     expect(await main.locator('[data-id="pm-window"] .xterm').evaluate(node => node === (window as any).__ownedPmTerminal)).toBe(true);
     await openTasks(page);
     await openPm();
-    await chooseInNavigation(page, "[data-destination=agents]");
+    await openPmSettings(page);
     await expectPmOperations();
     expect(await operations.evaluate(node => node === (window as any).__ownedPmOperations)).toBe(true);
     await page.reload();
     await openPm();
     await expectPm();
     await main.locator('[data-id="pm-window"] .xterm').evaluate(node => { (window as any).__ownedPmTerminal = node; });
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await expectPmOperations();
-    // The Agents editor does not depend on a Settings window remaining open.
-    await page.evaluate(() => (window as any).__removeSurfaceAgent("settings-window"));
-    await expect(windowById(page, "settings-window")).toHaveCount(0);
+    await openPmSettings(page);
     await expectPmOperations();
     await openPm();
     await expectPm();
     expect(await main.locator('[data-id="pm-window"] .xterm').evaluate(node => node === (window as any).__ownedPmTerminal)).toBe(true);
-    await chooseInNavigation(page, "[data-destination=agents]");
+    await openPmSettings(page);
     await expectPmOperations();
-    await expect(windowById(page, "settings-window")).toHaveCount(0);
     await openPm();
     await expectPm();
     await openTasks(page);
@@ -525,14 +510,11 @@ test.describe("Surface rail", () => {
     for (const [name, pattern] of [
       ["Autonomous", /human approval/i],
     ] as const) await explain(issues.locator("[data-settings-issues-controls]").getByLabel(name, { exact: true }), pattern);
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agents");
-    const pm = page.locator('.agents-surface [data-role="pm-project-operations"]');
-    await expect(pm).toBeVisible();
+    const pm = await openPmSettings(page);
     for (const [role, pattern] of [
       ["pm-autonomy-status", /follows the project stop\/start/i],
-      ["pm-running-as", /agent, model and effort.*after restart/],
-      ["pm-pending-chip", /Agent, model, and effort.*after restart/],
+      ["pm-running-as", /tool, model and effort of the conversation that runs now/],
+      ["pm-pending-chip", /keeps the tool, model and effort it started with/],
       ["pm-loop-interval", /Minimum: 10 seconds/], ["pm-auto-start", /automatically/],
       ["pm-restart", /resume the previous conversation/i],
       ["pm-restart-new", /history is not carried over/i],
@@ -655,10 +637,9 @@ test.describe("Surface rail", () => {
     ).toEqual([]);
     await expect(windowById(page, "pm-window")).toBeHidden();
 
-    // The header opens Agent roster. The registered PM's identity selects its terminal.
+    // Settings opens the Project Manager's terminal.
     await clearMessages(page);
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await page.getByRole("button", { name: "Open PM terminal" }).click();
+    await openPmTerminal(page);
     await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator('[data-id="pm-window"]')).toBeVisible();
     await windowById(page, "pm-window").locator(".titlebar").click();
     await expect.poll(() => pressedSurfaces(page)).toEqual([]);

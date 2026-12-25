@@ -3,6 +3,7 @@ import { APP_URL, APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embe
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
 import { openAgent } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { openPmTerminal } from "./_helpers/pm-settings";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -34,8 +35,7 @@ test.describe("Agent title role and worktree badges", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, false, false, true);
     await page.goto(appUrl);
-    await chooseInNavigation(page, "[data-destination=agents]");
-    await page.getByRole("button", { name: "Open PM terminal" }).click();
+    await openPmTerminal(page);
     const pane = page.locator('.workspace-window[data-id="agent-1"]');
     const title = pane.locator(".title-text");
     // The PM is the PM: no name the ledger holds shows, before or after it loads.
@@ -257,6 +257,8 @@ async function installAgentTitleBadgeBackend(
       windows.push({ ...windows[0], id: "kanban-1", preset: "agent_kanban", title: "Agent Kanban",
         agent_id: null, dynamic_title: null, geometry: { x: 600, y: 640, width: 720, height: 420 } });
     }
+    windows.push({ ...windows[0], id: "settings-1", preset: "settings", title: "Settings", is_pm: false,
+      session_id: null, agent_id: null, agent_name: null, dynamic_title: null });
     const workspaceState = {
       kind: "workspace_state",
       workspace: {

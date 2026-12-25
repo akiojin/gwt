@@ -2,7 +2,7 @@ import { createLaunchOperationId } from "/launch-pending-controller.js";
 import { createProjectExecutionPolicyModel, createProjectViewReadiness, mountProjectExecutionStatus } from "/project-execution-policy-model.js";
 import { createCloseProjectController } from "/close-project-confirm-modal.js";
 import { createUiStateStore } from "/ui-state-store.js";
-import { createAgentActivityModel, createAgentRosterModel, createMemberTuningModel, createAgentScheduleModel, createAgentSwitchModel, retainWorksTelemetry, selectWorksTelemetry } from "/agent-activity-model.js";
+import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleModel, createAgentSwitchModel, retainWorksTelemetry, selectWorksTelemetry } from "/agent-activity-model.js";
       import { Terminal } from "/assets/xterm/xterm.mjs";
       import { FitAddon } from "/assets/xterm/addon-fit.mjs";
       // SPEC-3064 Phase 3 (E7): the migration-modal / project-clone-modal /
@@ -23,7 +23,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         PROJECT_SCREENS,
         keepLastProject,
         parseFrontendRoute,
-        projectSessionUrlPath,
         projectUrlPath,
         renderRouteNotFound,
         routeWebSocketUrl,
@@ -52,10 +51,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createFinishedWork } from "/finished-work.js";
       import { createProjectThemes } from "/project-themes.js";
       import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
-      import { createAppChrome, projectPm } from "/app-chrome.js";
+      import { createAppChrome } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
       import { createTaskScreen } from "/task-screen.js";
-      import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
+      import { renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
       import { createWorkspaceResumePickerController } from "/workspace-resume-picker-modal.js";
@@ -111,7 +110,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
       import { createProjectsFolder } from "/projects-folder.js";
-      import { createProjectAgents } from "/project-agents.js";
       // Branch cleanup state, shared by the Branches and Issue surfaces; React
       // draws its dialog.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
@@ -259,12 +257,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           openTask: task => openTask(task),
           notifications: () => notificationCenter.toggle(),
           environments: () => openExecutionEnvironments(),
-          agents: () => openAgents("ledger"),
           bug: () => bugReport.open(),
           ...Object.fromEntries(["chat", "needs", "issues", "branches", "settings", "updates"]
             .map(surface => [surface, () => openSurface(surface)])),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
-          history: () => openAgents("project"),
+          history: () => openSurface("agents"),
           ...Object.fromEntries(["index", "logs", "profile"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
         },
       });
@@ -482,23 +479,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const projectViewReadiness = createProjectViewReadiness({ document, projectKey: routeProjectKey, send });
       const { model: agentActivityModel, applyAgentActivitySnapshot, clearAgentActivity } = createAgentActivityModel(routeProjectKey);
       const { model: rosterModel, applyAgentRosterSnapshot, applyAgentRosterError, applyAgentRosterUsage,
-        editAgentMemberName, retryAgentMemberName, clearAgentRosterRename, beginAgentRosterRequest } = createAgentRosterModel(routeProjectKey, {
-        onRename: request => {
-          if (send(request) !== "sent") applyAgentRosterError({ project_key: routeProjectKey,
-            request_id: request.request_id, message: "Name could not be sent. Retry when connected." });
-        },
-      });
-      const projectAgents = createProjectAgents({ projectKey: routeProjectKey, rosterModel, send,
-        createCanvas: () => document.createElement("canvas"), onOpenAgents: () => openAgents("ledger") });
+        beginAgentRosterRequest } = createAgentRosterModel(routeProjectKey);
       const githubApps = createGithubApps({ document, window, send });
       document.body.append(githubApps.element);
       const githubAppsReplyModel = createUiStateStore(null);
       githubAppsReplyModel.subscribe(reply => reply, reply => { if (reply) githubApps.received(reply); });
-      const projectCrewReplyModel = createUiStateStore(null);
-      projectCrewReplyModel.subscribe(reply => reply, reply => projectAgents.answered(reply));
-      const tuningController = createMemberTuningModel(routeProjectKey, { onSave: request => {
-        if (send(request) !== "sent") throw new Error("Profile could not be sent");
-      } });
       const { model: scheduleModel, applyAgentScheduleSnapshot, applyAgentScheduleError,
         beginAgentScheduleRequest, clearAgentSchedule } = createAgentScheduleModel(routeProjectKey);
       const { model: switchModel, beginAgentSwitchRequest, applyAgentSwitchSnapshot, applyAgentSwitchError, clearAgentSwitch } = createAgentSwitchModel(routeProjectKey);
@@ -1209,13 +1194,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       function setConnectionState(connected, recoverSnapshots = false) {
-        if (!connected) { clearAgentActivity(); clearAgentSchedule(); clearAgentSwitch(); clearAgentRosterRename(); tuningController.disconnectTuning(); }
+        if (!connected) { clearAgentActivity(); clearAgentSchedule(); clearAgentSwitch(); }
         showConnectionStatus(connected);
         updateThemeConnection(connected);
         updateRepositoryConnection(connected);
         handleLaunchWizardTransportChange(connected);
         if (!connected) {
-          failAgentEnvironmentPriority("Connection lost before the priority change was confirmed.");
           executionEnvironments.connectionLost();
           finishedWork.disconnected();
           projectsFolder.connectionLost();
@@ -1492,7 +1476,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         closeProjectController.connectionLost();
         projectViewReadiness.connectionLost();
         projectExecutionPolicy.connectionLost();
-        projectAgents.connectionLost();
         githubApps.connectionLost();
         socketReceiveDispatcherGeneration += 1;
         socketReceiveDispatcher?.dispose?.();
@@ -2979,20 +2962,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       // Rail selection follows the active layout pane.
       function selectSurface(surface, preset) {
-        // Issue #7649: the agent roster and this project's agent history are one
-        // surface; only the one showing is marked.
-        const ledger = surface === "agents" && agentsSurface?.view === "ledger";
         // Search, Logs and Env vars are screens of their own, not the surface that hosts them.
-        appChrome.setActiveSurface(["index", "logs", "profile"].includes(preset) ? preset
-          : surface === "agents" && !ledger ? "project-agents" : surface);
-      }
-
-      // Issue #7649: `view` is "ledger" (members, order, Project Manager) or
-      // "project" (the ledger's members with this project's history and plans).
-      function openAgents(view) {
-        agentsSurface?.setView(view);
-        openSurface("agents");
-        syncSurfaceRail();
+        appChrome.setActiveSurface(["index", "logs", "profile"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface);
       }
 
       function syncSurfaceRail() {
@@ -4198,12 +4169,20 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const project = (appState?.tabs || []).find(tab => tab.project_key === routeProjectKey);
           return project?.name || project?.title || project?.project_root?.split(/[\\/]/).pop() || "";
         },
-        onOpenAgents: memberId => { openAgents("ledger"); agentsSurface?.openPmSettings(memberId); },
-        onOpenMember: memberId => { openSurface("agents"); agentsSurface.selectMember(memberId); },
+        onOpenSettings: () => openToolSettings("pm"),
+        onOpenAccounts: () => openExecutionEnvironments(),
+        onOpenTerminal: windowId => requestWindowFrame(windowId),
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
         confirm: (message) => window.confirm(message),
       });
       pmSettingsPanel.bindEntryPoints({ document });
+      windowCatalogModel.subscribeFrame(({ catalog }) => {
+        const windows = (catalog.appState?.tabs || []).find(tab => tab.id === catalog.appState.active_tab_id)?.workspace?.windows || [];
+        const pm = windows.find(data => data.is_pm && data.session_id);
+        const waiting = pm && catalog.runtimeStates?.[pm.id] === "waiting";
+        return JSON.stringify({ windowId: pm?.id || "",
+          waiting: waiting ? `Waiting for input${catalog.waitingDetails?.[pm.id] ? ` · ${catalog.waitingDetails[pm.id]}` : ""}` : "" });
+      }, terminal => pmSettingsPanel.applyTerminal(JSON.parse(terminal)));
 
       const pmRestartRejection = createUiStateStore(null);
       pmRestartRejection.subscribe(event => event, event => pmSettingsPanel.applyRestartRejected(event));
@@ -4618,12 +4597,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // document-level <select> guard listeners, wired through this
       // factory.
       const projectEnvironmentSetsModel = createUiStateStore({});
-      // The project tools reuse the same ledger, Settings and environment
+      // The project tools reuse the same Settings and environment
       // routes as the header and the existing management links.
       const openToolSettings = target => document.dispatchEvent(
         new CustomEvent("settings:open", { detail: { target } }));
       const toolActions = {
-        agents: () => openAgents("ledger"),
         tools: () => openExecutionEnvironments("tools"),
         envs: () => openExecutionEnvironments(),
         hooks: () => openToolSettings("hooks"),
@@ -4677,17 +4655,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         focusOrSpawnPreset,
         renderUsagePanel,
         getIndexStatus,
-        onOpenAgents: () => pmSettingsPanel.openAgents(),
+        mountPmSettings: host => { pmSettingsPanel.mount(host); return () => pmSettingsPanel.unmount(host); },
         mountProjectsFolder: host => projectsFolder.mount(host, "settings"),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
-        renderPmEnvironments: renderPmExecutionEnvironments,
         mountEnvironmentSets: mountProfileWindow,
         mountNotificationSettings: host => notificationSettings.mount(host),
         mountMessageStorage,
-        mountProjectAgents: host => {
-          requestAgentRoster();
-          return projectAgents.mount(host);
-        },
         mountGithubApps: host => githubApps.mountApps(host),
         mountGithubIdentity: host => githubApps.mountIdentity(host),
         getThemeManager: () => window.__operatorShell?.themeManager,
@@ -4715,7 +4688,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           element.innerHTML = `
             <div class="titlebar">
               <button class="icon-button" data-action="pm-home" aria-label="Back to Home" title="Back to Home" hidden>⌂</button>
-              <button class="icon-button" data-action="pm-agents" aria-label="Back to Agent roster" title="Back to Agent roster" hidden>←</button>
+
               <div class="title">
                 <span class="title-text"></span>
                 <span class="window-worktree-badge"></span>
@@ -4738,7 +4711,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           const titlebar = element.querySelector(".titlebar");
 
           element.querySelector("[data-action='pm-home']").addEventListener("click", () => window.location.assign(HUB_URL_PATH));
-          element.querySelector("[data-action='pm-agents']").addEventListener("click", () => openAgents("ledger"));
           const restartButton = element.querySelector("[data-action='restart']");
           const openIssueButton = element.querySelector("[data-action='open-issue']");
 
@@ -4826,7 +4798,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
 
         element.querySelector("[data-action='pm-home']").hidden = !windowData.is_pm;
-        element.querySelector("[data-action='pm-agents']").hidden = !windowData.is_pm;
         const nextWindowElementKey = windowElementRenderKey(windowData);
         if (renderedWindowElementKeys.get(windowData.id) === nextWindowElementKey) {
           return;
@@ -5341,16 +5312,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           // The backend snapshot gates only the List; both views read the catalog.
           case "agent_roster_error":
-            tuningController.applyRosterTuningError(event);
             applyAgentRosterError(event);
-            projectCrewReplyModel.update(() => event);
             break;
-          case "agent_roster": {
-            const accepted = applyAgentRosterSnapshot(event.roster, event.request_id);
-            projectCrewReplyModel.update(() => event);
-            tuningController.applyRosterTuningSnapshot(event.roster, event.request_id, { accepted });
+          case "agent_roster":
+            applyAgentRosterSnapshot(event.roster, event.request_id);
             break;
-          }
           case "github_apps":
             githubAppsReplyModel.update(() => event);
             break;
@@ -5390,9 +5356,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "decision_counts":
             decisionCountsModel.update(current => decisionCountsFrom(current, event));
             break;
-          case "pm_launch_profile_result":
-            tuningController.applyPmTuningResult(event);
-            break;
           case "pm_restart_rejected":
             pmRestartRejection.update(() => event);
             break;
@@ -5400,7 +5363,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             pmRepairModel.update(() => event);
             break;
           case "pm_status":
-            tuningController.applyPmTuningStatus(event);
             // SPEC-3431 FR-026: the whole panel state arrives in one snapshot.
             applyPmSettingsReceiveEvent(event);
             projectAutonomyPmModel.update(state => ({ ...state, paused: Boolean(event.paused) }));
@@ -5415,7 +5377,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "execution_environments":
             applyExecutionEnvironments(event.view);
-            executionEnvironmentsModel.update(state => ({ ...state, view: event.view, agentPriorityPending: null, agentPriorityError: null }));
+            executionEnvironmentsModel.update(state => ({ ...state, view: event.view }));
             break;
           case "model_server_look":
             executionEnvironmentsModel.update(state => ({ ...state, look: event }));
@@ -5442,7 +5404,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "execution_environment_error":
             applyExecutionEnvironmentError(event);
-            failAgentEnvironmentPriority(event.message);
             executionEnvironmentsModel.update(state => ({ ...state, refusal: { message: event.message } }));
             break;
           case "issue_monitor_queue_result":
@@ -5902,16 +5863,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       rosterModel.subscribe(state => state, () => updateWorksTelemetry());
       // Issue #7740: the PM's entry counts the decisions waiting for the user.
-      // Issue #7646 AC-6: the project settings' PM row names the running PM.
       function syncAppChromePm() {
-        const pmWindow = (pmLauncherModel.read().workspace?.windows || []).find(windowData => windowData?.is_pm);
-        const roster = rosterModel.read();
-        const { name, avatar } = projectPm(roster, pmWindow);
         const { total, atLeast } = decisionCountsModel.read();
         appChrome.setPm({ decisions: total, decisionsAtLeast: atLeast });
-        // Issue #8639 AC-2: projectPm answers "" until the roster arrives.
-        const known = roster?.revision != null;
-        pmSettingsPanel.setPmMember({ name, avatar, known });
       }
 
       // Mock v4: the header names the project of this page and its state. The
@@ -5955,8 +5909,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       // A hidden page skips the read; the next tick after it shows again catches up.
       window.setInterval(requestDecisionCounts, DECISION_COUNTS_REFRESH_MS);
-      pmLauncherModel.subscribe(state => state.workspace, syncAppChromePm);
-      rosterModel.subscribe(state => state.revision, syncAppChromePm);
       issueMonitorModel.subscribe(model => model.pmDecisionAttention.count, syncAppChromePm);
       let renderedRosterNames = null;
       rosterModel.subscribeFrame(state => JSON.stringify([state.revision === null, ...state.members.map(member =>
@@ -5973,23 +5925,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       windowCatalogModel.subscribe(state => state.catalog, () => recomputeOperatorTelemetry());
       activeWorkProjectionModel.subscribe(state => state, () => updateWorksTelemetry());
-      function requestAgentRoster(action = { kind: "read" }) {
-        const request = { kind: "agent_roster", project_key: routeProjectKey, request_id: createLaunchOperationId("roster"), action, expected_revision: action.kind === "read" ? null : rosterModel.read().revision };
-        if (!beginAgentRosterRequest(request)) return;
-        if (send(request) !== "sent" && action.kind !== "read") applyAgentRosterError({ project_key: routeProjectKey,
-          request_id: request.request_id, message: "Member change could not be sent. Reload members and retry when connected." });
-      }
-      function failAgentEnvironmentPriority(message) {
-        executionEnvironmentsModel.update(state => state.agentPriorityPending
-          ? { ...state, agentPriorityPending: null, agentPriorityError: { memberId: state.agentPriorityPending, message } }
-          : state);
-      }
-      function setAgentEnvironmentPriority(memberId, environmentIds, downgradeIds) {
-        if (executionEnvironmentsModel.read().agentPriorityPending) return;
-        executionEnvironmentsModel.update(state => ({ ...state, agentPriorityPending: memberId, agentPriorityError: null }));
-        if (send({ kind: "set_agent_execution_environments", member_id: memberId, environment_ids: environmentIds, downgrade_environment_ids: downgradeIds }) !== "sent") {
-          failAgentEnvironmentPriority("Reconnect before changing the execution environment priority.");
-        }
+      function requestAgentRoster() {
+        const request = { kind: "agent_roster", project_key: routeProjectKey, request_id: createLaunchOperationId("roster"), action: { kind: "read" }, expected_revision: null };
+        if (beginAgentRosterRequest(request)) send(request);
       }
       function requestAgentSchedule(action = { kind: "read" }) {
         if (action.kind !== "read" && action.expected_roster_revision !== rosterModel.read().revision) {
@@ -6022,21 +5960,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         pmSettingsPanel.applyExecutionStatus(execution);
       });
 
-      agentsSurface = createAgentsSurface({ document, mountToolNavigation, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
-        onReloadProfile: () => requestAgentRoster(),
+      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, rosterModel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onNavigateProject: (projectKey, work) => window.location.assign(projectSessionUrlPath(projectKey, work)),
-        onRenameMember: editAgentMemberName,
-        onRetryName: retryAgentMemberName,
-        onAddMember: name => {
-          applyAgentRosterError({ project_key: routeProjectKey, message: null });
-          requestAgentRoster({ kind: "add", name });
-        },
-        onMoveMember: (memberId, direction) => requestAgentRoster({ kind: "move", member_id: memberId, direction }),
-        onRemoveMember: memberId => requestAgentRoster({ kind: "remove", member_id: memberId }),
-        onSetTraits: (memberId, traits) => requestAgentRoster({ kind: "set_traits", member_id: memberId, traits }),
-        onSetEnvironmentPriority: setAgentEnvironmentPriority,
-        onSetAvatar: (memberId, avatar) => requestAgentRoster({ kind: "set_avatar", member_id: memberId, avatar }),
         onSwitch: requestAgentSwitch,
         onOpenSavedWork: () => openSurface("issues"),
         onContinueSavedWork: (workId) => continueWorkDispatcher.dispatch(workId),
@@ -6044,15 +5969,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onReassign: requestAgentSchedule,
         onRefreshSchedule: () => { requestAgentRoster(); requestAgentSchedule(); requestAgentSwitch(); },
         onOpenWork: openAssignedWork,
-        onOpenPmTerminal: (windowId, sessionId) => {
-          const pm = workspaceWindowById(windowId);
-          if (pm?.is_pm && pm.session_id === sessionId) requestWindowFrame(windowId);
-        },
       });
       agentsSurface.element.hidden = true;
       document.querySelector(".surface-area").appendChild(agentsSurface.element);
-      // Issue #7646: the header and Application settings both lead to the ledger.
-      document.addEventListener("agents:open", () => openAgents("ledger"));
       const projectsFolder = createProjectsFolder({ send,
         chooseFolder: () => chooseFolder((path, message) => projectsFolder.folderChosen(path, message)) });
       // Issue #7648: Execution environments is the one screen that shows
@@ -6280,7 +6199,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (notifyFocus) focusWindowRemotely(windowId);
         else focusWindowLocally(windowId);
       });
-      // Issue #7646 AC-7: the Hub's header opens this page on the ledger. It
+      // Issue #7646 AC-7: the Hub opens this page on one of its screens. It
       // runs once the surfaces exist, before the initial window is restored,
       // which it supersedes.
       {
@@ -6290,7 +6209,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (target === "agents" || target === "settings" || PROJECT_SCREENS.includes(target)) {
           url.searchParams.delete("view");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
-          if (target === "agents") openAgents("ledger");
+          if (target === "agents") openSurface("agents");
           else if (target === "index") focusOrSpawnPreset("index");
           else if (target === "notifications") notificationCenter.open();
           else if (target === "bug") bugReport.open();

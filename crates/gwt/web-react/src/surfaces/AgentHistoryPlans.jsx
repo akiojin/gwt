@@ -1,14 +1,13 @@
 import { memo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { MemberEnvironments } from "./MemberEnvironments.jsx";
 import { MemberPlans } from "./MemberPlans.jsx";
 
 // Issue #7649 (SPEC #7007 T-031, design items 25 and 169): the project's
 // agent history and planned assignments. History lists every member's
 // sessions in this project, the Project Manager's included. Planned
 // assignments are the assignment plan itself, so the Project Manager, who
-// holds no issue, never appears there. The agent ledger shows neither.
+// holds no issue, never appears there.
 const selectModel = state => state;
 
 const RESULT_LABELS = { WaitingInput: "Waiting for input" };
@@ -112,7 +111,7 @@ function UnassignedIssue({ row, targets, snapshot, blockedReason, onAssign }) {
   const [chosen, setTarget] = useState("");
   // A member that was removed after it was chosen is no choice any more.
   const target = targets.some(member => member.member_id === chosen) ? chosen : "";
-  const reason = blockedReason || (!targets.length ? "Register a member to assign this issue."
+  const reason = blockedReason || (!targets.length ? "Nobody can take this issue yet."
     : !target ? "Choose a member to assign this issue." : undefined);
   return (
     <li data-issue-number={row.issueNumber}>
@@ -241,31 +240,6 @@ function ReviewRow({ target, glyph, implementers, disabled, onOpen }) {
   );
 }
 
-function TeamCapacity({ summaryHost, scaleHost, memberCount, available, recommended, registered, busy, format }) {
-  const scale = Math.max(memberCount, recommended || 0, available || 0, 1) * 1.25;
-  const hasLimit = Number.isFinite(recommended);
-  return (
-    <>
-      {createPortal(<>
-        <b className="roster-count">{memberCount}</b>
-        <span> registered members<br />Members available for implementation <b className="roster-capacity-value">{format(available)}</b></span>
-        <small className="settings-help roster-capacity-help">Registered members enabled for implementation work. It is not a limit on how many run at once.</small>
-      </>, summaryHost)}
-      {createPortal(<>
-        <div className="roster-capacity-bar" role="meter" aria-label="Registered members"
-          aria-valuemin={0} aria-valuemax={scale} aria-valuenow={memberCount}>
-          <span className="roster-capacity-fill" style={{ width: `${memberCount / scale * 100}%` }} />
-          <span className="roster-capacity-limit" hidden={!hasLimit} style={{ left: `${(recommended || 0) / scale * 100}%` }} />
-        </div>
-        <small className="roster-capacity-note">
-          Registered {format(registered)} · Busy {format(busy)} / Team {memberCount} · Recommended capacity {format(recommended)}
-          {hasLimit && memberCount > recommended ? " · Above recommended capacity" : ""}
-        </small>
-      </>, scaleHost)}
-    </>
-  );
-}
-
 const hours = value => `${Math.round(value / 3600 * 10) / 10}h`;
 // Issue #8513: a statistic that was never measured is not a zero.
 const measured = (value, format) => Number.isFinite(value) ? format(value) : "Not measured";
@@ -374,15 +348,9 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
   );
 }
 
-function MemberRowContent({ name, avatar, purpose, traits, ledger, priorityNotice, state, onWork,
-  index, count, fixed, removalReason, pendingReason, onAction, ...assignments }) {
+function MemberRowContent({ name, avatar, purpose, state, onWork, ...assignments }) {
   const Work = onWork ? "button" : "span";
   const workProps = onWork ? { type: "button", onClick: event => { event.stopPropagation(); onWork(); } } : {};
-  const controls = [
-    ["move-up", "▲", `Move ${name} up`, index === 0 && `${name} is already first.`],
-    ["move-down", "▼", `Move ${name} down`, index === count - 1 && `${name} is already last.`],
-    ["remove", "Delete", `Delete ${name}`, removalReason],
-  ];
   return (
     <>
       <span className="roster-avatar" aria-hidden="true" data-avatar-kind={avatar.kind} data-avatar-preset={avatar.presetId || undefined}>
@@ -391,35 +359,20 @@ function MemberRowContent({ name, avatar, purpose, traits, ledger, priorityNotic
       <div className="roster-who">
         <h3>{name}</h3>
         <Work className="roster-purpose" title={purpose} {...workProps}>{purpose}</Work>
-        <span className="roster-row-traits" title={traits} hidden={!ledger || !traits}>{traits}</span>
-        <span className="settings-help" data-environment-priority-notice="" hidden={!priorityNotice}>{priorityNotice}</span>
         <div className="roster-assignments" role="group" aria-label="Project assignments" hidden={!assignments.summaries.length}>
           <ProjectAssignments {...assignments} />
         </div>
       </div>
       <Work className={onWork ? "roster-state roster-current" : "roster-state"} hidden={!state}
         title={onWork ? "Open its task" : undefined} {...workProps}>{state}</Work>
-      <div className="roster-order" role="group" aria-label={`Order and deletion for ${name}`} hidden={!ledger || fixed}>
-        <span className="roster-order-position" title="Assignment priority">{index + 1}</span>
-        {controls.map(([action, glyph, label, edge]) => {
-          const reason = pendingReason || edge || (fixed ? "The Project Manager is fixed." : undefined);
-          return (
-            <button key={action} type="button" data-action={action} aria-label={label}
-              disabled={!!reason} aria-description={reason} title={reason ? `${label} — ${reason}` : label}
-              onClick={event => onAction(action, event.currentTarget)}>{glyph}</button>
-          );
-        })}
-      </div>
     </>
   );
 }
 
-function ProjectAssignments({ summaries, projectKey, currentSession, onOpen }) {
+function ProjectAssignments({ summaries, currentSession, onOpen }) {
   return summaries.map(summary => {
     const project = summary.project_name || "Unknown project";
-    const title = summary.project_key === projectKey
-      ? currentSession === summary.session_id ? "Open its task" : "Select this member"
-      : `Open project ${project}`;
+    const title = currentSession === summary.session_id ? "Open its task" : "Select this member";
     return (
       <button key={JSON.stringify([summary.project_key, summary.session_id])} type="button"
         className="roster-assignment" data-assignment-project={summary.project_key}
@@ -430,39 +383,13 @@ function ProjectAssignments({ summaries, projectKey, currentSession, onOpen }) {
   });
 }
 
-function PmIdentity({ name, reason, onOpenWork, onOpenTerminal }) {
-  return (
-    <>
-      <button type="button" className="roster-pm-name" disabled={!onOpenWork}
-        aria-label={onOpenWork ? `Open the session of ${name}` : undefined} onClick={onOpenWork}>{name}</button>
-      <span className="roster-pm-wait" hidden={!reason}>{reason ? `Waiting for input · ${reason}` : ""}</span>
-      <span className="window-role-badge">PM</span>
-      <button type="button" className="wizard-button" data-action="pm-terminal" onClick={onOpenTerminal}>Open PM terminal</button>
-    </>
-  );
-}
-
-export function AgentHistoryPlans({ store, onAssign, onOpenIssue, pmIdentity, rowContents = [], capacity, assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
+export function AgentHistoryPlans({ store, onAssign, onOpenIssue, rowContents = [], assignment, past, reviewHost, reviews, disabled, onOpenReview }) {
   return (
     <>
       <MemoHistoryPlans store={store} onAssign={onAssign} onOpenIssue={onOpenIssue} />
-      {pmIdentity && createPortal(<PmIdentity {...pmIdentity} />, pmIdentity.host)}
       {rowContents.map(({ host, memberId, ...props }) =>
         createPortal(<MemberRowContent {...props} />, host, `member:${memberId}`))}
-      {assignment?.environmentHost && createPortal(<MemberEnvironments {...assignment.environments} />, assignment.environmentHost)}
       {assignment && createPortal(<MemberPlans {...assignment.plans} />, assignment.plansHost, assignment.plans.resetKey)}
-      {assignment && createPortal(
-        <>
-          <h3>{assignment.member.name}</h3>
-          <p>Member since {assignment.date(assignment.member.created_at)}</p>
-          <p className="roster-member-id" title={assignment.shortId.title}>Member ID: {assignment.shortId.text}</p>
-        </>, assignment.identityHost)}
-      {assignment && createPortal(
-        <p className="settings-help" data-effective-reasoning="" hidden={!assignment.isConfiguredPm}>
-          {assignment.isConfiguredPm && (assignment.member.traits?.reasoning_level
-            ? `Reasoning at launch: ${assignment.reasoningLabel}, from Traits.`
-            : "Reasoning at launch: tool default.")}
-        </p>, assignment.reasoningHost)}
       {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
       {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
       {assignment?.current && createPortal(
@@ -472,7 +399,6 @@ export function AgentHistoryPlans({ store, onAssign, onOpenIssue, pmIdentity, ro
         <p className="roster-description">Activity unavailable</p>, assignment.activityHost)}
       {assignment && createPortal(<AssignmentHistory {...assignment} />, assignment.host, assignment.member.member_id)}
       {past && createPortal(<PastContributors {...past} />, past.host)}
-      {capacity && <TeamCapacity {...capacity} />}
       {reviewHost && createPortal(reviews.map(({ target, glyph, implementers }) => (
         <ReviewRow key={JSON.stringify([target.hostId, target.projectKey, target.window_id, target.session_id, target.runtime_incarnation])}
           target={target} glyph={glyph} implementers={implementers} disabled={disabled} onOpen={onOpenReview} />

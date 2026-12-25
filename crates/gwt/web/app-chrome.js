@@ -36,8 +36,7 @@ const COPY = {
     open: { label: "Open a project", title: "Open or clone a project" },
     tasks: { label: "Tasks", title: "Tasks at work in every project" },
     environments: { label: "Tools and accounts", title: "Tools and accounts: usage and limits" },
-    agents: { label: "Agent roster", title: "Agent roster: members, their order and Project Manager on this device" },
-    settings: { label: "gwt settings", title: "Settings: agents, concurrency limit, and theme" },
+    settings: { label: "gwt settings", title: "Settings: tasks at once, speed, and theme" },
     updates: { label: "gwt updates", title: "gwt updates: the version in use, its updates and what changed" },
     pm: { label: "PM", title: "Project Manager" },
     bug: { label: "Report a gwt bug", title: "Report a bug in gwt: you see everything before it is sent" },
@@ -73,7 +72,6 @@ const DESTINATIONS = Object.freeze([
   { id: "projects", surface: "projects", place: "projects" },
   { id: "open", place: "open" },
   { id: "environments", surface: "environments", place: "machine" },
-  { id: "agents", surface: "agents", place: "machine" },
   { id: "settings", surface: "settings", place: "machine" },
   { id: "updates", surface: "updates", place: "machine" },
   { id: "pm", kind: "pm", surface: "home", place: "pm" },
@@ -193,22 +191,6 @@ function chromeView(shown, handlers) {
     entries,
     footer: { connection: COPY.footer.connection[state.connection], version: state.version },
   };
-}
-
-// Issue #7646 AC-6 (A-26, items 44 and 100): the PM a project page names in
-// its settings. The ledger's designation for this project
-// decides it, so a reassignment shows at once. Issue #8012: the running PM
-// window's name can be a catalog name the ledger does not use, so the PM
-// stays unnamed until the ledger has loaded; a loaded ledger without a
-// designation falls back to the running window.
-export function projectPm(roster, pmWindow) {
-  if (roster?.revision == null) return { name: "", avatar: null };
-  const designated = roster.members?.find(member => member.traits?.dedicated_pm)
-    || roster.members?.find(member => member.pm_project_key && member.pm_project_key === roster.project_key);
-  if (designated) return { name: String(designated.name || "").trim(), avatar: designated.avatar };
-  const name = String(pmWindow?.agent_name || "").trim();
-  // Issue #7635: names are unique in the ledger, so the PM's avatar is its member's.
-  return { name, avatar: (name && (roster?.members || []).find(member => member.name === name)?.avatar) || null };
 }
 
 // `handlers` maps a destination id to the function that opens its screen.

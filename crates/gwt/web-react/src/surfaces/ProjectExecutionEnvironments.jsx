@@ -3,20 +3,6 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 
 const selectModel = state => state;
 
-// Issue #7732 (SPEC #7007 items 194 and 233): the Project Manager's own list
-// on this machine. Its order is the order the environments are tried in.
-const PM = Object.freeze({
-  legend: "Project Manager execution environments",
-  help: "The execution environments kept for the Project Manager on this machine. The order is the priority. "
-    + "This list is separate from each project's list.",
-  // The list is kept and guarded here; starting the Project Manager from it is not built yet.
-  note: "The Project Manager's sessions do not follow this list yet. They start with the agent assigned in the agent ledger.",
-  listLabel: "Project Manager execution environments, in priority order",
-  unavailable: "No execution environment is registered on this machine yet.",
-  unsaved: "This list was made from the accounts registered on this machine. It is saved the first time you change it.",
-  removeLastReason: "Keep at least one. The Project Manager cannot start a session without an execution environment.",
-});
-
 // SPEC settings-and-profiles FR-034: a project only chooses which of this
 // machine's execution environments it uses; it has no order of its own.
 const PROJECT = Object.freeze({
@@ -47,13 +33,6 @@ const PROJECT = Object.freeze({
 
 function entryName(entry) {
   return entry.name || `${entry.tool_name} (not registered as an execution environment)`;
-}
-
-// Environments the Project Manager's list does not hold yet.
-function addableEnvironments(view) {
-  const listed = new Set((view?.pm?.entries || []).map(entry => entry.environment_id));
-  return (view?.environments || []).filter(environment => !listed.has(environment.id))
-    .map(({ id, name }) => ({ id, name }));
 }
 
 // What an environment connects to: the sign-ins of its tool in the order they
@@ -259,7 +238,7 @@ function ProjectChoices({ view, error, onSave, onSaveDocker, onSignIn, onLater, 
             <Ask question={PROJECT.sameAsk} yes={PROJECT.sameYes} onCancel={() => setAsking(false)}
               onYes={() => { setAsking(false); onSameAsComputer(); }} />
           ) : null}
-          <div className="project-agents__actions">
+          <div className="project-environments__actions">
             {changed && !asking ? <button type="button" className="wizard-button" onClick={() => setAsking(true)}>{PROJECT.same}</button> : null}
             {onManage ? (
               <button type="button" className="wizard-button" data-action="environment-manage" onClick={onManage}>{PROJECT.manage}</button>
@@ -272,62 +251,6 @@ function ProjectChoices({ view, error, onSave, onSaveDocker, onSignIn, onLater, 
   );
 }
 
-function Row({ entry, index, ids, onSave }) {
-  const last = index === ids.length - 1;
-  const only = ids.length === 1;
-  const move = offset => () => {
-    const next = [...ids];
-    [next[index], next[index + offset]] = [next[index + offset], next[index]];
-    onSave(next);
-  };
-  const name = entryName(entry);
-  const reasonId = `pm-environment-reason-${index}`;
-  return (
-    <li className="project-environments__item" data-environment-id={entry.environment_id}>
-      <div className="project-environments__text">
-        <span className="project-environments__name">{`${index + 1}. ${name}`}</span>
-        <span className="settings-help">{`Via ${entry.tool_name}`}</span>
-      </div>
-      <div className="project-environments__actions">
-        <button type="button" className="wizard-button" aria-label={`Move up ${name}`} disabled={index === 0}
-          title={index === 0 ? "Already first" : undefined} onClick={move(-1)}>Move up</button>
-        <button type="button" className="wizard-button" aria-label={`Move down ${name}`} disabled={last}
-          title={last ? "Already last" : undefined} onClick={move(1)}>Move down</button>
-        <button type="button" className="wizard-button" aria-label={`Remove ${name}`} disabled={only}
-          aria-describedby={only ? reasonId : undefined}
-          onClick={() => onSave(ids.filter(id => id !== entry.environment_id))}>Remove</button>
-      </div>
-      {only ? <p className="settings-help project-environments__reason" id={reasonId}>{PM.removeLastReason}</p> : null}
-    </li>
-  );
-}
-
-function Add({ view, ids, onSave }) {
-  const addable = addableEnvironments(view);
-  const first = addable[0];
-  const [picked, setPicked] = useState(null);
-  // A pick that left the list falls back to the first choice.
-  const chosen = addable.some(candidate => candidate.id === picked) ? picked : first?.id;
-  if (!first) return <p className="settings-help project-environments__reason">Every execution environment is already on the list.</p>;
-  return (
-    <form
-      className="project-environments__add"
-      onSubmit={event => {
-        event.preventDefault();
-        onSave([...ids, chosen]);
-      }}
-    >
-      <label className="settings-field">
-        <span>Add an execution environment</span>
-        <select className="settings-select" value={chosen} onChange={event => setPicked(event.target.value)}>
-          {addable.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
-        </select>
-      </label>
-      <button type="submit" className="wizard-button">Add to the end</button>
-    </form>
-  );
-}
-
 export function ProjectExecutionEnvironments({ store, onSave = () => {}, onSaveDocker = () => {}, onSignIn = () => {}, onLater = () => {}, onSameAsComputer = () => {}, onManage = () => {} }) {
   const { view = null, error = null } = useStoreSelector(store, selectModel) || {};
   return <ProjectChoices view={view} error={error} onSave={onSave} onSaveDocker={onSaveDocker} onSignIn={onSignIn} onLater={onLater} onSameAsComputer={onSameAsComputer} onManage={onManage} />;
@@ -337,32 +260,4 @@ export function ProjectExecutionEnvironments({ store, onSave = () => {}, onSaveD
 // drawn from that screen's own view. It has no "Manage" link: it is already there.
 export function ProjectPriorityList({ view, onSave = () => {}, onSaveDocker = () => {}, onSignIn = () => {}, onLater = () => {}, onSameAsComputer = () => {} }) {
   return <ProjectChoices view={view} error={null} onSave={onSave} onSaveDocker={onSaveDocker} onSignIn={onSignIn} onLater={onLater} onSameAsComputer={onSameAsComputer} onManage={null} />;
-}
-
-export function PmExecutionEnvironments({ store, onSave = () => {}, onManage = () => {} }) {
-  const { view = null, error = null } = useStoreSelector(store, selectModel) || {};
-  const entries = view?.pm?.entries || [];
-  const ids = entries.map(entry => entry.environment_id);
-  return (
-    <fieldset className="settings-section project-environments" data-environment-list="pm">
-      <legend>{PM.legend}</legend>
-      <p className="settings-help">{PM.help}</p>
-      <p className="settings-help">{PM.note}</p>
-      {entries.length === 0 ? (
-        <p className="settings-help">{view ? PM.unavailable : "Loading execution environments…"}</p>
-      ) : (
-        <>
-          <ol className="project-environments__list" aria-label={PM.listLabel}>
-            {entries.map((entry, index) => <Row key={entry.environment_id} entry={entry} index={index} ids={ids} onSave={onSave} />)}
-          </ol>
-          {view.pm.saved ? null : <p className="settings-help">{PM.unsaved}</p>}
-          <Add view={view} ids={ids} onSave={onSave} />
-          <button type="button" className="wizard-button" data-action="environment-manage" onClick={onManage}>
-            Manage execution environments
-          </button>
-          {error ? <p className="settings-status" data-kind="error" role="alert">{error}</p> : null}
-        </>
-      )}
-    </fieldset>
-  );
 }

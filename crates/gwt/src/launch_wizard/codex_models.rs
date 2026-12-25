@@ -323,7 +323,7 @@ impl CatalogDiff {
         if !self.missing_saved_models.is_empty() {
             body.push_str(&format!(
                 "- Saved launch profiles use models Codex no longer offers: {}. \
-                 They are not replaced automatically; update them in Agents settings.\n",
+                 They are not replaced automatically; choose another model where each is saved.\n",
                 self.missing_saved_models.join(", ")
             ));
         }

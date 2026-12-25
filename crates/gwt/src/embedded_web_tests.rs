@@ -362,8 +362,10 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
             && settings_js.contains("set_project_autonomy")
             && !surface_js.contains("set_issue_monitor_enabled")
             && !settings_js.contains("set_issue_monitor_enabled")
-            && settings_js.contains("set_issue_monitor_max_active_agents")
-            && !surface_js.contains("set_issue_monitor_max_active_agents"),
+            && settings_js.contains("saveMachineSettings({ worker_count: count })")
+            && !settings_js.contains("set_issue_monitor_max_active_agents")
+            && !surface_js.contains("set_issue_monitor_max_active_agents")
+            && !surface_js.contains("update_machine_settings"),
         "Issues must delegate project controls to Settings without duplicate capacity editing"
     );
     assert!(

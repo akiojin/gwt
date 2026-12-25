@@ -1,4 +1,3 @@
-import { shortIdentifier } from "./time-format.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 // SPEC-3064 Phase 3 (E4) — Settings windows surface extracted from app.js.
 // Owns the Settings window body (the tabs of SPEC settings-and-profiles
@@ -28,8 +27,7 @@ import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, s
 //   when their tab opens for the first time. Returns the mounted island.
 // - mountMessageStorage(host): where the open project keeps the messages
 //   between its agents, mounted the same way.
-// - mountProjectAgents(host): the agents of the open project, mounted like the
-//   notifications.
+// - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
 // - getIndexStatus: per-project shared index status snapshot owned by the
@@ -39,7 +37,6 @@ import { renderIndexSettingsPanel } from "./index-settings-panel.js";
 import { renderCustomAgentEnvEditor } from "./custom-agent-env-editor.js";
 import { renderHookCenterPanel, hookRepairUnavailableReason } from "./hook-center-panel.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { ultrafastUnavailableReason } from "./launch-controls.js";
 import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation } from "./control-explanations.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
 
@@ -165,25 +162,16 @@ function retentionLabel(days) {
   return RETENTION_CHOICES.find(([value]) => value === days)?.[1] || `${days} day${days === 1 ? "" : "s"}`;
 }
 
-// What the shared limit is now and what holds it there, so Auto is not a
-// number nobody can see (core/scheduler FR-041).
-function agentLimitNote(status) {
-  const limit = status?.max_active_agents;
-  if (!Number.isInteger(limit) || limit < 1) return "";
-  const manual = Number.isInteger(status.max_active_agents_override);
-  const agents = count => `${count} agent${count === 1 ? "" : "s"}`;
-  const capacity = status.agent_capacity;
-  if (!capacity?.measurement_complete) {
-    return manual ? `Fixed at ${agents(limit)}.` : `Auto now allows ${agents(limit)}. Measuring what this computer can carry…`;
-  }
-  if (manual) {
-    const recommended = capacity.recommended_worker_limit;
-    return `Fixed at ${agents(limit)}. Auto would allow ${agents(recommended)} now.`
-      + (limit > recommended ? " Lower it if this computer slows down." : "");
-  }
-  const resources = String(capacity.limiting_constraint || "").split(",").filter(Boolean)
-    .map(name => ({ cpu: "CPU", ram: "memory", disk: "free disk space" })[name] || name);
-  return `Auto now allows ${agents(limit)}${resources.length ? `, held by ${resources.join(", ")}` : ""}.`;
+// While a busy computer gets fewer tasks than the setting allows, how many and
+// why (core/work-slots FR-005).
+function tasksAtOnceNote({ workerCount, lowerWhenBusy }, capacity) {
+  if (!lowerWhenBusy || !capacity?.measurement_complete || !Number.isInteger(workerCount)) return "";
+  const elsewhere = Math.max(0, (capacity.other_live_agents || 0) - (capacity.other_pm_agents || 0));
+  const now = (capacity.recommended_worker_limit || 0) + elsewhere + (capacity.own_untracked_workers || 0);
+  if (now >= workerCount) return "";
+  const short = String(capacity.limiting_constraint || "").split(",").filter(Boolean)
+    .map(name => ({ cpu: "CPU", ram: "memory", disk: "disk space" })[name] || name);
+  return `Up to ${now} for now${short.length ? `, because this computer is short of ${short.join(" and ")}` : ""}.`;
 }
 
 const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex" };
@@ -262,31 +250,45 @@ function settingsSwitch(document, { id = "", label = "", checked = false, disabl
   return control;
 }
 
+// A choice of a few, all of them visible. `paint(value)` marks the chosen one.
+function settingsSegment(document, label, choices, onChoose) {
+  const group = document.createElement("div");
+  group.className = "settings-segment";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", label);
+  const buttons = choices.map(([value, text]) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.choice = value;
+    button.textContent = text;
+    button.addEventListener("click", () => onChoose(value));
+    return button;
+  });
+  group.append(...buttons);
+  return { group, buttons, paint: chosen => {
+    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.choice === chosen));
+  } };
+}
+
 // Settings > General: the same preference as the navigation's toggle, which
 // owns the page-wide ids, so this one carries none.
 function mountThemeChoice(container, themeManager) {
-  const group = container.ownerDocument.createElement("div");
-  group.className = "settings-segment";
-  group.setAttribute("role", "group");
-  group.setAttribute("aria-label", "Theme");
-  const buttons = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([value, label]) => {
-    const button = container.ownerDocument.createElement("button");
-    button.type = "button";
-    button.dataset.themeChoice = value;
-    button.textContent = label;
-    button.addEventListener("click", () => themeManager.setTheme(value));
-    return button;
-  });
-  const paint = () => {
-    for (const button of buttons) {
-      button.setAttribute("aria-pressed", String(button.dataset.themeChoice === themeManager.getPreference()));
-    }
-  };
-  paint();
-  group.append(...buttons);
+  const { group, buttons, paint } = settingsSegment(container.ownerDocument, "Theme",
+    [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]], value => themeManager.setTheme(value));
+  for (const button of buttons) button.dataset.themeChoice = button.dataset.choice;
+  const show = () => paint(themeManager.getPreference());
+  show();
   container.append(group);
-  return themeManager.subscribe(paint);
+  return themeManager.subscribe(show);
 }
+
+// What the chosen speed means (core/work-slots FR-016).
+const SPEEDS = [["normal", "Standard"], ["fast", "Fast"], ["fastest", "Ultra Fast"]];
+const SPEED_HELP = {
+  normal: "For the Project Managers and every task. Fast and Ultra Fast are used only if you choose them.",
+  fast: "For the Project Managers and every task. In Codex it uses your plan up faster. Where a model has no Fast, it works at the standard speed.",
+  fastest: "For the Project Managers and every task. Only some Codex models have Ultra Fast. The others work at Fast or at the standard speed.",
+};
 
 function settingsTabId(windowId, tabId) {
   return `settings-${windowId}-tab-${tabId}`;
@@ -504,187 +506,6 @@ function renderIssuesSettingsPanel(panel, options) {
   row({ title: "At the same time", help: projectCapacityNote(status), controls: [openWork] }).dataset.projectCapacity = "";
 }
 
-export function renderMemberTuningControls(host, options) {
-  const { target, choices = null, available = true, launchFields = true, onEdit = () => {}, onRetry = () => {}, onReload = null, onReloadCatalog = null } = options;
-  const editable = available && target?.available !== false;
-  const document = host.ownerDocument;
-  host.dataset.memberTuningHost = "";
-  const identity = target ? `${target.canonical.role}:${target.canonical.member_id}` : "unavailable";
-  if (host.memberTuningIdentity !== identity) {
-    host.replaceChildren(); host.memberTuningIdentity = identity;
-    const owns = control => host.memberTuningIdentity === identity && host.isConnected && control.isConnected && host.contains(control);
-    const title = document.createElement("h4"); title.textContent = target?.canonical.role === "pm" ? "Saved Project Manager profile" : "Saved implementation settings"; host.append(title);
-    // Issue #7647: the agent ledger offers no tool, model or reasoning for a
-    // member; those controls stay in the document, unshown, for the shared
-    // state below.
-    const launchHost = launchFields ? host : host.appendChild(Object.assign(document.createElement("div"), { hidden: true }));
-    if (!launchFields) launchHost.dataset.memberTuningLaunch = "";
-    for (const [key, caption] of [["agent_id", "Tool"], ["model", "Model"], ["reasoning", "Reasoning"]]) {
-      if (key === "reasoning" && (target?.canonical.role === "pm" || (!target && launchFields))) continue;
-      const label = document.createElement("label"); label.className = "settings-field";
-      const text = document.createElement("span"); text.textContent = caption;
-      const selectTool = key === "agent_id" && target?.canonical.role === "implementation";
-      const input = document.createElement(selectTool ? "select" : "input");
-      if (!selectTool) input.type = "text";
-      input.className = selectTool ? "settings-select" : "settings-input";
-      input.dataset.memberTuningField = key; input.setAttribute("aria-label", caption);
-      if (selectTool) {
-        input.addEventListener("change", () => {
-          if (!owns(input) || input.disabled || ![...input.options].some(option => option.value === input.value && !option.disabled)) return;
-          if (input.value !== host.memberTuningAgentId) for (const field of host.querySelectorAll('input[data-member-tuning-field]')) { field.memberComposing = false; field.value = ""; }
-          host.memberTuningOptions.onEdit({ agent_id: input.value });
-        });
-        label.append(text, input); launchHost.append(label); continue;
-      }
-      const list = document.createElement("datalist"); list.id = `member-tuning-${key}-${Math.random().toString(36).slice(2)}`;
-      input.setAttribute("list", list.id); label.append(text, input, list); launchHost.append(label);
-      const edit = composing => { if (owns(input) && !input.disabled) host.memberTuningOptions.onEdit({ [key]: input.value }, { composing }); };
-      input.addEventListener("compositionstart", () => { input.memberComposing = owns(input); if (input.memberComposing) edit(true); });
-      input.addEventListener("compositionend", () => { const completed = input.memberComposing && owns(input); input.memberComposing = false; if (completed) edit(false); });
-      input.addEventListener("input", event => edit(input.memberComposing || event.isComposing === true));
-    }
-    if (target?.canonical.role === "implementation") {
-      const label = document.createElement("label"); label.className = "settings-field";
-      const text = document.createElement("span"); text.textContent = "Runtime";
-      const control = document.createElement("select"); control.className = "settings-select";
-      control.dataset.memberTuningField = "runtime_target"; control.setAttribute("aria-label", "Runtime");
-      for (const [value, name] of [["", "Inherit launch runtime"], ["Host", "Host"], ["Docker", "Docker"]]) { const option = document.createElement("option"); option.value = value; option.textContent = name; control.append(option); }
-      control.addEventListener("change", () => {
-        if (owns(control) && !control.disabled) host.memberTuningOptions.onEdit({ runtime_target: control.value || null });
-      });
-      label.append(text, control); host.append(label);
-      const support = document.createElement("p"); support.className = "settings-help"; support.dataset.permissionsSupport = ""; support.setAttribute("role", "status"); host.append(support);
-      const scope = document.createElement("p"); scope.className = "settings-help";
-      scope.textContent = "Saved member settings apply to new launches that use the saved launch profiles. Launch Agent uses its current form; Auto uses tier settings. Current work, history and resumed conversations keep their recorded settings. Inherit uses each route's existing defaults; Docker availability is checked at launch."; host.append(scope);
-      const tools = document.createElement("button"); tools.type = "button"; tools.className = "wizard-button"; tools.dataset.action = "manage-tools"; tools.textContent = "Manage tools";
-      tools.title = "Open supported tools to manage installation and updates.";
-      tools.addEventListener("click", () => { if (owns(tools) && !tools.disabled) document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { target: "supported-agents" } })); });
-      host.append(tools);
-      const signIn = document.createElement("button"); signIn.type = "button"; signIn.className = "wizard-button"; signIn.dataset.action = "sign-in-shell"; signIn.textContent = "Open shell for sign-in";
-      signIn.title = "Open a shell and use your tool's native sign-in command. No command runs automatically.";
-      signIn.addEventListener("click", () => { if (owns(signIn) && !signIn.disabled) document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id: "spawn-shell" } })); });
-      host.append(signIn);
-    }
-    if (target?.canonical.role === "pm") {
-      const label = document.createElement("label"); label.className = "settings-field";
-      const caption = document.createElement("span"); caption.textContent = "Speed";
-      const speed = document.createElement("select"); speed.className = "settings-select";
-      speed.dataset.memberTuningField = "speed"; speed.setAttribute("aria-label", "Speed");
-      setControlExplanation(speed, "Codex reports which speeds this account can use with each model. Changes apply after restart.", "pm-speed");
-      speed.addEventListener("change", () => { if (owns(speed) && !speed.disabled) host.memberTuningOptions.onEdit({ speed: speed.value }); });
-      label.append(caption, speed); host.append(label);
-      const support = document.createElement("p"); support.className = "settings-help"; support.setAttribute("role", "status");
-      support.dataset.ultrafastSupport = ""; host.append(support);
-    }
-    const modelUnavailable = document.createElement("p");
-    modelUnavailable.className = "settings-help";
-    modelUnavailable.setAttribute("role", "status");
-    modelUnavailable.dataset.modelUnavailable = "";
-    launchHost.append(modelUnavailable);
-    const catalogStatus = document.createElement("p");
-    catalogStatus.className = "settings-help"; catalogStatus.setAttribute("role", "status");
-    catalogStatus.dataset.modelCatalogStatus = ""; launchHost.append(catalogStatus);
-    const retryCatalog = document.createElement("button"); retryCatalog.type = "button"; retryCatalog.className = "wizard-button";
-    retryCatalog.textContent = "Retry model catalog"; retryCatalog.dataset.action = "retry-model-catalog";
-    retryCatalog.addEventListener("click", () => { if (owns(retryCatalog) && !retryCatalog.disabled) host.memberTuningOptions.onReloadCatalog?.(); });
-    launchHost.append(retryCatalog);
-    const revision = document.createElement("p"); revision.className = "settings-help"; revision.dataset.memberTuningRevision = ""; host.append(revision);
-    const status = document.createElement("p"); status.className = "settings-status"; status.dataset.memberTuningStatus = ""; status.setAttribute("role", "status"); host.append(status);
-    const retry = document.createElement("button"); retry.type = "button"; retry.className = "wizard-button"; retry.textContent = "Retry profile"; retry.dataset.action = "retry-tuning";
-    retry.addEventListener("click", () => { if (owns(retry) && !retry.disabled) host.memberTuningOptions.onRetry(); }); host.append(retry);
-    const reload = document.createElement("button"); reload.type = "button"; reload.className = "wizard-button"; reload.textContent = "Reload profile"; reload.dataset.action = "reload-tuning";
-    reload.addEventListener("click", () => { if (owns(reload) && !reload.disabled) host.memberTuningOptions.onReload?.(); }); host.append(reload);
-  }
-  host.memberTuningOptions = { onEdit, onRetry, onReload, onReloadCatalog };
-  host.memberTuningAgentId = target?.draft.agent_id;
-  const catalog = Array.isArray(choices) ? choices : choices?.agents || [];
-  const agentChoices = target?.canonical.role === "pm" && target.canonical.agent_options
-    ? target.canonical.agent_options.map(option => catalog.find(agent => agent.id === option.id) || option) : catalog;
-  const entry = agentChoices.find(agent => agent.id === target?.draft.agent_id);
-  const selectedModel = entry?.models?.find(model => model.value === target?.draft.model);
-  for (const input of host.querySelectorAll("input[data-member-tuning-field]")) {
-    const key = input.dataset.memberTuningField, value = target?.draft[key] ?? "";
-    if (!input.memberComposing && input.value !== value) input.value = value;
-    input.disabled = !target || !editable;
-    input.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === key)));
-    const suggestions = key === "agent_id" ? agentChoices.map(agent => agent.id)
-      : key === "model" ? [...(entry?.models || []).map(model => model.value), ...(entry?.model_suggestions || [])]
-        : (selectedModel?.reasoning_options || entry?.reasoning_options || []).map(option => typeof option === "string" ? option : option.value);
-    const list = input.parentElement.querySelector("datalist"); list.replaceChildren();
-    for (const value of suggestions) {
-      const option = document.createElement("option"); option.value = value;
-      if (key === "model") option.label = entry?.models?.find(model => model.value === value)?.label || value;
-      list.append(option);
-    }
-  }
-  const tool = host.querySelector('select[data-member-tuning-field="agent_id"]');
-  if (tool) {
-    const current = target?.draft.agent_id || "";
-    tool.replaceChildren();
-    for (const agent of agentChoices) { const option = document.createElement("option"); option.value = agent.id; option.textContent = agent.name || agent.id; tool.append(option); }
-    if (!agentChoices.some(agent => agent.id === current)) {
-      const option = document.createElement("option"); option.value = current; option.textContent = `${current || "Tool"} · Catalog unavailable`; option.selected = true; option.disabled = true; tool.append(option);
-    }
-    const selectedTool = [...tool.options].find(option => option.value === current);
-    if (selectedTool) selectedTool.selected = true;
-    tool.disabled = !target || !editable || !agentChoices.length;
-    tool.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === "agent_id")));
-    const runtime = host.querySelector('[data-member-tuning-field="runtime_target"]');
-    const runtimeChoice = [...runtime.options].find(option => option.value === (target?.draft.runtime_target ?? ""));
-    if (runtimeChoice) runtimeChoice.selected = true;
-    runtime.disabled = !target || !editable;
-    runtime.setAttribute("aria-invalid", String(!!target?.error && (!target.field || target.field === "runtime_target")));
-    const support = host.querySelector('[data-permissions-support]');
-    support.textContent = entry?.supports_skip_permissions === true ? ""
-      : entry ? "This tool does not support skipping permission prompts, so a new session cannot start undelivered work on an Issue with it."
-        : "Whether this tool can skip permission prompts is unknown until the tool catalog loads.";
-    support.hidden = !support.textContent;
-  }
-  const speed = host.querySelector('[data-member-tuning-field="speed"]');
-  if (speed) {
-    const agentId = target?.draft.agent_id;
-    speed.parentElement.hidden = !["codex", "claude"].includes(agentId);
-    speed.disabled = !target || !editable;
-    const selected = agentId === "codex" ? target?.draft.codex_speed || ""
-      : typeof target?.draft.fast_mode === "boolean" ? target.draft.fast_mode ? "fast" : "off" : "";
-    // Without a saved model this editor cannot tell which one Codex will use.
-    const unavailable = agentId !== "codex" ? "" : target?.draft.model
-      ? ultrafastUnavailableReason(entry?.models?.find(model => model.value === target.draft.model)?.ultrafast_unavailable_reason)
-      : "Choose a model to see whether Codex offers Ultrafast for it.";
-    speed.replaceChildren();
-    // A saved Ultrafast stays visible when unavailable, but cannot be chosen.
-    for (const value of ["", "off", "fast", ...(agentId === "codex" && (!unavailable || selected === "ultrafast") ? ["ultrafast"] : [])]) {
-      const option = document.createElement("option"); option.value = value;
-      option.textContent = value === "" ? "Agent Settings default" : value === "ultrafast" ? unavailable ? "Ultrafast (unavailable)" : "Ultrafast" : value === "fast" ? "Fast" : "Off";
-      option.disabled = value === "ultrafast" && Boolean(unavailable);
-      option.selected = value === selected; speed.append(option);
-    }
-    const support = host.querySelector("[data-ultrafast-support]");
-    support.textContent = unavailable; support.hidden = !unavailable;
-    speed.setAttribute("aria-invalid", String(!!target?.error && (!target.field || ["codex_speed", "fast_mode"].includes(target.field))));
-  }
-  const model = target?.draft.model;
-  const unlisted = Boolean(entry && (entry.id === "codex" || entry.models?.length) && model && !selectedModel);
-  const modelUnavailable = host.querySelector("[data-model-unavailable]");
-  modelUnavailable.textContent = unlisted
-    ? `Model ${model} is not listed in the current ${entry.name} catalog. Your value is kept and not replaced; an unlisted model may still be supported.`
-    : "";
-  modelUnavailable.hidden = !unlisted;
-  const catalogStatus = host.querySelector("[data-model-catalog-status]");
-  catalogStatus.textContent = entry?.model_catalog_warning || "";
-  catalogStatus.hidden = !catalogStatus.textContent;
-  const retryCatalog = host.querySelector('[data-action="retry-model-catalog"]');
-  retryCatalog.hidden = !catalogStatus.textContent || !onReloadCatalog;
-  retryCatalog.disabled = !onReloadCatalog;
-  // Issue #8515: a short revision; the full hash stays on hover.
-  const revision = host.querySelector("[data-member-tuning-revision]"), shortRevision = target ? shortIdentifier(target.canonical.revision) : null;
-  revision.textContent = shortRevision ? `Revision: ${shortRevision.text}` : "Settings unavailable. Reload registered members.";
-  revision.title = shortRevision?.title || "";
-  host.querySelector("[data-member-tuning-status]").textContent = !editable ? "Settings unavailable. Reload the current profile; your draft is retained." : target?.error || ({ saving: "Saving…", queued: "Saving…", saved: "Saved" }[target?.status] || "");
-  const retry = host.querySelector('[data-action="retry-tuning"]'); retry.hidden = !target?.blocked; retry.disabled = !editable || !!target?.composing || !!target?.pending;
-  host.querySelector('[data-action="reload-tuning"]').disabled = !onReload;
-}
-
 export function switchSettingsTab(body, target, focus = false) {
   if (target === "agents") target = "issues";
   body.dataset.settingsSection = target;
@@ -711,7 +532,7 @@ export function switchSettingsTab(body, target, focus = false) {
     detail: { windowId: body.dataset.settingsWindowId, section: target } }));
 }
 
-export function installSettingsOpenHandler(options) {
+function installSettingsOpenHandler(options) {
   const {
     document,
     send,
@@ -724,10 +545,6 @@ export function installSettingsOpenHandler(options) {
     const target = event?.detail?.section || event?.detail?.target || "general";
     const projectRoot = event?.detail?.project_root || activeProjectTab?.()?.project_root || "";
     const surfaceOwner = event?.detail?.surface_owner === "pm" ? "pm" : null;
-    if (target === "project-manager") {
-      (options.onOpenAgents || (() => focusOrSpawnPreset("agents")))();
-      return;
-    }
     if (target === "index") {
       focusOrSpawnPreset("index");
       return;
@@ -756,14 +573,12 @@ export function createSettingsSurface({
   focusOrSpawnPreset,
   renderUsagePanel,
   getIndexStatus,
-  onOpenAgents,
+  mountPmSettings = null,
   mountProjectsFolder = null,
   renderProjectEnvironments = null,
-  renderPmEnvironments = null,
   mountEnvironmentSets = null,
   mountNotificationSettings = null,
   mountMessageStorage = null,
-  mountProjectAgents = null,
   getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
@@ -950,6 +765,8 @@ export function createSettingsSurface({
         terminalShells: [],
         measurementEnabled: true,
         measurementRetentionDays: 30,
+        workerCount: null,
+        lowerWhenBusy: true,
       }, { scheduleFrame });
       function setSystemStatus(statusMessage, statusKind) {
         systemSettingsModel.update(state => ({ ...state, statusMessage, statusKind }));
@@ -972,9 +789,22 @@ export function createSettingsSurface({
           terminalShells: event.terminal_shells || [],
           measurementEnabled: event.measurement_enabled !== false,
           measurementRetentionDays: Number.isInteger(event.measurement_retention_days) ? event.measurement_retention_days : 30,
+          workerCount: Number.isInteger(event.worker_count) ? event.worker_count : null,
+          lowerWhenBusy: event.lower_when_busy !== false,
+          speed: event.speed || "normal",
+          paidSpeedAllowed: event.paid_speed_allowed === true,
+          earlierPersonalities: event.earlier_personalities || [],
         }));
         if (event.error) setSystemStatus(`Settings were not saved: ${event.error}`, "error");
         else if (saving) setSystemStatus("Saved.", "success");
+      }
+      function renderTasksAtOnceNote(body, state = machineSettingsModel.read()) {
+        const note = body.querySelector("[data-machine-setting='workers-note']");
+        if (!note) return;
+        note.textContent = state.loaded && state.workerCount === null
+          ? "gwt shows the number once it has read every project."
+          : tasksAtOnceNote(state, projectSettingsSnapshot(body).status?.agent_capacity);
+        note.hidden = !note.textContent;
       }
       // Every control stays in place, so an answer never closes an open list.
       function renderMachineSettings(body, state = machineSettingsModel.read()) {
@@ -1015,6 +845,42 @@ export function createSettingsSurface({
           ? RETENTION_CHOICES : [...RETENTION_CHOICES, [days, retentionLabel(days)]], days);
         retention.disabled = !state.loaded || !state.measurementEnabled;
         body.querySelector("[data-machine-setting='retention-note']").hidden = state.measurementEnabled;
+        const workers = body.querySelector("[data-machine-setting='workers']");
+        const known = state.workerCount !== null;
+        workers.disabled = !known;
+        if (!workers.dataset.draft) workers.value = known ? String(state.workerCount) : "";
+        const lower = body.querySelector("[data-machine-setting='lower-when-busy']");
+        lower.checked = state.lowerWhenBusy;
+        lower.disabled = !known;
+        renderTasksAtOnceNote(body, state);
+        const speed = body.querySelector("[data-machine-setting='speed']");
+        for (const button of speed.querySelectorAll("button")) {
+          button.disabled = !state.loaded;
+          button.setAttribute("aria-pressed", String(button.dataset.choice === state.speed));
+        }
+        body.querySelector("[data-machine-setting='speed-help']").textContent = SPEED_HELP[state.speed] || SPEED_HELP.normal;
+        const paid = body.querySelector("[data-machine-setting='paid-speed']");
+        paid.checked = state.paidSpeedAllowed;
+        paid.disabled = !state.loaded;
+        const earlier = body.querySelector("[data-machine-setting='earlier-personalities']");
+        const texts = state.earlierPersonalities || [];
+        const drawn = JSON.stringify(texts);
+        if (earlier.dataset.drawn !== drawn) {
+          earlier.dataset.drawn = drawn;
+          earlier.hidden = !texts.length;
+          earlier.querySelector("ul").replaceChildren(...texts.map(({ name, text }) => {
+            const item = createNode("li");
+            const copy = createNode("button", "wizard-button", "Copy");
+            copy.type = "button";
+            copy.setAttribute("aria-label", `Copy the text of ${name}`);
+            copy.addEventListener("click", () => {
+              document.defaultView.navigator.clipboard?.writeText(text).then(
+                () => { copy.textContent = "Copied"; }, () => { copy.textContent = "Not copied"; });
+            });
+            item.append(createNode("b", "", name), createNode("p", "", text), copy);
+            return item;
+          }));
+        }
       }
       machineSettingsModel.subscribe(state => state, state => {
         purgeDetachedSettingsBodies();
@@ -1239,14 +1105,7 @@ export function createSettingsSurface({
       function renderProjectSettings(body) {
         const root = body.dataset.settingsProjectRoot || "";
         const current = projectSettingsSnapshot(body);
-        const limit = body.querySelector('[data-action="monitor-limit"]');
-        if (limit) {
-          const override = current.status?.max_active_agents_override;
-          limit.disabled = !current.status || activeProjectTab()?.project_root !== root;
-          if (!limit.dataset.draft) limit.value = String(override ?? "");
-          body.querySelector('[data-action="monitor-limit-auto"]').disabled = limit.disabled || override == null;
-          body.querySelector("[data-agent-limit-note]").textContent = agentLimitNote(current.status);
-        }
+        renderTasksAtOnceNote(body);
         const project = { project_root: root, name: body.dataset.settingsProjectName };
         const launchControls = [...body.querySelectorAll('[data-action="monitor-autonomous"]')];
         for (const control of launchControls) {
@@ -1289,25 +1148,7 @@ export function createSettingsSurface({
       }
       // Issue #7741: `execution_environments` carries the list of the project
       // the reply was scoped to.
-      // Issue #7732: the Project Manager's own list is saved with this
-      // machine, so every reply carries it, with or without a project.
-      const pmEnvironmentsModel = createUiStateStore({ view: null, pending: false, error: null }, { scheduleFrame });
-      function renderPmEnvironmentsPanel(body, state = pmEnvironmentsModel.read()) {
-        const panel = body.querySelector("[data-settings-pm-environments]");
-        if (panel) renderPmEnvironments?.(panel, {
-          view: state.view, error: state.error,
-          send: message => {
-            pmEnvironmentsModel.update(current => ({ ...current, pending: true, error: null }));
-            send(message);
-          },
-        });
-      }
-      pmEnvironmentsModel.subscribe(state => state, state => {
-        purgeDetachedSettingsBodies();
-        for (const body of settingsWindowBodies) renderPmEnvironmentsPanel(body, state);
-      });
       function applyExecutionEnvironments(view) {
-        if (view) pmEnvironmentsModel.update(() => ({ view, pending: false, error: null }));
         const root = view?.project?.project_root;
         if (!root) return;
         issueSettingsModel.update(state => ({ ...state, [root]: {
@@ -1317,10 +1158,6 @@ export function createSettingsSurface({
       // Only a save this window sent is answered here; other refusals belong
       // to the Execution environments screen.
       function applyExecutionEnvironmentError(event) {
-        if (pmEnvironmentsModel.read().pending) {
-          pmEnvironmentsModel.update(state => ({ ...state, pending: false, error: event.message }));
-          return;
-        }
         const root = event.project_root;
         if (!root) return;
         issueSettingsModel.update(state => state[root]?.environmentsPending ? { ...state, [root]: {
@@ -1457,8 +1294,8 @@ export function createSettingsSurface({
         body.messageStorage = null;
         body.projectsFolder?.unmount();
         body.projectsFolder = null;
-        body.projectAgents?.unmount();
-        body.projectAgents = null;
+        body.pmSettings?.();
+        body.pmSettings = null;
         body.githubIdentity?.unmount();
         body.githubIdentity = null;
         body.githubApps?.unmount();
@@ -1699,61 +1536,68 @@ export function createSettingsSurface({
         const githubAppsHost = createDiv();
         machinePanels.general.append(createNode("h3", "settings-card-title", "What gwt uses"), setupCard, githubAppsHost);
 
-        const agentLimit = createNode("input", "settings-input");
-        agentLimit.type = "number";
-        agentLimit.min = "1";
-        agentLimit.step = "1";
-        agentLimit.placeholder = "Auto";
-        agentLimit.setAttribute("aria-label", "Agent limit");
-        agentLimit.dataset.action = "monitor-limit";
-        agentLimit.disabled = true;
-        const automatic = createNode("button", "wizard-button is-compact", "Auto");
-        automatic.type = "button";
-        automatic.dataset.action = "monitor-limit-auto";
-        automatic.setAttribute("aria-label", "Set Agent limit to Auto");
-        automatic.disabled = true;
-        const resetLimit = () => {
-          delete agentLimit.dataset.draft;
-          agentLimit.value = String(projectSettingsSnapshot(body).status?.max_active_agents_override ?? "");
+        const workers = createNode("input", "settings-input");
+        Object.assign(workers, { type: "number", min: "1", max: "32", step: "1", disabled: true });
+        workers.setAttribute("aria-label", "Tasks at once");
+        workers.dataset.machineSetting = "workers";
+        const showSavedWorkers = () => {
+          delete workers.dataset.draft;
+          renderMachineSettings(body);
         };
-        const setLimit = value => {
-          if (body.dataset.settingsProjectRoot && activeProjectTab()?.project_root === body.dataset.settingsProjectRoot) {
-            send({ kind: "set_issue_monitor_max_active_agents", max_active_agents: value });
-          }
-          resetLimit();
-        };
-        agentLimit.addEventListener("input", () => { agentLimit.dataset.draft = "true"; });
-        agentLimit.addEventListener("blur", resetLimit);
-        agentLimit.addEventListener("change", () => {
-          const value = Number(agentLimit.value);
-          if (!agentLimit.disabled && Number.isSafeInteger(value) && value > 0) setLimit(value);
-          else resetLimit();
+        workers.addEventListener("input", () => { workers.dataset.draft = "true"; });
+        workers.addEventListener("blur", showSavedWorkers);
+        workers.addEventListener("change", () => {
+          const count = Number(workers.value);
+          // The backend says what is wrong with a number it cannot take.
+          if (workers.value.trim() && Number.isSafeInteger(count) && count >= 0) saveMachineSettings({ worker_count: count });
+          else showSavedWorkers();
+          delete workers.dataset.draft;
         });
-        automatic.addEventListener("click", () => { if (!automatic.disabled) setLimit(null); });
-        const limitNote = createNode("p", "settings-help");
-        limitNote.dataset.agentLimitNote = "";
+        const lowerWhenBusy = settingsSwitch(document, { label: "Do less while this computer is busy" });
+        lowerWhenBusy.disabled = true;
+        lowerWhenBusy.dataset.machineSetting = "lower-when-busy";
+        lowerWhenBusy.addEventListener("change", () => saveMachineSettings({ lower_when_busy: lowerWhenBusy.checked }));
+        const speed = settingsSegment(document, "Speed", SPEEDS, value => saveMachineSettings({ speed: value }));
+        speed.group.dataset.machineSetting = "speed";
+        const speedHelp = createNode("p", "settings-help");
+        speedHelp.dataset.machineSetting = "speed-help";
+        const paidSpeed = settingsSwitch(document, { label: "Use speeds that cost extra" });
+        paidSpeed.disabled = true;
+        paidSpeed.dataset.machineSetting = "paid-speed";
+        paidSpeed.addEventListener("change", () => saveMachineSettings({ paid_speed_allowed: paidSpeed.checked }));
+        // What was written for registered agents stays readable (FR-018).
+        const earlier = createDiv("settings-earlier");
+        earlier.dataset.machineSetting = "earlier-personalities";
+        earlier.hidden = true;
+        earlier.append(
+          createNode("h3", "settings-card-title", "Written for your agents earlier"),
+          createNode("p", "settings-help", "gwt no longer registers agents and does not pass these texts to new tasks. To keep a rule, copy it to the project's AGENTS.md or CLAUDE.md."),
+          createNode("ul"));
         machinePanels.work.appendChild(card(
           row({
-            title: "Agent limit",
-            help: "Shared across all projects. Existing agents continue running when the limit changes.",
-            controls: [agentLimit, automatic],
-            details: [limitNote],
+            title: "Tasks at once",
+            help: "Across all projects. Project Managers are not counted. If you lower it, running tasks go on until they are done.",
+            controls: [workers],
+            details: [machineNote("workers-note")],
+          }),
+          row({
+            title: "Do less while this computer is busy",
+            help: "gwt starts fewer tasks while CPU, memory or disk space is short.",
+            controls: [lowerWhenBusy],
+          }),
+          row({ title: "Speed", details: [speedHelp], controls: [speed.group] }),
+          row({
+            title: "Use speeds that cost extra",
+            help: "Claude charges for Fast on top of the plan. It applies only while the speed above is Fast or Ultra Fast.",
+            controls: [paidSpeed],
           }),
           systemSlot("work"),
         ));
+        machinePanels.work.appendChild(earlier);
 
-        // Issue #7646: members, their order and deletion live in the agent
-        // ledger. Settings only links there.
-        machinePanels.pm.appendChild(card(row({
-          title: "Agents",
-          help: "Agent members, their order and deletion are managed in the agent ledger.",
-          controls: [rowButton("Open agent ledger",
-            () => document.dispatchEvent(new document.defaultView.CustomEvent("agents:open")), { action: "open-agent-ledger" })],
-        })));
-        // Issue #7732: the Project Manager's execution environments.
-        const pmEnvironments = createDiv();
-        pmEnvironments.dataset.settingsPmEnvironments = "";
-        machinePanels.pm.appendChild(pmEnvironments);
+        const pmHost = createDiv();
+        machinePanels.pm.appendChild(pmHost);
+        body.pmSettings = mountPmSettings?.(pmHost) || null;
 
         // FR-018: the rows and their state belong to the notification surface.
         const notificationHost = createDiv("settings-notifications");
@@ -1866,11 +1710,10 @@ export function createSettingsSurface({
         bodyEl.appendChild(systemStatus);
         const controls = createDiv();
         controls.dataset.settingsIssuesControls = "";
-        const agentsHost = createDiv();
         const identityHost = createDiv();
         const environments = createDiv();
         environments.dataset.settingsEnvironments = "";
-        panelIssues.append(controls, agentsHost, identityHost, environments);
+        panelIssues.append(controls, identityHost, environments);
         if (project?.project_root) {
           const select = createNode("select", "settings-select");
           select.dataset.projectEnvironmentSet = "";
@@ -1947,7 +1790,6 @@ export function createSettingsSurface({
           // "Saved" belongs to the tab it was saved on.
           if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");
           if (event.detail.section === "issues" && body.dataset.settingsProjectRoot) {
-            body.projectAgents ??= mountProjectAgents?.(agentsHost) || null;
             body.githubIdentity ??= mountGithubIdentity?.(identityHost) || null;
             send({ kind: "get_project_environment_set" });
           }
@@ -1966,7 +1808,6 @@ export function createSettingsSurface({
         });
         renderProjectSettings(body);
         renderProjectEnvironmentSet(body);
-        renderPmEnvironmentsPanel(body);
         requestSettingsSnapshots();
         renderMachineSettings(body);
         renderSetupChecks(body);
@@ -2100,7 +1941,6 @@ export function createSettingsSurface({
         document,
         send,
         settingsWindowBodies,
-        onOpenAgents,
         focusOrSpawnPreset,
         activeProjectTab,
         setPendingTarget: (target, surfaceOwner) => {

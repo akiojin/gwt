@@ -477,30 +477,18 @@ pub fn settle_worker_count() -> io::Result<Policy> {
 /// start, or everybody registered here when no project does. `None` while a
 /// project cannot be read.
 fn workers_before() -> io::Result<Option<usize>> {
-    let entries = match fs::read_dir(gwt_core::paths::gwt_projects_dir()) {
-        Ok(entries) => Some(entries),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
+    let Some(projects) = projects()? else {
+        return Ok(None);
     };
-    let mut running = 0;
-    for entry in entries.into_iter().flatten() {
-        let path = entry?.path().join("project-state/issue-monitor.json");
-        if !path.try_exists()? {
-            continue;
-        }
-        let prefs = match crate::load_issue_monitor_prefs(&path) {
-            Ok(prefs) => prefs,
-            Err(error) => {
-                tracing::warn!(%error, "the number of agents is decided once every project can be read");
-                return Ok(None);
-            }
-        };
-        if prefs.enabled {
-            running += prefs
+    let running: usize = projects
+        .into_iter()
+        .filter(|prefs| prefs.enabled)
+        .map(|prefs| {
+            prefs
                 .agent_roster
-                .map_or(1, |roster| roster.implementation_enabled_count());
-        }
-    }
+                .map_or(1, |roster| roster.implementation_enabled_count())
+        })
+        .sum();
     if running > 0 {
         return Ok(Some(running));
     }
@@ -514,6 +502,31 @@ fn workers_before() -> io::Result<Option<usize>> {
     } else {
         registered
     }))
+}
+
+/// The settings of every project of this computer, or `None` while one of
+/// them cannot be read.
+pub(crate) fn projects() -> io::Result<Option<Vec<IssueMonitorPrefs>>> {
+    let entries = match fs::read_dir(gwt_core::paths::gwt_projects_dir()) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut projects = Vec::new();
+    for entry in entries.into_iter().flatten() {
+        let path = entry?.path().join("project-state/issue-monitor.json");
+        if !path.try_exists()? {
+            continue;
+        }
+        match crate::load_issue_monitor_prefs(&path) {
+            Ok(prefs) => projects.push(prefs),
+            Err(error) => {
+                tracing::warn!(%error, "what this computer takes over is decided once every project can be read");
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(projects))
 }
 
 /// Set how much work runs at once, whether a busy computer does less, or both.
