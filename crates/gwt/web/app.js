@@ -23,6 +23,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         PROJECT_SCREENS,
         keepLastProject,
         parseFrontendRoute,
+        projectSessionUrlPath,
         projectUrlPath,
         renderRouteNotFound,
         routeWebSocketUrl,
@@ -595,7 +596,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const catalogAppState = {
           active_tab_id: appState.active_tab_id,
           tabs: (appState.tabs || []).map(tab => ({ ...tab,
-            workspace: { windows: tab.workspace?.windows || [] },
+            // The project list names a tab before its windows arrive.
+            workspace: { loaded: Boolean(tab.workspace), windows: tab.workspace?.windows || [] },
           })),
         };
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);
@@ -6554,7 +6556,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       agentsSurface = createAgentsSurface({ document, mountToolNavigation, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onReloadProfile: () => requestAgentRoster(),
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
+        onNavigateProject: (projectKey, work) => window.location.assign(projectSessionUrlPath(projectKey, work)),
         onRenameMember: editAgentMemberName,
         onRetryName: retryAgentMemberName,
         onAddMember: name => {
@@ -6789,15 +6791,18 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           else openSurface("settings");
         }
       }
-      // A session opened from Home names its window and its Issue: the window
-      // when it is here, else the Issue. Both leave the address once used.
+      // A session opened from Home or from another project's Agents names its
+      // window or its Session, and its Issue: the window when it is here, else
+      // the Issue. All leave the address once used.
       {
         const url = new URL(window.location.href);
         const windowId = url.searchParams.get("window");
+        const sessionId = url.searchParams.get("session");
         const issue = Number(url.searchParams.get("issue"));
-        if (windowId || issue > 0) {
-          requestedSession = { windowId, issue };
+        if (windowId || sessionId || issue > 0) {
+          requestedSession = { windowId, sessionId, issue };
           url.searchParams.delete("window");
+          url.searchParams.delete("session");
           url.searchParams.delete("issue");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
         }
@@ -6824,8 +6829,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!tabId || initialSurfaceSelected) return;
         const windows = catalogActiveWindows(catalog);
         if (requestedSession) {
-          const { windowId, issue } = requestedSession;
-          const target = windows.find(data => data.id === windowId);
+          if (!catalog.appState.tabs.find(tab => tab.id === tabId)?.workspace.loaded) return;
+          const { windowId, sessionId, issue } = requestedSession;
+          const target = windows.find(data => data.id === windowId || (sessionId && data.session_id === sessionId));
           if (target && !windowMap.has(target.id)) return;
           requestedSession = null;
           if (target || issue > 0) {

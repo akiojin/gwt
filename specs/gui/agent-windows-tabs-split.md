@@ -2,7 +2,7 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 25
+version: 26
 revision: 1
 status: current
 depends_on:
@@ -195,7 +195,7 @@ supersedes_issues:
 - **AC-066**（T-27）: Agents 画面と登録名簿は gwt 全体で共通となり、project A/B 切替・同時表示・再読込/再起動でも同一 UUID の人物・保存設定・enabled 状態が一致する。project 未選択でも共通名簿を管理できる（検証方法：原典 AC-66。原典では未チェック）。（#4777、2026-12-25 改訂：プロジェクトを選んでいない Home では、Agent roster が、最後に見たプロジェクトか、開いているプロジェクトの画面で共通名簿を開く。開いているプロジェクトが無いときは Projects を表示する。#7646 AC-7 による）
 - **AC-067**（T-27）: 人数/登録の操作は共通Agentsに集約され、Project settingsの重複Auto/Manual・数値・APPLYはT-26どおり撤去される。Autonomous/Monitoringはprojectごとの既存状態を維持する。（検証方法：原典 AC-67。原典では未チェック）。
 - **AC-068**（T-27）: （2026-11-10 改訂）二つのproject/GUI/Monitorから同時にadmissionしても端末共通上限を超えない。同じ名前のmemberが複数projectで同時に担当を持つことは許可し、二重割当を理由に起動を止めない。busy/live/unknownの既存identity・安全判定とPM/review予約を維持し、project closeや古いreceiptが他projectのactive割当を解放しない。（旧文: 同じmemberの二重割当を防ぐ）（検証方法：原典 AC-68、2026-11-10 改訂後の文面。旧文は「同じ member の二重割当を防ぐ」）。
-- **AC-069**（T-27）: 共通Agentsの担当project/owner/作業状態と、各projectの担当Agents表示が同じ確定assignmentを表し、開始・終了・移動時に一致して更新される。リンクはexact project/work/Sessionへ到達する。（検証方法：原典 AC-69。原典では未チェック）。
+- **AC-069**（T-27）: 共通Agentsの担当project/owner/作業状態と、各projectの担当Agents表示が同じ確定assignmentを表し、開始・終了・移動時に一致して更新される。リンクはexact project/work/Sessionへ到達する。（検証方法：原典 AC-69。原典では未チェック）。（#4777、2026-12-25 補足：他プロジェクトの担当を選ぶと、そのプロジェクトの画面で、Session ID が一致する端末を開く。その Session がもう開いていなければ Issue を開き、別の端末を代わりに開かない）
 - **AC-070**（T-27）: 担当履歴/Pastはproject名とrepository-qualified ownerを含めて保持し、共通一覧とproject絞込みを往復できる。取得不能を0や架空の担当で埋めず、表示名/Issue番号だけで履歴を混同しない。（検証方法：原典 AC-70。原典では未チェック）。（#4777、2026-12-25 改訂：担当履歴は台帳に置かず、プロジェクトごとの Agent history に置く（agent-registry FR-005）。このため、共通一覧と絞り込みの往復は対象外とする。モデルは、セッションに記録された値だけを示す。記録が無ければ「Tool default」とし、今の実行環境に保存されているモデルで補わない）
 - **AC-071**（T-27）: 既存project名簿の移行は冪等・再開可能で、登録/保存profile/履歴/旧identity対応を失わない。同名/UUID衝突、途中失敗、live/unknown割当を含む回帰で誤統合・強制再bind・他owner解放が起きないことを示す。（検証方法：原典 AC-71。原典では未チェック）。
 - **AC-072**（T-27）: 共通登録・二project同時admission・共通上限・両向き担当表示・project切替/閉じる/再起動・移行を既存unit/native回帰と実headed dark/light・約400pxで検証し、console/page error0と実画像比較を記録する。現在は全て未実装とし、旧project-local PASSを新契約の証明に転用しない。（検証方法：原典 AC-72。原典では未チェック）。
@@ -364,3 +364,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v21 r1（2026-12-24、#7007、モック v4 の反映）：Works 面の画面での名前を、モック v4 に合わせて「Monitor」にした。レールの入口もこの名前で置く。表示する内容は変えていない。
 - v22 r1（2026-12-24、#7007、モック v4 の反映）：AC-120 を加え、止まっている理由、Blocked の内訳、プロジェクトの開始・停止、開いた端末からの停止と再開を Monitor に置いた。AC-030 の時刻を UTC から見る人の時計の時刻に改め、課題番号から課題を開けるようにした。
 - v25 r1（2026-12-25、#8526）：意味変更。AC-045（T-24）と AC-055（T-25）のうち、自動補充に関わる部分に置き換えを明記した。
+- v26 r1（2026-12-25、#4777）AC-069 に、他プロジェクトの担当を選んだときの行き先と、Session がもう開いていないときの扱いを補足した。

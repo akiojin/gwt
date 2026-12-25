@@ -803,7 +803,7 @@ test("an observation timestamp alone preserves roster detail, controls and selec
 });
 
 test("one member row shows both project assignments without granting foreign terminal access", async () => {
-  const navigated = [], f = await fixture({ onNavigateProject: key => navigated.push(key) });
+  const navigated = [], f = await fixture({ onNavigateProject: (key, work) => navigated.push([key, work]) });
   f.surface.setView("ledger");
   const summaries = [
     { project_key: "project", project_name: "Alpha", session_id: "s1", issue_number: 4777, state: "Recorded Running" },
@@ -819,7 +819,7 @@ test("one member row shows both project assignments without granting foreign ter
   assert.equal(f.surface.element.querySelectorAll('.roster-row[data-member-id="m1"]').length, 1);
   assert.equal(row.querySelectorAll(".roster-purpose").length, 1, "the local current-work control stays distinct");
   foreign.click();
-  assert.deepEqual(navigated, ["project-b"]);
+  assert.deepEqual(navigated, [["project-b", { issue: null, session: "foreign" }]], "the link names the exact Session");
   assert.deepEqual(f.opened, [], "foreign summary only navigates to its own project");
   local.click();
   assert.deepEqual(f.opened, [current], "local input still requires the exact current census");
