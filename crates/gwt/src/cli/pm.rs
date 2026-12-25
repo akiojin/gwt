@@ -3535,7 +3535,7 @@ mod tests {
             assert_eq!(row.permission_stage.as_deref(), stage, "{operation}");
         }
 
-        for operation in ["issue.monitor.config.set", "workspace.close"] {
+        for operation in ["scheduler.config.set", "workspace.close"] {
             let rows = report
                 .capabilities
                 .iter()
