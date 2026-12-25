@@ -497,6 +497,7 @@ impl AppRuntime {
             resolved_channel: routing.channel,
             signed_in: routing.signed_in,
             message,
+            discussion: gwt::board_discussion_sync::view(path),
         }
     }
 
@@ -976,6 +977,7 @@ impl AppRuntime {
                     auto_apply_updates_effective: configured.unwrap_or(false),
                     update_drain: None,
                     last_apply_result: gwt_core::update::load_own_update_apply_result(),
+                    staged_update: gwt::update_settings::staged_update(),
                 })
             }
         };

@@ -136,6 +136,12 @@ fn main() -> ExitCode {
         }
     }
 
+    // github-identity-separation FR-010: a project whose agents have their own
+    // GitHub Apps writes with them from here on.
+    if let Ok(root) = std::env::current_dir() {
+        gwt::github_apps::identity::install(root);
+    }
+
     let code = match argv.get(1).map(String::as_str) {
         None => run_json_envelope_cli(&argv),
         Some(_) if is_allowed_argv_exception(&argv) => {

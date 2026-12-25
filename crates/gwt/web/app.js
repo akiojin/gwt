@@ -23,6 +23,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         PROJECT_SCREENS,
         keepLastProject,
         parseFrontendRoute,
+        projectSessionUrlPath,
         projectUrlPath,
         renderRouteNotFound,
         routeWebSocketUrl,
@@ -48,6 +49,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       } from "/agent-kanban-surface.js";
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
       import { createExecutionEnvironments, createToolNavigation } from "/execution-environments.js";
+      import { createProjectSpecs } from "/project-specs.js";
       import { createProjectThemes } from "/project-themes.js";
       import { createAppChrome, projectPm } from "/app-chrome.js";
       import { renderPmExecutionEnvironments, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
@@ -76,8 +78,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         notificationForTransition,
         monitorDiagnostic,
         monitorNoticeIdentity,
-        projectNoticeTitle,
+        projectNoticeName,
       } from "/agent-completion-notifications.js";
+      import { createBugReport } from "/bug-report.js";
       import { createReleaseNotesWindow } from "/release-notes-window.js";
 
       import { createTerminalWheelScrollController } from "/terminal-wheel-scroll.js";
@@ -98,6 +101,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { createNotificationCenter } from "/notification-center.js";
+      import { createNotificationStorage } from "/notification-storage.js";
+      import { createNotificationSettings } from "/notification-settings.js";
       // SPEC-3064 Phase 3 (E6b): the Branches window & cleanup surface moved
       // to /branches-cleanup-surface.js.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
@@ -263,6 +268,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           projects: () => window.location.assign(HUB_PROJECTS_URL_PATH),
           agents: () => openAgents("ledger"),
           environments: () => openExecutionEnvironments(),
+          updates: () => openSurface("updates"),
+          bug: () => bugReport.open(),
           settings: () => openSurface("settings"),
           // The rail draws the project's screens; a phone's tabs reach two of them.
           issues: () => openSurface("issues"),
@@ -350,6 +357,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
       let updateThemeConnection = () => {};
+      let projectSpecs = null;
       let worksSurface = null;
       let agentsSurface = null;
       let rosterHost = null;
@@ -525,6 +533,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const poolLoginEventModel = createUiStateStore(null);
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
+      // SPEC specs-screen: the last answer to a Specs screen request.
+      const specRepliesModel = createUiStateStore({ reply: null });
       let routeProjectMissing = false;
       // Issue #2694 Phase C — per-connection dispatcher so queued messages
       // from a closed socket cannot flush into the next reconnect session
@@ -578,7 +588,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const catalogAppState = {
           active_tab_id: appState.active_tab_id,
           tabs: (appState.tabs || []).map(tab => ({ ...tab,
-            workspace: { windows: tab.workspace?.windows || [] },
+            // The project list names a tab before its windows arrive.
+            workspace: { loaded: Boolean(tab.workspace), windows: tab.workspace?.windows || [] },
           })),
         };
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);
@@ -873,16 +884,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
         focusWindowLocally,
         activeProjectTab,
-        makeEl,
-        clearChildren,
         focusOrSpawnPreset,
-        openReports: () => focusOrSpawnPreset("board"),
         knowledgeKindForPreset,
-        // SPEC-3064 Phase 3 (E6d): these two live in the knowledge-kanban
-        // surface, whose factory runs after this one — close over the
-        // bindings instead of passing the (not yet initialized) consts.
+        // These live in surfaces whose factories run after this one, so close
+        // over the bindings instead of passing consts that are not set yet.
+        focusBoardEntry: (entryId) => focusBoardEntry(entryId),
         requestKnowledgeDetail: (...args) => requestKnowledgeDetail(...args),
-        renderKnowledgeBridge: (...args) => renderKnowledgeBridge(...args),
+        notify: (notice) => alertsToasts.push(notice),
+        storage: () => window.localStorage,
         // SPEC-3064 Phase 3 (E4): these two live in the settings surface,
         // whose factory runs after this one — close over the bindings
         // instead of passing the (not yet initialized) consts directly.
@@ -1013,7 +1022,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
             ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask"].includes(message.kind) ||
-            message.kind === "repair_pm_registration" || (message.kind === "set_project_autonomy" && message.force_stop) ||
+            message.kind === "repair_pm_registration" || message.kind === "bug_report" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
             (message.kind === "get_hook_doctor" && message.repair === true) || message.kind === "update_user_hooks") {
@@ -1033,7 +1042,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         // Attention and acknowledgements describe this connection; never replay
         // stale focus, permission, or revisions after reconnect.
-        if (message.kind === "project_aggregate_ack" || message.kind === "project_client_attention" || message.kind === "load_landed_metric") return "unavailable";
+        if (message.kind === "project_aggregate_ack" || message.kind === "project_client_attention" || message.kind === "native_notification_permission" || message.kind === "load_landed_metric") return "unavailable";
         // Retain the origin across reconnects: switching projects must never
         // replay input or actions through another project's connection.
         pendingMessages.push({ projectKey: activeProjectKey(), message });
@@ -1073,12 +1082,38 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         stop: uiTraceWiring.stop,
       };
 
+      const {
+        handleUpdateState: applyUpdateState,
+        handleUpdateAutoApply: applyUpdateAutoApply,
+        handleUpdateProgress: applyUpdateProgress,
+        handleUpdateApplyError: applyUpdateApplyError,
+        handleUpdateReady: applyUpdateReady,
+        handleUpdateDownloadStatus: applyUpdateDownloadStatus,
+        handleUpdateApplyPendingPersisted: applyUpdateApplyPendingPersisted,
+        handleUpdateSettings: applyUpdateSettings,
+        ...updateCtaController
+      } = createUpdateCtaController({
+        document,
+        send,
+        setVersionState,
+        confirmUpdate: (version) =>
+          window.confirm(`Apply update to v${version} now?\n\ngwt will restart automatically.`),
+        openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
+        onStagedChange: () => releaseNotesWindow.refreshStaged(),
+      });
+
       const { handlePayload: applyReleaseNotesPayload, handleError: applyReleaseNotesError, ...releaseNotesWindow } = createReleaseNotesWindow({
         document,
         send,
+        show: () => openSurface("updates"),
+        overviewModel: updateCtaController.overviewModel,
+        overviewActions: updateCtaController.overviewActions,
+        getVersions: () => versionState,
         beginUpdateDownloading: (version) =>
           updateCtaController.beginDownloadingFor(version),
       });
+
+      const { applyBugReportEvent, ...bugReport } = createBugReport({ document, send });
 
       function consumeAboutHash() {
         if (window.location.hash === "#about") {
@@ -1113,23 +1148,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         });
       }
 
-      const {
-        handleUpdateState: applyUpdateState,
-        handleUpdateAutoApply: applyUpdateAutoApply,
-        handleUpdateProgress: applyUpdateProgress,
-        handleUpdateApplyError: applyUpdateApplyError,
-        handleUpdateReady: applyUpdateReady,
-        handleUpdateDownloadStatus: applyUpdateDownloadStatus,
-        handleUpdateApplyPendingPersisted: applyUpdateApplyPendingPersisted,
-        ...updateCtaController
-      } = createUpdateCtaController({
-        document,
-        send,
-        setVersionState,
-        confirmUpdate: (version) =>
-          window.confirm(`Apply update to v${version} now?\n\ngwt will restart automatically.`),
-        openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
-      });
       const updateRestartImpactModel = createUiStateStore(null);
       updateRestartImpactModel.subscribe(impact => impact, impact => {
         if (impact) updateCtaController.handleUpdateRestartImpact(impact);
@@ -1391,6 +1409,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           resyncProjectIndexSearch(ids);
         }
         releaseNotesWindow.reconnect(replayedReleaseNotesId);
+        bugReport.reconnect();
         syncRunningBranchCleanups();
         requestVisiblePmReports(true);
         if (socketProjectKey && rosterHost) {
@@ -3044,12 +3063,14 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       // Rail selection follows the active layout pane.
-      function selectSurface(surface) {
+      function selectSurface(surface, preset) {
         // Issue #7649: the header's Agents is the ledger and the rail's Agents
         // is the project's agents screen; only the one showing is marked.
         const ledger = surface === "agents" && agentsSurface?.view === "ledger";
-        applySurfaceSelection(document, ledger ? null : surface);
-        appChrome.setActiveSurface(surface === "agents" && !ledger ? null : surface);
+        applySurfaceSelection(document, ledger ? null : surface, preset);
+        // Search, Logs and Env vars are screens of their own, not the surface that hosts them.
+        appChrome.setActiveSurface(["index", "logs", "profile"].includes(preset) ? preset
+          : surface === "agents" && !ledger ? "project-agents" : surface);
       }
 
       // Issue #7649: `view` is "ledger" (members, order, Project Manager) or
@@ -3062,7 +3083,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       function syncSurfaceRail() {
         if (splitSurfaces?.hasLayout) {
-          selectSurface(splitSurfaces.activeSurface());
+          selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId())?.preset);
           return;
         }
         if (worksHost) {
@@ -3073,7 +3094,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           ? (activeWorkspace().windows || []).find((windowData) => windowData.id === focusedId)
           : null;
         const focused = windowWithSettingsSection(focusedWindow);
-        selectSurface(surfaceForWindow(focused));
+        selectSurface(surfaceForWindow(focused), focused?.preset);
       }
 
       document.addEventListener("settings:section-changed", event => {
@@ -3124,6 +3145,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       const {
+        writeClipboardText,
         updateTerminalOverlayCopyState,
         copyTerminalOverlayMessage,
         installTerminalCopyHandlers,
@@ -4038,9 +4060,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC #3206 FR-017: surface errors become notification-center error
         // rows (dedup by key, occurrence count, auto-read on resolve). Lazy:
         // the center is constructed after this factory.
-        reportSurfaceError: (error) => notificationCenter.recordError({ category: "info", ...error, projectRoot: activeProjectTab()?.project_root }),
+        reportSurfaceError: (error) => notificationCenter.recordError({ category: "info", condition: true, target: ISSUES_SCREEN, ...error, projectRoot: activeProjectTab()?.project_root }),
         resolveSurfaceError: (key) => notificationCenter.resolveError(key, activeProjectTab()?.project_root),
-        reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ category: "info", ...notice, projectRoot: activeProjectTab()?.project_root }),
+        reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ category: "info", condition: true, target: ISSUES_SCREEN, ...notice, projectRoot: activeProjectTab()?.project_root }),
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
         openHome: () => window.location.assign(HUB_URL_PATH),
         openDecisions: openHomeDecisions,
@@ -4051,6 +4073,15 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         openTheme: number => {
           projectThemes.openTheme(number);
           openSurface("themes");
+        },
+        specsForIssue: number => {
+          // The first Issue detail of this page asks for the list, once.
+          projectSpecs?.loadOnce();
+          return projectSpecs?.specsForIssue(number) || [];
+        },
+        openSpec: (id, number) => {
+          projectSpecs.openSpec(id, { fromIssue: number });
+          openSurface("specs");
         },
         formatTime: formatObservedTime,
         formatResume: formatClockTime,
@@ -4093,6 +4124,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         deriveCurrentProjectWorkspaceIds,
         syncCurrentProjectWorkspaceIds,
         refreshBoardCurrentWorkspaceId,
+        refreshBoardWorks,
         mountBoardWindow,
         mountLogsWindow,
         applyBoardLogsReceiveEvent,
@@ -4114,8 +4146,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // stack and are recorded into the notification center history
         // (FR-011). Both bindings are created below; the arrow defers to them.
         pushAlertToast: (notice) => {
-          notificationCenter.record({ kind: "board-mention", category: "info", ...notice });
-          alertsToasts.push(notice);
+          const id = notificationCenter.record({ kind: "board-mention", category: "info", target: { type: "surface", surface: "board" }, ...notice });
+          showNoticeCard({ ...notice, onActivate: () => notificationCenter.activate(id) });
         },
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
         focusOrSpawnPreset,
@@ -4123,6 +4155,24 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         activeProjectTab,
         getActiveWorkProjection: () => activeWorkProjection,
         projectWindowContextById,
+        boardAvatars: () => {
+          const members = rosterModel.read().members;
+          return {
+            version: members.map(({ name, avatar }) => `${name}:${avatar?.preset_id || avatar?.image?.length || ""}`).join("|"),
+            find: entry => {
+              const name = String(entry.origin_agent_name || "").trim();
+              const member = members.find(item => item.assignment?.session_id && item.assignment.session_id === entry.origin_session_id)
+                || (name && members.find(item => item.name === name));
+              return member ? agentAvatar(member) : null;
+            },
+          };
+        },
+        askProjectManager: text => {
+          keepHomeQuote(window, { project: activeProjectKey(), text });
+          window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
+        },
+        openIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        copyText: text => writeClipboardText(text),
       });
 
       function openIssueLaunchWizard(windowId, issueNumber) {
@@ -4185,6 +4235,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const level = flavor === "error" ? "error" : flavor === "done" ? "done" : "warn";
         const timeoutMs = flavor === "error" ? 0 : flavor === "done" ? 8_000 : 14_000;
         const category = flavor === "needs_input" ? "decision" : flavor === "done" ? "report" : "info";
+        const windowData = workspaceWindowById(notice.windowId);
+        const issueNumber = windowData?.linked_issue_number;
         const alert = {
           id: notice.id,
           level,
@@ -4193,15 +4245,53 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           dismissible: true,
           timeoutMs,
           onActivate: () => frameWindow(notice.windowId),
+          condition: true,
+          issueNumber,
+          target: { type: "window", id: notice.windowId, issueNumber },
         };
         // FR-011: recorded regardless of the toast; the history row keeps the
         // jump-to (Sc 7) and survives the window's toast being dismissed.
-        if (flavor === "error") {
-          notificationCenter.recordSurfaceNotice({ key: notice.id, category, ...alert });
-        } else {
-          notificationCenter.record({ kind: "attention", category, ...alert });
+        const id = flavor === "error"
+          ? notificationCenter.recordSurfaceNotice({ key: notice.id, category, ...alert })
+          : notificationCenter.record({ kind: "attention", category, ...alert });
+        const member = windowData?.session_id && rosterModel.read().members.find(member => member.assignment?.session_id === windowData.session_id);
+        showNoticeCard({ ...alert, source: noticeSource(issueNumber), onActivate: () => notificationCenter.activate(id),
+          agent: member ? { name: member.name, ...agentAvatar(member) } : null });
+        if (category === "decision") notificationSettings.decisionArrived();
+      }
+
+      // The corner card of a notice the history has. The Notifications screen
+      // already shows it, so no card covers the list there.
+      function showNoticeCard(card) {
+        if (!notificationCenter.isOpen()) alertsToasts.push(card);
+      }
+
+      function noticeSource(issueNumber) {
+        return [projectNoticeName(activeProjectTab()), issueNumber && `#${issueNumber}`].filter(Boolean).join(" ");
+      }
+
+      // notification-toast-center FR-027: an Issues notice that waits for an
+      // answer or reports finished work also shows in the corner. A failure
+      // that waits for an answer stays until it is handled.
+      function announceMonitorNotice(id, { level, category, title, genericTitle, message, issueNumber }) {
+        if (category === "decision") notificationSettings.decisionArrived();
+        if (id == null || !["decision", "report"].includes(category)) return;
+        showNoticeCard({
+          id: `notice-${id}`, level, title: genericTitle ? message : title, message: genericTitle ? null : message,
+          source: noticeSource(issueNumber), dismissible: true,
+          timeoutMs: category === "report" ? 8_000 : level === "error" ? 0 : 14_000,
+          onActivate: () => notificationCenter.activate(id),
+        });
+      }
+
+      // notification-toast-center FR-026: what a notification row opens. A
+      // window that is gone falls back to its issue.
+      function openNotificationTarget(target) {
+        if (target.type === "window" && workspaceWindowById(target.id)) frameWindow(target.id);
+        else if (target.type === "surface") openSurface(target.surface);
+        else if (target.number || target.issueNumber) {
+          runIssueWindowHeaderAction("open-issue", { linked_issue_number: target.number || target.issueNumber });
         }
-        alertsToasts.push(alert);
       }
 
       const continueWorkOutcomeModel = createUiStateStore(null);
@@ -4403,19 +4493,59 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const pmRepairModel = createUiStateStore(null);
       pmRepairModel.subscribe(event => event, event => pmSettingsPanel.applyRepair(event));
 
-      // SPEC #3206 v2 — notification center: bell (shared header) + unread
-      // badge + history drawer. The drawer mounts on <body>, never inside
-      // the chrome (its stacking context would clamp the drawer under toasts
-      // and modals). It is a pure sink; firing/dedup/gating stay in the controllers.
-      const notificationCenter = createNotificationCenter({ document });
-      notificationCenter.mount(document.body);
+      // SPEC #3206 — notification center: bell (shared header) + unread badge
+      // + the Notifications screen, one more hosted surface (v4). It is a pure
+      // sink; firing/dedup/gating stay in the controllers.
+      const ISSUES_SCREEN = Object.freeze({ type: "surface", surface: "issues" });
+      const SETTINGS_SCREEN = Object.freeze({ type: "surface", surface: "settings" });
+      const notificationSurfaceArea = document.querySelector(".surface-area");
+      let surfaceBeforeNotifications = null;
+      let focusBeforeNotifications = null;
+      const notificationCenter = createNotificationCenter({
+        storage: routeProjectKey ? createNotificationStorage({ window, projectKey: routeProjectKey }) : null,
+        projectName: () => projectNoticeName(activeProjectTab()),
+        openTarget: openNotificationTarget,
+        onSettled: (id, toastId) => { alertsToasts.dismiss(`notice-${id}`); alertsToasts.dismiss(toastId); },
+        show: () => {
+          surfaceBeforeNotifications = splitSurfaces?.activeSurface() ?? null;
+          focusBeforeNotifications = document.activeElement;
+          openSurface("notifications");
+        },
+        hide: () => {
+          splitSurfaces.focusSurface("notifications");
+          const pm = surfaceBeforeNotifications === "pm" && (activeWorkspace().windows || []).find(data => data.is_pm);
+          if (pm) frameWindow(pm.id);
+          else openSurface(surfaceBeforeNotifications && surfaceBeforeNotifications !== "pm" ? surfaceBeforeNotifications : "issues");
+          focusBeforeNotifications?.focus({ preventScroll: true });
+        },
+      });
+      notificationCenter.mount(notificationSurfaceArea);
+      const notificationSettings = createNotificationSettings({ window, send, onPermissionChange: () => projectPageMetadata.reportAttention() });
+      notificationSettings.mount(notificationCenter.footer(), { compact: true });
+      notificationSettings.mountOffer(notificationSurfaceArea, notificationSurfaceArea.firstChild);
+      notificationCenter.onOpenChange(open => {
+        if (!open) return;
+        notificationSettings.refresh();
+        for (const row of notificationCenter.read().rows) {
+          alertsToasts.dismiss(`notice-${row.id}`);
+          alertsToasts.dismiss(row.toastId);
+        }
+      });
+      const nativeNotificationPermissionModel = createUiStateStore(null);
+      nativeNotificationPermissionModel.subscribe(state => state, state => {
+        if (state) notificationSettings.applyNativePermission(state);
+      });
+      const notificationSettingsReplyModel = createUiStateStore(null);
+      notificationSettingsReplyModel.subscribe(reply => reply, reply => {
+        if (reply) notificationSettings.applySettings(reply);
+      });
       // Issue #7248: a settled apply result arrives again with every Settings
       // refresh and header check; record each recorded failure once.
       const recordedUpdateResultKeys = new Set();
       function recordUpdateFailureNotice(notice) {
         if (!notice || recordedUpdateResultKeys.has(notice.key)) return;
         recordedUpdateResultKeys.add(notice.key);
-        notificationCenter.recordError({ category: "info", ...notice });
+        notificationCenter.recordError({ category: "info", condition: true, target: SETTINGS_SCREEN, ...notice });
       }
       const updateApplyResultModel = createUiStateStore(null);
       updateApplyResultModel.subscribe(result => result, result => {
@@ -4427,7 +4557,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       const updateApplyFailureModel = createUiStateStore(null);
       updateApplyFailureModel.subscribe(failure => failure, failure => {
         if (!failure) return;
-        notificationCenter.recordError({ category: "info", ...updateApplyFailureNotice(failure) });
+        notificationCenter.recordError({ category: "info", target: SETTINGS_SCREEN, ...updateApplyFailureNotice(failure) });
         applyUpdateApplyFailure(failure);
       });
       // Issue #7740: the bell is the shared header's Notifications entry.
@@ -4439,6 +4569,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       notificationCenter.onUnreadChange(syncNotificationBell);
       notificationCenter.onOpenChange(syncNotificationBell);
+      // The kept history is there from the start.
+      syncNotificationBell();
 
       // SPEC #3206 — one shared bottom-right `alerts` stack for the transient
       // notifications that used to be three hand-offset systems (agent
@@ -4453,6 +4585,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         ariaLabel: "Agent notifications",
         newestOnTop: true,
         animateDismiss: true,
+        // The oldest card leaves first; the history keeps every notice.
+        maxRetained: 5,
         levels: ["neutral", "info", "warn", "error", "done"],
         defaultLevel: "neutral",
       });
@@ -5126,6 +5260,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     disposeProfileWindow(windowId);
                     branchListStateMap.delete(windowId);
                     boardStateMap.get(windowId)?.toolbarIsland?.unmount();
+                    boardStateMap.get(windowId)?.worksIsland?.unmount();
                     boardStateMap.get(windowId)?.timelineIsland?.unmount();
                     boardStateMap.get(windowId)?.composerIsland?.unmount();
                     boardStateMap.delete(windowId);
@@ -5265,8 +5400,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // typed presentation (impact + next action) is the headline; the
         // original travels as history details.
         const presentation = windowCommandErrorPresentation(event);
-        notificationCenter.recordError({ key: presentation.key, category: "info", title: presentation.title, message: presentation.message, details: presentation.details });
-        alertsToasts.push({ id: presentation.key, level: "error", title: presentation.title, message: presentation.message, timeoutMs: 8000 });
+        notificationCenter.recordError({ key: presentation.key, category: "info", title: presentation.title, message: presentation.message, details: presentation.details, id: presentation.key,
+          target: { type: "window", id: event.id } });
+        // A failure stays until it is read or dismissed (notification-toast-center FR-030).
+        showNoticeCard({ id: presentation.key, level: "error", title: presentation.title, message: presentation.message, timeoutMs: 0 });
       });
 
       const launchProgressModel = createUiStateStore(null);
@@ -5294,16 +5431,17 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // Issue #3922: project pages only receive their own Issues notices; host notices stay unattributed.
         const project = event.host_notice ? null : activeProjectTab();
         const projectRoot = project?.project_root;
-        const projectTitle = title => projectNoticeTitle(title, project);
+        const projectName = project ? projectNoticeName(project) : event.host_notice ? null : "";
         if (event.level === "error") {
           const diagnostic = monitorDiagnostic({ ...event, kind: event.notification_transition });
           if (diagnostic) {
             const transition = notificationForTransition({ source: "monitor", state: event.notification_transition, issueNumber: event.issue_number });
-            const notice = { ...diagnostic, projectRoot, title: projectTitle(`${transition?.title || "Issues"}${event.issue_number ? ` #${event.issue_number}` : ""}`), level: "error", transition: event.notification_transition };
-            if (diagnostic.stalled) notificationCenter.recordSurfaceNotice({
+            const notice = { ...diagnostic, projectRoot, project: projectName, title: transition?.title || "Issues", issueNumber: event.issue_number,
+              target: event.issue_number ? undefined : ISSUES_SCREEN, level: "error", transition: event.notification_transition };
+            const id = diagnostic.stalled ? notificationCenter.recordSurfaceNotice({
               ...notice, category: event.notice_category, occurrence: true, originalMessage: event.message,
-            });
-            else notificationCenter.recordError({ ...notice, category: event.notice_category });
+            }) : notificationCenter.recordError({ ...notice, category: event.notice_category });
+            if (event.notice_category === "decision") announceMonitorNotice(id, { ...notice, category: event.notice_category });
           }
           return;
         }
@@ -5312,11 +5450,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           && event.message === "Issues launch requested"
           && Number.isInteger(event.issue_number) && event.issue_number > 0) {
           notificationCenter.recordSurfaceNotice({
-            projectRoot, occurrence: true,
+            projectRoot, project: projectName, issueNumber: event.issue_number, occurrence: true,
             key: `issue-monitor:launch-requested:${event.issue_number}`,
             level: event.level,
             category: event.notice_category,
-            title: projectTitle(`Issues #${event.issue_number}`),
+            title: "Issues",
+            genericTitle: true,
             message: event.message,
           });
           return;
@@ -5332,17 +5471,19 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // open (or while the operator is away) are never lost.
         // The optional typed transition changes wording on this one surface;
         // inbox snapshots never generate a second notification.
-        notificationCenter.record({
-          kind: "issue-monitor",
+        const notice = {
           projectRoot,
+          project: projectName,
           transition: event?.notification_transition,
           level: event?.level,
           category: event?.notice_category,
-          title: projectTitle(monitorNotice?.title || "Issues"),
+          title: monitorNotice?.title || "Issues",
+          genericTitle: !monitorNotice,
           message: event?.message,
           issueNumber: event?.issue_number,
-          identity: monitorNoticeIdentity(event?.message),
-        });
+        };
+        const id = notificationCenter.record({ kind: "issue-monitor", category: event?.notice_category, ...notice, identity: monitorNoticeIdentity(event?.message) });
+        announceMonitorNotice(id, notice);
       });
 
       // SPEC-2356 Anshin Addendum (FR-040): the always-on, in-app counterpart.
@@ -5457,6 +5598,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           deriveCurrentProjectWorkspaceIds(activeWorkspace() || {}),
         );
         refreshBoardCurrentWorkspaceId();
+        refreshBoardWorks();
         workspaceOverviewSurface.renderWindows();
         scheduleKnowledgeRelatedWorkRefresh();
         recomputeOperatorTelemetry();
@@ -5551,10 +5693,16 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           }
           case "project_notification": {
             if (event.notification?.project_key === routeProjectKey) {
-              projectNotificationModel.update(() => event.notification);
+              projectNotificationModel.update(() => ({ ...event.notification, silent: event.silent }));
             }
             break;
           }
+          case "native_notification_permission":
+            nativeNotificationPermissionModel.update(() => event.state);
+            break;
+          case "notification_settings":
+            notificationSettingsReplyModel.update(() => event);
+            break;
           case "workspace_state_notice":
             applyWorkspaceStateNoticeReceiveEvent(event.notice);
             break;
@@ -5667,6 +5815,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           case "themes":
           case "theme_error":
             themeRepliesModel.update(() => ({ reply: event }));
+            break;
+          case "specs":
+          case "spec_detail":
+          case "specs_error":
+            specRepliesModel.update(() => ({ reply: event }));
             break;
           case "execution_environment_error":
             applyExecutionEnvironmentError(event);
@@ -5930,7 +6083,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             break;
           case "update_settings":
             applyGlobalUpdateSettings(event);
+            applyUpdateSettings(event.status);
             updateApplyResultModel.update(() => event.status?.last_apply_result ?? null);
+            break;
+          case "bug_report":
+            applyBugReportEvent(event);
             break;
           case "hook_doctor":
             applyHookDoctorEvent(event);
@@ -6361,7 +6518,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       agentsSurface = createAgentsSurface({ document, mountToolNavigation, storage: createBrowserEnv(document, window).storage, executionEnvironmentsModel, rosterModel, tuningController, pmSettingsPanel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onReloadProfile: () => requestAgentRoster(),
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
+        onNavigateProject: (projectKey, work) => window.location.assign(projectSessionUrlPath(projectKey, work)),
         onRenameMember: editAgentMemberName,
         onRetryName: retryAgentMemberName,
         onAddMember: name => {
@@ -6445,7 +6602,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onHierarchyChange: renderAllKnowledgeBridgeWindows,
       });
       loadIssueThemes = projectThemes.loadHierarchy;
-      updateThemeConnection = projectThemes.updateConnection;
+      updateThemeConnection = connected => {
+        projectThemes.updateConnection(connected);
+        projectSpecs.updateConnection(connected);
+      };
       const themesElement = projectThemes.element;
       themesElement.hidden = true;
       document.querySelector(".surface-area").appendChild(themesElement);
@@ -6456,6 +6616,36 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (themesElement.parentElement !== targetHost) targetHost.appendChild(themesElement);
         // Progress is GitHub's, read each time the screen opens.
         if (host && changed) projectThemes.reload();
+      }
+      // SPEC release-notes-window FR-026: the "gwt updates" screen.
+      const updatesElement = releaseNotesWindow.element;
+      updatesElement.hidden = true;
+      document.querySelector(".surface-area").appendChild(updatesElement);
+      function setUpdatesHost(host) {
+        updatesElement.hidden = !host;
+        const targetHost = host || document.querySelector(".surface-area");
+        if (updatesElement.parentElement !== targetHost) targetHost.appendChild(updatesElement);
+        releaseNotesWindow.setVisible(Boolean(host));
+      }
+      // SPEC specs-screen: the project's spec files, read-only.
+      projectSpecs = createProjectSpecs({
+        document, send, repliesModel: specRepliesModel,
+        onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        onAskProjectManager: ({ id, title }) => {
+          keepHomeQuote(window, { project: activeProjectKey(), spec: id, title });
+          window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
+        },
+        onSpecsChange: renderAllKnowledgeBridgeWindows,
+      });
+      const specsElement = projectSpecs.element;
+      specsElement.hidden = true;
+      document.querySelector(".surface-area").appendChild(specsElement);
+      function setSpecsHost(host) {
+        const changed = specsElement.hidden === Boolean(host);
+        specsElement.hidden = !host;
+        const targetHost = host || document.querySelector(".surface-area");
+        if (specsElement.parentElement !== targetHost) targetHost.appendChild(specsElement);
+        if (host && changed) projectSpecs.reload();
       }
       // Telemetry updates keep the current native terminal host.
       worksTelemetryModel.subscribeFrame(state => state, () => worksSurface.sync(false));
@@ -6471,6 +6661,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         selectProjectAgents: () => agentsSurface.setView("project"),
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
+        onUpdatesHost: setUpdatesHost,
+        onSpecsHost: setSpecsHost,
+        onNotificationsHost: host => notificationCenter.setHost(host),
 
         openSurface: (surface) => {
           const preset = surface === "issues" ? "issue" : surface;
@@ -6499,7 +6692,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           if (splitSurfaces.containsWindow(id) || (worksHost && worksSurface.isVisible(id))) scheduleTerminalFit(id, true);
         }
       });
-      installSurfaceRail(document, { openSurface: surface => surface === "agents" ? openAgents("project") : openSurface(surface) });
+      installSurfaceRail(document, { openSurface: surface => {
+        if (surface === "specs") projectSpecs.forgetIssue();
+        return surface === "agents" ? openAgents("project")
+          : surface === "notifications" && !notificationCenter.isOpen() ? notificationCenter.open() : openSurface(surface);
+      } });
       launchWizardVisibilityModel.subscribe(model => model.open, open => {
         if (open) openSurface("works");
       });
@@ -6529,19 +6726,23 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
           if (target === "agents") openAgents("ledger");
           else if (target === "index") focusOrSpawnPreset("index");
+          else if (target === "notifications") notificationCenter.open();
           else if (target !== "settings") openSurface(target);
           else openSurface("settings");
         }
       }
-      // A session opened from Home names its window and its Issue: the window
-      // when it is here, else the Issue. Both leave the address once used.
+      // A session opened from Home or from another project's Agents names its
+      // window or its Session, and its Issue: the window when it is here, else
+      // the Issue. All leave the address once used.
       {
         const url = new URL(window.location.href);
         const windowId = url.searchParams.get("window");
+        const sessionId = url.searchParams.get("session");
         const issue = Number(url.searchParams.get("issue"));
-        if (windowId || issue > 0) {
-          requestedSession = { windowId, issue };
+        if (windowId || sessionId || issue > 0) {
+          requestedSession = { windowId, sessionId, issue };
           url.searchParams.delete("window");
+          url.searchParams.delete("session");
           url.searchParams.delete("issue");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
         }
@@ -6568,8 +6769,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (!tabId || initialSurfaceSelected) return;
         const windows = catalogActiveWindows(catalog);
         if (requestedSession) {
-          const { windowId, issue } = requestedSession;
-          const target = windows.find(data => data.id === windowId);
+          if (!catalog.appState.tabs.find(tab => tab.id === tabId)?.workspace.loaded) return;
+          const { windowId, sessionId, issue } = requestedSession;
+          const target = windows.find(data => data.id === windowId || (sessionId && data.session_id === sessionId));
           if (target && !windowMap.has(target.id)) return;
           requestedSession = null;
           if (target || issue > 0) {
@@ -6622,9 +6824,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         if (handleMigrationModalEscape(event)) {
           return;
         }
-        // SPEC #3206 v2 — Esc closes the notification center drawer through
-        // the same chain as the other modal surfaces.
-        if (notificationCenter.isOpen()) {
+        // SPEC #3206 — Esc leaves the Notifications screen. In a split view
+        // the key belongs to the pane in use.
+        if (notificationCenter.isOpen() && splitSurfaces.activeSurface() === "notifications") {
           notificationCenter.close();
           event.preventDefault();
           return;

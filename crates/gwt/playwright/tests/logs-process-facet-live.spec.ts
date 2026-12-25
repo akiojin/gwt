@@ -102,8 +102,7 @@ test.describe.serial("Logs window Process facet (live backend)", () => {
 
     // Toggling another filter forces a render; the chip should keep
     // its value because the controller now syncs from `state.processKind`.
-    const severity = windowRoot.locator(".logs-severity-select");
-    await severity.selectOption("warn");
+    await windowRoot.locator('[data-log-level="warn"]').click();
     await expect(chip).toHaveValue("docker");
   });
 });

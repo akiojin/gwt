@@ -156,6 +156,7 @@ root_js_modules! {
     "custom-agent-env-editor.js" => "renderCustomAgentEnvEditor",
     // SPEC-2780 — release notes window with version selector.
     "release-notes-window.js" => "createReleaseNotesWindow",
+    "bug-report.js" => "createBugReport",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.
@@ -226,6 +227,7 @@ root_js_modules! {
     // list. app.js imports this at module top level, so the asset
     // MUST be registered or the ES module load 404s and the splash hangs.
     "project-execution-environments.js" => "renderProjectExecutionEnvironments",
+    "project-specs.js" => "createProjectSpecs",
     "project-themes.js" => "createProjectThemes",
     // SPEC #7007 T-014 — typed window command error presentation.
     // app.js imports this at module top level, so the asset MUST be
@@ -238,6 +240,8 @@ root_js_modules! {
     // drawer). app.js imports this at module top level, so the asset MUST be
     // registered or the ES module load fails and the splash hangs.
     "notification-center.js" => "createNotificationCenter",
+    "notification-settings.js" => "createNotificationSettings",
+    "notification-storage.js" => "createNotificationStorage",
     // SPEC-3064 Phase 3 (E6b) — Branches window & branch cleanup surface
     // (branch list state, cleanup modal flow, window mount) extracted from
     // app.js.

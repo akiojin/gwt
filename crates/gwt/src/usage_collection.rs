@@ -91,7 +91,7 @@ pub fn landed_metric_for_project(root: &std::path::Path) -> Option<(usize, u64)>
     landed_measurement(&observation, &base, UtcTimestamp::now(), &zone)
 }
 
-fn landed_host_timezone() -> Option<jiff::tz::TimeZone> {
+pub fn landed_host_timezone() -> Option<jiff::tz::TimeZone> {
     let value = match gwt_core::env::var("TZ") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,

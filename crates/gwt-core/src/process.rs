@@ -169,6 +169,10 @@ fn run_git_logged_inner(
     if scrub {
         scrub_git_env(&mut command);
     }
+    command.envs(crate::github_identity::git_push_environment(
+        args,
+        current_dir,
+    )?);
     let result = command.output();
 
     let (exit_code, success, stdout_lines, stderr_lines) = match &result {

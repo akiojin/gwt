@@ -402,19 +402,20 @@ pub fn current_github_writer(repo: &Path) -> Option<GithubWriter> {
     github_writer_for_session(&session, pm_host.as_deref())
 }
 
-fn pm_host_for_repo(repo: &Path, session_id: &str) -> Option<String> {
-    if session_id.is_empty() {
-        return None;
-    }
-    let registered = crate::pm_registry::session_is_registered_pm(
+/// Whether `session_id` is the registered PM of `repo`'s project.
+pub(crate) fn session_is_pm(repo: &Path, session_id: &str) -> bool {
+    crate::pm_registry::session_is_registered_pm(
         &crate::pm_registry::pm_prefs_path_for_repo_path(repo),
         session_id,
     ) || crate::pm_registry::pm_repository_key(repo).is_some_and(|key| {
         crate::pm_registry::pm_registrations_for_repository(&key)
             .iter()
             .any(|record| record.registration.session_id == session_id)
-    });
-    if !registered {
+    })
+}
+
+fn pm_host_for_repo(repo: &Path, session_id: &str) -> Option<String> {
+    if session_id.is_empty() || !session_is_pm(repo, session_id) {
         return None;
     }
     let host = crate::process::current_hostname();

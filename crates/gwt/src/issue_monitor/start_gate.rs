@@ -105,6 +105,23 @@ fn outside_digest(issue: &IssueMonitorIssue) -> String {
     format!("{:x}", Sha256::digest(read.to_string().as_bytes()))
 }
 
+/// Whether an agent of this computer wrote `issue` with its own GitHub App
+/// (github-identity-separation FR-021, FR-047).
+pub(super) fn written_by_own_app(issue: &IssueMonitorIssue) -> bool {
+    match issue.author_login.as_deref().unwrap_or_default() {
+        // How GitHub shows the author once the App is deleted.
+        "" | "ghost" => issue
+            .url
+            .as_deref()
+            .and_then(|url| url.strip_prefix("https://github.com/"))
+            .and_then(|path| path.split_once("/issues/"))
+            .is_some_and(|(repository, _)| {
+                gwt_core::github_identity::is_from_removed_app(repository, issue.number)
+            }),
+        author => gwt_core::github_identity::is_own_app(author),
+    }
+}
+
 impl IssueStartGate {
     pub fn is_open(&self) -> bool {
         *self == Self::default()
@@ -131,6 +148,7 @@ impl IssueStartGate {
             .as_deref()
             .filter(|author| !author.is_empty());
         if author.is_some_and(|author| writers.can_write(author))
+            || written_by_own_app(issue)
             || self.agreed_outside.contains(&outside_digest(issue))
         {
             return None;
@@ -736,6 +754,39 @@ mod tests {
                 read_start_gate(root).unwrap().writers_error.as_deref(),
                 Some("HTTP 403")
             );
+        });
+    }
+
+    /// github-identity-separation AC-007: an agent's own App starts work like
+    /// a writer; a bot with a similar name waits for the user.
+    #[test]
+    fn an_issue_of_an_agents_own_app_needs_no_answer() {
+        with_project(true, |_| {
+            let record = crate::github_apps::ledger_path();
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(
+                record,
+                r#"{"schema_version":1,"apps":[{"app":{"slug":"sage-gwt"},"bot_user_id":4242}],
+                   "written_by_removed_apps":{"example/project":[4]}}"#,
+            )
+            .unwrap();
+            let gate = IssueStartGate {
+                writers: Some(RepositoryWriters::default()),
+                ..Default::default()
+            };
+            let waits = |number: u64, author: Option<&str>| {
+                let mut issue = issue(number, author);
+                issue.url = Some(format!(
+                    "https://github.com/example/project/issues/{number}"
+                ));
+                gate.outside_exclusion(&issue).is_some()
+            };
+            assert!(!waits(1, Some("sage-gwt[bot]")));
+            assert!(waits(1, Some("sage-gwt-2[bot]")));
+            assert!(waits(1, Some("sage-gwt")));
+            assert!(!waits(4, Some("ghost")));
+            assert!(!waits(4, None));
+            assert!(waits(5, Some("ghost")));
         });
     }
 }

@@ -24,13 +24,24 @@ export function projectUrlPath(projectKey) {
   return `/p/${projectKey}`;
 }
 
+// A link to one piece of work: its window or Session while it runs, else its
+// Issue. The Project page reads these once and takes them off the address.
+export function projectSessionUrlPath(projectKey, { issue = null, window = null, session = null }) {
+  const query = new URLSearchParams();
+  if (issue != null) query.set("issue", String(issue));
+  if (window) query.set("window", window);
+  if (session) query.set("session", session);
+  const search = query.toString();
+  return search ? `${projectUrlPath(projectKey)}?${search}` : projectUrlPath(projectKey);
+}
+
 export const HUB_URL_PATH = "/";
 // Issue #7639: `/` opens on Home; this link opens its Projects view.
 export const HUB_DECISIONS_URL_PATH = "/?view=decisions";
 export const HUB_PROJECTS_URL_PATH = "/?view=projects";
 
 // The screens of a project that a link to its page can open (`?view=`).
-export const PROJECT_SCREENS = Object.freeze(["themes", "issues", "works", "board", "index"]);
+export const PROJECT_SCREENS = Object.freeze(["themes", "issues", "works", "board", "specs", "notifications", "index"]);
 
 // The project last looked at in this browser. It only decides where a
 // project's screen opens from Home, so a browser without storage loses nothing.

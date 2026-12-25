@@ -149,13 +149,20 @@ pub(crate) fn run_git_observing_operation_deadline(
     current_dir: &Path,
 ) -> std::io::Result<GitOutput> {
     if let Some(deadline) = gwt_core::operation_deadline::ensure_remaining("git")? {
+        let mut options =
+            gwt_core::process_console::SpawnOptions::new(format!("git {}", args.join(" ")))
+                .current_dir(current_dir);
+        for (name, value) in
+            gwt_core::github_identity::git_push_environment(args, Some(current_dir))?
+        {
+            options = options.env(name, value);
+        }
         let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
             &gwt_core::process_console::global(),
             gwt_core::process_console::ProcessKind::Git,
             "git",
             args,
-            gwt_core::process_console::SpawnOptions::new(format!("git {}", args.join(" ")))
-                .current_dir(current_dir),
+            options,
             deadline,
         )?;
         return Ok(GitOutput {
@@ -1285,6 +1292,7 @@ impl WorktreeManager {
         let mut command = gwt_core::process::hidden_command("git");
         command
             .args(["push", remote, "--delete", branch])
+            .envs(push_environment(&self.repo_path)?)
             .current_dir(&self.repo_path);
         let action = format!("git push {remote} --delete {branch}");
         let output = run_command_with_timeout(&mut command, &action, REMOTE_DELETE_TIMEOUT)?;
@@ -1319,6 +1327,7 @@ impl WorktreeManager {
         command
             .args(["ls-remote", "--", &push_url, &refname])
             .env("GIT_TERMINAL_PROMPT", "0")
+            .envs(push_environment(&self.repo_path)?)
             .current_dir(&self.repo_path);
         let output = run_command_with_timeout(&mut command, &action, REMOTE_DELETE_TIMEOUT)?;
         if !output.status.success() {
@@ -1709,6 +1718,12 @@ impl WorktreeManager {
         );
         Ok(Some(rescue_ref))
     }
+}
+
+/// Who a push that is built by hand is made as.
+fn push_environment(repo_path: &Path) -> Result<Vec<(String, String)>> {
+    gwt_core::github_identity::git_push_environment(&["push"], Some(repo_path))
+        .map_err(|error| GwtError::Git(error.to_string()))
 }
 
 fn push_args_with_github_token_helper(push_refspec: &str) -> Vec<String> {

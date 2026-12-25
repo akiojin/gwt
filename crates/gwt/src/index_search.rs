@@ -556,10 +556,8 @@ pub(crate) fn search_project_index_attempt(
         append_scope_suggestions(&mut suggestions, *scope, sub_payload, &board_scope);
     }
 
-    results.sort_by(|left, right| distance_key(left).total_cmp(&distance_key(right)));
-    suggestions.sort_by(|left, right| distance_key(left).total_cmp(&distance_key(right)));
-    results.truncate(INDEX_SEARCH_LIMIT);
-    suggestions.truncate(INDEX_SEARCH_LIMIT);
+    rank_results(&mut results, INDEX_SEARCH_LIMIT);
+    rank_results(&mut suggestions, INDEX_SEARCH_LIMIT);
     phases.mark("assemble");
     if let Some(model_load) = model_load.get() {
         crate::perf::record_route(
@@ -1680,25 +1678,41 @@ fn issue_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Issue { number },
     })
 }
 
 fn spec_result(item: &Value) -> Option<IndexSearchResult> {
-    let spec_id = value_u64(item.get("spec_id")?)?;
     let title = value_str(item.get("title")).unwrap_or_default();
+    // A result that names its Issues is a file; the others are SPEC Issues.
+    let (title, subtitle, target) = if let Some(numbers) = item.get("issue_numbers") {
+        let path = value_str(item.get("dir_name"))?;
+        let target = IndexSearchTarget::SpecFile {
+            id: value_str(item.get("spec_id"))?,
+            path: path.clone(),
+            issue_numbers: numbers.as_array()?.iter().filter_map(value_u64).collect(),
+        };
+        (title, path, target)
+    } else {
+        let spec_id = value_u64(item.get("spec_id")?)?;
+        let phase = value_str(item.get("phase"))
+            .filter(|phase| !phase.is_empty())
+            .unwrap_or_else(|| "spec".to_string());
+        let title = format!("SPEC #{spec_id} {title}");
+        (title, phase, IndexSearchTarget::Spec { spec_id })
+    };
     Some(IndexSearchResult {
         scope: IndexSearchScope::Specs,
-        title: format!("SPEC #{spec_id} {title}"),
-        subtitle: value_str(item.get("phase"))
-            .filter(|phase| !phase.is_empty())
-            .unwrap_or_else(|| "spec".to_string()),
+        title,
+        subtitle,
         preview: value_str(item.get("matched_section")).unwrap_or_default(),
         distance: item.get("distance").and_then(Value::as_f64),
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
-        target: IndexSearchTarget::Spec { spec_id },
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
+        target,
     })
 }
 
@@ -1727,6 +1741,7 @@ fn memory_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Memory {
             heading,
             date,
@@ -1788,7 +1803,10 @@ fn report_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Report {
+            board_entry_id: (item.get("source").and_then(Value::as_str) == Some("pm_report"))
+                .then(|| crate::pm_report_board::board_entry_id_for(&report_id)),
             report_id,
             created_at,
             report_type,
@@ -1817,7 +1835,13 @@ fn work_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
-        target: IndexSearchTarget::Work { work_id },
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
+        target: IndexSearchTarget::Work {
+            work_id,
+            issue_number: crate::cli::workspace::owner_issue_number(
+                value_str(item.get("owner")).as_deref(),
+            ),
+        },
     })
 }
 
@@ -1839,6 +1863,7 @@ fn discussion_result(item: &Value) -> Option<IndexSearchResult> {
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Discussion { heading, date },
     })
 }
@@ -1870,6 +1895,7 @@ fn board_result(
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::Board { entry_id },
     })
 }
@@ -1891,6 +1917,7 @@ fn file_result(scope: IndexSearchScope, item: &Value) -> Option<IndexSearchResul
         match_mode: item_match_mode(item),
         matched_terms: value_string_array(item.get("matched_terms")),
         missing_terms: value_string_array(item.get("missing_terms")),
+        excerpt: value_str(item.get("excerpt")).filter(|text| !text.is_empty()),
         target: IndexSearchTarget::File { path },
     })
 }
@@ -1967,6 +1994,19 @@ fn value_u64(value: &Value) -> Option<u64> {
 
 fn distance_key(result: &IndexSearchResult) -> f64 {
     result.distance.unwrap_or(f64::INFINITY)
+}
+
+/// Nearest first, cut to `limit`. A result found by its words alone has no
+/// distance and sorts last, so a third of the page stays open for those:
+/// other scopes must not push out a specification that holds every word.
+fn rank_results(results: &mut Vec<IndexSearchResult>, limit: usize) {
+    results.sort_by(|left, right| distance_key(left).total_cmp(&distance_key(right)));
+    let ranked = results.partition_point(|result| result.distance.is_some());
+    let kept_unranked = (results.len() - ranked).min((limit / 3).max(limit.saturating_sub(ranked)));
+    if ranked + kept_unranked > limit {
+        results.drain(limit - kept_unranked..ranked);
+    }
+    results.truncate(limit);
 }
 
 fn payload_error(payload: &Value) -> String {
@@ -2350,8 +2390,10 @@ mod tests {
             match_mode: None,
             matched_terms: Vec::new(),
             missing_terms: Vec::new(),
+            excerpt: None,
             target: IndexSearchTarget::Work {
                 work_id: title.to_string(),
+                issue_number: None,
             },
         }
     }
@@ -2410,6 +2452,7 @@ mod tests {
                     "title": "ログイン認証のバグ修正",
                     "intent": "login auth bug",
                     "status": "done",
+                    "owner": "SPEC-2359",
                     "distance": 0.07,
                 }]
             }),
@@ -2422,7 +2465,8 @@ mod tests {
         assert_eq!(results[0].preview, "login auth bug");
         assert!(matches!(
             results[0].target,
-            IndexSearchTarget::Work { ref work_id } if work_id == "work-feature-auth-abc123"
+            IndexSearchTarget::Work { ref work_id, issue_number: Some(2359) }
+                if work_id == "work-feature-auth-abc123"
         ));
     }
 
@@ -2434,7 +2478,7 @@ mod tests {
             &mut results,
             scope,
             &json!({"reportResults": [{
-                "report_id": "qa-1", "kind": "qa", "report_type": "qa",
+                "report_id": "qa-1", "source": "user_instruction", "kind": "qa", "report_type": "qa",
                 "created_at": "2026-10-16T00:00:00Z", "question": "検索は正常？",
                 "body": "Issue #5429 で検索を修正します。", "issue_numbers": [5429],
                 "distance": 0.07
@@ -2447,8 +2491,24 @@ mod tests {
         let target = serde_json::to_value(&results[0].target).unwrap();
         assert_eq!(target["kind"], "report");
         assert_eq!(target["report_id"], "qa-1");
+        assert!(
+            target.get("board_entry_id").is_none(),
+            "only a PM report has a Board post"
+        );
         assert_eq!(target["issue_numbers"], json!([5429]));
         assert_eq!(target["body"], "Issue #5429 で検索を修正します。");
+
+        let mut report = Vec::new();
+        append_scope_results(
+            &mut report,
+            IndexSearchScope::Reports,
+            &json!({"reportResults": [{
+                "report_id": "r-1", "source": "pm_report", "kind": "progress", "body": "Done."
+            }]}),
+            &BoardAudienceScope::All,
+        );
+        let target = serde_json::to_value(&report[0].target).unwrap();
+        assert_eq!(target["board_entry_id"], "pm-report-r-1");
     }
 
     #[test]
@@ -2465,6 +2525,55 @@ mod tests {
     }
 
     #[test]
+    fn results_found_by_their_words_alone_keep_a_place_on_a_full_page() {
+        let page = |ranked: usize, unranked: usize| {
+            let mut results: Vec<_> = (0..ranked)
+                .map(|at| advisory_item(IndexSearchScope::Issues, "near", Some(at as f64 / 100.0)))
+                .chain((0..unranked).map(|_| advisory_item(IndexSearchScope::Specs, "word", None)))
+                .collect();
+            results.reverse();
+            rank_results(&mut results, 9);
+            let near = results.iter().filter(|result| result.distance.is_some());
+            assert!(near.clone().map(distance_key).is_sorted());
+            (near.count(), results.len())
+        };
+        assert_eq!(page(20, 5), (6, 9));
+        assert_eq!(page(20, 0), (9, 9));
+        assert_eq!(page(4, 20), (4, 9));
+        assert_eq!(page(2, 3), (2, 5));
+    }
+
+    #[test]
+    fn a_spec_result_that_names_its_issues_is_a_file_of_the_repository() {
+        let mut results = Vec::new();
+        append_scope_results(
+            &mut results,
+            IndexSearchScope::Specs,
+            &json!({"specResults": [
+                {"spec_id": "logs-window", "title": "Logs", "dir_name": "specs/gui/logs-window.md",
+                 "matched_section": "## Filters", "issue_numbers": [2019, 2011], "distance": 0.2},
+                {"spec_id": "new-window", "title": "New", "dir_name": "specs/gui/new-window.md",
+                 "issue_numbers": [], "distance": null},
+            ]}),
+            &BoardAudienceScope::All,
+        );
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].title, "Logs");
+        assert_eq!(results[0].subtitle, "specs/gui/logs-window.md");
+        assert_eq!(results[0].preview, "## Filters");
+        assert_eq!(
+            serde_json::to_value(&results[0].target).unwrap(),
+            json!({"kind": "spec_file", "id": "logs-window", "path": "specs/gui/logs-window.md",
+                   "issue_numbers": [2019, 2011]})
+        );
+        assert_eq!(results[1].distance, None);
+        assert_eq!(
+            serde_json::to_value(&results[1].target).unwrap(),
+            json!({"kind": "spec_file", "id": "new-window", "path": "specs/gui/new-window.md"})
+        );
+    }
+
+    #[test]
     fn append_scope_results_formats_issue_spec_memory_discussion_and_file_targets() {
         let mut results = Vec::new();
         let board_scope = BoardAudienceScope::All;
@@ -2478,6 +2587,7 @@ mod tests {
                     "title": "Search index",
                     "state": "open",
                     "labels": ["enhancement", "index"],
+                    "excerpt": "Search the index.",
                     "distance": 0.4
                 }]
             }),
@@ -2541,6 +2651,8 @@ mod tests {
         assert_eq!(results.len(), 5);
         assert_eq!(results[0].title, "#42 Search index");
         assert_eq!(results[0].preview, "enhancement, index");
+        assert_eq!(results[0].excerpt.as_deref(), Some("Search the index."));
+        assert_eq!(results[1].excerpt, None);
         assert!(matches!(
             results[0].target,
             IndexSearchTarget::Issue { number: 42 }

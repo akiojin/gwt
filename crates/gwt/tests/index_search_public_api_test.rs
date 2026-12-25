@@ -46,6 +46,7 @@ fn public_file_search_result_shape_remains_exhaustive() {
         match_mode: Some(IndexSearchMatchMode::AllTerms),
         matched_terms: vec!["library".to_string()],
         missing_terms: Vec::new(),
+        excerpt: None,
         target: IndexSearchTarget::File {
             path: "src/lib.rs".to_string(),
         },
@@ -59,6 +60,7 @@ fn public_file_search_result_shape_remains_exhaustive() {
         match_mode,
         matched_terms,
         missing_terms,
+        excerpt,
         target,
     } = result;
     assert_eq!(scope, IndexSearchScope::Files);
@@ -69,6 +71,7 @@ fn public_file_search_result_shape_remains_exhaustive() {
     assert_eq!(match_mode, Some(IndexSearchMatchMode::AllTerms));
     assert_eq!(matched_terms, ["library"]);
     assert!(missing_terms.is_empty());
+    assert_eq!(excerpt, None);
     assert_eq!(
         target,
         IndexSearchTarget::File {

@@ -68,15 +68,15 @@ test("Logs window state seeds processKind alongside severity/query", () => {
   );
 });
 
-test("filteredLogEntries AND-combines processKind with severity + query", () => {
+test("matchingLogEntries AND-combines processKind with severity + query", () => {
   // The filter must consult logMatchesProcessKind in addition to the
   // existing severity rank + keyword query — otherwise the chip cannot
   // narrow the visible entries.
-  assert.match(appSource, /function filteredLogEntries\(state\)/);
+  assert.match(appSource, /function matchingLogEntries\(state\)/);
   assert.match(
     appSource,
     /logMatchesProcessKind\(entry,\s*processKind\)/,
-    "filteredLogEntries must call logMatchesProcessKind",
+    "matchingLogEntries must call logMatchesProcessKind",
   );
   assert.match(
     appSource,

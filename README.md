@@ -473,9 +473,9 @@ and gwt runs none for you:
   the phone on the PC. The phone never signs in to GitHub. Later connections
   need neither.
 
-It is turned off by default and lives in Settings > Phone connection. It is
-**not available yet**: gwt's GitHub App and the page the phone opens are not
-published, and it has not been verified on physical phones or on Windows.
+It is turned off by default and lives in Settings > Phone connection. It has
+**not been verified on physical phones yet**, and it cannot be turned on on
+Windows.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
 
@@ -1166,7 +1166,7 @@ choose `Back to latest entries` to resume the latest updates.
 
 Implementation Agents are persistent members shared by projects on this computer, with memorable names in the output language.
 The same member can work in different projects at the same time, with one assignment per project and the shared machine budget still enforced.
-Agents lists those project assignments together; selecting another project's assignment opens that project.
+Agents lists those project assignments together; selecting another project's assignment opens that session in its project, or the Issue when the session is no longer open.
 Registered members become available for new work under the project’s launch settings when their assignment ends.
 If a new name is already registered, the message identifies its member and tool;
 **Show member** opens that member's row.
@@ -2391,6 +2391,12 @@ setting. Restore policy or report a recognized operation to recover a withheld
 report; never add raw details to bypass the safe schema.
 An uncertain delivery is retained for inspection and is not automatically resent.
 
+**Report a bug** in the left navigation is where you write a report yourself. It
+shows the masked title and body exactly as they will appear on `akiojin/gwt`, and
+sends nothing until you press **Send this report**, in Manual and Autonomous mode
+alike. **History** lists your own, agents' and automatic reports. A report whose
+arrival is unknown can be looked up on GitHub before you send it again.
+
 Reports are evidence for PM triage. A confirmed bug is linked to a separate,
 curated repair Issue; the raw report cannot launch an agent directly. Feature
 requests and ambiguous reports await the repository owner's adoption decision,
@@ -3005,8 +3011,10 @@ content stays on the Dark Operator palette with larger developer-readable font
 metrics, while the terminal window chrome follows the overall theme.
 Quiet Work UI surfaces such as Workspace Overview and Release Notes avoid
 status-board layouts, bespoke fixed overlays, and display-font body copy:
-Workspace Overview uses a List + Detail work surface, and Release Notes uses the
-shared app-global window chrome. These guardrails are covered by SPEC-2356 and
+Workspace Overview uses a List + Detail work surface, and Release Notes is part of
+the `gwt updates` screen, opened from the version label at the bottom of the
+window: the version in use, the state of its update and what changed in every
+release. These guardrails are covered by SPEC-2356 and
 the frontend UI contract tests.
 `prefers-reduced-motion: reduce`
 disables the Living Telemetry pulse rim, status strip ticking, and Mission

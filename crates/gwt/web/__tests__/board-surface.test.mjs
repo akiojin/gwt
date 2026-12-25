@@ -60,27 +60,28 @@ test("Board surface exposes clear audience and reply affordances", () => {
   assert.match(appSource, /mountIsland\("board-toolbar"/);
   assert.match(appSource, /<Filter name="for-you"/);
   assert.match(appSource, /<Filter name="all"/);
+  assert.match(appSource, /mountIsland\("board-works"/);
   assert.match(appSource, /board-audience-badge/);
   assert.match(appSource, /board-reply-button/);
-  assert.match(appSource, /board-reply-banner/);
+  assert.match(appSource, /board-reply-box/);
   assert.match(appSource, /board-reply-quote/);
   assert.match(appSource, /showBoardMentionNotification/);
-  assert.match(appSource, /Jump to original/);
-  assert.match(appSource, /state\.audienceFilter\s*=\s*"all"/);
-  assert.match(appSource, /all:\s*state\.audienceFilter\s*===\s*"all"/);
+  assert.match(appSource, /audienceFilter:\s*"all"/);
+  // Only the active Works are a narrower read (board-window FR-040/041).
+  assert.match(appSource, /all:\s*state\.audienceFilter\s*!==\s*"workspace"/);
 });
 
 test("Board surface exposes origin Agent focus and resume affordances", () => {
   assert.match(appSource, /open_board_origin_agent/);
-  assert.match(appSource, /board-origin-badge/);
+  assert.match(appSource, /title=\{labels\.origin\(entry\)/);
   assert.match(appSource, /board-origin-button/);
   assert.doesNotMatch(appSource, /bounds:\s*visibleBounds\(\)/);
 });
 
 test("Board surface exposes a Workspace audience filter toggle (SPEC-2359 FR-101)", () => {
-  assert.match(appSource, /<Filter name="workspace"/);
+  assert.match(appSource, /board-workspace-filter/);
   assert.match(appSource, /toggle-board-\$\{name\}/);
-  assert.match(appSource, /state\.audienceFilter\s*===\s*"workspace"/);
+  assert.match(appSource, /audienceFilter:\s*"workspace"/);
 });
 
 test("Board surface wires all active Work ids into currentWorkspaceIds (SPEC-2359 FR-098)", () => {
@@ -270,11 +271,15 @@ test("Board notification helper prepares focused state for click-through", () =>
     forYouUnread: 2,
     focusEntryId: null,
     pendingFocusScroll: false,
+    typeFilter: "report",
+    laneKey: "work-a",
   };
 
   applyBoardMentionNotificationFocus(state, "entry-target");
 
   assert.equal(state.audienceFilter, "all");
+  assert.equal(state.typeFilter, "");
+  assert.equal(state.laneKey, null);
   assert.equal(state.forYouUnread, 0);
   assert.equal(state.focusEntryId, "entry-target");
   assert.equal(state.pendingFocusScroll, true);
@@ -300,8 +305,8 @@ test("Board origin helpers label live focus versus exact resume actions", () => 
     "12345678-90ab-cdef-1234-567890abcdef",
   );
   assert.match(boardEntryOriginLabel(entry), /^From Codex · work\/20260511-0327 · 12345678$/);
-  assert.equal(boardEntryOriginActionLabel(entry, liveAgents), "Focus Agent");
-  assert.equal(boardEntryOriginActionLabel(entry, []), "Resume Agent");
+  assert.equal(boardEntryOriginActionLabel(entry, liveAgents), "Open work");
+  assert.equal(boardEntryOriginActionLabel(entry, []), "Resume agent");
   assert.equal(boardEntryOriginActionLabel({ author_kind: "user" }, liveAgents), "");
 });
 
@@ -315,6 +320,6 @@ test("Board author names survive closed windows and lead provider context", () =
   assert.equal(boardEntryOriginLabel(named), "From ミオ (Codex) · work/task · closed-s");
   assert.equal(boardEntryAuthorLabel({ author_kind: "agent", author: "Codex" }), "Codex");
   assert.equal(boardEntryAuthorLabel({ author_kind: "user", author: "You" }), "You");
-  assert.match(appSource, /Reply to \$\{labels\.author\(parent\)\}/);
-  assert.match(appSource, /Replying to \$\{boardEntryAuthorLabel\(parent\)\}/);
+  assert.match(appSource, /author: boardEntryAuthorLabel/);
+  assert.match(appSource, /`Reply to \$\{name\}`/);
 });

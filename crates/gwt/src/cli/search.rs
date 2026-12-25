@@ -169,6 +169,8 @@ pub fn run<E: CliEnv>(
         results.truncate(limit);
         suggestions.truncate(limit);
     }
+    drop_excerpts(&mut results);
+    drop_excerpts(&mut suggestions);
     if cmd.json {
         render_json(
             out,
@@ -190,6 +192,14 @@ pub fn run<E: CliEnv>(
         render_unavailable_scope_warning(out, &outcome.unavailable_scopes);
     }
     Ok(0)
+}
+
+/// The excerpt is for the search window. Agents read this output in full, so
+/// it keeps its size.
+fn drop_excerpts(results: &mut [IndexSearchResult]) {
+    for result in results {
+        result.excerpt = None;
+    }
 }
 
 fn render_search_unavailable(
@@ -397,6 +407,7 @@ mod tests {
             match_mode: None,
             matched_terms: Vec::new(),
             missing_terms: Vec::new(),
+            excerpt: Some("around the match".to_string()),
             target: IndexSearchTarget::Issue { number: 3049 },
         }
     }
@@ -741,6 +752,19 @@ mod tests {
         render_repair_required(&mut text, false, &error);
         assert!(text.contains("index repair required"), "{text}");
         assert!(text.contains("index.repair"), "{text}");
+    }
+
+    #[test]
+    fn agent_output_carries_no_excerpt() {
+        let mut results = vec![sample_result(IndexSearchScope::Issues, "issue hit")];
+        assert!(results[0].excerpt.is_some());
+        drop_excerpts(&mut results);
+        let mut out = String::new();
+        render_json(&mut out, "q", &results, &results, &[], false, &[]);
+        assert!(
+            out.contains("issue hit") && !out.contains("excerpt"),
+            "{out}"
+        );
     }
 
     #[test]

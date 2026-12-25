@@ -112,11 +112,14 @@ function fixture({ routeProjectKey = null } = {}) {
     received: [], receive(event) { context.received.push(event); },
     uiTraceWiring: { isTracing: () => false }, traceUi() {},
   });
+  context.bugReportReconnects = 0;
+  context.bugReport = { reconnect() { context.bugReportReconnects++; } };
   let releaseRequestSequence = 0;
   context.releaseNotesWindow = createReleaseNotesWindow({
     document: parseHTML("<html><body></body></html>").document,
     send: message => context.send(message),
     generateId: () => `release-${++releaseRequestSequence}`,
+    show: () => context.releaseNotesWindow.setVisible(true),
     scheduleFrame: callback => { callback(); return () => {}; },
   });
   for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "isProjectConnectionStable", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
@@ -365,14 +368,9 @@ test("Project tab discards an early connection that closed or belongs to another
 
 test("route-bound Project tab reconnects to the same Project only", t => {
   const { document } = parseHTML('<html><body><div data-id="index"><div id="index-body"></div></div></body></html>');
-  const previous = { document: globalThis.document, CSS: globalThis.CSS };
+  const previous = { document: globalThis.document };
   globalThis.document = document;
-  globalThis.CSS = { escape: value => value };
-  const selectPrototype = document.defaultView.HTMLSelectElement.prototype;
-  const previousValue = Object.getOwnPropertyDescriptor(selectPrototype, "value");
-  Object.defineProperty(selectPrototype, "value", { configurable: true,
-    get() { return this.getAttribute("value") || ""; }, set(value) { this.setAttribute("value", value); } });
-  t.after(() => { Object.assign(globalThis, previous); Object.defineProperty(selectPrototype, "value", previousValue); });
+  t.after(() => { Object.assign(globalThis, previous); });
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
   context.activeWorkspace = () => ({ windows: [{ id: "board" }, { id: "logs" }, { id: "profile" }, { id: "index" }] });
   const surface = createBoardLogsSurface({
@@ -394,15 +392,7 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   const frames = new Set();
   const index = createProjectIndexSearchSurface({
     send: event => context.send(event), activeProjectTab: () => ({ project_root: "/repo" }),
-    makeEl: (tag, options = {}) => {
-      const node = document.createElement(tag);
-      node.className = options.className || "";
-      if (options.text) node.textContent = options.text;
-      for (const [key, value] of Object.entries(options.attrs || {})) node.setAttribute(key, value);
-      Object.assign(node.dataset, options.dataset);
-      return node;
-    },
-    clearChildren: node => node.replaceChildren(), requestFullIndexStatusRefresh() {},
+    requestFullIndexStatusRefresh() {},
     scheduleFrame: callback => { frames.add(callback); return () => frames.delete(callback); },
   });
   context.resyncProjectIndexSearch = ids => {
@@ -418,8 +408,8 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   searchState.selectedScopes = new Set(["memory"]);
   const query = document.querySelector(".index-search-input");
   query.value = "retained query";
-  query.dispatchEvent(new document.defaultView.Event("input"));
-  document.querySelector(".index-search-box").dispatchEvent(new document.defaultView.Event("submit"));
+  query.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
+  index.resyncProjectIndexSearch(["index"]);
   const oldSearch = sockets[1].sent.findLast(message => message.kind === "search_project_index");
   assert.equal(oldSearch.match_mode, "all_terms");
   assert.deepEqual(oldSearch.scopes, ["memory"]);
@@ -459,18 +449,17 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   assert.equal(document.querySelector(".index-search-input"), query);
   assert.equal(query.value, "retained query");
   assert.match(document.querySelector(".index-result-list").textContent, /Recovered/);
-  assert.equal(document.querySelector(".index-search-layout").getAttribute("aria-busy"), "false");
+  assert.equal(document.querySelector(".index-result-list").getAttribute("aria-busy"), "false");
   assert.deepEqual(sockets.at(-1).sent.filter(message => message.kind !== "search_project_index"), [
     { kind: "frontend_ready" }, { kind: "get_system_settings" },
-    { kind: "load_board", id: "board", all: false },
+    { kind: "load_board", id: "board", all: true },
     { kind: "load_logs", id: "logs", scope: "global" },
     { kind: "load_profile", id: "profile" },
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" },
   ], "ordinary reconnect recovers interrupted reads without replaying the pending post");
   context.releaseNotesWindow.handlePayload({ id: "release-2", focus_version: "9.38.0",
     entries: [{ version: "9.38.0", sections: [] }] });
-  assert.equal(context.releaseNotesWindow.isOpen(), true);
-  assert.equal(context.releaseNotesWindow._state.mode, "about");
+  assert.equal(context.releaseNotesWindow.element.querySelector(".gwt-updates__release-version")?.textContent, "9.38.0");
   assert.deepEqual(context.resyncCalls, [
     ["settings"],
     ["board-logs", "board", "logs", "profile", "index"], ["profile", "board", "logs", "profile", "index"], ["index", "board", "logs", "profile", "index"],
@@ -975,6 +964,23 @@ test("switch mutations never queue or replay, and a closed-socket race retains a
   assert.equal(context.pendingMessages.length, 0);
 });
 
+
+// SPEC bug-report-sheet FR-009: a press while disconnected must not publish later.
+test("a bug report uses only the current live socket and never queues a replay", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectSocket();
+  sockets[1].open();
+  const report = { kind: "bug_report", request_id: 1, action: "send", draft: { text: "It stopped" }, digest: "d" };
+  assert.equal(context.send(report), "sent");
+  sockets[1].close();
+  assert.equal(context.send(report), "unavailable");
+  assert.equal(context.pendingMessages.length, 0);
+  const reconnects = context.bugReportReconnects;
+  context.connectSocket();
+  sockets.at(-1).open();
+  assert.ok(sockets.at(-1).sent.every(message => message.kind !== "bug_report"));
+  assert.equal(context.bugReportReconnects, reconnects + 1);
+});
 
 test("Hook Doctor repair uses only the current live socket and never queues a replay", () => {
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
