@@ -490,6 +490,8 @@ fn writer_from_record(record: &NamedIssueRecord) -> GithubWriter {
     }
 }
 
+const ASSIGNMENT_PHASE: &str = "assignment";
+
 fn record_named_comment<C: gwt_github::IssueClient + ?Sized>(
     client: &C,
     session: &gwt_agent::Session,
@@ -508,16 +510,22 @@ fn record_named_comment<C: gwt_github::IssueClient + ?Sized>(
             ))
         }
     };
-    if snapshot
+    let mut same_phase = snapshot
         .comments
         .iter()
         .filter_map(|comment| named_record_from_body(&comment.body))
-        .any(|existing| {
-            existing.name == record.name
-                && existing.phase == record.phase
-                && existing.pr_number == record.pr_number
-        })
-    {
+        .filter(|existing| existing.phase == record.phase);
+    // Work can come back to an earlier agent, so only the latest assignment
+    // says who holds it. Any other activity happens once.
+    let recorded = if record.phase == ASSIGNMENT_PHASE {
+        same_phase
+            .next_back()
+            .is_some_and(|latest| latest.name == record.name)
+    } else {
+        same_phase
+            .any(|existing| existing.name == record.name && existing.pr_number == record.pr_number)
+    };
+    if recorded {
         return Ok(false);
     }
     let metadata = serde_json::to_string(&record).expect("named Issue metadata serializes");
@@ -535,7 +543,7 @@ pub fn record_named_issue_assignment<C: gwt_github::IssueClient + ?Sized>(
     session: &gwt_agent::Session,
     previous_name: Option<&str>,
 ) -> Result<bool, gwt_github::ApiError> {
-    let Some(record) = named_record(session, "assignment", None) else {
+    let Some(record) = named_record(session, ASSIGNMENT_PHASE, None) else {
         return Ok(false);
     };
     let previous_name = previous_name.map(str::trim).filter(|name| !name.is_empty());
@@ -889,6 +897,13 @@ mod tests {
         assert!(comments[1].body.contains("ハヤテ から ミオ に引き継ぎ"));
         assert!(comments[2].body.contains("ミオ が対応し、PR #43 を作成"));
         assert!(comments[3].body.contains("ミオ が対応を完了"));
+
+        // The work goes back to the first agent.
+        assert!(record_named_issue_assignment(&client, &session, Some("ミオ")).unwrap());
+        assert!(!record_named_issue_assignment(&client, &session, None).unwrap());
+        let comments = client.comments(IssueNumber(42));
+        assert_eq!(comments.len(), 5);
+        assert!(comments[4].body.contains("ミオ から ハヤテ に引き継ぎ"));
     }
 
     #[test]
