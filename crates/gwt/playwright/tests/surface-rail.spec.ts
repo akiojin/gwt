@@ -929,9 +929,15 @@ test.describe("Surface rail", () => {
           return { name: input.getAttribute("aria-label") || target.textContent!.trim().slice(0, 30) || input.name || input.type || node.tagName,
             width: box.width, height: box.height, minHeight: getComputedStyle(target).minHeight };
         }));
+      // Two panels draw their controls once gwt has answered.
+      const answered = async (index: number) => {
+        if (settingsPanelIds[index] === "system") await expect(settings.getByLabel("Repository address")).toBeVisible();
+        if (settingsPanelIds[index] === "team") await expect(settings.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
+      };
       const desktop: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
         await tabs.nth(index).click();
+        await answered(index);
         desktop.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
       expect(desktop.join("\n")).not.toContain(":44px");
@@ -939,6 +945,7 @@ test.describe("Surface rail", () => {
       const at601: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
         await tabs.nth(index).click();
+        await answered(index);
         at601.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
       expect(at601, "601px keeps each panel control's desktop size").toEqual(desktop);
@@ -946,6 +953,7 @@ test.describe("Surface rail", () => {
         await page.setViewportSize({ width, height: 844 });
         for (let index = 0; index < settingsPanelIds.length; index++) {
           await tabs.nth(index).tap();
+          await answered(index);
           const panel = (await tabs.nth(index).textContent())!.trim();
           for (const target of await targets()) {
             expect(target.width, `${panel} ${target.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
