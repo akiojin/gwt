@@ -1241,6 +1241,8 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "crates/gwt/web/project-index-search-surface.js",
     "crates/gwt/web/react/islands.js",
     "scripts/ci_specs_only.py",
+    "scripts/release_spec_evidence.mjs",
+    "scripts/release_spec_evidence.test.mjs",
     "scripts/spec-bindings.mjs",
     "scripts/spec-bindings.test.mjs",
     "scripts/spec_version_notice.mjs",
