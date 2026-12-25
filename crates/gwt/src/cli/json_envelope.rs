@@ -1423,6 +1423,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             action: crate::issue_monitor::AgentScheduleAction::Assign {
                 issue_number: required_u64(params, "issue_number")?,
                 member_id: required_string(params, "agent_member_id")?,
+                settings: work_settings_change(params)?,
                 expected_roster_revision: required_u64(params, "expected_roster_revision")?,
                 expected_queue_revision: required_string(params, "expected_queue_revision")?,
                 expected_schedule_revision: required_u64(params, "expected_schedule_revision")?,
@@ -1453,6 +1454,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             position: optional_usize(params, "position")?,
             force: optional_bool(params, "force")?.unwrap_or(false),
             agent_member_id: optional_string(params, "agent_member_id")?,
+            settings: work_settings_change(params)?,
         }),
         "issue.monitor.queue.remove" => CliCommand::Issue(IssueCommand::MonitorQueueRemove {
             project_root: optional_path(params, "project_root")?,
@@ -3738,6 +3740,19 @@ fn optional_u64(
         Value::Null => Ok(None),
         _ => Err(CliParseError::InvalidJson(format!("{key} must be a u64"))),
     }
+}
+
+/// The optional `kind`, `level`, `reasoning` and `tool` of an assignment.
+fn work_settings_change(
+    params: &Map<String, Value>,
+) -> Result<crate::issue_monitor::IssueWorkSettingsChange, CliParseError> {
+    let change = ["kind", "level", "reasoning", "tool"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), lookup(params, key)?.clone())))
+        .collect::<Map<_, _>>();
+    serde_json::from_value(Value::Object(change)).map_err(|error| {
+        CliParseError::InvalidJson(format!("kind, level, reasoning or tool: {error}"))
+    })
 }
 
 fn optional_usize(
@@ -8209,6 +8224,7 @@ mod tests {
                 action: crate::issue_monitor::AgentScheduleAction::Assign {
                     issue_number: 42,
                     member_id: "member-b".into(),
+                    settings: Default::default(),
                     expected_roster_revision: 3,
                     expected_queue_revision: "observed-queue".into(),
                     expected_schedule_revision: 2,
@@ -8220,6 +8236,21 @@ mod tests {
             incomplete.as_object_mut().unwrap().remove(required);
             let _ = err("issue.monitor.schedule.assign", incomplete);
         }
+        let mut decided = assignment.clone();
+        decided["kind"] = json!("bug_fix");
+        decided["level"] = json!("level_2");
+        decided["reasoning"] = json!("max");
+        decided["tool"] = json!("codex");
+        assert!(matches!(
+            ok("issue.monitor.schedule.assign", decided.clone()),
+            CliCommand::Issue(IssueCommand::MonitorSchedule {
+                action: crate::issue_monitor::AgentScheduleAction::Assign { settings, .. },
+                ..
+            }) if serde_json::to_value(settings.clone()).unwrap()
+                == json!({"kind": "bug_fix", "level": "level_2", "reasoning": "max", "tool": "codex"})
+        ));
+        decided["level"] = json!("level_9");
+        let _ = err("issue.monitor.schedule.assign", decided);
         let reassignment = json!({
             "project_root": "/tmp/project",
             "issue_number": 42,
