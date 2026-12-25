@@ -1383,13 +1383,15 @@ pub fn fetch_pr_checks_via_gh(
     let pr = gwt_git::pr_status::fetch_pr_status(repo_slug, number)
         .map_err(|err| io::Error::other(err.to_string()))?;
 
-    let primary_fields = [
+    // Only fields `gh pr checks` has: one unknown name fails the whole read.
+    let fields = [
         "name",
         "state",
-        "conclusion",
-        "detailsUrl",
+        "bucket",
+        "link",
         "startedAt",
         "completedAt",
+        "workflow",
     ];
     let number_str = number.to_string();
     let mut output = run_gh_in(
@@ -1400,23 +1402,14 @@ pub fn fetch_pr_checks_via_gh(
             "checks",
             number_str.as_str(),
             "--json",
-            &primary_fields.join(","),
+            &fields.join(","),
         ],
     )?;
 
     if !output.success() {
         let available = parse_available_fields(&output.stderr);
         if !available.is_empty() {
-            let fallback_fields = [
-                "name",
-                "state",
-                "bucket",
-                "link",
-                "startedAt",
-                "completedAt",
-                "workflow",
-            ];
-            let selected: Vec<&str> = fallback_fields
+            let selected: Vec<&str> = fields
                 .iter()
                 .copied()
                 .filter(|field| available.iter().any(|candidate| candidate == field))

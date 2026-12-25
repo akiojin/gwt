@@ -910,6 +910,25 @@ impl AppRuntime {
         }
     }
 
+    /// Start the automatic download again once its wait is over, unless a
+    /// cancel, a success, a newer failure or another version replaced it.
+    pub(crate) fn retry_automatic_update_download(
+        &mut self,
+        retry: &crate::update_front_door::AutomaticDownloadRetry,
+    ) {
+        let still_pending = matches!(
+            self.pending_update.as_ref(),
+            Some(gwt_core::update::UpdateState::Available { latest, .. })
+                if latest == retry.version()
+        );
+        if still_pending
+            && self.update_download_in_flight.is_none()
+            && self.automatic_update_retry.as_ref() == Some(retry)
+        {
+            self.start_automatic_update_download();
+        }
+    }
+
     pub(crate) fn automatic_updates_enabled(&self) -> bool {
         self.automatic_update_skip_reason().is_none()
     }
@@ -1127,6 +1146,13 @@ impl AppRuntime {
             matches!(state, gwt_core::update::UpdateState::Available { latest, .. } if *latest == version)
         }) {
             self.update_download_retry = None;
+        }
+        if self
+            .automatic_update_retry
+            .as_ref()
+            .is_some_and(|retry| retry.version() == version)
+        {
+            self.automatic_update_retry = None;
         }
         if active.as_ref() == Some(&version) {
             if let Some(cancel) = &self.update_download_cancel {

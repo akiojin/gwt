@@ -168,11 +168,11 @@ fn set_with_legacy_reset(
     let enabled =
         Settings::persist_auto_apply_updates(&path, |configured| match (value, configured) {
             (Some(enabled), _) | (None, Some(enabled)) => Ok(enabled),
-            (None, None) => legacy_projects_enabled(untrusted_project).map_err(|error| {
-                gwt_config::ConfigError::ParseError {
+            (None, None) => legacy_projects_enabled(untrusted_project)
+                .map(|legacy| legacy.enabled)
+                .map_err(|error| gwt_config::ConfigError::ParseError {
                     reason: error.to_string(),
-                }
-            }),
+                }),
         })
         .map_err(io::Error::other)?;
     Ok(enabled)
@@ -181,6 +181,12 @@ fn set_with_legacy_reset(
 pub fn migrate() -> io::Result<bool> {
     if let Some(enabled) = configured()? {
         return Ok(enabled);
+    }
+    let legacy = legacy_projects_enabled(None)?;
+    if legacy.skipped_unreadable && !legacy.enabled {
+        // The unreadable project may hold the ON that decides this, so it
+        // stays undecided until that project can be read or a save forces it.
+        return Ok(false);
     }
     set(None)
 }
@@ -210,29 +216,56 @@ pub(crate) fn migrate_before_project_save(
             // its replacement baseline. Trusted legacy ON elsewhere survives.
             set_with_legacy_reset(None, Some(path))?;
         } else {
-            migrate()?;
+            set(None)?;
         }
     }
     Ok(())
 }
 
-fn legacy_projects_enabled(untrusted_project: Option<&Path>) -> io::Result<bool> {
+#[derive(Default)]
+struct LegacyProjects {
+    enabled: bool,
+    skipped_unreadable: bool,
+}
+
+fn legacy_projects_enabled(untrusted_project: Option<&Path>) -> io::Result<LegacyProjects> {
     let entries = match fs::read_dir(gwt_core::paths::gwt_projects_dir()) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(LegacyProjects::default())
+        }
         Err(error) => return Err(error),
     };
-    let mut enabled = false;
+    let mut legacy = LegacyProjects::default();
     for entry in entries {
-        let path = entry?.path().join("project-state/issue-monitor.json");
+        let project = entry?.path();
+        // Finder drops files such as .DS_Store beside the project folders.
+        if !project.is_dir() {
+            continue;
+        }
+        let path = project.join("project-state/issue-monitor.json");
         if untrusted_project == Some(path.as_path()) {
             continue;
         }
-        if let Some(prefs) = legacy_project_prefs(&path)? {
-            enabled |= prefs.auto_apply_updates.unwrap_or(prefs.autonomous_mode);
+        match legacy_project_prefs(&path) {
+            Ok(Some(prefs)) => {
+                legacy.enabled |= prefs.auto_apply_updates.unwrap_or(prefs.autonomous_mode);
+            }
+            Ok(None) => {}
+            // One unreadable project must not stop every settings save. It
+            // counts as OFF, the side that never restarts the app unasked.
+            Err(error) => {
+                legacy.skipped_unreadable = true;
+                tracing::warn!(
+                    target: "gwt::update",
+                    path = %path.display(),
+                    %error,
+                    "skipped an unreadable project while migrating the automatic update setting"
+                );
+            }
         }
     }
-    Ok(enabled)
+    Ok(legacy)
 }
 
 fn legacy_project_prefs(path: &Path) -> io::Result<Option<LegacyPrefs>> {
@@ -300,6 +333,55 @@ mod tests {
             "legacy ON cannot re-enable explicit OFF"
         );
         assert_eq!(super::configured().unwrap(), Some(false));
+    }
+
+    #[test]
+    fn migration_and_project_saves_skip_entries_that_are_not_readable_projects() {
+        for (readable_on, migrate_first) in [(true, true), (true, false), (false, true)] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            // The shared agent limit has its own migration, which must be done.
+            crate::machine_agent_settings::ensure_migrated().unwrap();
+            let projects = gwt_core::paths::gwt_projects_dir();
+            let prefs_path = |name: &str| {
+                let path = projects.join(name).join("project-state/issue-monitor.json");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                path
+            };
+            fs::write(
+                prefs_path("readable"),
+                serde_json::json!({"auto_apply_updates": readable_on}).to_string(),
+            )
+            .unwrap();
+            fs::write(prefs_path("broken"), "{").unwrap();
+            fs::write(projects.join(".DS_Store"), b"finder").unwrap();
+            fs::create_dir_all(projects.join("odd")).unwrap();
+            fs::write(projects.join("odd/project-state"), b"a file").unwrap();
+
+            if migrate_first {
+                assert_eq!(super::migrate().unwrap(), readable_on);
+            } else {
+                let saved = prefs_path("saved");
+                fs::write(&saved, "{}").unwrap();
+                crate::issue_monitor::save_issue_monitor_prefs(
+                    &saved,
+                    &crate::issue_monitor::IssueMonitorPrefs::default(),
+                )
+                .unwrap();
+            }
+            // A read leaves an OFF that the unreadable project could still
+            // overturn undecided; a save has to settle it.
+            let undecided = migrate_first && !readable_on;
+            assert_eq!(
+                super::configured().unwrap(),
+                (!undecided).then_some(readable_on)
+            );
+            assert_eq!(
+                fs::read_to_string(prefs_path("broken")).unwrap(),
+                "{",
+                "a skipped project keeps its bytes"
+            );
+        }
     }
 
     #[test]

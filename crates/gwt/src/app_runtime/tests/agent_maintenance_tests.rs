@@ -461,6 +461,8 @@ fn startup_fixture(
     fs::create_dir(&bin).unwrap();
     let codex = bin.join("codex");
     if let Some(version) = installed {
+        // npm keeps the package beside the command it links.
+        fs::create_dir_all(bin.join("node_modules/@openai/codex")).unwrap();
         fs::write(
             &codex,
             format!("#!/bin/sh\nprintf 'codex-cli {version}\\n'\n"),

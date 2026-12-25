@@ -202,7 +202,7 @@ jobs:
           fi
           echo "Version files validated at ${EXPECTED}."
 
-      - name: Commit and push to develop
+      - name: Commit the version bump
         env:
           NEW_VERSION: ${{ steps.version.outputs.new_version }}
         run: |
@@ -216,7 +216,6 @@ jobs:
           # develop may have received merges since the candidate check above.
           # The bump commit is HEAD; everything below it must still be covered.
           python3 scripts/release_candidate.py promotable --version "$NEW_VERSION" --ref HEAD~1 >/dev/null
-          git push origin develop
 
       - name: Freeze release snapshot
         id: snapshot
@@ -225,10 +224,12 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_BRANCH="release/${TAG_NAME}"
-          # An empty expected ref makes this an atomic create-only push.
-          # Never advance a previous snapshot when develop keeps receiving PRs.
-          if ! git push --force-with-lease="refs/heads/${RELEASE_BRANCH}:" origin "HEAD:refs/heads/${RELEASE_BRANCH}"; then
-            echo "::error::Could not create ${RELEASE_BRANCH}. If its snapshot already exists, finish its Release PR instead of overwriting it." >&2
+          # The bump and its snapshot land together or not at all: a bump alone
+          # on develop is covered by no candidate, so no re-run could finish it.
+          # The empty expected ref only creates the snapshot. Never advance a
+          # previous one when develop keeps receiving PRs.
+          if ! git push --atomic --force-with-lease="refs/heads/${RELEASE_BRANCH}:" origin HEAD:refs/heads/develop "HEAD:refs/heads/${RELEASE_BRANCH}"; then
+            echo "::error::Could not push the bump to develop together with ${RELEASE_BRANCH}; neither ref changed. If its snapshot already exists, finish its Release PR instead of overwriting it. Otherwise run Prepare Release again." >&2
             exit 1
           fi
           echo "branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
