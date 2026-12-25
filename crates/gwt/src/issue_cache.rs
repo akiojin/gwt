@@ -556,73 +556,87 @@ fn sync_issue_cache_from_remote_with_page_cache(
         .iter()
         .map(|summary| (summary.number, summary.body.as_str()))
         .collect::<BTreeMap<_, _>>();
-    for listed_snapshot in &snapshots {
+    // A row another process keeps rewriting must not cost the others theirs.
+    // It is reported at the end, so the freshness mark still does not move.
+    let mut contested = None;
+    'listed: for listed_snapshot in &snapshots {
         gwt_core::operation_deadline::ensure_remaining("Issue cache entry")
             .map_err(|error| error.to_string())?;
         if listed_snapshot_needs_no_write(&cache, &cached_bodies, listed_snapshot, reuse_pages) {
             continue;
         }
-        // A targeted read may be newer than a page retained by a failed scan.
-        // Bind the comparison to this generation so a concurrent writer wins.
-        let generation = cache
-            .current_generation(listed_snapshot.number)
-            .map_err(|error| error.to_string())?;
-        let cached = cache.load_entry(listed_snapshot.number);
-        if cached.as_ref().is_some_and(|entry| {
-            UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
-                .ok()
-                .zip(UtcTimestamp::parse_from_rfc3339(&listed_snapshot.updated_at.0).ok())
-                .is_some_and(|(cached, listed)| cached > listed)
-        }) {
-            continue;
-        }
-        let snapshot = if is_spec_issue(listed_snapshot) {
-            if cached.is_some_and(|entry| {
-                entry.snapshot.updated_at == listed_snapshot.updated_at
-                    && entry.snapshot.author_login.is_some()
+        for _ in 0..CONTESTED_WRITE_ATTEMPTS {
+            // A targeted read may be newer than a page retained by a failed scan.
+            // Bind the comparison to this generation so a concurrent writer wins.
+            let generation = cache
+                .current_generation(listed_snapshot.number)
+                .map_err(|error| error.to_string())?;
+            let cached = cache.load_entry(listed_snapshot.number);
+            if cached.as_ref().is_some_and(|entry| {
+                UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
+                    .ok()
+                    .zip(UtcTimestamp::parse_from_rfc3339(&listed_snapshot.updated_at.0).ok())
+                    .is_some_and(|(cached, listed)| cached > listed)
             }) {
-                continue;
+                continue 'listed;
             }
-            if let Some(delay) =
-                ledger.burst_wait(GitHubQuota::GraphQl, &policy, UtcTimestamp::now())
-            {
-                if gwt_core::operation_deadline::ensure_remaining("issue cache pacing")
-                    .map_err(|error| error.to_string())?
-                    .is_some_and(|deadline| {
-                        delay >= deadline.saturating_duration_since(std::time::Instant::now())
-                    })
-                {
-                    return Err("operation deadline expired during issue cache pacing".into());
+            let snapshot = if is_spec_issue(listed_snapshot) {
+                if cached.is_some_and(|entry| {
+                    entry.snapshot.updated_at == listed_snapshot.updated_at
+                        && entry.snapshot.author_login.is_some()
+                }) {
+                    continue 'listed;
                 }
-                wait(delay);
-                gwt_core::operation_deadline::ensure_remaining("Issue cache quota wait")
-                    .map_err(|error| error.to_string())?;
-            }
-            fetch_issue_snapshot(repo_path, listed_snapshot.number)?
-        } else {
-            // The listing carries no comments. That says nothing about them,
-            // so the ones a targeted read left here stay: a starting agent
-            // reads the history of its Issue from this cache.
-            let mut snapshot = listed_snapshot.clone();
-            snapshot.comments = cached
-                .as_ref()
-                .map(|entry| entry.snapshot.comments.clone())
-                .unwrap_or_default();
-            if reuse_pages
-                && generation.is_some()
-                && cached.is_some_and(|entry| entry.snapshot == snapshot)
+                if let Some(delay) =
+                    ledger.burst_wait(GitHubQuota::GraphQl, &policy, UtcTimestamp::now())
+                {
+                    if gwt_core::operation_deadline::ensure_remaining("issue cache pacing")
+                        .map_err(|error| error.to_string())?
+                        .is_some_and(|deadline| {
+                            delay >= deadline.saturating_duration_since(std::time::Instant::now())
+                        })
+                    {
+                        return Err("operation deadline expired during issue cache pacing".into());
+                    }
+                    wait(delay);
+                    gwt_core::operation_deadline::ensure_remaining("Issue cache quota wait")
+                        .map_err(|error| error.to_string())?;
+                }
+                fetch_issue_snapshot(repo_path, listed_snapshot.number)?
+            } else {
+                // The listing carries no comments. That says nothing about them,
+                // so the ones a targeted read left here stay: a starting agent
+                // reads the history of its Issue from this cache.
+                let mut snapshot = listed_snapshot.clone();
+                snapshot.comments = cached
+                    .as_ref()
+                    .map(|entry| entry.snapshot.comments.clone())
+                    .unwrap_or_default();
+                if reuse_pages
+                    && generation.is_some()
+                    && cached.is_some_and(|entry| entry.snapshot == snapshot)
+                {
+                    // The monitor may revisit the same page. An identical plain
+                    // Issue needs no new generation or durable writes. The queue
+                    // census and the original page freshness still apply below.
+                    continue 'listed;
+                }
+                snapshot
+            };
+            if cache
+                .write_snapshot_if_generation(&snapshot, generation.as_ref())
+                .map_err(|err| format!("write issue cache: {err}"))?
+                .is_some()
             {
-                // The monitor may revisit the same page. An identical plain
-                // Issue needs no new generation or durable writes. The queue
-                // census and the original page freshness still apply below.
-                continue;
+                continue 'listed;
             }
-            snapshot
-        };
-        cache
-            .write_snapshot_if_generation(&snapshot, generation.as_ref())
-            .map_err(|err| format!("write issue cache: {err}"))?
-            .ok_or_else(|| format!("cached Issue #{} changed during refresh", snapshot.number.0))?;
+        }
+        contested.get_or_insert_with(|| {
+            format!(
+                "cached Issue #{} changed during refresh",
+                listed_snapshot.number.0
+            )
+        });
     }
     // The complete queue census also synchronizes cached membership, including
     // generation-matched SPECs skipped above. Queue rows are open by contract.
@@ -639,7 +653,7 @@ fn sync_issue_cache_from_remote_with_page_cache(
         .map(|snapshot| snapshot.number)
         .collect::<BTreeSet<_>>();
     // The census reads state and labels only, so the summary list suffices.
-    for entry in cache
+    'queued: for entry in cache
         .list_summaries()
         .map_err(|err| err.to_string())?
         .iter()
@@ -657,53 +671,67 @@ fn sync_issue_cache_from_remote_with_page_cache(
         } else if entry.state != IssueState::Open || !queue_labeled {
             continue;
         }
-        // Read generation before reloading the entry. A writer between either
-        // read and the conditional write must never lose its other labels.
-        let generation = cache
-            .current_generation(number)
-            .map_err(|err| err.to_string())?;
-        let mut snapshot = cache
-            .load_entry(number)
-            .ok_or_else(|| format!("read cached queue membership #{number}", number = number.0))?
-            .snapshot;
-        let queue_labeled = snapshot
-            .labels
-            .iter()
-            .any(|label| label.eq_ignore_ascii_case("gwt-queued"));
-        if queued {
-            if snapshot.state == IssueState::Open && queue_labeled {
-                continue;
-            }
-            snapshot.state = IssueState::Open;
-            if !queue_labeled {
-                snapshot.labels.push("gwt-queued".into());
-            }
-        } else {
-            if snapshot.state != IssueState::Open || !queue_labeled {
-                continue;
-            }
-            snapshot
+        for _ in 0..CONTESTED_WRITE_ATTEMPTS {
+            // Read generation before reloading the entry. A writer between either
+            // read and the conditional write must never lose its other labels.
+            let generation = cache
+                .current_generation(number)
+                .map_err(|err| err.to_string())?;
+            let mut snapshot = cache
+                .load_entry(number)
+                .ok_or_else(|| {
+                    format!("read cached queue membership #{number}", number = number.0)
+                })?
+                .snapshot;
+            let queue_labeled = snapshot
                 .labels
-                .retain(|label| !label.eq_ignore_ascii_case("gwt-queued"));
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case("gwt-queued"));
+            if queued {
+                if snapshot.state == IssueState::Open && queue_labeled {
+                    continue 'queued;
+                }
+                snapshot.state = IssueState::Open;
+                if !queue_labeled {
+                    snapshot.labels.push("gwt-queued".into());
+                }
+            } else {
+                if snapshot.state != IssueState::Open || !queue_labeled {
+                    continue 'queued;
+                }
+                snapshot
+                    .labels
+                    .retain(|label| !label.eq_ignore_ascii_case("gwt-queued"));
+            }
+            if cache
+                .write_snapshot_if_generation(&snapshot, generation.as_ref())
+                .map_err(|err| {
+                    format!(
+                        "write cached queue membership #{number}: {err}",
+                        number = number.0
+                    )
+                })?
+                .is_some()
+            {
+                continue 'queued;
+            }
         }
-        cache
-            .write_snapshot_if_generation(&snapshot, generation.as_ref())
-            .map_err(|err| {
-                format!(
-                    "write cached queue membership #{number}: {err}",
-                    number = number.0
-                )
-            })?
-            .ok_or_else(|| {
-                format!(
-                    "cached queue membership #{number} changed during refresh",
-                    number = number.0
-                )
-            })?;
+        contested.get_or_insert_with(|| {
+            format!(
+                "cached queue membership #{number} changed during refresh",
+                number = number.0
+            )
+        });
+    }
+    if let Some(error) = contested {
+        return Err(error);
     }
     write_issue_cache_refresh_meta_at(cache_root, ISSUE_CACHE_TTL, fetched_at)?;
     Ok(())
 }
+
+/// How often one row is read again after another process wrote it meanwhile.
+pub(crate) const CONTESTED_WRITE_ATTEMPTS: usize = 3;
 
 /// Whether the refresh loop would leave this listed Issue untouched. Every
 /// `true` mirrors one of the loop's own `continue` decisions; `false` falls
@@ -4280,6 +4308,76 @@ exit 1
         .expect("write fake gh");
         fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).expect("chmod fake gh");
         fake_gh
+    }
+
+    /// Another process writes cached Issue #42 each time the refresh reads it.
+    /// `times` is how often that happens before it stops.
+    fn write_gh_with_a_rival_writer(dir: &Path, cache_root: &Path, times: u32) -> PathBuf {
+        let inner = write_fake_gh(dir, &dir.join("gh.log"));
+        let rival = dir.join("rival-gh");
+        let meta = cache_root.join("42/meta.json");
+        let script = format!(
+            r###"#!/bin/sh
+if [ "$1 $2 $3" = "issue view 42" ]; then
+  printf 'x' >> '{count}'
+  if [ "$(wc -c < '{count}')" -le {times} ]; then
+    sed 's/"generation": *"[^"]*"/"generation":"rival-'"$$"'"/' '{meta}' > '{meta}.rival'
+    mv '{meta}.rival' '{meta}'
+  fi
+fi
+exec '{inner}' "$@"
+"###,
+            count = dir.join("views").display(),
+            meta = meta.display(),
+            inner = inner.display(),
+        );
+        gwt_core::test_support::write_executable_script(&rival, &script).unwrap();
+        rival
+    }
+
+    #[test]
+    fn a_row_rewritten_during_the_refresh_does_not_cost_the_others_theirs() {
+        let _guards = gh_env_locks();
+        for (times, settled) in [(1, true), (u32::MAX, false)] {
+            let temp = tempdir().unwrap();
+            let _home = ScopedGwtHome::set(temp.path().join("home"));
+            let repo = temp.path().join("repo");
+            git_init(&repo);
+            let cache_root = temp.path().join("cache");
+            let cache = Cache::new(cache_root.clone());
+            cache
+                .write_snapshot(&IssueSnapshot {
+                    author_login: Some("OriginalCreator".into()),
+                    number: IssueNumber(42),
+                    title: "Before".into(),
+                    body: "<!-- gwt-spec id=42 version=1 -->Before".into(),
+                    state: IssueState::Open,
+                    labels: vec!["design".into()],
+                    updated_at: UpdatedAt::new("2026-07-01T00:00:00Z"),
+                    comments: vec![],
+                })
+                .unwrap();
+            let _gh = ScopedEnvOverride::set(
+                "GWT_TEST_GH",
+                write_gh_with_a_rival_writer(temp.path(), &cache_root, times),
+            );
+
+            let result = sync_issue_cache_from_remote(&repo, &cache_root);
+
+            assert_eq!(result.is_ok(), settled, "{result:?}");
+            assert_eq!(
+                cache.load_entry(IssueNumber(42)).unwrap().snapshot.title == "Spec 42",
+                settled
+            );
+            for number in [7, 43] {
+                assert!(cache.load_entry(IssueNumber(number)).is_some(), "{number}");
+            }
+            // Without every row, the listing is not fresh.
+            assert_eq!(
+                issue_cache_refresh_status(&cache_root, ISSUE_CACHE_TTL, UtcTimestamp::now()).stale,
+                !settled
+            );
+        }
     }
 
     fn git_init(repo_path: &Path) {
