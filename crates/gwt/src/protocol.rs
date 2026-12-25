@@ -1229,6 +1229,10 @@ pub enum FrontendEvent {
         #[serde(default)]
         project_key: Option<String>,
         running: bool,
+        /// With `running`: the user was told that this Start also turns
+        /// automatic work on, and went on (`ProjectAutonomyView::start_notice`).
+        #[serde(default)]
+        automatic: bool,
         #[serde(default)]
         force_stop: Option<crate::issue_monitor::ProjectForceStop>,
     },
@@ -1974,6 +1978,9 @@ pub struct ProjectAutonomyView {
     pub pm_paused: bool,
     /// Agents Issues launched that are still finishing their work.
     pub active_agents: u32,
+    /// The next Start also turns automatic work on; tell the user first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub start_notice: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drain: Option<crate::issue_monitor::ProjectDrain>,
 }

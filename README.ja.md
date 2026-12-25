@@ -1476,13 +1476,14 @@ Windows では対象窓を起動する前に `CODEX_HOME` を明示してくだ�
 成功結果を維持し、`audit_warning` を別に返します。クレジット購入や有料追加利用への切替は行いません。
 引数の詳細は `gwtd --help provider` を参照してください。
 
-### Autonomous モード（opt-in）
+### Autonomous モード
 
 Autonomous モードはループ全体を無人で実行します: 適格 Issue → 自動起動 → 実装 →
-独立レビュー → 強い自動ゲート → 自動マージ。**既定では無効**で、**二段階の
-opt-in** が必要です:
+独立レビュー → 強い自動ゲート → 自動マージ。次の 2 つで使えます:
 
-1. Issue サーフェスの `Autonomous` トグルを有効化（プロジェクト単位）。
+1. プロジェクトの **Start** を押す。最初の 1 回は、`Autonomous` もオンになることを
+   gwt が知らせ、やめると何も始めません。一度設定したプロジェクトでは、Start は
+   この設定を変えません。Project Settings の `Autonomous` トグルで変えられます。
 2. 自律処理したい各 Issue を対象に含める。Issue の詳細を開き、Operations の
    Autonomous target で `Include` を選ぶ（`auto-merge` ラベルが付く。ラベルを
    直接付けてもよい）。

@@ -12516,6 +12516,7 @@ impl AppRuntime {
             FrontendEvent::SetProjectAutonomy {
                 project_key: Some(key),
                 running,
+                automatic,
                 force_stop,
             } => {
                 let Some(context) = self
@@ -12525,7 +12526,9 @@ impl AppRuntime {
                 else {
                     return Vec::new();
                 };
-                self.set_project_autonomy_events(&context, client_id, running, force_stop)
+                self.set_project_autonomy_events(
+                    &context, client_id, running, automatic, force_stop,
+                )
             }
             FrontendEvent::RefreshOrphanDaemons => self.start_orphan_observation(client_id, None),
             FrontendEvent::LoadHomeConversation {
@@ -13839,6 +13842,7 @@ impl AppRuntime {
             FrontendEvent::SetProjectAutonomy {
                 project_key,
                 running,
+                automatic,
                 force_stop,
             } => {
                 if project_key
@@ -13848,7 +13852,7 @@ impl AppRuntime {
                     tracing::warn!(project_key = %context.project_key, "rejected project stop/start for another project");
                     return Vec::new();
                 }
-                self.set_project_autonomy_events(context, client_id, running, force_stop)
+                self.set_project_autonomy_events(context, client_id, running, automatic, force_stop)
             }
             FrontendEvent::SetIssueMonitorAutonomousMode { enabled } => {
                 let publication = self.publish_project_issue_monitor_control(
@@ -14800,6 +14804,7 @@ impl AppRuntime {
         context: &ProjectContext,
         client_id: ClientId,
         running: bool,
+        automatic: bool,
         force_stop: Option<gwt::issue_monitor::ProjectForceStop>,
     ) -> Vec<OutboundEvent> {
         let mut events = Vec::new();
@@ -14815,6 +14820,13 @@ impl AppRuntime {
             events.extend(self.set_pm_paused_events(context, !running));
         }
         if running {
+            if automatic && self.start_turns_automatic_on(context) {
+                events.extend(self.handle_frontend_event_for_project(
+                    context,
+                    client_id.clone(),
+                    FrontendEvent::SetIssueMonitorAutonomousMode { enabled: true },
+                ));
+            }
             events.extend(self.handle_frontend_event_for_project(
                 context,
                 client_id,
@@ -14841,6 +14853,17 @@ impl AppRuntime {
         }
         events.push(self.hub_state_broadcast());
         events
+    }
+
+    /// Read again at the press, so a mode the user set meanwhile stays.
+    fn start_turns_automatic_on(&self, context: &ProjectContext) -> bool {
+        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+            &context.project_root,
+        ))
+        .is_ok_and(|prefs| {
+            gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs)
+                .start_turns_automatic_on()
+        })
     }
 
     /// A refresh after an intervening control reads the status only. It must
@@ -14970,8 +14993,15 @@ impl AppRuntime {
             .issue_monitor_status_cache
             .borrow()
             .as_ref()
-            .map(|status| (status.enabled, status.active_count, status.drain.clone()));
-        let (monitor_enabled, active_agents, drain) = match cached {
+            .map(|status| {
+                (
+                    status.enabled,
+                    status.active_count,
+                    status.automatic_start_notice,
+                    status.drain.clone(),
+                )
+            });
+        let (monitor_enabled, active_agents, start_notice, drain) = match cached {
             Some(observed) => observed,
             None => {
                 let prefs = gwt::load_issue_monitor_prefs(
@@ -14984,6 +15014,7 @@ impl AppRuntime {
                 (
                     enabled,
                     monitor.active_issue_numbers().len(),
+                    monitor.start_turns_automatic_on(),
                     monitor.project_drain(),
                 )
             }
@@ -14998,6 +15029,7 @@ impl AppRuntime {
             monitor_enabled,
             pm_paused,
             active_agents: u32::try_from(active_agents).unwrap_or(u32::MAX),
+            start_notice,
             drain,
         })
     }
@@ -16824,6 +16856,7 @@ impl AppRuntime {
                     }
                 }
                 self.active_agent_sessions.remove(&id);
+                self.schedule_sign_in_removal();
                 let mut events = Vec::new();
                 if let Some(snapshot) = final_snapshot {
                     self.pending_runtime_outputs.remove(&id);
