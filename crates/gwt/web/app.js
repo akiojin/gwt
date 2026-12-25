@@ -1,5 +1,5 @@
 import { createLaunchOperationId } from "/launch-pending-controller.js";
-import { createProjectExecutionPolicyModel, createProjectViewReadiness, mountProjectExecutionStatus } from "/project-execution-policy-model.js";
+import { createProjectExecutionPolicyModel, createProjectViewReadiness, projectExecutionStatus } from "/project-execution-policy-model.js";
 import { createCloseProjectController } from "/close-project-confirm-modal.js";
 import { createUiStateStore } from "/ui-state-store.js";
 import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleModel, createAgentSwitchModel, retainWorksTelemetry, selectWorksTelemetry } from "/agent-activity-model.js";
@@ -4373,11 +4373,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
         // Issue #8511: the project execution state lives with the project
         // stop/start control, not on Agents.
-        createProjectAutonomyControl: options => {
-          const control = projectAutonomyControl(options);
-          const releaseExecution = mountProjectExecutionStatus(control.element, projectExecutionPolicy.model, { projectTitle: options.projectTitle });
-          return { ...control, unmount() { releaseExecution(); control.unmount(); } };
-        },
+        createProjectAutonomyControl: options => projectAutonomyControl({ ...options,
+          execution: projectExecutionStatus(projectExecutionPolicy.model, { projectTitle: options.projectTitle }) }),
       });
 
       function ensureWindow(windowData) {

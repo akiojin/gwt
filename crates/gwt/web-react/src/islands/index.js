@@ -14,7 +14,6 @@ import { NotificationOffer, NotificationSettings } from "../surfaces/Notificatio
 import { ProjectScripts } from "../surfaces/ProjectScripts.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
-import { ProjectExecutionStatus } from "../surfaces/ProjectExecutionStatus.jsx";
 import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
 import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
 export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
@@ -108,7 +107,6 @@ const islands = Object.freeze({
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
   "terminal-host": TerminalHost,
-  "project-execution-status": ProjectExecutionStatus,
   "route-not-found": RouteNotFound,
   "release-notes": ReleaseNotesWindow,
   "bug-report": BugReport,
