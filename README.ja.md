@@ -1756,6 +1756,13 @@ share_progress = true
 申し出ます。24 時間、または相手が断るまで、ほかの人はその Issue を始められません。相手は
 Issue を普段どおり始めると受け取れます。`withdraw` で取り下げ、`decline` で断ります。
 
+掲示板を GitHub Discussions で共有している間（`[board.discussions] enabled = true`）は、
+別の人の PM に相談できます。`pm.team_question` で開いている相談を読み、`pm.team_question.change`
+（`{"action":{"kind":"ask","to":"<GitHub のアカウント>","text":"...","issue":123}}`）で聞き、
+答え、閉じます。文はリポジトリの Discussions に残るので、公開リポジトリではだれでも読めます。
+人が書かないままエージェントの投稿が 6 つ続くと、次の投稿は断られます。人がその Discussion に
+コメントすると、また 6 つまで書けます。
+
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
 `decompose` で Task にします。今後の回答言語は常設指示の規則に従って扱い、

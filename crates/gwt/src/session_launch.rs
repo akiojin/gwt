@@ -68,6 +68,22 @@ pub fn launch_config_from_persisted_session(
     launch_config_to_go_on(session, &crate::conversation_move::ConversationMove::Resume)
 }
 
+/// Work on a model server stays there, with or without its conversation: the
+/// user may have chosen it to keep the work on their own machines.
+pub fn stay_on_model_server(config: &mut gwt_agent::LaunchConfig, session: &gwt_agent::Session) {
+    let Some(server) = session
+        .execution_account
+        .as_ref()
+        .filter(|account| account.is_model_server())
+    else {
+        return;
+    };
+    config.execution_account_id = Some(server.account_id.clone());
+    if config.session_mode != gwt_agent::SessionMode::Normal {
+        config.predecessor_session_id = Some(session.id.clone());
+    }
+}
+
 /// The launch that goes on with the work of `session`, whose conversation
 /// moves on as `conversation` says. One it cannot open is handed over.
 pub fn launch_config_to_go_on(
@@ -169,6 +185,7 @@ pub fn launch_config_to_go_on(
     }
 
     let mut config = builder.build();
+    stay_on_model_server(&mut config, session);
     // Retained records keep their original bytes. A proven migration alias
     // also identifies Sessions that predate the member-ID field.
     let member_id = crate::agent_names::registered_session_member_id(session)

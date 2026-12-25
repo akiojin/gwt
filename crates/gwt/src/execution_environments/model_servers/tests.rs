@@ -274,7 +274,10 @@ fn each_format_opens_the_tools_that_speak_it() {
     assert_eq!(tools_for(&[]), [""; 0]);
     assert_eq!(tools_for(&[ApiFormat::ChatCompletions]), ["qwen"]);
     assert_eq!(tools_for(&[ApiFormat::Responses]), ["codex", "qwen"]);
-    assert_eq!(tools_for(&[ApiFormat::AnthropicMessages]), ["claude"]);
+    assert_eq!(
+        tools_for(&[ApiFormat::AnthropicMessages]),
+        ["claude", "qwen"]
+    );
 }
 
 #[test]
