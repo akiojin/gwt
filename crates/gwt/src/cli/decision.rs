@@ -78,6 +78,7 @@ pub fn run<E: CliEnv>(
     match command {
         DecisionCommand::Register(mut registration) => {
             registration.session_id = super::pm::ambient_session_id();
+            registration.from_pm = super::pm::caller_is_registered_pm(env.repo_path());
             let outcome = queue::register(&repo, &registration).map_err(failed)?;
             render(
                 out,
@@ -252,6 +253,52 @@ mod tests {
             invoke(&repo, "decision.list", json!({"issue": 1})).unwrap()["decisions"],
             json!([])
         );
+    }
+
+    /// Issue #9174 AC-3: the question a PM registers waits once, with its
+    /// options, and the answer goes to whichever PM is registered by then. It
+    /// needs no Issue; an agent's question still does.
+    #[test]
+    fn a_pm_question_waits_once_and_its_answer_goes_to_the_pm() {
+        use gwt_core::decision_queue::{self as queue, AnsweredBy, Waiter};
+        let _lock = env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        register_pm(&repo, "pm-a");
+        let mut question = product("Release day");
+        question.as_object_mut().unwrap().remove("issue");
+        question["option_effects"] = json!(["Nothing changes.", "One file fewer."]);
+
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let error = invoke(&repo, "decision.register", question.clone()).unwrap_err();
+        assert!(error.contains("issue"), "{error}");
+        drop(agent);
+
+        let pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let first = invoke(&repo, "decision.register", question.clone()).unwrap();
+        let again = invoke(&repo, "decision.register", question).unwrap();
+        assert_eq!(
+            (&first["created"], &again["created"]),
+            (&json!(true), &json!(false))
+        );
+        drop(pm);
+        let waiting = queue::snapshot(&repo).unwrap();
+        assert_eq!(waiting.waiting_count, 1);
+        assert_eq!(waiting.items[0].options, ["Keep JSON", "Move to SQLite"]);
+        assert_eq!(waiting.items[0].waiters, [Waiter::Pm]);
+
+        // Another PM took over before the user answered.
+        register_pm(&repo, "pm-b");
+        let id = first["decision"]["id"].as_str().unwrap();
+        queue::answer(&repo, id, "Keep JSON", AnsweredBy::User).unwrap();
+        let deliveries = queue::pending_deliveries(&repo).unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].waiter, Waiter::Pm);
+        assert!(deliveries[0].message.contains("Keep JSON"));
+        let kept = queue::list(&repo, None, true).unwrap();
+        assert_eq!(kept[0].answer.as_ref().unwrap().text, "Keep JSON");
     }
 
     /// Item 158: the PM closes what it can answer and bundles duplicates; a

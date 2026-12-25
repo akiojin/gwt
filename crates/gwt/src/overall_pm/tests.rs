@@ -287,6 +287,41 @@ fn home_ties_the_chat_to_the_channels() {
     assert_eq!(summary.message_id.as_deref(), Some("a2"));
 }
 
+/// Issue #9174: what the overall PM asks waits on Home like a project's
+/// question, and its answer is not told to it a second time as news.
+#[test]
+fn home_shows_the_question_the_overall_pm_asked_itself() {
+    use gwt_core::decision_queue::{self as queue, Registration};
+    let fixture = Fixture::on(&["a"]);
+    let view = || home::read(&[], home::PmState::Running, false, None);
+    assert_eq!(view().waiting_total, 0);
+    queue::register(
+        &home_root(),
+        &Registration {
+            kind: Some("product".into()),
+            target: Some("order".into()),
+            question: Some("Which project first?".into()),
+            materials: Some("Both are ready.".into()),
+            options: vec!["a".into(), "b".into()],
+            recommendation: Some("a".into()),
+            session_id: Some(PM.into()),
+            from_pm: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let shown = view();
+    assert_eq!(shown.waiting_total, 1);
+    let card = shown.messages[0].decision.as_ref().unwrap();
+    assert_eq!(card.project_key, home());
+    assert_eq!(card.decision.options, ["a", "b"]);
+
+    conversation::note_decision(&home(), "Which project first?", "a").unwrap();
+    assert!(record::conversation().unwrap().outcomes.is_empty());
+    conversation::note_decision(&fixture.key("a"), "Ship today?", "Yes").unwrap();
+    assert_eq!(record::conversation().unwrap().outcomes.len(), 1);
+}
+
 #[test]
 fn an_answer_the_overall_pm_never_worked_through_is_told_again() {
     let fixture = Fixture::on(&["a"]);

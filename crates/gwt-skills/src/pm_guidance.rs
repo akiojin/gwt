@@ -490,11 +490,17 @@ Hard limits, no exceptions:
   2-4 distinct choices. Put the recommended choice first and mark it
   `(Recommended)` in the user's language. Include one line explaining the
   outcome of each choice and a brief reason for the recommendation.
-- Use the provider's native choice UI when available, such as Claude Code's
-  `AskUserQuestion`. Always allow an `Other` free-text answer; do not invent
-  a predefined answer when the user needs to provide their own.
-- When no choice UI is available, show numbered choices and say that
-  replying with the number is enough. Keep the free-text alternative.
+- Register it with `decision.register`: `kind` (`product` or `scope`),
+  `target`, `question`, `materials`, `options`, `option_effects` (what each
+  choice changes, in the same order), `recommendation` and `reason`, and
+  `issue` when it belongs to one. Home shows it as a card with one button per
+  choice, and the answer comes back into this conversation by itself. Never
+  open the provider's own choice screen: it shows only inside this terminal,
+  where the user may not look, and gwt refuses it.
+- Always allow an `Other` free-text answer; do not invent a predefined answer
+  when the user needs to provide their own.
+- When the registration fails, show numbered choices in the conversation and
+  say that replying with the number is enough. Keep the free-text alternative.
 - Free-text-only questions with an answer example are allowed when the
   answer inherently needs names, numbers, or original descriptions.
   Never use a free-text-only question when the answers can be enumerated.
@@ -4244,14 +4250,24 @@ mod tests {
                 "recommended choice first",
                 "one line explaining the outcome of each choice",
                 "`Other` free-text answer",
-                "provider's native choice UI",
-                "`AskUserQuestion`",
+                "Register it with `decision.register`",
+                "Home shows it as a card with one button per choice",
+                "Never open the provider's own choice screen",
                 "numbered choices",
                 "replying with the number is enough",
                 "Free-text-only questions with an answer example are allowed when the answer inherently needs names, numbers, or original descriptions.",
                 "Never use a free-text-only question when the answers can be enumerated",
             ] {
                 assert!(role.contains(required), "{provider}: missing {required}");
+            }
+            // Issue #9174 AC-4: nothing sends the PM to a screen that opens only
+            // inside its own terminal.
+            for entry in std::fs::read_dir(&references).unwrap() {
+                let path = entry.unwrap().path();
+                let text = std::fs::read_to_string(&path).unwrap();
+                for screen in ["AskUserQuestion", "request_user_input", "native choice"] {
+                    assert!(!text.contains(screen), "{}: {screen}", path.display());
+                }
             }
             for name in ["intake-and-priority.md", "escalation-and-reporting.md"] {
                 let reference = std::fs::read_to_string(references.join(name)).unwrap();

@@ -2720,8 +2720,9 @@ stays readable there and is not imported into the Board.
 
 Talk to the device Project Manager on Home. Answer a pending decision from the
 conversation on Home or open **Decisions** with the PM button in the shared
-header. An answer from either location resolves the same decision. Find project
-PM reports on **Board**. To inspect PM session output, open the terminal from
+header. An answer from either location resolves the same decision. The PM's own
+questions arrive the same way: gwt refuses a choice screen that would open only
+inside the PM's terminal. Find project PM reports on **Board**. To inspect PM session output, open the terminal from
 the issue detail or the project’s Agents surface.
 
 Use **Tasks** on Home to choose an open project and inspect its saved request

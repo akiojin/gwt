@@ -3181,6 +3181,7 @@ fn decision_operation(
                 recommendation: optional_string(params, "recommendation")?,
                 reason: optional_string(params, "reason")?,
                 session_id: None,
+                from_pm: false,
             }))
         }
         "decision.list" => {

@@ -25,7 +25,9 @@ use gwt_skills::coordination_guidance::PANE_NAME_FIRST_ACTION_OPERATION;
 use crate::discussion_resume::PendingDiscussionGoal;
 use crate::pm_registry::pm_identity_exempt_session_for_worktree;
 
-use super::{block_bash_policy, effect_classifier, HookError, HookEvent, HookOutput};
+use super::{
+    block_bash_policy, effect_classifier, pm_source_guard, HookError, HookEvent, HookOutput,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkflowContext {
@@ -100,6 +102,12 @@ pub fn evaluate_with_context(
     let review_dispatch = evaluate_review_dispatch_guard(event, context.review_dispatch_session)?;
     if review_dispatch != HookOutput::Silent {
         return Ok(review_dispatch);
+    }
+    if context.pm_session {
+        let source = pm_source_guard::evaluate(event, worktree_root);
+        if source != HookOutput::Silent {
+            return Ok(source);
+        }
     }
     // Issue #3984 (AC-1/AC-4): a review dispatch window owns no Workspace Work,
     // so `workspace.update` can never succeed there. Demanding the title first
@@ -291,10 +299,7 @@ fn evaluate_review_dispatch_guard(
     // The title gate used to stop file edits in a review window as a side
     // effect of denying everything. Lifting it must not open that door: the
     // file tools are the most direct way to rewrite the very diff under review.
-    if matches!(
-        event.tool_name.as_deref(),
-        Some("Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch")
-    ) {
+    if is_file_edit_tool(event) {
         return Ok(review_dispatch_denial("editing files"));
     }
     if event.tool_name.as_deref() != Some("Bash") {
@@ -492,10 +497,7 @@ const TRUSTED_STATE_FILE_NAMES: &[&str] = &[
 ];
 
 fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, HookError> {
-    if !matches!(
-        event.tool_name.as_deref(),
-        Some("Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch")
-    ) {
+    if !is_file_edit_tool(event) {
         return Ok(HookOutput::Silent);
     }
     let paths = event_target_paths(event);
@@ -522,15 +524,25 @@ Use the canonical JSON operations instead: `execution.complete` / `execution.blo
     ))
 }
 
+/// The provider tools that write a file.
+pub(super) fn is_file_edit_tool(event: &HookEvent) -> bool {
+    matches!(
+        event.tool_name.as_deref(),
+        Some("Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch")
+    )
+}
+
 pub(crate) fn event_target_paths(event: &HookEvent) -> Vec<String> {
     let mut paths = Vec::new();
-    if let Some(path) = event
-        .tool_input
-        .as_ref()
-        .and_then(|input| input.get("file_path"))
-        .and_then(serde_json::Value::as_str)
-    {
-        paths.push(path.to_string());
+    for key in ["file_path", "notebook_path"] {
+        if let Some(path) = event
+            .tool_input
+            .as_ref()
+            .and_then(|input| input.get(key))
+            .and_then(serde_json::Value::as_str)
+        {
+            paths.push(path.to_string());
+        }
     }
     if event.tool_name.as_deref() == Some("apply_patch") {
         if let Some(input) = event.tool_input.as_ref() {
@@ -929,9 +941,14 @@ fn is_standalone_json_envelope_command(command: &str) -> bool {
 }
 
 fn is_read_only_json_envelope_command(command: &str) -> bool {
-    json_envelope_operation(command)
-        .as_deref()
-        .is_some_and(is_read_only_json_envelope_operation)
+    json_envelope(command).is_some_and(|envelope| {
+        envelope
+            .get("operation")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|operation| {
+                is_read_only_json_envelope_call(operation, envelope.get("params"))
+            })
+    })
 }
 
 pub(crate) fn json_envelope_operation(command: &str) -> Option<String> {
@@ -955,79 +972,24 @@ pub(crate) fn json_envelope(command: &str) -> Option<serde_json::Value> {
     serde_json::from_str::<serde_json::Value>(json).ok()
 }
 
+/// Whether `operation` is a reading one, by the operation catalog. Decide about
+/// one call with [`is_read_only_json_envelope_call`]: a switch can make a
+/// reading operation write.
 pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
-    if operation == "pm.approval.status"
-        || crate::host_operations::find(operation)
-            .is_some_and(|operation| operation.access == crate::host_operations::Access::Read)
-    {
-        return true;
-    }
-    matches!(
-        operation,
-        "agent.registry.status"
-            | "workspace.candidates"
-            | "feedback.status"
-            | "workspace.receipt"
-            | "workspace.projection_list"
-            | "workspace.projection-list"
-            | "board.show"
-            | "board.config.show"
-            | "board.config-show"
-            | "concern.list"
-            | "decision.list"
-            | "issue.view"
-            | "issue.comments"
-            | "issue.linked_prs"
-            | "issue.linked-prs"
-            | "issue.spec.read"
-            | "issue.spec.section"
-            | "issue.spec.list"
-            | "issue.spec.audit"
-            | "issue.monitor.status"
-            | "update.settings.status"
-            | "actions.release_policy.status"
-            | "actions.diagnostic.policy.status"
-            | "issue.monitor.profiles"
-            | "issue.monitor.tiers"
-            | "pr.current"
-            | "pr.list"
-            | "github.budget"
-            | "pr.view"
-            | "pr.head_check"
-            | "pr.checks"
-            | "pr.reviews"
-            | "pr.review_threads"
-            | "pr.review-threads"
-            | "actions.logs"
-            | "actions.job_logs"
-            | "actions.job-logs"
-            | "actions.queued"
-            | "index.status"
-            | "diagnostics.cpu"
-            | "daemon.status"
-            | "execution.status"
-            | "execution.continue"
-            | "hook.health"
-            | "fleet.inventory"
-            | "fleet.orphans"
-            | "pane.list"
-            | "pane.health"
-            | "pane.read"
-            | "perf.summary"
-            | "perf.startup"
-            | "perf.violations"
-            | "pm.capabilities"
-            | "pm.conversation.list"
-            | "pm.overall.status"
-            | "pm.projects"
-            | "pm.plan.status"
-            | "pm.request_tasks.read"
-            | "pm.status"
-            | "project.execution.status"
-            | "pm.report.list"
-            | "pm.theme.list"
-            | "search"
-    )
+    crate::cli::operation_catalog::find(operation)
+        .is_some_and(|operation| operation.class == crate::cli::operation_catalog::Class::Read)
+        // It rebinds the Session, so the catalog calls it a change. It is also
+        // the way out of the states these gates report, and stays open.
+        || operation == "execution.continue"
+}
+
+pub(crate) fn is_read_only_json_envelope_call(
+    operation: &str,
+    params: Option<&serde_json::Value>,
+) -> bool {
+    is_read_only_json_envelope_operation(operation)
+        && crate::cli::operation_catalog::find(operation)
+            .is_none_or(|entry| operation == "execution.continue" || entry.only_reads(params))
 }
 
 fn extract_json_object(segment: &str) -> Option<&str> {
