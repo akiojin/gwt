@@ -1986,6 +1986,7 @@ export function createSettingsSurface({
         if (project?.project_root) {
           const select = createNode("select", "settings-select");
           select.dataset.projectEnvironmentSet = "";
+          select.append(createNode("option", "", "Loading…"));
           select.disabled = true;
           select.id = `settings-${windowData.id}-environment-set`;
           const status = createNode("p", "settings-help", "Loading environment variable sets…");

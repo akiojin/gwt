@@ -175,7 +175,7 @@ test.describe("Machine settings", () => {
       .toEqual({ enabled: true, start: "22:00", end: "07:00" });
     expect(await sent(page, "native_notification_permission"), "opening the tab never asks")
       .toEqual([{ kind: "native_notification_permission", ask: false }]);
-    await expect(panel.getByLabel("Board provider")).toBeVisible();
+    await expect(panel.getByText("Posts are kept on this computer.", { exact: true })).toBeVisible();
   });
 
   test("this project chooses its environments and shows the agents it shares", async ({ page }) => {
