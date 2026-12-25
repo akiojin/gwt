@@ -2463,7 +2463,6 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::InspectProject { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
-            | FrontendEvent::ChangeCrew { .. }
             | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. }
             | FrontendEvent::GithubApps { .. }

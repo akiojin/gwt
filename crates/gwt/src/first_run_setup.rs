@@ -116,21 +116,6 @@ impl SetupAgent {
     }
 }
 
-/// One change to the crew after the setup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CrewChange {
-    /// Save one member, or add an agent when `member_id` is absent.
-    Save {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        member_id: Option<String>,
-        agent: SetupAgent,
-    },
-    Remove {
-        member_id: String,
-    },
-}
-
 /// The Project Manager and the agents of this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupCrew {
@@ -222,9 +207,6 @@ pub struct CrewMemberView {
     pub member_id: Option<String>,
     #[serde(flatten)]
     pub agent: SetupAgent,
-    /// The Issues this member has now, over every project.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub issues: Vec<u64>,
 }
 
 impl SetupCrewView {
@@ -237,7 +219,6 @@ impl SetupCrewView {
             let proposed = |agent| CrewMemberView {
                 member_id: None,
                 agent,
-                issues: Vec::new(),
             };
             return members
                 .is_empty()
@@ -251,7 +232,6 @@ impl SetupCrewView {
         let view = |member: &AgentMember| CrewMemberView {
             member_id: Some(member.agent_member_id.clone()),
             agent: SetupAgent::of(member),
-            issues: snapshot.issues_of(&member.agent_member_id),
         };
         Some(Self {
             pm: view(pm),
@@ -318,11 +298,6 @@ pub fn view(
         name_max_chars: NAME_MAX_CHARS,
         crew: None,
     }
-}
-
-/// Apply one change to the crew of a machine that is in use.
-pub fn change(change: CrewChange) -> Result<(), String> {
-    crate::agent_registry::change_crew(change).map_err(|error| error.to_string())
 }
 
 /// Validate the dedicated PM name and use the first available tool to seed
@@ -579,73 +554,6 @@ mod tests {
         colored.pm.avatar.color = Some(9);
         assert!(start(&tools, colored).is_err());
         assert!(waits_for_start().unwrap());
-    }
-
-    fn save(member_id: Option<&str>, agent: SetupAgent) -> io::Result<()> {
-        crate::agent_registry::change_crew(CrewChange::Save {
-            member_id: member_id.map(str::to_owned),
-            agent,
-        })
-    }
-
-    #[test]
-    fn a_member_changes_without_losing_what_the_page_does_not_show() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        start(&[tool("Claude Code 1", true)], crew("Mio", &["Ren"])).unwrap();
-        let read = || SetupCrewView::read(&SessionMemberSnapshot::load().unwrap()).unwrap();
-        let before = read();
-        let (pm, ren) = (&before.pm.member_id, &before.agents[0].member_id);
-
-        let mut wanted = named(" Mika ".into());
-        wanted.avatar.color = Some(2);
-        wanted.personality = Some("Short answers.".into());
-        save(pm.as_deref(), wanted).unwrap();
-        save(None, named("Sora".into())).unwrap();
-        let after = read();
-        assert_eq!(
-            (after.pm.agent.name.as_str(), &after.pm.member_id),
-            ("Mika", pm)
-        );
-        assert_eq!(after.pm.agent.avatar.color, Some(2));
-        assert_eq!(after.agents.len(), 2);
-        // The Project Manager stays the Project Manager at the top level.
-        let snapshot = SessionMemberSnapshot::load().unwrap();
-        let traits = &snapshot.dedicated_pm().unwrap().traits;
-        assert_eq!(
-            traits.proficiency,
-            Some(crate::agent_names::Proficiency::Level3)
-        );
-        assert!(traits.personality.is_some());
-
-        for refused in ["", "sora", &"x".repeat(NAME_MAX_CHARS + 1)] {
-            assert!(save(ren.as_deref(), named(refused.into())).is_err());
-        }
-        assert!(save(Some("gone"), named("Kai".into())).is_err());
-        assert_eq!(read(), after);
-    }
-
-    #[test]
-    fn an_agent_can_leave_but_the_last_one_and_the_project_manager_stay() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = ScopedGwtHome::set(home.path());
-        start(
-            &[tool("Claude Code 1", true)],
-            crew("Mio", &["Ren", "Sora"]),
-        )
-        .unwrap();
-        let read = || SetupCrewView::read(&SessionMemberSnapshot::load().unwrap()).unwrap();
-        let remove = |member: &CrewMemberView| {
-            crate::agent_registry::change_crew(CrewChange::Remove {
-                member_id: member.member_id.clone().unwrap(),
-            })
-        };
-        let team = read();
-        assert!(remove(&team.pm).is_err());
-        remove(&team.agents[0]).unwrap();
-        assert!(remove(&team.agents[0]).is_err());
-        assert_eq!(read().agents, team.agents[1..]);
-        assert!(remove(&team.agents[1]).is_err());
     }
 
     #[test]

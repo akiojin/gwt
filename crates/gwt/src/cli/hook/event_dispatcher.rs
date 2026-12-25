@@ -3559,7 +3559,12 @@ mod tests {
         let output = handle_with_input("SessionStart", "{}", worktree.path(), None).unwrap();
         assert!(!format!("{output:?}").contains("Measure first"));
         assert_eq!(
-            crate::agent_registry::member_personality(cedar).unwrap(),
+            crate::agent_registry::SessionMemberSnapshot::load()
+                .unwrap()
+                .members()
+                .iter()
+                .find(|member| member.agent_member_id == *cedar)
+                .and_then(|member| member.traits.personality.clone()),
             Some("Measure first, then change.".into())
         );
     }
