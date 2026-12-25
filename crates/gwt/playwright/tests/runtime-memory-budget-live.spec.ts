@@ -345,7 +345,7 @@ async function launch(page: Page, branch: string): Promise<string> {
   expect(pane.status, "new Agent pane launch status").not.toBe("error");
   await expect(page.locator("#wizard-modal")).toBeHidden();
   await openWorks(page);
-  if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-    await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+  if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+    await page.locator('.works-surface [data-action="back"]').click();
   return pane.id;
 }

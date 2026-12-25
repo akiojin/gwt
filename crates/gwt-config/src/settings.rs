@@ -400,8 +400,6 @@ pub struct Settings {
     /// Release channel the update check follows: `rc` or `stable`. None
     /// follows the channel of the running build (Issue #8213).
     pub update_channel: Option<String>,
-    /// Number of parsed terminal lines shown in Works. None uses three.
-    pub works_preview_lines: Option<u32>,
     /// Branches that cannot be deleted.
     pub protected_branches: Vec<String>,
     /// Default base branch for new worktrees.
@@ -465,7 +463,6 @@ impl Default for Settings {
         Self {
             auto_apply_updates: None,
             update_channel: None,
-            works_preview_lines: None,
             protected_branches: vec![
                 "main".to_string(),
                 "master".to_string(),
@@ -1119,6 +1116,31 @@ gwtd_mutation_p95_ms = 350.0
         let loaded = Settings::load_from_path(&path).unwrap();
         assert!(loaded.debug);
         assert_eq!(loaded.default_base_branch, "develop");
+    }
+
+    /// The number of Monitor output lines is no longer a setting, but a value
+    /// saved by an earlier version stays in the file, whatever is saved next.
+    #[test]
+    fn a_retired_monitor_line_count_loads_and_survives_other_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "works_preview_lines = 7\ndefault_base_branch = \"develop\"\n",
+        )
+        .unwrap();
+        Settings::update_at_path(&path, |settings| {
+            settings.default_base_branch = "main".into();
+            Ok(())
+        })
+        .unwrap();
+        let mut loaded = Settings::load_from_path(&path).unwrap();
+        assert_eq!(loaded.default_base_branch, "main");
+        loaded.debug = true;
+        loaded.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("works_preview_lines = 7"), "{text}");
+        assert!(text.contains("debug = true"), "{text}");
     }
 
     #[test]

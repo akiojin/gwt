@@ -936,7 +936,10 @@ mod tests {
                 .lines()
                 .any(|line| line.contains(action) && line.contains("--qos background"))
         };
-        assert!(!ran("--action index-board"), "this process must not rebuild");
+        assert!(
+            !ran("--action index-board"),
+            "this process must not rebuild"
+        );
         assert_eq!(marker, "GWT_INDEX_SEARCH_REPAIR=board");
         let _worker = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR", "board");
         let mut out = String::new();

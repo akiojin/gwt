@@ -1,0 +1,151 @@
+//! The navigation's list of projects and tasks (project-per-browser-tab
+//! FR-043, FR-044).
+
+use super::*;
+
+/// What the paced refresh sends to every page now.
+fn change(runtime: &mut AppRuntime) -> Option<serde_json::Value> {
+    let clients = crate::ClientHub::default();
+    let (events, _) = runtime.collect_project_notifications(&clients);
+    let mut lists = events
+        .iter()
+        .filter(|event| matches!(event.event, BackendEvent::SideList { .. }));
+    let list = lists.next()?;
+    assert!(lists.next().is_none(), "one change is one event");
+    assert_eq!(
+        list.target,
+        DispatchTarget::Hub,
+        "every page listens on a Hub connection"
+    );
+    Some(serde_json::to_value(&list.event).unwrap())
+}
+
+fn ids(list: &serde_json::Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn every_page_gets_the_whole_list_once_and_then_only_what_changed() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let [a, b] = ["a", "b"].map(|id| runtime.project_key_for_tab(id).unwrap().to_string());
+    runtime.tabs[1]
+        .workspace
+        .set_linked_issue_number("agent", Some(42));
+
+    let first = change(&mut runtime).expect("the whole list");
+    assert_eq!(first["kind"], "side_list");
+    assert_eq!(first["full"], true);
+    assert_eq!(first["projects"][0]["project_key"], a);
+    assert_eq!(first["projects"][0]["running"], 1);
+    assert_eq!(first["projects"][0]["error"], false, "a shell is no task");
+    let b_task = format!("{b}:42");
+    assert_eq!(ids(&first["tasks"]), ["a::agent", &b_task]);
+    assert_eq!(first["tasks"][1]["state"], "running");
+    assert_eq!(first["tasks"][1]["window_id"], "b::agent");
+    assert!(
+        !first
+            .to_string()
+            .contains(&temp.path().display().to_string()),
+        "no folder path leaves"
+    );
+    assert_eq!(change(&mut runtime), None, "nothing changed");
+
+    runtime.apply_owner_status_projection("b::agent", WindowProcessStatus::Error, None);
+    let next = change(&mut runtime).expect("what changed");
+    assert_eq!(next["full"], false);
+    assert_eq!(next["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(next["projects"][0]["project_key"], b);
+    assert_eq!(next["projects"][0]["error"], true);
+    assert_eq!(ids(&next["tasks"]), [&b_task]);
+    assert_eq!(next["removed"], serde_json::json!([]));
+
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(empty_workspace_state());
+    let gone = change(&mut runtime).expect("the task that ended");
+    assert_eq!(gone["tasks"], serde_json::json!([]));
+    assert_eq!(gone["removed"], serde_json::json!(["a::agent"]));
+
+    runtime.tabs.swap(0, 1);
+    let moved = change(&mut runtime).expect("the new order");
+    assert_eq!(moved["full"], true);
+    assert_eq!(moved["projects"][0]["project_key"], b);
+}
+
+#[test]
+fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let tab = &mut runtime.tabs[0];
+    let mut persisted = tab.workspace.persisted().clone();
+    let mut second = sample_window("second", WindowPreset::Agent, WindowProcessStatus::Waiting);
+    second.linked_issue_number = Some(42);
+    let mut pm = sample_window("pm", WindowPreset::Agent, WindowProcessStatus::Error);
+    pm.is_pm = true;
+    persisted.windows[0].linked_issue_number = Some(42);
+    persisted.windows.extend([second, pm]);
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let root = tab.project_root.clone();
+    let inbox = [
+        (42, gwt::MonitorInboxState::AgentFailed),
+        (43, gwt::MonitorInboxState::NeedsHuman),
+        (44, gwt::MonitorInboxState::LaunchFailed),
+        (45, gwt::MonitorInboxState::Queued),
+    ]
+    .map(|(number, state)| pm_wake_inbox_item(number, state));
+    runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
+
+    let list = change(&mut runtime).unwrap();
+    let key = list["projects"][0]["project_key"].as_str().unwrap();
+    let tasks: Vec<_> = list["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|task| task["project_key"] == key)
+        .map(|task| {
+            (
+                task["issue_number"].as_u64().unwrap(),
+                task["title"].as_str().unwrap(),
+                task["state"].as_str().unwrap(),
+                task["window_id"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tasks,
+        [
+            (42, "Issue 42", "waiting", Some("a::second")),
+            (43, "Issue 43", "waiting", None),
+            (44, "Issue 44", "error", None),
+        ]
+    );
+    assert_eq!(list["projects"][0]["error"], true);
+    assert_eq!(list["projects"][0]["running"], 0);
+}
+
+#[test]
+fn a_page_that_connects_later_starts_from_the_list_the_others_have() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let before = change(&mut runtime).unwrap();
+    // This is not sent yet when the page connects.
+    runtime.apply_owner_status_projection("b::agent", WindowProcessStatus::Error, None);
+    let events = runtime.handle_frontend_event_in_scope(
+        "later".into(),
+        serde_json::from_value(serde_json::json!({"kind": "frontend_ready"})).unwrap(),
+        &ClientScope::Hub,
+    );
+    let list = events
+        .iter()
+        .find(|event| matches!(event.event, BackendEvent::SideList { .. }))
+        .expect("the whole list");
+    assert_eq!(list.target, DispatchTarget::Client("later".into()));
+    assert_eq!(serde_json::to_value(&list.event).unwrap(), before);
+    assert_eq!(ids(&change(&mut runtime).unwrap()["tasks"]), ["b::agent"]);
+}

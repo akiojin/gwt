@@ -89,7 +89,6 @@ test("Issue #6476: narrow project chrome keeps Operator tokens and shared contro
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
   assert.ok(document.querySelector(".app-side__pm > #theme-toggle-island.react-island"));
-  assert.ok(document.querySelector("#split-view-button"));
   assert.ok(document.querySelector("#close-project-button"));
 });
 
@@ -213,7 +212,6 @@ test("index.html declares Operator chrome scaffold", () => {
     "#op-strip-idle",
     "#op-strip-waiting",
     "#op-strip-error",
-    "#op-briefing",
     "#op-hotkey-overlay",
   ]) {
     assert.ok(document.querySelector(sel), `missing chrome element: ${sel}`);
@@ -1098,10 +1096,13 @@ test("head loads tokens, typography, components, and Operator modules", () => {
   );
 });
 
-test("startup uses a single plain status message", () => {
-  const briefing = document.getElementById("op-briefing");
-  assert.equal(briefing.textContent.trim(), "Starting gwt…");
-  assert.doesNotMatch(briefing.innerHTML, /animation-delay|op-briefing__progress/);
+test("startup shows the ordinary screen at once, with no intro over it", () => {
+  assert.equal(document.querySelector("#op-briefing, .op-briefing"), null);
+  const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
+  const shell = readFileSync(resolve(here, "../operator-shell.js"), "utf8");
+  for (const source of [css, shell, appSource]) assert.doesNotMatch(source, /briefing/i);
+  // The frame itself says what is still being read.
+  assert.equal(document.getElementById("op-strip-runtime-health-value").textContent, "Warming up");
 });
 
 test("head suppresses the browser's implicit favicon request", () => {
@@ -1130,14 +1131,6 @@ test("developer readability typography keeps working text above minimum sizes", 
     /\.(?:t-body|t-mono)\s*\{[\s\S]*?font-stretch:\s*75%/,
     "body and mono working text must not use condensed display typography",
   );
-});
-
-test("Mission Briefing has accessible role and live region", () => {
-  const briefing = document.getElementById("op-briefing");
-  assert.ok(briefing);
-  assert.equal(briefing.getAttribute("role"), "status");
-  assert.equal(briefing.getAttribute("aria-live"), "polite");
-  assert.match(briefing.getAttribute("aria-label") ?? "", /boot|operator/i);
 });
 
 test("Status Strip is exposed as a live region with semantic value labels", () => {
@@ -1459,14 +1452,6 @@ test("the shared header carries the brand as an element, not a pseudo-element (I
   assert.doesNotMatch(css, /\.project-bar::before/);
 });
 
-test("Mission Briefing splash has dismissible affordance (pointer-events + cursor)", () => {
-  const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  const briefing = css.match(/\.op-briefing\s*\{[\s\S]*?\}/);
-  assert.ok(briefing, "expected .op-briefing rule");
-  assert.match(briefing[0], /pointer-events:\s*auto/);
-  assert.match(briefing[0], /cursor:\s*pointer/);
-});
-
 test("xterm content uses the shared dark terminal palette across app theme changes", () => {
   assert.match(
     appSource,
@@ -1521,7 +1506,7 @@ test("xterm fontFamily is resolved without CSS var() so OffscreenCanvas char mea
   );
 });
 
-test("operator-shell keeps Mission Briefing early dismiss without any reveal machinery (SPEC-3038)", () => {
+test("operator-shell has no reveal machinery (SPEC-3038)", () => {
   const operatorShell = readFileSync(resolve(here, "../operator-shell.js"), "utf8");
   // SPEC-2356 Phase 9 removed Cmd+\\ and toggle entrypoints; SPEC-3038 removes
   // the hover-reveal state machine entirely — the rail is always visible.
@@ -1538,24 +1523,6 @@ test("operator-shell keeps Mission Briefing early dismiss without any reveal mac
     operatorShell,
     /dataset\[datasetKey\]\s*=\s*"revealed"/,
     "no hover-reveal state machine may write reveal attributes",
-  );
-  assert.match(
-    operatorShell,
-    /earlyDismiss/,
-    "expected Mission Briefing earlyDismiss helper",
-  );
-});
-
-test("app state rendering dismisses Mission Briefing so startup cannot stay on splash", () => {
-  assert.match(
-    appSource,
-    /function\s+dismissOperatorBriefing\(\)[\s\S]+op-briefing[\s\S]+hidden\s*=\s*true/,
-    "expected app.js to expose a fail-open Mission Briefing dismiss helper",
-  );
-  assert.match(
-    extractFunctionBody(appSource, "renderAppState"),
-    /^\s*dismissOperatorBriefing\(\)/,
-    "expected first app state render to unblock Welcome/Workspace surfaces",
   );
 });
 
@@ -4208,8 +4175,8 @@ test("SPEC #3206: the bell and op:command toggle the hosted Notifications screen
   );
   assert.match(
     appSource,
-    /if \(notificationCenter\.isOpen\(\) && splitSurfaces\.activeSurface\(\) === "notifications"\) \{\s*\n\s*notificationCenter\.close\(\);\s*\n\s*event\.preventDefault\(\);/,
-    "Esc leaves the screen, unless another pane of a split view is in use",
+    /if \(notificationCenter\.isOpen\(\)\) \{\s*\n\s*notificationCenter\.close\(\);\s*\n\s*event\.preventDefault\(\);/,
+    "Esc leaves the screen",
   );
   assert.match(appSource, /import \{ createNotificationCenter \} from "\/notification-center\.js";/);
   assert.match(appSource, /const notificationCenter = createNotificationCenter\(\{/);

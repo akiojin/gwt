@@ -103,6 +103,9 @@ pub(crate) fn pool_login_tool_refusal(tool: &str) -> Option<&'static str> {
 pub fn pool_login_refusal(
     account: &crate::execution_environments::Account,
 ) -> Option<&'static str> {
+    if account.uses_api_key() {
+        return Some("This account uses an API key.");
+    }
     pool_login_tool_refusal(&account.tool).or_else(|| {
         (account.tool == "gh" && account.credential_home.is_none())
             .then_some("Manage the default account in Copilot CLI.")
@@ -177,6 +180,7 @@ pub fn own_login_command(tool: &str) -> io::Result<AccountLogin> {
         added_at: None,
         origin: None,
         sign_in_identity: None,
+        api_key_end: None,
     })
 }
 
@@ -184,6 +188,10 @@ pub fn pool_sign_in(account: &crate::execution_environments::Account) -> Option<
     let home = account.credential_home.as_deref().map(Path::new);
     if home.is_some_and(|home| !is_managed_home(&account.tool, &account.id, home)) {
         return None;
+    }
+    if account.uses_api_key() {
+        // The key is read when a session starts, not each time a screen asks.
+        return home.map(|_| SignIn { identity: None });
     }
     if resolve_agent_id(&account.tool) == Some(AgentId::Copilot) {
         let identity = account.sign_in_identity.as_deref()?;
@@ -334,8 +342,12 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
 }
 
 /// Whether this account signs in with an API key alone, so using it is billed
-/// per request instead of drawing on a plan. Only Codex records this in a file.
+/// per request instead of drawing on a plan. Of the tools' own sign-ins, only
+/// Codex records this in a file.
 pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Account) -> bool {
+    if account.uses_api_key() {
+        return true;
+    }
     if resolve_agent_id(&account.tool) != Some(AgentId::Codex) {
         return false;
     }
@@ -592,6 +604,7 @@ pub(crate) fn save_copilot_token(_id: &str, _token: &str, _replace: bool) -> io:
 pub(crate) fn remove_copilot_token(_id: &str) {}
 
 mod sign_in_removal;
+pub(crate) use sign_in_removal::note_api_key;
 pub use sign_in_removal::{remove_requested_sign_ins, request_sign_in_removal};
 
 fn copilot_executable(
@@ -1204,6 +1217,7 @@ mod tests {
             added_at: None,
             origin: None,
             sign_in_identity: None,
+            api_key_end: None,
         };
         assert!(!is_billed_by_api_key(&account("codex")), "not signed in");
         for (auth, billed) in [

@@ -479,17 +479,18 @@ pub enum PmRequestTaskResult {
     },
 }
 
+/// A secret the person typed. It never shows in a log.
 #[derive(Clone, Deserialize)]
 #[serde(transparent)]
-pub struct CopilotAccountToken(String);
+pub struct SecretInput(String);
 
-impl CopilotAccountToken {
+impl SecretInput {
     pub fn expose(&self) -> &str {
         &self.0
     }
 }
 
-impl std::fmt::Debug for CopilotAccountToken {
+impl std::fmt::Debug for SecretInput {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("[redacted]")
     }
@@ -785,6 +786,9 @@ pub enum FrontendEvent {
         /// The page of the overall PM's chat before this message (#8152).
         #[serde(default)]
         all_before: Option<String>,
+        /// Read this project alone, for its own page (FR-031).
+        #[serde(default)]
+        project_key: Option<String>,
     },
     /// The owner sends a message of the overall PM's chat to other projects.
     HomeMessageMove {
@@ -1243,6 +1247,15 @@ pub enum FrontendEvent {
         #[serde(default)]
         include_output: bool,
     },
+    /// Unfold one entry of work in a Session's conversation: its newest steps,
+    /// or the ones before a step already shown.
+    LoadSessionWork {
+        request_id: u64,
+        session_id: String,
+        work_id: String,
+        #[serde(default)]
+        before: Option<String>,
+    },
     /// Resume a saved Session with `text` as the first thing its agent reads.
     ContinueSession {
         /// Retry correlation only; this value grants no authority.
@@ -1387,13 +1400,16 @@ pub enum FrontendEvent {
     StartToolSignIn {
         tool: String,
     },
-    /// The agents' own GitHub Apps (github-identity-separation FR-032).
+    /// gwt's GitHub App (github-identity-separation FR-032).
     /// Response is [`BackendEvent::GithubApps`]. A Hub connection names an
     /// open project; a project's connection uses its own.
     GithubApps {
         action: crate::github_apps::GithubAppsAction,
         #[serde(default)]
         project_key: Option<String>,
+        /// About the App of the person's own account, not of the project's.
+        #[serde(default)]
+        person: bool,
     },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is
@@ -1409,7 +1425,12 @@ pub enum FrontendEvent {
         #[serde(default)]
         account_id: Option<String>,
         login: String,
-        token: CopilotAccountToken,
+        token: SecretInput,
+    },
+    /// Add an account of `tool` that pays by use with this API key.
+    SaveApiKeyAccount {
+        tool: String,
+        key: SecretInput,
     },
     MovePoolAccount {
         account_id: String,
@@ -1530,11 +1551,6 @@ pub enum FrontendEvent {
     SetIssueMonitorMaxActiveAgents {
         #[serde(deserialize_with = "deserialize_positive_capacity_override")]
         max_active_agents: Option<usize>,
-    },
-    SetIssueMonitorAllowedLabels {
-        allowed_labels: Vec<String>,
-        #[serde(default)]
-        request_id: Option<u64>,
     },
     /// Read the current project's label catalog; refresh explicitly bypasses its cache.
     GetRepositoryLabels {
@@ -1822,10 +1838,6 @@ pub enum FrontendEvent {
         /// policy. `None` leaves the persisted policy unchanged.
         #[serde(default)]
         agent_resource: Option<AgentResourceSettings>,
-        /// Issue #4777: parsed terminal excerpt size in Works. Omission keeps
-        /// the saved value; only integer values from 3 to 10 are accepted.
-        #[serde(default)]
-        works_preview_lines: Option<u32>,
     },
     /// SPEC settings-and-profiles FR-027..FR-030: terminal shell, settings
     /// directory and measurement. Answered by [`BackendEvent::MachineSettings`].
@@ -2128,6 +2140,45 @@ pub struct ProjectOwnerHealthView {
     pub project_key: String,
     pub state: ProjectOwnerHealthState,
     pub detail: Option<String>,
+}
+
+/// One open project in the navigation on the left of every page
+/// (project-per-browser-tab FR-043). It never carries a folder path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideProjectView {
+    pub project_key: String,
+    pub title: String,
+    /// Tasks at work, not agents: several agents can share one task.
+    pub running: usize,
+    pub error: bool,
+    /// Its backend cannot be reached now.
+    pub disconnected: bool,
+}
+
+/// What a task in the navigation is doing, the most pressing first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SideTaskState {
+    /// It waits for a person.
+    Waiting,
+    Error,
+    Running,
+    Stopped,
+    Idle,
+}
+
+/// One task in the navigation: an Issue at work, or an agent without one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideTaskView {
+    pub id: String,
+    pub project_key: String,
+    pub issue_number: Option<u64>,
+    pub title: String,
+    pub state: SideTaskState,
+    /// When its newest agent started, in milliseconds.
+    pub started_at_ms: Option<u64>,
+    /// The agent window that opens it, while there is one.
+    pub window_id: Option<String>,
 }
 
 /// Issue #7654: one open project's waiting decisions, as its queue counts
@@ -3278,6 +3329,16 @@ pub enum BackendEvent {
     HubState {
         hub: HubStateView,
     },
+    /// The open projects and their tasks for the navigation of every page:
+    /// everything once, then only what changed (project-per-browser-tab FR-044).
+    SideList {
+        /// This is the whole list and replaces what the page has.
+        full: bool,
+        projects: Vec<SideProjectView>,
+        tasks: Vec<SideTaskView>,
+        /// Ids of the tasks that are no longer listed.
+        removed: Vec<String>,
+    },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
     ProjectNotFound {
@@ -3692,7 +3753,7 @@ pub enum BackendEvent {
         checks: Vec<crate::setup_checks::SetupCheck>,
         can_continue: bool,
     },
-    /// The agents' GitHub Apps after a request. `open` is the page the browser
+    /// gwt's GitHub App after a request. `open` is the page the browser
     /// opens next: a path of gwt itself or a GitHub address.
     GithubApps {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3737,11 +3798,6 @@ pub enum BackendEvent {
         project_root: String,
         request_id: u64,
         message: String,
-    },
-    /// Client-scoped failure for one label save; uncertain writes can still commit.
-    IssueMonitorAllowedLabelsWriteFailed {
-        request_id: u64,
-        outcome_unknown: bool,
     },
     RepositoryLabels {
         project_root: String,
@@ -4059,6 +4115,15 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadSessionWork`].
+    SessionWork {
+        request_id: u64,
+        session_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        work: Option<crate::pm_conversation::SessionWorkPage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
     /// taken unless the outcome is `refused`.
     SessionContinueResult {
@@ -4314,8 +4379,6 @@ pub enum BackendEvent {
         /// SPEC #1921 Phase 86 (#3813): authoritative agent resource policy.
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_resource: Option<AgentResourceSettings>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        works_preview_lines: Option<u32>,
     },
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
@@ -4403,8 +4466,6 @@ pub enum BackendEvent {
         /// back so every open Settings window reconciles to the same values.
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_resource: Option<AgentResourceSettings>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        works_preview_lines: Option<u32>,
     },
     /// SPEC-1933 US-4: error reply for [`FrontendEvent::GetSystemSettings`]
     /// or [`FrontendEvent::UpdateSystemSettings`]. `message` is
@@ -4675,6 +4736,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Each one builds on the one before it, so none may be dropped.
+    BackendEventPolicy::new(
+        "side_list",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
     BackendEventPolicy::new(
         "native_notification_permission",
         BackendEventDeliveryClass::EphemeralStatus,
@@ -4885,11 +4952,6 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
-        "issue_monitor_allowed_labels_write_failed",
-        BackendEventDeliveryClass::Snapshot,
-        BackendEventBackpressurePolicy::ClientScopedSnapshot,
-    ),
-    BackendEventPolicy::new(
         "repository_labels",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -5087,6 +5149,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "session_history",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "session_work",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -5333,6 +5400,7 @@ impl BackendEvent {
             BackendEvent::NotificationSettings { .. } => "notification_settings",
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
             BackendEvent::HubState { .. } => "hub_state",
+            BackendEvent::SideList { .. } => "side_list",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
             BackendEvent::WorkspaceState { .. } => "workspace_state",
             BackendEvent::LocalAgentActivity { .. } => "local_agent_activity",
@@ -5399,9 +5467,6 @@ impl BackendEvent {
             BackendEvent::IssueMonitorProfilesWriteFailed { .. } => {
                 "issue_monitor_profiles_write_failed"
             }
-            BackendEvent::IssueMonitorAllowedLabelsWriteFailed { .. } => {
-                "issue_monitor_allowed_labels_write_failed"
-            }
             BackendEvent::RepositoryLabels { .. } => "repository_labels",
             BackendEvent::IssueMonitorInbox { .. } => "issue_monitor_inbox",
             BackendEvent::IssueMonitorQueueResult { .. } => "issue_monitor_queue_result",
@@ -5453,6 +5518,7 @@ impl BackendEvent {
             BackendEvent::WorkspaceResumableAgents { .. } => "workspace_resumable_agents",
             BackendEvent::WorkspaceResumeAgentError { .. } => "workspace_resume_agent_error",
             BackendEvent::SessionHistory { .. } => "session_history",
+            BackendEvent::SessionWork { .. } => "session_work",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
             BackendEvent::ContinueWorkOutcome { .. } => "continue_work_outcome",
@@ -6952,7 +7018,7 @@ mod tests {
         .expect("Home reads every open project's decisions with one request");
         assert!(matches!(
             load,
-            FrontendEvent::LoadHomeConversation { request_id: 3, history, all_before: None }
+            FrontendEvent::LoadHomeConversation { request_id: 3, history, all_before: None, .. }
                 if history.is_empty()
         ));
         let send: FrontendEvent = serde_json::from_value(serde_json::json!({
@@ -7091,6 +7157,7 @@ mod tests {
             latest: snapshot.clone(),
             older_messages: snapshot.messages.clone(),
             has_older: false,
+            work: Vec::new(),
         };
         let home = serde_json::to_value(page).unwrap();
         for rows in [

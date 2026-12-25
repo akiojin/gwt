@@ -268,10 +268,16 @@ test.describe("SPEC #3820 route budget gate", () => {
       expect(switches.filter(sample => !sample.socket_while_parsing), "switches that connected only after the document was parsed").toEqual([]);
       expect(switches.filter(sample => !sample.first_frame_reported || sample.terminals_before_first_frame > 1),
         "switches that opened more than the frontmost terminal before their first frame").toEqual([]);
+      const over = gated.filter(route => route.over_budget !== false);
+      // One late sample and a slower route both show only as a p95. The log
+      // outlives the attachment, so it names the samples behind it.
+      for (const { path, target, samples_ms } of over) {
+        const samples = samples_ms ?? (await routeSamples(fixture.home, target, new Date(0), 1)).samples_ms;
+        console.log(`${path} ${target} ${theme} over its budget, samples in ms: ${samples.map((value: number) => value.toFixed(1)).join(" ")}`);
+      }
       // One list, so a single run names every route that left its budget.
-      expect(gated.filter(route => route.over_budget !== false)
-        .map(route => `${route.path} ${route.target} p95 ${route.p95}ms exceeds its ${route.budget}ms budget`),
-      "routes over budget").toEqual([]);
+      expect(over.map(route => `${route.path} ${route.target} p95 ${route.p95}ms exceeds its ${route.budget}ms budget`),
+        "routes over budget").toEqual([]);
       expect(errors, "console and page errors").toEqual([]);
     } finally {
       await fixture.stop();
@@ -383,7 +389,7 @@ async function scrollLatency(page: Page, id: string, samples: number) {
   }
   const sorted = [...values].sort((a, b) => a - b);
   const rank = (q: number) => sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)];
-  return { count: values.length, p50: rank(0.5), p95: rank(0.95), max: sorted[sorted.length - 1] };
+  return { count: values.length, p50: rank(0.5), p95: rank(0.95), max: sorted[sorted.length - 1], samples_ms: values };
 }
 
 async function createShell(page: Page): Promise<string> {

@@ -32,7 +32,6 @@ test.describe("Status Strip runtime telemetry", () => {
 
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-mission, .op-status-strip__cell--mission")).toHaveCount(0);
-    await expect(page.locator("#op-briefing")).toHaveCount(1);
     await page.evaluate(() => {
       for (const id of ["agent-1", "agent-2", "agent-3"]) {
         window.__emit({ kind: "window_state", window_id: id, state: "stopped" });

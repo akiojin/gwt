@@ -690,7 +690,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
         await expect(row.locator(`[data-assignment-project="${firstKey}"]`)).toHaveText(/^project · #43 · Recorded (Running|Idle|Waiting)$/);
         await expect(row.locator(`[data-assignment-project="${secondKey}"]`)).toHaveText(/^project-b · #44 · Recorded (Running|Idle|Waiting)$/);
         await expect(target.locator("html")).toHaveAttribute("data-theme", theme);
-        expect(await target.locator(".agents-surface:not(.agents-surface--preview)").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+        expect(await target.locator(".agents-surface").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
       }
       await firstRow.scrollIntoViewIfNeeded();
       await expect(firstRow).toBeVisible();
@@ -766,7 +766,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
     await page.addInitScript(theme => {
       if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", theme);
     }, theme);
-    const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+    const surface = page.locator(".agents-surface");
     const name = surface.getByRole("textbox", { name: "Name for new member", exact: true });
     const register = surface.locator('.roster-capacity [data-action="add"]');
     try {
@@ -979,7 +979,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await secondPage.addInitScript(theme => {
         if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", theme);
       }, theme);
-      const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+      const surface = page.locator(".agents-surface");
       await gotoLiveGwt(page, liveGwtProjectUrl(fixture.url, firstProjectKey), { enableTestBridge: true });
       await launchCodex(page, fixture.branch);
       const initialNative = { sessionId: "", nativeId: "" };
@@ -1022,7 +1022,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await expect(surface.locator(".roster-current-role")).toHaveText("Role: Implementation");
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(fixture.url, secondProjectKey), { enableTestBridge: true });
       await chooseInNavigation(secondPage, '[data-destination=agents]');
-      const secondSurface = secondPage.locator(".agents-surface:not(.agents-surface--preview)");
+      const secondSurface = secondPage.locator(".agents-surface");
       const secondBefore = await readRoster(secondPage);
       expect(secondBefore.project_key).toBe(secondProjectKey);
       expect(secondBefore.members.some(member => member.agent_member_id === memberId)).toBe(true);
@@ -1277,13 +1277,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await surface.locator(".roster-history-config").first().scrollIntoViewIfNeeded();
       expect(await surface.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
       await page.screenshot({ path: info.outputPath(`recorded-history-native-${theme}.png`) });
-      await page.setViewportSize({ width: 1280, height: 1000 });
-      await page.getByRole("button", { name: "Split view", exact: true }).click();
-      await page.getByRole("combobox", { name: "Right pane surface", exact: true }).selectOption("agents");
-      const preview = page.locator(".agents-surface--preview");
-      await page.setViewportSize({ width: 400, height: 1000 });
-      expect(await preview.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-      await page.getByRole("button", { name: "Close split", exact: true }).click();
       await page.setViewportSize({ width: 1280, height: 1000 });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       // A separate registered PM preserves the original implementation candidate and its history.
@@ -1606,11 +1599,16 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     expect(secondErrors, "project B cleanup console and page errors").toEqual([]);
   });
 
-  test("Works output lines survive saved settings, reload and owned native restart", async ({ page }, info) => {
+  test("Works keeps its last three output lines through reload and owned native restart, and leaves a retired line count in the file", async ({ page }, info) => {
     const lines = ["body01", "body02", "body03", "body04", "body05", "body06", "body07", "body08", "<x>raw", "footer", "> input", "last"];
     const fixture = await startExactRelaunchFixture(info, {
       page,
-      async prepare({ bin }) {
+      async prepare({ home, bin }) {
+        // Saved by a version that had the setting; gwt no longer reads it.
+        await mkdir(join(home, ".gwt"), { recursive: true });
+        const saved = join(home, ".gwt", "config.toml");
+        const existing = await readFile(saved, "utf8").catch(() => "");
+        await writeFile(saved, `works_preview_lines = 10\n${existing}`);
         const path = join(bin, "codex");
         const provider = await readFile(path, "utf8");
         const command = "  if (line.trim() === 'GWT_FIXTURE_EXIT')";
@@ -1628,7 +1626,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     await page.addInitScript(theme => {
       if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", theme);
     }, theme);
-    const surface = page.locator(".works-surface:not(.works-surface--preview)");
+    const surface = page.locator(".works-surface");
     const config = join(fixture.home, ".gwt", "config.toml");
     const restartObservations: unknown[] = [];
     let restartSession = "";
@@ -1673,16 +1671,15 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     try {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await openWorks(page);
-      await expect(surface).toHaveCSS("--works-preview-lines", "3");
       await chooseInNavigation(page, '.op-rail__surface[data-surface="settings"]');
-      const setting = page.getByRole("spinbutton", { name: "Monitor output lines", exact: true });
-      await expect(setting).toHaveValue("3");
-      await setting.fill("10"); await setting.press("Tab");
-      await expect(page.locator('[data-role="system-settings-status"]')).toContainText("Saved system settings");
+      const settings = page.locator('.workspace-window[data-preset="settings"]');
+      await expect(settings.getByLabel("Monitor output lines")).toHaveCount(0);
+      await settings.locator('[data-settings-tab="general"]').click();
+      await settings.getByLabel("Output Language", { exact: true }).selectOption("en");
+      await expect.poll(() => readFile(config, "utf8")).toMatch(/^language\s*=\s*"en"$/m);
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
       await page.screenshot({ path: info.outputPath("settings-native-works-output-lines.png") });
       await openWorks(page);
-      await expect(surface).toHaveCSS("--works-preview-lines", "10");
       await launchCodex(page, fixture.branch);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       const launch = (await fixture.launches())[0];
@@ -1696,9 +1693,8 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         const row = surface.locator(`.work-row[data-window-id="${window.id}"]`);
         await expect(row).toBeVisible({ timeout: 60_000 });
         await sendLiveGwtEvent(page, { kind: "terminal_input", id: window.id, data: "GWT_FIXTURE_LINES\r" });
-        await expect(row.locator(".terminal-text-preview")).toHaveText(lines.slice(-10).join("\n"), { useInnerText: false });
+        await expect(row.locator(".terminal-text-preview")).toHaveText(lines.slice(-3).join("\n"), { useInnerText: false });
         await expect(row.locator(".terminal-text-preview x")).toHaveCount(0);
-        await expect(surface).toHaveCSS("--works-preview-lines", "10");
         await expect(surface.locator(".works-counts [data-count]")).toHaveCount(4);
         await expect(surface.locator(".works-today [data-metric]")).toHaveCount(5);
         await expect(row.locator(".work-stats [data-stat]")).toHaveCount(8);
@@ -1733,7 +1729,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect((await liveCodexWindow(page, session)).id).toBe(currentWindow.id);
       expect((await fixture.launches()).length).toBe(launchesBeforeClose);
       await page.reload();
-      await expect(surface).toHaveCSS("--works-preview-lines", "10");
       await checkOutput("reload");
       await expect(page.locator('.workspace-window[data-preset="settings"]')).toHaveCount(0);
       const oldPid = fixture.ownedPid;
@@ -1745,7 +1740,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await gotoLiveGwt(page, restarted, { enableTestBridge: true });
       await snapshot("after-restart");
       await openWorks(page);
-      await expect(surface).toHaveCSS("--works-preview-lines", "10");
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(2);
       const resumed = (await fixture.launches())[1];
@@ -1957,7 +1951,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
     const errors = capture(page);
     const theme = info.project.name.includes("light") ? "light" : "dark";
     const main = page.getByRole("region", { name: "Main pane", exact: true });
-    const rows = main.locator(".works-surface:not(.works-surface--preview) .work-row");
+    const rows = main.locator(".works-surface .work-row");
     const captureCapacity = async (phase: string) => {
       for (const name of ["agent-capacity", "agent-settings"]) {
         const body = await readFile(join(fixture.home, ".gwt", "machine-state", `${name}.json`))
@@ -2336,8 +2330,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await openWorks(page);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
       await launchCodex(page, fixture.branch);
 
       // Initial launch: a fresh conversation whose native id gwt learns from the provider hook.
@@ -2407,8 +2401,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       };
       const row = page.locator(`.work-row[data-window-id="${firstWindow.id}"]`);
       await expect(row).toHaveCount(1);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
       await expect(row.locator(".terminal-text-preview")).toBeVisible();
       await row.getByRole("button", { name: "Open terminal", exact: true }).click();
       await expect(page.locator(`.works-full .works-terminal[data-window-id="${firstWindow.id}"] .xterm-helper-textarea`)).toBeVisible();
@@ -2461,8 +2455,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       expect(second.provider_session_id).toBe(native);
       const secondWindow = await liveCodexWindow(page, second.gwt_session_id!);
       expect(secondWindow.id).toBe(firstWindow.id);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
       await expect(row).toBeVisible();
       await row.getByRole("button", { name: "Open terminal", exact: true }).click();
       await expect(page.locator(".works-full-meta")).toContainText("Interactive");
@@ -2497,8 +2491,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       expect(third.provider_session_id).toBe(native);
       const thirdWindow = await liveCodexWindow(restored, third.gwt_session_id!);
       await expect(restored.locator(`.work-row[data-window-id="${thirdWindow.id}"]`)).toHaveCount(1);
-      if (await restored.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await restored.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await restored.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await restored.locator('.works-surface [data-action="back"]').click();
       await expect(restored.locator(`.work-row[data-window-id="${thirdWindow.id}"] .terminal-text-preview`)).toBeVisible();
       const thirdRecord = await syncedResumeId(third.gwt_session_id!);
       expect(tomlString(thirdRecord, "agent_session_id")).toBe(native);
@@ -2572,7 +2566,7 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
     await page.addInitScript(value => {
       if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", value);
     }, theme);
-    const surface = page.locator(".works-surface:not(.works-surface--preview)");
+    const surface = page.locator(".works-surface");
     const rawPath = join(fixture.home, "attachment-raw.bin");
     const readyPath = join(fixture.home, "attachment-raw-ready.json");
     const file = { name: "owned-drop-4777.txt", type: "text/plain", content: "owned attachment proof 4777\n" };
