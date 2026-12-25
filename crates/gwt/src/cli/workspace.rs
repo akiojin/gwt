@@ -12340,8 +12340,8 @@ pub(crate) mod tests {
         let elapsed = started.elapsed();
         println!("workspace.ensure completed in {elapsed:?}");
         assert_eq!(result.workspace_id, work_id);
-        // test-hygiene: allow-wall-clock-deadline AC-3 requires the real workspace.ensure call to return within five seconds without sleeps.
         assert!(
+            // test-hygiene: allow-wall-clock-deadline AC-3 requires the real workspace.ensure call to return within five seconds without sleeps.
             elapsed < Duration::from_secs(5),
             "workspace.ensure took {elapsed:?}"
         );

@@ -1413,6 +1413,9 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
             control_budget,
             |_| {},
         );
+        // Compare the committed prefs, not the file: the file is a mirror that a
+        // commit publishes after the Agent registry, so its bytes may still be
+        // the previous ones once the commit is observable.
         let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo);
         let id = fixture.captured.id.clone();
         let incarnation = fixture.captured.incarnation;
@@ -1460,12 +1463,12 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                     .block_on(fixture.owner.probe(&id, incarnation))
                     .unwrap();
                 assert!(current.monitor_startup_at.is_none());
-                let before = fs::read(&prefs_path).unwrap();
+                let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
                 fixture
                     .executor
                     .block_on(fixture.owner.check_monitor_deadlines(due))
                     .unwrap();
-                assert_eq!(fs::read(&prefs_path).unwrap(), before);
+                assert_eq!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap(), before);
                 assert!(current.pty.try_wait().unwrap().is_none());
             } else {
                 fixture
@@ -1489,12 +1492,12 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                     raw,
                     super::pane_control_tests::control_launch_config(root, 2360),
                 );
-                let before = fs::read(&prefs_path).unwrap();
+                let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
                 fixture
                     .executor
                     .block_on(fixture.owner.check_monitor_deadlines(due))
                     .unwrap();
-                assert_eq!(fs::read(&prefs_path).unwrap(), before);
+                assert_eq!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap(), before);
                 let current = fixture
                     .executor
                     .block_on(fixture.owner.probe(&id, successor.incarnation))
@@ -3928,6 +3931,7 @@ fn production_codex_health_failure_runs_once_before_managed_asset_or_session_mut
         "canonical health must be the only Codex version invocation",
     );
     assert!(
+        // test-hygiene: allow-wall-clock-deadline A lower bound on the real probe; load only lengthens it.
         elapsed >= gwt_agent::DIRECT_RUNNER_PROBE_TIMEOUT - std::time::Duration::from_secs(1),
         "production launch must not return before the canonical probe deadline: {elapsed:?}",
     );

@@ -732,12 +732,12 @@ mod tests {
     #[test]
     fn masking_stays_linear_on_large_heredoc_marker_spam() {
         let command = "x <<a\n".repeat(66_000);
-        let start = std::time::Instant::now();
+        let start = gwt_core::test_support::thread_cpu_time();
         let masked = mask_heredoc_bodies(&command);
+        let used = gwt_core::test_support::thread_cpu_time() - start;
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(10),
-            "masking 400KB took {:?}",
-            start.elapsed()
+            used < std::time::Duration::from_secs(10),
+            "masking 400KB used {used:?} of CPU"
         );
         assert!(!masked.is_empty());
     }
