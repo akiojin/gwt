@@ -7442,7 +7442,7 @@ mod tests {
         fs::create_dir_all(&repo).expect("create repo");
         let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::NonRepo, &[]);
         let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-        for preset in [WindowPreset::Branches, WindowPreset::Board] {
+        for preset in [WindowPreset::Branches, WindowPreset::Logs] {
             assert_eq!(
                 runtime
                     .create_window_events(&runtime.test_context(), preset, None)
@@ -7451,7 +7451,7 @@ mod tests {
             );
         }
         let issue_id = window_id_for_preset(&runtime, "tab-1", WindowPreset::Issue, 0);
-        let board_id = window_id_for_preset(&runtime, "tab-1", WindowPreset::Board, 0);
+        let logs_id = window_id_for_preset(&runtime, "tab-1", WindowPreset::Logs, 0);
         assert_eq!(
             runtime.window_status(&issue_id),
             Some(WindowProcessStatus::Running)
@@ -7467,8 +7467,8 @@ mod tests {
             BackendEvent::WindowList { windows } => assert_eq!(windows.len(), 2),
             other => panic!("expected window list, got {other:?}"),
         }
-        assert_eq!(runtime.close_window_events(&board_id).len(), 1);
-        assert!(!runtime.window_lookup.contains_key(&board_id));
+        assert_eq!(runtime.close_window_events(&logs_id).len(), 1);
+        assert!(!runtime.window_lookup.contains_key(&logs_id));
     }
 
     #[test]

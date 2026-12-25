@@ -1,6 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
-import { agentAvatar } from "./agent-avatar.js";
 import { createSideList } from "./side-list.js";
 
 // Issue #7740 (SPEC #7007 slice F-1): the frame every page shares: the header,
@@ -46,9 +45,7 @@ const COPY = {
     chat: { label: "PM", title: "Talk with this project's Project Manager" },
     needs: { label: "Needs you", title: "Decisions waiting in this project" },
     issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘G)" },
-    works: { label: "Monitor", title: "Monitor: the agents at work now, their output, and why one is waiting" },
     history: { label: "Agent history", title: "Agent history: assignments and plans for this project" },
-    board: { label: "Board", title: "Board: reports, requests, and blockers posted between agents (⌘B)" },
     specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },
     index: { label: "Search", title: "Search: find tasks, specs, conversations and files in this project" },
     branches: { label: "Branches", title: "Branches: this project's local branches, worktrees and files on this computer" },
@@ -60,7 +57,7 @@ const COPY = {
     needsProject: "Open a project to use this.",
     prefix: "Unavailable",
   },
-  footer: { pm: "PM", pmUnknown: "—", connection: {
+  footer: { connection: {
     unavailable: "Not connected", connecting: "Connecting", connected: "Connected", disconnected: "Disconnected",
   } },
 };
@@ -89,9 +86,7 @@ const DESTINATIONS = Object.freeze([
   { id: "chat", surface: "chat", place: "project" },
   { id: "needs", kind: "needs", surface: "needs", place: "project" },
   { id: "issues", surface: "issues", place: "project" },
-  { id: "works", surface: "works", place: "project-more" },
   { id: "history", surface: "project-agents", rail: "agents", place: "project-more" },
-  { id: "board", surface: "board", place: "project-more" },
   { id: "specs", surface: "specs", place: "project-more" },
   { id: "index", surface: "index", place: "project-more" },
   { id: "branches", surface: "branches", place: "project-more" },
@@ -114,7 +109,7 @@ function countOf(value) {
 // decided here, from the definition, the page's handlers and the live state.
 function chromeView(shown, handlers) {
   // One theme and one task are pages of the Tasks tab.
-  const state = ["themes", "task"].includes(shown.surface) ? { ...shown, surface: "issues" } : shown;
+  const state = ["themes", "task", "agent"].includes(shown.surface) ? { ...shown, surface: "issues" } : shown;
   const entry = destination => {
     const copy = COPY.destinations[destination.copy || destination.id];
     const reason = destination.kind === "sheet" || typeof handlers[destination.opens || destination.id] === "function"
@@ -133,17 +128,12 @@ function chromeView(shown, handlers) {
       current: Boolean(destination.surface) && destination.surface === state.surface,
     };
   };
-  const pmName = String(state.pmName || "").trim();
   const entries = DESTINATIONS.map(destination => {
     const view = entry(destination);
     if (destination.kind === "pm") {
       const waiting = countOf(state.decisions);
-      view.label = pmName || view.label;
-      const avatar = agentAvatar({ name: view.label, avatar: state.pmAvatar });
-      view.avatar = avatar.glyph;
-      if (avatar.imageUrl) view.avatarImage = avatar.imageUrl;
       if (!view.reason) {
-        view.title = `${COPY.pm.title}${pmName ? ` ${pmName}` : ""}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
+        view.title = `${COPY.pm.title}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
         view.ariaLabel = view.title;
       }
     } else if (destination.kind === "decisions" || destination.kind === "needs") {
@@ -199,24 +189,8 @@ function chromeView(shown, handlers) {
     tabsLabel: COPY.tabsLabel,
     navigationOpen: state.navigationOpen,
     entries,
-    footer: { connection: COPY.footer.connection[state.connection], version: state.version, pm: `${COPY.footer.pm}: ${pmName || COPY.footer.pmUnknown}` },
+    footer: { connection: COPY.footer.connection[state.connection], version: state.version },
   };
-}
-
-// Issue #7646 AC-6 (A-26, items 44 and 100): the PM a project page names in
-// its footer and its settings. The ledger's designation for this project
-// decides it, so a reassignment shows at once. Issue #8012: the running PM
-// window's name can be a catalog name the ledger does not use, so the PM
-// stays unnamed until the ledger has loaded; a loaded ledger without a
-// designation falls back to the running window.
-export function projectPm(roster, pmWindow) {
-  if (roster?.revision == null) return { name: "", avatar: null };
-  const designated = roster.members?.find(member => member.traits?.dedicated_pm)
-    || roster.members?.find(member => member.pm_project_key && member.pm_project_key === roster.project_key);
-  if (designated) return { name: String(designated.name || "").trim(), avatar: designated.avatar };
-  const name = String(pmWindow?.agent_name || "").trim();
-  // Issue #7635: names are unique in the ledger, so the PM's avatar is its member's.
-  return { name, avatar: (name && (roster?.members || []).find(member => member.name === name)?.avatar) || null };
 }
 
 // `handlers` maps a destination id to the function that opens its screen.
@@ -226,7 +200,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   const sideList = createSideList({ currentKey });
   let state = {
     connection: "unavailable", notice: null,
-    pmName: "", pmAvatar: null, decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
+    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
@@ -270,7 +244,6 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     },
     mountProjectScreens: container => mount("project-screens", container),
     mountContext: container => mount("app-header-context", container),
-    mountFooterPm: container => mount("app-footer-pm", container),
     // Any other page gets the whole frame to place around its content.
     // `theme` (a store and a setter) adds the theme switch beside the PM.
     mountPage: ({ theme } = {}) => {
@@ -278,8 +251,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
       const part = (name, props) => mount(name, createDetachedIslandContainer(document), props);
       return { header: part("app-header"), side: part("app-side", { theme }), footer: part("app-footer"), tabs: part("app-tabs") };
     },
-    setPm: ({ name = "", decisions = null, decisionsAtLeast = 0, avatar = null } = {}) =>
-      set({ pmName: name, decisions, decisionsAtLeast, pmAvatar: avatar }),
+    setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),
     // The waiting decisions by project key, and those of this page's project.
     setWaiting: counts => {
       sideList.setWaiting(counts);

@@ -1,5 +1,4 @@
 /* Issue 4777: approved Works list and reusable Agents roster. */
-.works-surface,
 .agents-surface {
   position: relative;
   display: flex;
@@ -14,11 +13,8 @@
   font-size: var(--type-sm);
   container-type: inline-size;
 }
-.works-surface [hidden],
 .agents-surface [hidden],
-.works-surface[hidden],
 .agents-surface[hidden] { display: none !important; }
-.works-surface button,
 .agents-surface button {
   max-width: 100%;
   padding: var(--space-1) var(--space-2);
@@ -30,117 +26,23 @@
   cursor: pointer;
   overflow-wrap: anywhere;
 }
-.works-surface button:hover,
 .agents-surface button:hover { background: var(--color-surface-elevated); }
-.works-surface button:disabled,
 .agents-surface button:disabled { cursor: default; color: var(--color-text-disabled); }
-.works-surface :focus-visible,
 .agents-surface :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
-.works-overview {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-  min-height: 0;
-  padding: var(--space-4) var(--space-5);
-  overflow: auto;
-}
-.works-heading,
 .roster-heading {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-3);
 }
-.works-heading h2,
 .roster-heading h2 { margin: 0; font: var(--font-section-heading); }
-.works-counts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.work-count-card {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-elevated);
-  font-family: var(--font-body);
-  font-variant-numeric: tabular-nums;
-}
-.works-counts,
-.works-today,
-.works-fleet,
-.work-side,
-.work-identity,
-.work-stats,
-.works-full-header,
 .roster-capacity-note,
 .roster-tabs,
 .roster-stat b {
   font-family: var(--font-mono);
   font-size: var(--type-xs);
 }
-.works-counts,
-.works-today,
-.work-side,
-.work-identity,
-.work-stats { color: var(--color-text-muted); }
-.works-counts b,
-.works-today b,
-.work-stats b { color: var(--color-text); font-weight: 600; }
-.works-today { line-height: 1.8; }
-.works-availability {
-  display: block;
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.works-fleet {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-2) var(--space-4);
-  border: 1px solid var(--color-border);
-  padding: var(--space-2) var(--space-3);
-  color: var(--color-text-muted);
-}
-.works-fleet b { display: block; color: var(--color-text); font-size: var(--type-lg); }
-.works-fleet small { display: block; font-size: var(--type-xs); }
-.works-fleet svg { display: block; width: 100%; height: 56px; overflow: visible; color: var(--color-state-active); }
-.works-fleet .works-availability { grid-column: 1 / -1; }
-.works-list { border: 1px solid var(--color-border); }
-.work-row {
-  display: grid;
-  grid-template-columns: 6px minmax(0, 1fr);
-  min-width: 0;
-  border-bottom: 1px solid var(--color-border);
-}
-.work-row:last-child { border-bottom: 0; }
-.work-row:hover { background: var(--color-surface-elevated); }
-.work-stripe { background: var(--color-state-active); }
-.work-row[data-state="waiting"] .work-stripe { background: var(--color-state-needs-input); }
-.work-row[data-state="idle"] .work-stripe,
-.work-row[data-state="stopped"] .work-stripe,
-.work-row[data-state="unknown"] .work-stripe { background: var(--color-state-idle); }
-.work-row[data-state="error"] .work-stripe,
-.work-row[data-state="interrupted"] .work-stripe { background: var(--color-state-blocked); }
-.work-body {
-  display: grid;
-  grid-template-columns: minmax(150px, 1.1fr) minmax(0, 2fr) minmax(140px, auto);
-  align-items: start;
-  gap: var(--space-3) var(--space-4);
-  min-width: 0;
-  padding: var(--space-3);
-  cursor: pointer;
-}
-.work-who { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; }
-.work-name-host { min-width: 0; max-width: 100%; }
-.work-name-host,
-.works-full-name,
 .roster-pm-identity { display: flex; align-items: center; gap: var(--space-2); }
-.work-name-host .window-role-badge,
-.works-full-name .window-role-badge,
 .roster-pm-identity .window-role-badge {
   flex-shrink: 0;
   border: 1px solid var(--color-role-pm);
@@ -152,49 +54,6 @@
   font-size: var(--type-xs);
   font-weight: 600;
 }
-.works-surface .work-name {
-  display: block;
-  max-width: 100%;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-text);
-  font-family: var(--font-body);
-  font-size: var(--type-base);
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: auto;
-}
-.works-surface button.work-name { color: var(--color-link); text-align: start; }
-/* Read at a glance: the title wraps, and only a very long one is cut. The whole
-   text stays in its tooltip and in the details beside the list. */
-.work-purpose { display: -webkit-box; max-width: 100%; overflow: hidden; overflow-wrap: anywhere; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
-.work-identity { overflow-wrap: anywhere; }
-/* Mock v4: why an agent is not moving, in its own words. */
-.work-reason {
-  display: -webkit-box;
-  max-width: 100%;
-  overflow: hidden;
-  color: var(--color-state-needs-input);
-  font-size: var(--type-xs);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.work-row:is([data-state="error"], [data-state="interrupted"]) .work-reason { color: var(--color-state-blocked); }
-.work-row[data-state="stopped"] .work-reason { color: var(--color-text-muted); }
-.works-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  color: var(--color-text-muted);
-  font-size: var(--type-caption);
-}
-.works-full-reason { flex: 1 1 100%; color: var(--color-state-needs-input); font-size: var(--type-caption); overflow-wrap: anywhere; }
-.works-full-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--type-caption); }
 .agent-history__issue {
   padding: 0;
   border: 0;
@@ -205,72 +64,9 @@
   cursor: pointer;
 }
 .agent-history__issue:hover { text-decoration: underline; }
-.works-surface :is(.work-open, .work-board) { margin-top: var(--space-1); color: var(--color-link); font-size: var(--type-xs); }
-.work-tail {
-  position: relative;
-  min-width: 0;
-  /* Three lines, as PREVIEW_LINES in works-surface.js. */
-  height: calc(3 * 1.55em + var(--space-4));
-  padding: var(--space-2);
-  background: var(--color-status-strip-bg);
-  color: var(--color-status-strip-fg);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  line-height: 1.55;
-  overflow: auto;
-}
-/* Surface-level native hosts stay measurable even while the list is hidden
-   by a full terminal. Parsed text feeds list/Issue mirrors after the existing
-   initial-fit handshake; inert and readOnly prevent input in these caches. */
-.work-runtime-cache {
-  position: absolute;
-  inset: 0 auto auto 0;
-  display: flex;
-  inline-size: 100%;
-  block-size: calc(24 * 1.5 * var(--type-sm));
-  visibility: hidden;
-  pointer-events: none;
-}
-.work-runtime-cache > .works-terminal { width: 100%; height: 100%; }
-.work-tail .terminal-text-preview,
-.work-tail pre { margin: 0; padding: 0; color: inherit; background: transparent; font: inherit; line-height: inherit; white-space: pre; overflow: visible; }
-.work-side { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
-.work-side small { font-size: var(--type-xs); }
-.work-spark { display: block; width: 140px; height: 34px; max-width: 100%; color: var(--color-state-active); }
-.works-spark-line { fill: none; stroke: currentColor; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-.works-fleet circle,
-.work-spark circle { fill: currentColor; }
-.work-state,
 .roster-state { display: inline-flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-pill); padding: var(--space-0-5) var(--space-2); background: var(--color-success-soft); color: var(--color-state-active); }
-.work-state::before,
 .roster-state::before { content: ""; flex: 0 0 6px; width: 6px; height: 6px; border-radius: var(--radius-pill); background: currentColor; }
-.work-row[data-state="waiting"] .work-state,
-.work-row[data-state="waiting"] .work-spark { color: var(--color-state-needs-input); }
-.work-row[data-state="idle"] .work-state,
-.work-row[data-state="stopped"] .work-state,
-.work-row[data-state="unknown"] .work-state,
-.work-row[data-state="idle"] .work-spark,
-.work-row[data-state="stopped"] .work-spark,
-.work-row[data-state="unknown"] .work-spark { color: var(--color-state-idle); }
-.work-row[data-state="error"] .work-state,
-.work-row[data-state="interrupted"] .work-state,
-.work-row[data-state="error"] .work-spark,
-.work-row[data-state="interrupted"] .work-spark { color: var(--color-state-blocked); }
-.work-row[data-state="waiting"] .work-state { background: var(--color-warning-soft); }
-.work-row:is([data-state="idle"], [data-state="stopped"], [data-state="unknown"]) .work-state,
 .roster-state { background: var(--color-neutral-soft); }
-.work-row:is([data-state="error"], [data-state="interrupted"]) .work-state { background: var(--color-danger-soft); }
-.work-stats { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); min-width: 0; padding-top: var(--space-2); border-top: 1px dashed var(--color-border); overflow-wrap: anywhere; }
-.work-stats span { max-width: 100%; }
-.works-empty-host { display: contents; }
-.works-empty { margin: 0; padding: var(--space-3); color: var(--color-text-muted); }
-.works-full { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.works-full-header { flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--color-border); }
-.works-full-name { min-width: 0; max-width: 100%; }
-.works-full-meta { flex: 1 1 240px; min-width: 0; color: var(--color-text-muted); overflow-wrap: anywhere; }
-.works-full-usage { color: var(--color-text-muted); overflow-wrap: anywhere; }
-.works-terminal-host { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
-.works-surface .works-terminal { position: relative; inset: auto; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .agents-surface { gap: var(--space-3); padding: var(--space-4) var(--space-5); overflow: auto; }
 .agents-surface .settings-status { overflow-wrap: anywhere; }
 .roster-pm-identity { border: 1px solid var(--color-border); padding: var(--space-3); background: var(--color-surface-elevated); }
@@ -401,19 +197,9 @@
 .agent-plans li .roster-plan-reason { flex: 1 1 160px; margin: 0; }
 .agent-plans__badge { border: 1px solid var(--color-border-strong); border-radius: var(--radius-pill); padding: 0 var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); }
 @container (max-width: 800px) {
-  .work-body { grid-template-columns: minmax(0, 1fr) minmax(120px, auto); }
-  .work-tail { grid-column: 1; grid-row: 2; }
-  .work-side { grid-column: 2; grid-row: 1 / 3; }
   .roster-split { grid-template-columns: minmax(0, 1fr); }
 }
 @container (max-width: 480px) {
-  .works-overview { padding: var(--space-3); }
-  .work-body { grid-template-columns: minmax(0, 1fr); }
-  .work-tail { grid-column: 1; grid-row: auto; }
-  .work-side { grid-column: 1; grid-row: auto; flex-direction: row; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
-  .work-side svg { flex: 0 1 120px; }
-  .work-side small { flex-basis: 100%; }
-  .work-stats { flex-direction: column; }
   .roster-row { grid-template-columns: 40px minmax(0, 1fr); }
   .roster-row > .roster-avatar,
   .roster-row > .roster-who { grid-row: auto; }
@@ -430,118 +216,13 @@
   .roster-past td::before { content: attr(data-label); color: var(--color-text-muted); }
   .roster-past td:last-child { text-align: start; }
 }
-/* SPEC 6476 T-005h: on a phone the header wrapped meta and usage over several
-   lines. Keep three rows: the controls, then meta and usage on one line each.
-   The full text stays in the DOM. */
-@media (max-width: 600px) {
-  .works-full-header { gap: var(--space-0-5) var(--space-2); padding: var(--space-1) var(--space-2); }
-  .works-full-header > button,
-  .works-full-step > button { min-width: 44px; min-height: 44px; }
-  .works-full-step { order: 1; }
-  .works-full-name { flex: 1 1 0; }
-  /* The rest of a label stays for assistive technology. */
-  .works-full-wide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .works-full-header :is(.works-full-confirm, .works-full-reason) { flex: 1 1 100%; order: 4; }
-  .works-full-confirm > button { min-width: 44px; min-height: 44px; }
-  .works-full-name .work-name,
-  .works-full-meta,
-  .works-full-usage { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .works-full-meta,
-  .works-full-usage { flex: 0 0 100%; order: 2; }
-  .works-full-usage { order: 3; }
-}
 /* SPEC 6476 T-005g: on a phone the Agents controls kept their 28-32px desktop
    size. Make every control a 44px tap target below 601px. */
 @media (max-width: 600px) {
   /* Checkbox inputs also match the shared form's last-child min-width reset. */
   .agents-surface :is(button, input, select, textarea),
   :root[data-theme] .agents-surface input.settings-checkbox { min-width: 44px; min-height: 44px; }
-  /* T-005wo: each Works row's Open terminal (28px) and member name link
-     (24px) kept their desktop text-button size. The full header's name link
-     gets the same target and already sits in
-     the 44px control row from T-005h, so the header stays three rows. */
-  .works-surface :is(.work-open, .work-board, button.work-name) { min-width: 44px; min-height: 44px; }
 }
-/* Whole mock, Monitor: counts, four views, the list with the chosen agent's
-   detail beside it, and one open session. */
-.works-heading { gap: var(--space-2) var(--space-4); }
-.works-heading .works-counts {
-  display: grid;
-  flex: 1 1 100%;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-}
-.works-heading .work-count-card {
-  display: grid;
-  align-content: start;
-  gap: var(--space-0-5);
-  padding: var(--space-2) var(--space-4);
-  border: 0;
-  border-inline-start: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-}
-.works-heading .work-count-card:first-child { border-inline-start: 0; }
-.works-heading .work-count-card b { font-family: var(--font-mono); font-size: var(--type-xl); font-weight: 500; line-height: 1.2; }
-.work-count-card[data-nonzero][data-kind="block"] b { color: var(--color-state-needs-input); }
-.work-count-card[data-nonzero][data-kind="error"] b { color: var(--color-state-blocked); }
-.works-surface .works-views { display: inline-flex; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); overflow: hidden; }
-.works-surface .works-views button { border: 0; border-inline-start: 1px solid var(--color-border); border-radius: 0; color: var(--color-text-muted); }
-.works-surface .works-views button:first-child { border-inline-start: 0; }
-.works-surface .works-views button[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-text-strong); font-weight: 600; }
-.works-surface .works-views button:focus-visible { outline-offset: -2px; }
-.works-surface .works-shell { margin-inline-start: auto; }
-.works-now { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-4); min-width: 0; }
-.works-main { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
-.works-holds:empty,
-.works-panels:empty,
-.works-full-question:empty,
-.works-full-keys:empty { display: none; }
-.works-summary { display: grid; gap: var(--space-2) var(--space-4); min-width: 0; }
-.works-detail { display: none; }
-.monitor-avatar {
-  display: inline-flex;
-  flex: 0 0 28px;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-elevated);
-  color: var(--color-text);
-  font-size: var(--type-sm);
-  overflow: hidden;
-}
-.monitor-avatar .agent-avatar-image { width: 100%; height: 100%; object-fit: cover; }
-.work-body { position: relative; }
-.work-body > .monitor-avatar { position: absolute; inset: var(--space-3) auto auto var(--space-3); }
-.work-body > .work-who { padding-inline-start: calc(28px + var(--space-3)); }
-.work-body > .work-who { flex-flow: row wrap; }
-.work-who > :not(.work-open, .work-board) { flex: 1 1 100%; }
-.work-who > .work-reason { flex-basis: 100%; }
-.work-row[data-selected] { background: var(--color-accent-soft); }
-.works-group {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
-  font-size: var(--type-caption);
-}
-.works-group span:not(.works-group-count) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.works-group-count { flex: 0 0 auto; margin-inline-start: auto; color: var(--color-text-muted); font-size: var(--type-xs); }
-.works-group b,
-.monitor-panel-line > b:first-child { flex: 0 0 auto; font-family: var(--font-mono); font-size: var(--type-xs); font-weight: 600; }
-.work-context { display: none; }
-.works-detail-heading { display: flex; align-items: center; gap: var(--space-2); }
-.works-detail-heading b { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.monitor-reason { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--color-warning-soft); color: var(--color-text); font-size: var(--type-caption); overflow-wrap: anywhere; }
-.monitor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .monitor-facts { margin: 0; font-size: var(--type-caption); }
 .monitor-fact { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--space-2); padding: var(--space-1) 0; border-bottom: 1px solid var(--color-border); }
 .monitor-fact:last-child { border-bottom: 0; }
@@ -549,51 +230,6 @@
 .monitor-fact dd { margin: 0; overflow-wrap: anywhere; }
 .monitor-open { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--color-warning-soft); }
 .monitor-open h3 { margin: 0; font-size: var(--type-caption); }
-.works-surface .monitor-link { padding: 0; border: 0; background: transparent; color: var(--color-link); font: inherit; text-align: start; }
-.works-surface .monitor-link:hover { color: var(--color-link-hover); text-decoration: underline; }
-.work-state[data-state="waiting"] { background: var(--color-warning-soft); color: var(--color-state-needs-input); }
-.work-state:is([data-state="idle"], [data-state="stopped"], [data-state="unknown"]) { background: var(--color-neutral-soft); color: var(--color-state-idle); }
-.work-state:is([data-state="error"], [data-state="interrupted"]) { background: var(--color-danger-soft); color: var(--color-state-blocked); }
-.monitor-holds { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.monitor-holds li { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--color-neutral-soft); font-size: var(--type-caption); overflow-wrap: anywhere; }
-.monitor-holds li[data-limit],
-.monitor-holds li:is([data-hold="error"], [data-hold="auth"], [data-hold="settings"]) { background: var(--color-warning-soft); }
-.monitor-hold-resume { font-weight: 600; }
-.works-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: start; gap: var(--space-3); min-width: 0; }
-.monitor-panel { min-width: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); font-size: var(--type-caption); }
-.monitor-panel[data-tone="danger"] h3 { color: var(--color-state-blocked); }
-.monitor-panel h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); font-size: var(--type-sm); }
-.monitor-panel h3 > span:not([class]) { color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); font-weight: 400; }
-.works-surface .monitor-panel h3 > .monitor-link { margin-inline-start: auto; font-size: var(--type-caption); font-weight: 400; }
-.monitor-panel h4 { margin: var(--space-2) 0 0; color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
-.monitor-panel :is(ul, ol) { margin: 0; padding: 0; list-style: none; }
-.monitor-panel li { display: grid; gap: var(--space-1); padding: var(--space-1) 0; border-top: 1px solid var(--color-border); }
-.monitor-panel li:first-child { border-top: 0; }
-.monitor-panel li > small,
-.monitor-note { color: var(--color-text-muted); font-size: var(--type-xs); overflow-wrap: anywhere; }
-.works-panels > .monitor-note { grid-column: 1 / -1; }
-.monitor-panel p { margin: var(--space-1) 0 0; color: var(--color-text-muted); }
-.monitor-panel-line { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-width: 0; }
-.works-surface button.monitor-panel-line { padding: var(--space-1) 0; border: 0; background: transparent; text-align: start; }
-.works-surface button.monitor-panel-line:hover > span { color: var(--color-link); text-decoration: underline; }
-.monitor-panel-line > span:not(.monitor-avatar) { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.monitor-panel-line > small { flex: 0 0 auto; color: var(--color-text-muted); font-size: var(--type-xs); }
-.monitor-idle,
-.works-split-choices { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.works-surface :is(.monitor-idle, .works-split-choices) button { display: inline-flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-pill); padding: var(--space-0-5) var(--space-3) var(--space-0-5) var(--space-1); font-size: var(--type-caption); }
-.works-surface .works-split-choices button[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent-soft); }
-:is(.monitor-idle, .works-split-choices, .works-full-siblings, .monitor-history-card, .works-split-pane > header) .monitor-avatar { flex-basis: 22px; width: 22px; height: 22px; font-size: var(--type-xs); }
-.works-view { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
-.works-split-note { margin: 0; color: var(--color-state-needs-input); font-size: var(--type-caption); }
-.works-split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--space-3); min-width: 0; }
-.works-split-pane { display: flex; flex-direction: column; min-width: 0; height: 400px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; }
-.works-split-pane:focus-within { border-color: var(--color-accent); }
-.works-split-pane > header { display: flex; flex-shrink: 0; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--color-border); background: var(--color-surface-elevated); font-size: var(--type-caption); }
-.works-split-pane > header b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.works-split-pane > header button { flex: 0 0 auto; white-space: nowrap; }
-.works-split-host { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
-.works-view .roster-description { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
-.monitor-history { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; gap: var(--space-3); }
 .work-results { display: grid; gap: var(--space-2); min-width: 0; }
 .work-results table { width: 100%; border-collapse: collapse; font-size: var(--type-caption); }
 .work-results :is(th, td) { padding: var(--space-2); border-bottom: 1px solid var(--color-border); text-align: end; vertical-align: top; overflow-wrap: anywhere; }
@@ -601,76 +237,7 @@
 .work-results :is(th, td):nth-child(-n + 2) { text-align: start; }
 .work-results td { font-variant-numeric: tabular-nums; }
 .work-results td small { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
-.works-full-meta { font-size: var(--type-xs); }
-.works-full-title { display: block; overflow: hidden; color: var(--color-text-strong); font-family: var(--font-body); font-size: var(--type-sm); text-overflow: ellipsis; white-space: nowrap; }
-.works-full-separator { display: none; }
-.works-full-usage { flex: 1 1 100%; order: 3; }
-.works-full-reason { order: 4; }
-.works-full-state { font-family: var(--font-body); }
-.works-full-siblings { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
-.works-surface .works-full-siblings button { display: inline-flex; align-items: center; gap: var(--space-1); }
-.works-surface .works-full-siblings button[aria-current] { border-color: var(--color-accent); background: var(--color-accent-soft); }
-/* Both arrows and the place between them move to the next line together. */
-.works-full-step { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--space-2); }
-.works-full-position { font-variant-numeric: tabular-nums; }
-.works-full-question { display: flex; flex-shrink: 0; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); background: var(--color-warning-soft); font-size: var(--type-caption); }
-.works-full-question-text { flex: 1 1 auto; min-width: 0; max-height: 6em; overflow: auto; overflow-wrap: anywhere; }
-.works-full-question button { flex: 0 0 auto; white-space: nowrap; }
-.works-full-header > button,
-.works-full-step > button { font-family: var(--font-body); white-space: nowrap; }
-.works-full-body { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
-.works-full-details { display: flex; flex: 0 0 320px; flex-direction: column; gap: var(--space-3); min-width: 0; padding: var(--space-3); border-inline-start: 1px solid var(--color-border); background: var(--color-surface); overflow: auto; }
-.works-full-keys,
-.monitor-phone-actions { display: none; }
-@container (min-width: 700px) {
-  .works-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .works-summary .works-fleet { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
-}
-@container (min-width: 900px) {
-  .works-now { grid-template-columns: minmax(0, 1fr) minmax(320px, 380px); }
-  .works-detail { position: sticky; inset-block-start: 0; display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
-  .works-detail:empty { display: none; }
-  /* The detail holds these; the row keeps what tells agents apart. */
-  .works-now .work-stats > span:not([data-pm-fact]) { display: none; }
-  .works-now .work-row:not([data-pm]) .work-stats { display: none; }
-  .works-now .work-context { display: inline; }
-  .works-now .work-body { grid-template-columns: minmax(150px, 1fr) minmax(0, 1.6fr) 220px; }
-  .works-now .work-side { flex-flow: row wrap; justify-content: flex-end; align-items: center; gap: var(--space-1) var(--space-2); }
-  .works-now .work-side > :is(.work-spark, small) { margin-inline-start: auto; }
-  .works-now .work-side > small { flex: 1 1 100%; text-align: end; }
-  .works-now .work-spark { width: 100%; }
-}
-/* One row of controls: the arrow says the rest, and its name stays for assistive technology. */
-@container (max-width: 1000px) {
-  .works-full-back-label { display: none; }
-}
-/* What runs has the first line to itself and the controls have the second, so
-   a longer state never moves a control or the terminal below. */
-@media (min-width: 601px) {
-  @container (max-width: 1000px) {
-    .works-full-header { row-gap: var(--space-1); }
-    .works-full-header::before { flex: 0 0 100%; order: 1; content: ""; }
-    .works-full-header > :is(.works-full-siblings, .works-full-step, .works-full-confirm, [data-action]:not([data-action="back"])) { order: 2; }
-  }
-}
-@container (max-width: 900px) {
-  /* Over the terminal, so opening it never resizes the agent's screen. */
-  .works-full-header > .works-full-state { display: none; }
-  .works-full-details { position: absolute; inset: 0 0 0 auto; z-index: 1; width: min(100%, 340px); }
-}
 @container (max-width: 640px) {
-  .works-heading .works-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .works-heading .work-count-card { padding: var(--space-2) var(--space-3); }
-  .works-heading .work-count-card:nth-child(odd) { border-inline-start: 0; }
-  .works-heading .work-count-card:nth-child(n + 3) { border-block-start: 1px solid var(--color-border); }
-  .works-heading h2 { flex: 1 1 auto; }
-  .works-surface .works-shell { order: 1; }
-  .works-surface .works-views { flex: 1 1 100%; order: 2; }
-  .works-heading .works-counts { order: 3; }
-  /* The agents come before the day's totals. */
-  .works-summary { order: 1; }
-  .works-panels { order: 2; }
-  .works-surface .works-views button { flex: 1 1 auto; padding-inline: var(--space-1); font-size: var(--type-caption); }
   .work-results :is(table, tbody) { display: block; }
   .work-results thead { display: none; }
   .work-results tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-bottom: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
@@ -679,35 +246,10 @@
   .work-results td:nth-child(2) { grid-column: 1 / -1; }
   .work-results td[data-label]::before { display: block; color: var(--color-text-muted); font-size: var(--type-xs); content: attr(data-label); }
 }
-@media (max-width: 600px) {
-  .works-surface :is(.works-views button, .works-shell, .works-controls button, .monitor-panel button, .monitor-actions button, .monitor-phone-actions button, .monitor-idle button,
-    .monitor-link, .works-split-choices button, .works-split-pane header button, .works-full-question button, .works-empty button) { min-height: 44px; min-width: 44px; }
-  /* Three rows: these move into Details. */
-  .works-full-header > :is(.works-full-state, .works-full-siblings, [data-action="copy-output"], [data-action="attach-files"],
-    [data-action="stop"], [data-action="resume"], .works-full-back-label, .works-full-confirm),
-  .works-full-position { display: none; }
-  .works-full-back-label { display: none; }
-  .works-full-header > [data-action="details"] { order: 1; font-size: 0; }
-  .works-full-header > [data-action="details"]::before { font-size: var(--type-lg); content: "\22ef"; }
-  .works-full-title { display: inline; font-size: inherit; }
-  .works-full-separator { display: inline; }
-  .monitor-phone-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-  .monitor-fact:has(button) { align-items: center; }
-  .roster-description > .monitor-link { display: block; }
-  .works-split-pane { height: 60vh; }
-}
-/* A touch keyboard lacks these keys; they show only while it is up. */
-@media (max-width: 600px) and (pointer: coarse) {
-  .works-full:focus-within .works-full-keys { display: flex; flex-shrink: 0; gap: var(--space-1); padding: var(--space-1); border-top: 1px solid var(--color-border); }
-  .works-full-keys button { flex: 1 1 0; min-width: 44px; min-height: 44px; }
-}
 @media (max-width: 480px) {
   .agents-surface { padding: var(--space-3); }
-  .works-counts { gap: var(--space-2); }
-  .works-fleet { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .works-surface *,
   .agents-surface * { animation: none !important; transition: none !important; }
 }
 /* Issue 7646 AC-6: project settings' row naming this project's Project Manager. */

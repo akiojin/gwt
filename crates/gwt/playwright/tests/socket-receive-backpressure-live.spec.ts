@@ -5,7 +5,7 @@ import type { IncomingMessage } from "node:http";
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
 
 const THIRTY_MINUTES = 30 * 60 * 1000;
 const RECOVERY_TIMEOUT_MS = 15_000;
@@ -83,18 +83,9 @@ test.describe("background receive backpressure (Issue #5531)", () => {
       await page.waitForFunction(() => document.visibilityState === "visible", undefined,
         { polling: 100, timeout: 10_000 });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await openWorks(page);
-      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface [data-action="back"]').click();
-      const works = page.locator('.works-surface .work-row');
-      await expect(works).toHaveCount(8);
       for (const id of paneIds) {
-        const row = page.locator(`.works-surface .work-row[data-window-id="${id}"]`);
-        const preview = row.locator(".terminal-text-preview");
-        await expect(preview).toBeVisible();
-        await expect(preview).toContainText(snapshotText(0, id));
-        expect((await preview.innerText()).trim().split("\n").length).toBeLessThanOrEqual(3);
-        await expect(page.locator(`.works-surface .work-runtime-cache[inert][data-window-id="${id}"] .xterm-helper-textarea`)).toBeAttached();
+        const terminal = await openAgent(page, id);
+        await expect(terminal.locator(".xterm-rows")).toContainText(snapshotText(0, id));
       }
       await expect.poll(() => terminalTexts(page)).toEqual(paneIds.map(id => snapshotText(0, id)));
       console.log(`${label}/${theme}: eight terminal snapshots rendered`);
@@ -187,12 +178,10 @@ test.describe("background receive backpressure (Issue #5531)", () => {
         // Echo after snapshots so replacement cannot erase a successful echo.
         recoveryStage = "input_focus";
         await measuredEvaluate(cdp, id => {
-          const row = document.querySelector<HTMLElement>(`.works-surface .work-row[data-window-id="${id}"]`);
-          const open = row?.querySelector<HTMLButtonElement>(".work-open");
-          if (!open) throw new Error("the exact live work is missing");
-          open.click();
-          const textarea = document.querySelector<HTMLTextAreaElement>(`.works-full:not([hidden]) .works-terminal[data-window-id="${id}"] .xterm-helper-textarea`);
-          if (!textarea) throw new Error("full-screen terminal input is missing");
+          (window as any).__gwtSurfaceTestApi.openWindow(id);
+          document.querySelector<HTMLButtonElement>('.task-talk [data-view="terminal"]')?.click();
+          const textarea = document.querySelector<HTMLTextAreaElement>(`.task-talk__terminal .terminal-root[data-window-id="${id}"] .xterm-helper-textarea, .split-pane__body > .workspace-window[data-id="${id}"] .xterm-helper-textarea`);
+          if (!textarea) throw new Error("terminal input is missing");
           textarea.focus();
           if (document.activeElement !== textarea) throw new Error("terminal input did not focus");
         }, paneIds[0]);

@@ -22,9 +22,7 @@ const QUESTIONS = ['Which storage should the queue use?', 'Where should the task
 // The project page's surfaces, opened from the project's tabs, and what each shows.
 const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="issues"]', /Run automatically/],
-  ['[data-surface="works"]', /Monitor/],
   ['[data-surface="agents"]', /Agent history/],
-  ['[data-surface="board"]', /Board/i],
   ['[data-surface="settings"]', /Settings/i],
   ['[data-surface="branches"]', /Branches/i],
   ['[data-surface="logs"]', /Logs/i],
@@ -256,21 +254,18 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await project.keyboard.press('Escape');
 
       // Every surface of the project page, from its tabs.
-      const mockScreens = ['g-issues', '', 'g-agents', 'g-board', 'g-settings', 'g-logs', 'g-index', 'profile-main'];
+      const mockScreens = ['g-issues', '', 'g-agents', 'g-settings', '', 'g-logs', 'g-index', 'profile-main'];
       for (const [index, [selector, content]] of RAIL_SURFACES.entries()) {
         await chooseInNavigation(project, `.project-screens ${selector}`);
         await expect(project.locator('.surface-area'), selector).toContainText(content);
         const mockScreen = mockScreens[index];
-        if (mockScreen === 'g-board') {
-          await expect(project.locator('.board-root .knowledge-heading')).toHaveCSS('font-size', '20px');
-        }
         if (mockScreen === 'g-settings') {
           await project.getByRole('tab', { name: 'This project' }).click();
           await expect(project.locator('.settings-heading')).toHaveCSS('font-size', '20px');
           await expect(project.locator('[data-settings-issues-controls] .settings-card').first())
             .toHaveCSS('background-color', surface);
         }
-        // The v3 mock has no page of its own for the Monitor entry.
+        // The v3 mock has no page of its own for the Monitor and Branches entries.
         if (mockScreen) await compare(project, mockScreen, mockScreen === 'profile-main' ? 'profile' : 'gwt', mockScreen);
       }
 

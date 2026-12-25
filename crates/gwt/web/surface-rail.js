@@ -9,12 +9,11 @@ const SURFACE_BY_PRESET = Object.freeze({
   workspace: "issues",
   branches: "issues",
   pr: "issues",
-  agent: "works",
-  claude: "works",
-  codex: "works",
+  agent: "agent",
+  claude: "agent",
+  codex: "agent",
   shell: "settings",
-  board: "board",
-  memo: "board",
+  memo: "settings",
   settings: "settings",
   profile: "settings",
   logs: "settings",
@@ -36,7 +35,7 @@ export function surfaceForWindow(windowData) {
   if (windowData?.is_pm) {
     return "pm";
   }
-  if (["agent", "claude", "codex"].includes(windowData?.preset)) return "works";
+  if (["agent", "claude", "codex"].includes(windowData?.preset)) return "agent";
   if (windowData?.preset === "settings" && windowData.surface_owner === "pm") return "pm";
   if (windowData?.preset === "shell") return "settings";
   return surfaceForPreset(windowData?.preset);

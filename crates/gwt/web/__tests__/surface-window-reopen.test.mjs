@@ -73,8 +73,8 @@ test("existing surface helper selects the live rail view without restoring geome
   );
   assert.match(
     helperBody,
-    /frameWindow\(\s*windowData\.id,\s*\{\s*animate:\s*false\s*\}\s*\)/,
-    "reopening an existing surface must frame locally and skip animation on compact viewports",
+    /frameWindow\(\s*windowData\.id\s*\)/,
+    "reopening an existing surface must frame locally",
   );
   // The restore/minimize protocol is gone — the helper must not resurrect it.
   assert.doesNotMatch(

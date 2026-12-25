@@ -47,7 +47,7 @@ async function indexHealthFixture(t, scheduleFrame, saved = {}) {
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
   const controller = createProjectIndexSearchSurface({
     focusOrSpawnPreset: preset => { opened.push(preset); return 'issue-1'; },
-    focusBoardEntry: id => opened.push(`board:${id}`),
+    focusLogMessage: id => opened.push(`board:${id}`),
     openSpec: id => opened.push(`spec-screen:${id}`),
     showFile: ({ worktree, branch, path }) => opened.push(`${worktree}|${branch}|${path}`),
     knowledgeKindForPreset: preset => preset === 'spec' ? 'issue' : preset,

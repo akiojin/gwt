@@ -513,7 +513,6 @@ function wireGlobalHotkeys({ doc, hotkey }) {
     return true;
   };
 
-  hotkey.register("cmd+b", send("open-board"));
   hotkey.register("cmd+g", send("open-git"));
   hotkey.register("cmd+l", send("open-logs"));
   // SPEC-2356 Phase 9: Cmd+\\ sidebar toggle hotkey is removed in favor of the

@@ -161,22 +161,22 @@ test.describe("Render degradation isolation and recovery", () => {
       window.__gwtRenderDegradationFixtureSocket!.emit(state);
     }, workspaceState([fixtureWindow("agent-1", 200)]));
     await expect(
-      page.locator(".work-row[data-window-id='agent-1']"),
-    ).toBeVisible({ timeout: 10_000 });
+      page.locator(".workspace-window[data-id='agent-1']"),
+    ).toBeAttached({ timeout: 10_000 });
     await expect(page.locator(".render-degradation-banner")).toHaveCount(0);
 
-    // Canvas geometry is no longer a frontend dependency. Both entries must
-    // mount in the fixed Works surface even when old geometry is missing.
+    // Canvas geometry is no longer a frontend dependency. Both windows must
+    // mount in the fixed layout even when old geometry is missing.
     await page.evaluate((state) => {
       window.__gwtRenderDegradationFixtureSocket!.emit(state);
     }, workspaceState([fixtureWindow("poison", 640, null), fixtureWindow("agent-2", 1040)]));
 
     await expect(
-      page.locator(".work-row[data-window-id='agent-2']"),
-    ).toBeVisible({ timeout: 10_000 });
+      page.locator(".workspace-window[data-id='agent-2']"),
+    ).toBeAttached({ timeout: 10_000 });
     const banner = page.locator(".render-degradation-banner");
     await expect(banner).toHaveCount(0);
-    await expect(page.locator(".work-row[data-window-id='poison']")).toBeVisible();
+    await expect(page.locator(".workspace-window[data-id='poison']")).toBeAttached();
 
     // A following workspace state still replaces the rendered agent catalog.
     await page.evaluate((state) => {
@@ -184,8 +184,8 @@ test.describe("Render degradation isolation and recovery", () => {
     }, workspaceState([fixtureWindow("agent-2", 1040), fixtureWindow("agent-3", 200)]));
 
     await expect(
-      page.locator(".work-row[data-window-id='agent-3']"),
-    ).toBeVisible({ timeout: 10_000 });
+      page.locator(".workspace-window[data-id='agent-3']"),
+    ).toBeAttached({ timeout: 10_000 });
     await expect(
       page.locator(".workspace-window[data-id='poison']"),
     ).toHaveCount(0);

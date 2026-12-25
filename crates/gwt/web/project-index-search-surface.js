@@ -12,7 +12,7 @@ import { createUiStateStore } from "/ui-state-store.js";
 const INDEX_SEARCH_SCOPES = Object.freeze([
   { id: "issues", label: "Issues" },
   { id: "specs", label: "SPECs" },
-  { id: "board", label: "Board" },
+  { id: "board", label: "Messages" },
   { id: "discussions", label: "Discussions" },
   // SPEC-2359 US-80: past Work (incl. completed/discarded) is searchable
   // so similar prior work can be found before starting duplicate work.
@@ -46,7 +46,7 @@ const isFileScope = scope => FILE_SCOPES.includes(scope);
 // - activeProjectTab(): active project tab lookup owned by app.js.
 // - focusOrSpawnPreset / knowledgeKindForPreset / requestKnowledgeDetail:
 //   opening an Issue, owned by app.js.
-// - focusBoardEntry(id): open the Board at one post.
+// - focusLogMessage(id): open the Logs at one message between agents.
 // - openSpec(id): open the Specs screen at one specification.
 // - showFile({ worktree, branch, path }): show a file of one worktree.
 // - notify({ id, level, title, message }): one short notice.
@@ -57,7 +57,7 @@ export function createProjectIndexSearchSurface({
   focusWindowLocally,
   activeProjectTab,
   focusOrSpawnPreset,
-  focusBoardEntry,
+  focusLogMessage,
   openSpec,
   showFile,
   knowledgeKindForPreset,
@@ -573,7 +573,7 @@ export function createProjectIndexSearchSurface({
         openKnowledgeIndexResultTarget("issue", { number: target.issue_number });
         break;
       default:
-        focusBoardEntry(target.kind === "board" ? target.entry_id : target.board_entry_id);
+        focusLogMessage(target.kind === "board" ? target.entry_id : target.board_entry_id);
     }
     return true;
   }

@@ -34,7 +34,7 @@ Issues, SPECs, search, and Board context rather than from branch management.
   with the Project Manager; every project opens in its own browser tab. A
   common header leads to the PM, Notifications, Projects, and
   Environments, with Settings in its **Menu**. On a project page, the rail
-  opens Themes, Issues, Agents, Board, Settings, and diagnostics. See
+  opens Themes, Issues, Agents, Settings, and diagnostics. See
   [Screens](#screens) and the [Glossary](#glossary).
 - **Execution environments** — open Environments from the header, on a project
   page or on the start page, to see what your agents run on. Accounts shows each provider account's usage, reset
@@ -305,10 +305,10 @@ design of #7007 (`docs/design/issue-7007/README.md`).
 | **Account** (アカウント) | A signed-in provider account a tool uses, with its usage, reset times, and limit state, listed in **Accounts**. |
 | **Execution environment** (実行環境) | An account plus the tool that reaches it. A project lists its environments in priority order, and a session starts on the first usable one. |
 | **Session** | One run of an agent on an issue in a terminal. |
-| **Board** (掲示板) | The record of posts by agents and you: status, decisions, handoffs, and blockers. It is a log, not where work is managed. |
+| **Board** (掲示板) | The record of what agents and the PMs write to each other: status, decisions, handoffs, and blockers. It has no screen of its own; read it as **Messages** in the project's **Logs**. |
 | **Notifications** | Events that need your attention, opened from the header. |
 | **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Settings → This project**. |
-| **Reports** | The PM's status reports on a project. They appear on the project's **Board**, not in the Home conversation, which keeps replies, decisions, and completions. |
+| **Reports** | The PM's status reports on a project. They appear in the project's **Logs**, not in the Home conversation, which keeps replies, decisions, and completions. |
 
 ## Usage
 
@@ -391,13 +391,13 @@ unknown).
   **Open**, **Recent**, and **Projects awaiting shutdown** lists. A project
   opens in a new browser tab.
 - **Project page** (`/p/<project-hash>`) — the rail selects **Themes**,
-  **Issues**, **Agent history**, **Board**, and **Settings**; **Logs**, **Index**, and
+  **Issues**, **Agent history**, and **Settings**; **Logs**, **Index**, and
   **Env vars** sit below them. The Project
   Manager is managed in **Settings → PM**. **Themes** lists themes
   and the issues under each.
   **Issues** is the issue board with each issue's detail and agent output.
-  **Agent history** shows assignments and plans for this project. **Board**
-  is the record of what agents, the PM, and you posted, including PM reports.
+  **Agent history** shows assignments and plans for this project. **Logs**
+  hold what agents and the PM wrote to each other, including PM reports.
   **Monitor** lists the live agent terminals and can show them side by side.
 - **Execution environments** — the environments a project's sessions start on.
   **Accounts** lists each registered provider account with its usage, reset
@@ -1069,7 +1069,7 @@ platform's console shutdown signal.
 
 1. Open a project directory, clone from GitHub, or restore the previous
    project.
-2. Use `Board`, `Issue`, and Knowledge search surfaces to understand
+2. Use `Logs`, `Issue`, and Knowledge search surfaces to understand
    the current work, related owners, and prior decisions.
 3. Discuss new work with the Project Manager on Home. For work that needs a
    design, record the SPEC on a GitHub Issue with the `gwt-spec` label.
@@ -1086,7 +1086,6 @@ Common windows include:
 
 - `Agent` — live coding-agent process windows created through Open
   Workspace, Issues, or Launch Agent
-- `Board` — shared user/agent timeline for reasoning and coordination
 - `Issue` — cache-backed Work Item Knowledge Bridge with semantic search, detail
   panes, design-required tags, and Launch Agent handoff. Legacy `SPEC` windows
   open this same Work Item view. Issues agents are mirrored read-only in
@@ -1145,14 +1144,10 @@ Quitting gwt still ends its agents. If gwt does not come back within 24 hours,
 the agents end by themselves; the `daemon.stop_seats` operation ends all of them
 at once. This is off by default and has no effect on Windows yet.
 
-`Agent` is the live process window for coding-agent sessions. `Board` is the
-coordination surface agents use to expose status, decisions, handoffs, and
-requests. The Work Item Knowledge Bridge uses the local Issue cache and semantic
+`Agent` is the live process window for coding-agent sessions. The
+Board is where agents write status, decisions, handoffs, and requests; you read
+those messages in the project's Logs. The Work Item Knowledge Bridge uses the local Issue cache and semantic
 index rather than rendering direct GitHub API responses in the frontend.
-
-Board keeps up to 1,000 entries in each window. Scroll to the top or choose
-`Load earlier entries` to retrieve older posts. When browsing older history,
-choose `Back to latest entries` to resume the latest updates.
 
 You do not register agents. When a task starts, gwt picks a tool and an account that has room, in the order of your accounts.
 **Settings → Work** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
@@ -2741,7 +2736,7 @@ an entry removes its copied policy on the next refresh.
 
 ## Surface Navigation
 
-- On a project page, select **Themes**, **Issues**, **Agent history**, **Board**, or **Settings** from the rail. The header's **PM**, **Projects**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
+- On a project page, select **Themes**, **Issues**, **Agent history**, or **Settings** from the rail. The header's **PM**, **Projects**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
 - **Themes** lists the themes of the project: GitHub Issues that have sub-issues, and the themes the PM records from your conversation on Home. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. When the PM registers a unit of work as an Issue, it goes under its theme in the same step. To put an existing Issue under a theme, or to move one that sits under the wrong theme, tell the PM. Each row shows how many issues are under the theme and how many are completed, as GitHub reports them. Select a theme to see its issues, and select an issue to open it in Issues. **Issues completed today** counts the closes gwt took in today. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - Open **Logs**, **Index**, and **Env vars** directly from their sidebar entries. Scroll the sidebar vertically when its items do not fit. Individual agent stop/restart remain available through the existing controls.
 - The project footer shows the assigned Project Manager. In the header, open **PM** for decisions; **Settings → PM** has its settings and its terminal.
@@ -2842,13 +2837,12 @@ falls back to system colors so accessibility is preserved.
 
 | Combo | Action |
 | --- | --- |
-| `⌘B` | Focus the Board surface |
 | `⌘G` | Focus the Issues surface |
 | `⌘L` | Focus the Logs surface |
 | `⌘?` | Toggle the Hotkey Overlay (cheat sheet) |
 | `Esc` | Close any open overlay / drawer / dropdown |
 
-The project rail lists **Themes**, **Issues**, **Agent history**, **Board**, **Settings**,
+The project rail lists **Themes**, **Issues**, **Agent history**, **Settings**,
 **Logs**, **Index**, and **Env vars**. The selected surface fills a fixed pane.
 The status strip remains below the
 content area. Reach other actions through the rail or their hotkeys.

@@ -59,28 +59,20 @@ test("Issues strip reads shared attention summaries on model-only updates", asyn
   unsubscribe(); bridge();
 });
 
-test("BLOCK tooltips in the strip and Works heading read the same derived stuck summary", async () => {
+test("the BLOCK tooltip in the strip reads the derived stuck summary", async () => {
   const { subscribeOperatorSummary, applyTelemetryCounts } = await importOperatorShell();
   const { createActiveWorkProjectionModel } = await import("../issue-other-surface.js");
   const { createProjectPageMetadata } = await import("../project-page-metadata.js");
-  const { createWorksSurface } = await import("../works-surface.js");
   const { document } = operatorPage();
-  const store = value => createUiStateStore(value, { scheduleFrame: run => { run(); return () => {}; } });
   const { model, applyActiveWorkProjectionReceiveEvent: receive } = createActiveWorkProjectionModel();
   const operator = operatorSummary(createProjectPageMetadata);
   operator.update({ running_count: 3, block_count: 7, idle_count: 0, error_count: 0, revision: 1 });
   const bridge = model.subscribe(state => state?.projection?.attentionSummary?.summary ?? "", summary => operator.applyStuck(summary));
   const unsubscribe = subscribeOperatorSummary(document, operator.summary);
-  const surface = createWorksSurface({ document, workProjectionModel: model,
-    windowCatalogModel: store({ catalog: { appState: { tabs: [] }, runtimeStates: {} } }),
-    activityModel: store({ agents: [] }), rosterModel: store({ members: [] }),
-    summaryModel: operator.summary, mountTerminal() {}, mountPreview() {} });
   applyTelemetryCounts(document, { running: 3, waiting: 7 });
   const strip = document.querySelector(".op-status-strip__cell--waiting");
-  const heading = surface.element.querySelector('[data-count="block"]');
   const unchangedCounts = () => {
     assert.equal(document.getElementById("op-strip-waiting").textContent, "7");
-    assert.equal(heading.textContent, "7", "Workspace counts never replace agent BLOCK counts");
   };
   for (const reason of ["Await token", "Await review"]) {
     receive({ kind: "active_work_projection", projection: { id: "project",
@@ -90,7 +82,6 @@ test("BLOCK tooltips in the strip and Works heading read the same derived stuck 
     // Initial delivery is frame-batched; awaiting its task observes the actual subscription.
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(strip.title, expected);
-    assert.equal(heading.parentElement.title, expected);
     unchangedCounts();
   }
   // A surface that still reads the raw Work projection would show this.
@@ -98,13 +89,11 @@ test("BLOCK tooltips in the strip and Works heading read the same derived stuck 
   operator.applyStuck("derived only");
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(strip.title, "derived only");
-  assert.equal(heading.parentElement.title, "derived only");
   receive({ kind: "active_work_projection", projection: null });
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(strip.title, "");
-  assert.equal(heading.parentElement.title, "");
   unchangedCounts();
-  unsubscribe(); bridge(); surface.dispose(); model.dispose();
+  unsubscribe(); bridge(); model.dispose();
 });
 
 test("runtime health batches a frame into the same latest immutable cell and detail snapshot", async () => {
@@ -1010,75 +999,11 @@ test("Issue #6992: wedged recovery requires a current explicit confirmation", as
   assert.equal(modal.classList.contains("open"), false);
 });
 
-test("Issue #7519: all four running counters read the same server aggregate", async () => {
-  const { applyTelemetryCounts } = await importOperatorShell();
-  const { createProjectPageMetadata } = await import("../project-page-metadata.js");
-  const { createWorksSurface } = await import("../works-surface.js");
-  const { createAgentsSurface } = await import("../agents-surface.js");
-  const { document, window: domWindow } = operatorPage();
-  const frames = new Set();
-  const scheduleFrame = fn => { frames.add(fn); return () => frames.delete(fn); };
-  const flush = () => { while (frames.size) for (const fn of [...frames]) { frames.delete(fn); fn(); } };
-  document.hasFocus = () => false;
-  const window = { addEventListener() {}, navigator: {}, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
-  const metadata = createProjectPageMetadata({ document, window, scheduleFrame, send() {} });
-  metadata.setProjectName("Repo");
-  // The census disagrees with the server on purpose: no surface may recount it.
-  const windows = [{ id: "a", session_id: "s", preset: "codex", status: "running" }];
-  const activity = { count: 1, agents: [{ window_id: "a", session_id: "s", runtime_incarnation: 1 }] };
-  const catalog = { version: 1, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows } }] } };
-  const store = value => createUiStateStore(value, { scheduleFrame });
-  const works = createWorksSurface({ document, windowCatalogModel: store({ catalog }), activityModel: store(activity),
-    rosterModel: store({ members: [] }), summaryModel: metadata.summary,
-    windowDisplayTitle: () => "Agent", mountTerminal() {}, mountPreview: () => () => {} });
-  document.body.append(works.element);
-  const agents = createAgentsSurface({ document, summaryModel: metadata.summary,
-    windowCatalogModel: store({ catalog }), activityModel: store(activity), rosterModel: store({ members: [] }) });
-  document.body.append(agents.element);
-  const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
-  const start = appSource.indexOf("function recomputeOperatorTelemetry() {");
-  let depth = 0, end = appSource.indexOf("{", start);
-  do { if (appSource[end] === "{") depth += 1; else if (appSource[end] === "}") depth -= 1; end += 1; } while (depth > 0);
-  const definition = appSource.slice(start, end);
-  const dependencies = { window: { __operatorShell: { applyTelemetryCounts: () => {} } },
-    projectAgentSummaryModel: metadata.summary, projectAgentSummary: () => null,
-    agentActivityModel: { read: () => activity }, windowCatalogModel: { read: () => ({ catalog }) },
-    presetSupportsWaitingStatus: () => true, activeWorkProjection: null, activeWorkItemsFromProjection: () => [],
-    applyOperatorTelemetryCounts: counts => applyTelemetryCounts(document, counts) };
-  const recomputeStrip = Function(...Object.keys(dependencies), `${definition}; return recomputeOperatorTelemetry;`)(...Object.values(dependencies));
-  const surfaces = () => {
-    const [, run, block] = document.title.match(/(\d+) running · (\d+) blocked/);
-    const strip = id => document.getElementById(`op-strip-${id}`).textContent;
-    const heading = key => works.element.querySelector(`[data-count="${key}"]`).textContent;
-    return {
-      title: { running: run, block },
-      strip: { running: strip("running"), block: strip("waiting"), idle: strip("idle"), error: strip("error") },
-      works: { running: heading("running"), block: heading("block"), idle: heading("idle"), error: heading("error") },
-    };
-  };
-  for (const [revision, aggregate] of [[1, { running_count: 3, block_count: 2, idle_count: 1, error_count: 1 }],
-    [2, { running_count: 0, block_count: 4, idle_count: 0, error_count: 0 }]]) {
-    metadata.update({ ...aggregate, unread: false, revision });
-    flush(); recomputeStrip();
-    const { title, strip, works: heading } = surfaces();
-    const expected = { running: String(aggregate.running_count), block: String(aggregate.block_count),
-      idle: String(aggregate.idle_count), error: String(aggregate.error_count) };
-    assert.deepEqual(strip, expected, "the status strip renders the server summary");
-    assert.deepEqual(heading, expected, "the Works heading renders the server summary");
-    assert.deepEqual(title, { running: expected.running, block: expected.block }, "the tab title renders the server summary");
-    // Issue #8512: the running count is shown once (strip and title), not on Agents.
-    assert.equal(agents.element.querySelector(".roster-active"), null);
-    assert.equal(works.element.querySelector(".works-active"), null, "Works shows a single running count");
-  }
-  works.dispose(); agents.dispose();
-});
-
 // SPEC #5016 AC-HS2: one input sequence drives every operator surface. Each value
 // shown on two surfaces must come out identical, or this test fails.
-test("AC-HS2: the strip, tab title and Works heading never disagree on one input", async () => {
+test("AC-HS2: the strip and tab title never disagree on one input", async () => {
   const { applyTelemetryCounts, subscribeOperatorSummary } = await importOperatorShell();
   const { createProjectPageMetadata } = await import("../project-page-metadata.js");
-  const { createWorksSurface } = await import("../works-surface.js");
   const { document } = operatorPage();
   const frames = new Set();
   const scheduleFrame = fn => { frames.add(fn); return () => frames.delete(fn); };
@@ -1087,12 +1012,6 @@ test("AC-HS2: the strip, tab title and Works heading never disagree on one input
   const window = { addEventListener() {}, navigator: {}, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
   const metadata = createProjectPageMetadata({ document, window, scheduleFrame, send() {} });
   metadata.setProjectName("Repo");
-  const store = value => createUiStateStore(value, { scheduleFrame });
-  const catalog = { version: 1, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows: [] } }] } };
-  const works = createWorksSurface({ document, windowCatalogModel: store({ catalog }), activityModel: store({ agents: [] }),
-    rosterModel: store({ members: [] }), summaryModel: metadata.summary,
-    windowDisplayTitle: () => "Agent", mountTerminal() {}, mountPreview: () => () => {} });
-  document.body.append(works.element);
   // The production wiring: the strip subscribes to the derived summary, as in app.js.
   const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
   assert.deepEqual(appSource.match(/statusStrip\.watchSummary\([A-Za-z]+\)/g), ["statusStrip.watchSummary(projectAgentSummaryModel)"],
@@ -1119,12 +1038,10 @@ test("AC-HS2: the strip, tab title and Works heading never disagree on one input
     flush(); strip(); await new Promise(resolve => setTimeout(resolve, 100)); flush();
     const derived = metadata.summary.read();
     const [, titleRunning, titleBlock] = document.title.match(/(\d+) running · (\d+) blocked/);
-    const heading = key => works.element.querySelector(`[data-count="${key}"]`).textContent;
     const shown = {
-      running: [titleRunning, document.getElementById("op-strip-running").textContent, heading("running")],
-      block: [titleBlock, document.getElementById("op-strip-waiting").textContent, heading("block")],
-      stuck: [document.querySelector(".op-status-strip__cell--waiting").title,
-        works.element.querySelector('[data-count="block"]').parentElement.title],
+      running: [titleRunning, document.getElementById("op-strip-running").textContent],
+      block: [titleBlock, document.getElementById("op-strip-waiting").textContent],
+      stuck: [document.querySelector(".op-status-strip__cell--waiting").title],
     };
     for (const [key, values] of Object.entries(shown)) {
       assert.equal(new Set(values).size, 1, `${key} differs between surfaces: ${JSON.stringify(values)}`);
@@ -1139,5 +1056,4 @@ test("AC-HS2: the strip, tab title and Works heading never disagree on one input
       "the strip attention is the derived awaiting-decision summary");
   }
   unsubscribe();
-  works.dispose();
 });

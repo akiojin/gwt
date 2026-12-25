@@ -4,11 +4,10 @@
 // from the project's page to Home in this browser tab only and is used once.
 const KEY = "gwt:home:quote";
 
-// A Board post brings its own `text` (board-window FR-044).
-export function keepHomeQuote(win, { project, number, spec, title, text }) {
+export function keepHomeQuote(win, { project, number, spec, title }) {
   const subject = spec ? `the spec ${spec}` : `issue #${number}`;
   try {
-    win.sessionStorage.setItem(KEY, JSON.stringify({ project, text: text ?? `About ${subject} “${String(title || "").trim()}”:\n` }));
+    win.sessionStorage.setItem(KEY, JSON.stringify({ project, text: `About ${subject} “${String(title || "").trim()}”:\n` }));
   } catch { /* Without storage Home still opens, with an empty message box. */ }
 }
 

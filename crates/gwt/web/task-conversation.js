@@ -296,7 +296,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
   }
   const actions = {
     openTab(tab) { look({ tab }); },
-    select(id) { look({ selected: id }); },
+    select(id, tab) { look(tab ? { selected: id, tab } : { selected: id }); },
     showTerminal(sessionId) { look({ selected: sessionId, tab: "terminal" }); },
     edit(text) { const id = store.read()?.composer?.sessionId; if (id) change(id, session => ({ ...session, draft: text, sendError: "" })); },
     submit() {

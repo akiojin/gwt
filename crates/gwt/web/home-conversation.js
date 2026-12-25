@@ -374,8 +374,7 @@ function homeConversationView(state, route) {
           : count ? COPY.greeting.waiting(count) : COPY.greeting.clear;
   const replyTo = waiting.find(topic => topic.id === state.replyTo) ?? null;
   return {
-    pm: { name: state.pm?.name || COPY.pmName, role: COPY.pmRole,
-      avatar: agentAvatar(state.pm || { name: COPY.pmName }) },
+    pm: { name: COPY.pmName, role: COPY.pmRole, avatar: agentAvatar({ name: COPY.pmName }) },
     // The entries that add a project are offered while there is none.
     guide: state.catalogLoaded && !state.hasProjects,
     noneOpen: state.catalogLoaded && state.loaded && state.hasProjects && !projects.length,
@@ -539,7 +538,7 @@ function placesView(state) {
         id: topicId(session.project_key, session.issue_number), url: projectSessionUrlPath(session.project_key, { issue: session.issue_number, window: session.window_id }),
         number: session.issue_number, title: session.title, theme: session.theme || "",
         project: projectDisplayName({ project_key: session.project_key, title: session.project_name }),
-        agent: session.agent?.name || "", avatar: agentAvatar(session.agent || { name: "Agent" }),
+        tool: session.tool || "",
         state: session.state, stateLabel: stateLabel(session.state), waiting: sessionWaits(session.state), updatedAt: session.updated_at,
       })),
     },
@@ -590,7 +589,6 @@ export function createHomeConversation({
   let requestSequence = 0;
   let sendTimer = null;
   let refreshTimer = null;
-  let lastPm = null;
   let lastTotal = { waiting: model.read().waiting, atLeast: model.read().waitingAtLeast };
   let historyRequest = null;
   let olderPageRequest = null;
@@ -737,7 +735,7 @@ export function createHomeConversation({
         if (attachments.length) return false;
         return answer(current.replyTo, body, null, true);
       }
-      const project = projectKey === OVERALL_PM && current.all ? { key: OVERALL_PM, title: current.pm?.name || COPY.pmName }
+      const project = projectKey === OVERALL_PM && current.all ? { key: OVERALL_PM, title: COPY.pmName }
         : current.projects.find(candidate => candidate.key === projectKey);
       if (!project) return false;
       const sentAttachments = attachments.map(({ file, id, preview }, index) => ({
@@ -795,11 +793,9 @@ export function createHomeConversation({
     const total = view.total ?? { waiting: view.waiting, atLeast: view.waitingAtLeast };
     const waitingChanged = total.waiting !== lastTotal.waiting || total.atLeast !== lastTotal.atLeast;
     model.update(() => view);
-    if (waitingChanged || current.pm !== lastPm) {
-      lastPm = current.pm;
+    if (waitingChanged) {
       lastTotal = total;
-      onPmChange({ name: current.pm?.name, avatar: current.pm?.avatar,
-        decisions: total.waiting, decisionsAtLeast: total.atLeast });
+      onPmChange({ decisions: total.waiting, decisionsAtLeast: total.atLeast });
     }
   });
   // The project list shows what this read already carries, and only when it changed.

@@ -5,7 +5,7 @@ import { TerminalKeys } from "../components/TerminalKeys.jsx";
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
 import { TaskMark } from "../components/TaskMark.jsx";
-import { SessionFacts } from "./MonitorParts.jsx";
+import { SessionFacts } from "../components/SessionFacts.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
 // One task's screen: the conversation with its agents opens first, what they
@@ -319,7 +319,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
         {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} />}
-        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} /></aside> : null}
+        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} /></aside> : null}
       </div>
       {view.composer && view.tab === "conversation" ? <Composer composer={view.composer} actions={actions} /> : null}
     </section>

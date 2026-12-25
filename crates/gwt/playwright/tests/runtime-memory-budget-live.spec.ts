@@ -12,7 +12,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   clearLiveLaunchWizard, gotoLiveGwt, sendLiveGwtEvent,
 } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL || "";
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME || "";
@@ -265,11 +265,8 @@ async function liveReceipts(sampler: ProcessSampler): Promise<Receipt[]> {
 
 async function assertOutput(surfaces: Surface[], timeout = 30_000): Promise<void> {
   for (const { page, id } of surfaces) {
-    const row = page.locator(`.work-row[data-window-id="${id}"]`);
-    await expect(row).toBeVisible();
-    const preview = row.locator(".terminal-text-preview");
-    await expect(preview).toHaveText(/\S/, { timeout });
-    expect((await preview.innerText()).trim().split("\n").length).toBeLessThanOrEqual(3);
+    const terminal = await openAgent(page, id);
+    await expect(terminal.locator(".xterm-rows")).toHaveText(/\S/, { timeout });
     await expect.poll(() => page.evaluate(id => String((window as any).__gwtTerminalTestApi?.bufferText?.(id) || ""), id),
       { message: `PTY output from ${id}`, timeout }).toContain("GWT_MEMORY_TICK");
   }
@@ -344,8 +341,6 @@ async function launch(page: Page, branch: string): Promise<string> {
   }, { before, agent: AGENT }, { timeout: 90_000 }).then(handle => handle.jsonValue());
   expect(pane.status, "new Agent pane launch status").not.toBe("error");
   await expect(page.locator("#wizard-modal")).toBeHidden();
-  await openWorks(page);
-  if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-    await page.locator('.works-surface [data-action="back"]').click();
+  await openAgent(page, pane.id);
   return pane.id;
 }

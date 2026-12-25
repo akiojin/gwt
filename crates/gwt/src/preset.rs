@@ -78,7 +78,7 @@ impl WindowSurface {
 }
 
 impl WindowPreset {
-    pub const ALL: [WindowPreset; 10] = [
+    pub const ALL: [WindowPreset; 9] = [
         WindowPreset::Shell,
         WindowPreset::Claude,
         WindowPreset::Codex,
@@ -88,7 +88,6 @@ impl WindowPreset {
         WindowPreset::Profile,
         WindowPreset::Logs,
         WindowPreset::Index,
-        WindowPreset::Board,
     ];
 
     pub fn title(self) -> &'static str {
@@ -232,7 +231,10 @@ impl WindowPreset {
     }
 
     pub fn is_removed_legacy(self) -> bool {
-        matches!(self, Self::Memo | Self::FileTree | Self::Console | Self::Pr)
+        matches!(
+            self,
+            Self::Memo | Self::FileTree | Self::Console | Self::Pr | Self::Board
+        )
     }
 }
 
@@ -495,8 +497,9 @@ mod tests {
 
     #[test]
     fn preset_metadata_exposes_titles_prefixes_and_defaults() {
-        assert_eq!(WindowPreset::ALL.len(), 10);
+        assert_eq!(WindowPreset::ALL.len(), 9);
         assert!(!WindowPreset::ALL.contains(&WindowPreset::Spec));
+        assert!(!WindowPreset::ALL.contains(&WindowPreset::Board));
         assert!(!WindowPreset::ALL.contains(&WindowPreset::Work));
         assert!(!WindowPreset::ALL.contains(&WindowPreset::Branches));
         assert!(WindowPreset::ALL.contains(&WindowPreset::Issue));
@@ -643,11 +646,6 @@ mod tests {
                 }
                 WindowPreset::Logs => {
                     assert_eq!(preset.surface(), WindowSurface::Logs);
-                    assert!(!preset.requires_process());
-                    assert_eq!(preset.command_name(), None);
-                }
-                WindowPreset::Board => {
-                    assert_eq!(preset.surface(), WindowSurface::Board);
                     assert!(!preset.requires_process());
                     assert_eq!(preset.command_name(), None);
                 }

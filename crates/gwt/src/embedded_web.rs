@@ -42,7 +42,7 @@ const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 /// imported by `app.js` (directly or transitively).
 #[derive(Clone, Copy)]
 pub struct RootJsModuleAsset {
-    /// Absolute route the module is served at (`/board-surface.js`).
+    /// Absolute route the module is served at (`/logs-surface.js`).
     pub path: &'static str,
     /// Embedded module source.
     pub source: &'static str,
@@ -97,7 +97,6 @@ root_js_modules! {
     "project-page-metadata.js" => "createProjectPageMetadata",
     "migration-modal.js" => "renderMigrationModal",
     "project-clone-modal.js" => "renderProjectCloneModal",
-    "board-surface.js" => "boardEntryMentionsSelf",
     "agent-kanban-surface.js" => "createAgentKanbanSurface",
     "agent-activity-model.js" => "createAgentActivityModel",
     "issue-other-surface.js" => "createIssueOtherSurface",
@@ -266,7 +265,8 @@ root_js_modules! {
     "branches-cleanup-surface.js" => "createBranchesCleanupSurface",
     // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface (board/log
     // state, chat + logs rendering, window mounts) extracted from app.js.
-    "board-logs-surface.js" => "createBoardLogsSurface",
+    "logs-surface.js" => "createLogsSurface",
+    "message-storage.js" => "createMessageStorage",
     // SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Kanban) window surface
     // (knowledge state, Kanban rendering + drawer, window mount) extracted
     // from app.js.
@@ -291,12 +291,10 @@ root_js_modules! {
     // be registered or the ES module load 404s and the splash hangs.
     "agent-avatar.js" => "agentAvatar",
     "agents-surface.js" => "createAgentsSurface",
-    "works-surface.js" => "createWorksSurface",
-    // Imported by app.js and works-surface.js at module top level.
-    "monitor-issues.js" => "monitorIssuePanels",
+    // Imported by task-sessions.js at module top level.
+    "monitor-issues.js" => "issueRecord",
     "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-widths.js" => "installServerWidths",
-    "terminal-text-preview.js" => "createTerminalTextPreview",
 }
 
 /// Embedded payload of a [`StaticAsset`].

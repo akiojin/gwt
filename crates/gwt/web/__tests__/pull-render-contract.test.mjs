@@ -232,20 +232,6 @@ test("Active Work projection receivers commit shared state and reject bypass ren
   }
 });
 
-test("Runtime hook Board receiver commits shared state and rejects bypass rendering", () => {
-  const file = 'crates/gwt/web/app.js';
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const findings = source => scanModule(source, file)
-    .filter(finding => finding.context === '/runtime_hook_event');
-  assert.deepEqual(findings(app), []);
-  for (const bypass of ['document.body.textContent = event.event.kind;',
-    'frontendUnits.boardSurface.handleRuntimeHookEvent(event);']) {
-    const mutated = app.replace('case "runtime_hook_event":', `case "runtime_hook_event": ${bypass}`);
-    assert.notEqual(mutated, app);
-    assert.ok(findings(mutated).length > 0);
-  }
-});
-
 test("Attachment progress receiver commits shared state and rejects bypass rendering", () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const file = 'crates/gwt/web/terminal-attachments.js';
@@ -636,21 +622,6 @@ test("direct named imports follow exported function bodies for at most two modul
     [entry, data + "\nselectValue = external;"],
   ]) assert.ok(inspect(source, module).some(finding => finding.kind === "unresolved-call"));
   assert.ok(scanModule(entry, "entry.js").some(finding => finding.kind === "unresolved-call"));
-});
-
-test("Board receipt data imports reject DOM mutations in their helpers", () => {
-  const source = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8");
-  const dependency = readFileSync(new URL("../board-surface.js", import.meta.url), "utf8");
-  const file = "crates/gwt/web/board-surface.js";
-  const inspect = module => scanModule(source, "crates/gwt/web/board-logs-surface.js", {
-    modules: new Map([[file, module]]), rootName: "applyBoardReceipt",
-  }).filter(finding => finding.context === "/board_entries"
-    && (finding.file === file || source.split("\n")[finding.line - 1].includes("boardEntryMentionsSelf")));
-  assert.deepEqual(inspect(dependency), []);
-  const marker = "export function boardEntryMentionsSelf(entry, selfKeys = []) {";
-  const mutated = dependency.replace(marker, `${marker} document.body.textContent = "bypass";`);
-  assert.notEqual(mutated, dependency);
-  assert.ok(inspect(mutated).some(finding => finding.kind === "dom-write" && finding.file === file));
 });
 
 test("imported function parameter defaults retain the receiver boundary", () => {
@@ -1160,45 +1131,19 @@ test("Knowledge phase completions commit shared state and reject direct renderin
   assert.ok(delegated(appBypass).some(finding => finding.kind.startsWith('dom-')));
 });
 
-test("Board response receipts commit shared data and reject direct rendering", () => {
-  const file = 'crates/gwt/web/board-logs-surface.js';
-  const appFile = 'crates/gwt/web/app.js';
-  const source = readFileSync(new URL('../board-logs-surface.js', import.meta.url), 'utf8');
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  for (const kind of ['board_entries', 'board_history_page', 'board_error']) {
-    const responses = findings => findings.filter(finding =>
-      finding.context.split('/').at(-1).split('|').includes(kind));
-    const local = text => responses(scanModule(text, file, { rootName: 'applyBoardLogsReceiveEvent' }));
-    const delegated = (text, surface = source) => responses(scanModule(text, appFile,
-      { modules: new Map([[file, surface]]) }));
-    assert.deepEqual(local(source), [], kind);
-    assert.deepEqual(delegated(app), [], kind);
-    const receiver = source.indexOf('function applyBoardLogsReceiveEvent(event)');
-    const bypass = source.slice(0, receiver) + source.slice(receiver).replace(`case "${kind}": {`,
-      `case "${kind}": { renderBoard(event.id);`);
-    assert.notEqual(bypass, source);
-    assert.ok(local(bypass).length > 0, kind);
-    assert.ok(delegated(app, bypass).length > 0, kind);
-    const appBypass = app.replace(`case "${kind}":`,
-      `case "${kind}": document.body.textContent = event.kind;`);
-    assert.notEqual(appBypass, app);
-    assert.ok(delegated(appBypass).some(finding => finding.kind.startsWith('dom-')), kind);
-  }
-});
-
 test("Logs live receipts commit shared data and reject direct rendering", () => {
-  const file = 'crates/gwt/web/board-logs-surface.js';
+  const file = 'crates/gwt/web/logs-surface.js';
   const appFile = 'crates/gwt/web/app.js';
-  const source = readFileSync(new URL('../board-logs-surface.js', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../logs-surface.js', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const live = findings => findings.filter(finding =>
     finding.context.split('/').at(-1).split('|').includes('log_entry_appended'));
-  assert.deepEqual(live(scanModule(source, file, { rootName: 'applyBoardLogsReceiveEvent' })), []);
+  assert.deepEqual(live(scanModule(source, file, { rootName: 'applyLogsReceiveEvent' })), []);
   assert.deepEqual(live(scanModule(app, appFile, { modules: new Map([[file, source]]) })), []);
   const bypass = source.replace('case "log_entry_appended":',
     'case "log_entry_appended": renderLogs(event.id);');
   assert.notEqual(bypass, source);
-  assert.ok(live(scanModule(bypass, file, { rootName: 'applyBoardLogsReceiveEvent' }))
+  assert.ok(live(scanModule(bypass, file, { rootName: 'applyLogsReceiveEvent' }))
     .some(finding => finding.kind.startsWith('dom-')));
   assert.ok(live(scanModule(app, appFile, { modules: new Map([[file, bypass]]) }))
     .some(finding => finding.kind.startsWith('dom-')));
@@ -1210,17 +1155,17 @@ test("Logs live receipts commit shared data and reject direct rendering", () => 
 });
 
 test("Logs snapshot receipts commit shared data and reject direct rendering", () => {
-  const file = 'crates/gwt/web/board-logs-surface.js';
+  const file = 'crates/gwt/web/logs-surface.js';
   const appFile = 'crates/gwt/web/app.js';
-  const source = readFileSync(new URL('../board-logs-surface.js', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../logs-surface.js', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const snapshots = findings => findings.filter(finding =>
     finding.context.split('/').at(-1).split('|').includes('log_entries'));
-  assert.deepEqual(snapshots(scanModule(source, file, { rootName: 'applyBoardLogsReceiveEvent' })), []);
+  assert.deepEqual(snapshots(scanModule(source, file, { rootName: 'applyLogsReceiveEvent' })), []);
   assert.deepEqual(snapshots(scanModule(app, appFile, { modules: new Map([[file, source]]) })), []);
   const bypass = source.replace('case "log_entries": {', 'case "log_entries": { renderLogs(event.id);');
   assert.notEqual(bypass, source);
-  assert.ok(snapshots(scanModule(bypass, file, { rootName: 'applyBoardLogsReceiveEvent' }))
+  assert.ok(snapshots(scanModule(bypass, file, { rootName: 'applyLogsReceiveEvent' }))
     .some(finding => finding.kind.startsWith('dom-')));
   assert.ok(snapshots(scanModule(app, appFile, { modules: new Map([[file, bypass]]) }))
     .some(finding => finding.kind.startsWith('dom-')));
@@ -1233,16 +1178,16 @@ test("Logs snapshot receipts commit shared data and reject direct rendering", ()
 });
 
 test("Logs error receipts commit shared data and reject direct rendering", () => {
-  const file = 'crates/gwt/web/board-logs-surface.js';
+  const file = 'crates/gwt/web/logs-surface.js';
   const appFile = 'crates/gwt/web/app.js';
-  const source = readFileSync(new URL('../board-logs-surface.js', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../logs-surface.js', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const errors = findings => findings.filter(finding => /(?:\/|\|)log_error$/.test(finding.context));
-  assert.deepEqual(errors(scanModule(source, file, { rootName: 'applyBoardLogsReceiveEvent' })), []);
+  assert.deepEqual(errors(scanModule(source, file, { rootName: 'applyLogsReceiveEvent' })), []);
   assert.deepEqual(errors(scanModule(app, appFile, { modules: new Map([[file, source]]) })), []);
   const bypass = source.replace('case "log_error": {', 'case "log_error": { renderLogs(event.id);');
   assert.notEqual(bypass, source);
-  assert.ok(errors(scanModule(bypass, file, { rootName: 'applyBoardLogsReceiveEvent' }))
+  assert.ok(errors(scanModule(bypass, file, { rootName: 'applyLogsReceiveEvent' }))
     .some(finding => finding.kind.startsWith('dom-')));
   assert.ok(errors(scanModule(app, appFile, { modules: new Map([[file, bypass]]) }))
     .some(finding => finding.kind.startsWith('dom-')));
@@ -1270,17 +1215,6 @@ test("Close Project receiver commits shared data and rejects direct rendering", 
   }
 });
 
-
-test("Board destination receiver commits shared state and rejects direct rendering", () => {
-  const file = 'crates/gwt/web/board-logs-surface.js';
-  const source = readFileSync(new URL('../board-logs-surface.js', import.meta.url), 'utf8');
-  const options = { rootName: 'applyProjectBoardConfigEventToBoard' };
-  assert.deepEqual(scanModule(source, file, options), []);
-  const bypass = source.replace('function applyProjectBoardConfigEventToBoard(event) {',
-    'function applyProjectBoardConfigEventToBoard(event) { renderBoard("board");');
-  assert.notEqual(bypass, source);
-  assert.ok(scanModule(bypass, file, options).some(finding => finding.kind.startsWith('dom-')));
-});
 
 test("folder picker receiver commits shared state and rejects direct rendering", () => {
   const file = 'crates/gwt/web/project-clone-modal.js';

@@ -188,7 +188,6 @@ fn frontend_bundle_source() -> &'static str {
         "\n",
         include_str!("../web/frontend-route.js"),
         "\n",
-        include_str!("../web/board-surface.js"),
         "\n",
         include_str!("../web/agent-kanban-surface.js"),
         "\n",
@@ -220,9 +219,10 @@ fn frontend_bundle_source() -> &'static str {
         // SPEC-3064 Phase 3 (E6b) — branch cleanup moved out of app.js.
         include_str!("../web/branches-cleanup-surface.js"),
         "\n",
-        // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface moved out
+        // SPEC-3064 Phase 3 (E6c) — Logs window surface moved out
         // of app.js.
-        include_str!("../web/board-logs-surface.js"),
+        include_str!("../web/logs-surface.js"),
+        include_str!("../web/message-storage.js"),
         "\n",
         // SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Kanban) window
         // surface moved out of app.js.
@@ -744,8 +744,7 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
     let html = frontend_bundle_source();
     // The initial-fit reservation must dispatch to completeInitialFitHandshake,
     // including when rAF stalls, keeping the handshake gated on real layout (see helper
-    // below). Works caches keep a layout box while hidden; ordinary hidden
-    // windows still wait for reveal. Inlining replay before fit would
+    // below). Hidden windows wait for reveal. Inlining replay before fit would
     // defeat the bounded output queue (CodeRabbit PR #2693 concern).
     let create_runtime_handshake = regex::Regex::new(
             r#"(?s)isReady: false,[\s\S]*?handshakeAttempts: 0,[\s\S]*?\};\s*terminalMap\.set\(windowId, runtime\);\s*if \(typeof reconcileAttachmentProgress === "function"\) reconcileAttachmentProgress\(\);\s*decoderMap\.set\(windowId, new TextDecoder\(\)\);[\s\S]*?scheduleInitialFitHandshake\(windowId\);\s*if \(replacedSession\) requestSocketSnapshots\(\);\s*return runtime;"#,
@@ -755,10 +754,9 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
             r#"(?s)function scheduleInitialFitHandshake\(windowId\) \{[\s\S]*?runtime\.initialFitCancel = scheduleTerminalInitialFit\(\(\) => \{\s*runtime\.initialFitCancel = null;\s*if \(terminalMap\.get\(windowId\) === runtime\) completeInitialFitHandshake\(windowId\);"#,
         )
         .expect("valid regex");
-    // The helper must (a) bail on hidden windows outside the measurable
-    // Works cache layout, and (b) mark ready only after activation succeeds.
+    // The helper must (a) bail on hidden windows, and (b) mark ready only after activation succeeds.
     let handshake_helper = regex::Regex::new(
-            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!runtime \|\| runtime\.isReady\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!\(worksHost && worksSurface\?\.contains\(windowId\)\) && !canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?const activation = runTerminalActivationSequence\(\{[\s\S]*?\}\);\s*if \(!activation\.ran\) \{[\s\S]*?retryInitialFitHandshake\(windowId, runtime,[\s\S]*?return;[\s\S]*?\}\s*runtime\.handshakeAttempts = 0;\s*runtime\.isReady = true;[\s\S]*?if \(pendingSnapshotMap\.has\(windowId\)\) \{\s*runtime\.snapshotWriteCoordinator\.start\(\);\s*\}[\s\S]*?terminalOutputBatcher\.schedulePending\(windowId\);"#,
+            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!runtime \|\| runtime\.isReady\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?const activation = runTerminalActivationSequence\(\{[\s\S]*?\}\);\s*if \(!activation\.ran\) \{[\s\S]*?retryInitialFitHandshake\(windowId, runtime,[\s\S]*?return;[\s\S]*?\}\s*runtime\.handshakeAttempts = 0;\s*runtime\.isReady = true;[\s\S]*?if \(pendingSnapshotMap\.has\(windowId\)\) \{\s*runtime\.snapshotWriteCoordinator\.start\(\);\s*\}[\s\S]*?terminalOutputBatcher\.schedulePending\(windowId\);"#,
         )
         .expect("valid regex");
     // Hidden → visible activation path also needs to drive the
@@ -787,7 +785,7 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
         );
     assert!(
             handshake_helper.is_match(html),
-            "expected completeInitialFitHandshake to defer ordinary hidden windows, permit measurable Works caches, and only set isReady=true after activation succeeds (FR-057)",
+            "expected completeInitialFitHandshake to defer hidden windows, and only set isReady=true after activation succeeds (FR-057)",
         );
     assert!(
             reveal_completes_handshake.is_match(html),
@@ -829,7 +827,7 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
     // resize-recovers-on-move signature documented in
     // .gwt/work/memory.md 2026-05-13.
     let layout_box_gate = regex::Regex::new(
-            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!\(worksHost && worksSurface\?\.contains\(windowId\)\) && !canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!terminalContainerHasLayoutBox\(windowId\)\) \{\s*retryInitialFitHandshake\(windowId, runtime,[\s\S]*?\);\s*return;\s*\}"#,
+            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!terminalContainerHasLayoutBox\(windowId\)\) \{\s*retryInitialFitHandshake\(windowId, runtime,[\s\S]*?\);\s*return;\s*\}"#,
         )
         .expect("valid regex");
     assert!(
@@ -1469,22 +1467,13 @@ fn embedded_web_agent_color_styles_define_palette_and_accent_surfaces() {
 }
 
 #[test]
-fn embedded_web_agent_color_is_bound_for_windows_wizard_and_board() {
+fn embedded_web_agent_color_is_bound_for_windows_and_wizard() {
     let html = frontend_bundle_source();
 
     assert!(
         html.contains("if (windowData.agent_color)")
             && html.contains("element.dataset.agentColor = windowData.agent_color"),
         "expected embedded bundle to bind workspace window colors from windowData.agent_color",
-    );
-    let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
-    assert!(
-        timeline.contains(r#""data-agent-color": entry.agent_color || undefined"#),
-        "expected embedded bundle to bind board cards from entry.agent_color",
-    );
-    assert!(
-        timeline.contains(r#"entry.agent_color && <span className="agent-dot" />"#),
-        "expected embedded bundle to render board entry agent dots when agent_color is present",
     );
     assert!(
         include_str!("../web-react/src/surfaces/LaunchWizard.jsx")
@@ -1579,7 +1568,6 @@ fn embedded_web_window_role_badges_identify_every_window_surface() {
         "Environment variables",
         "Logs",
         "Issue",
-        "Board",
     ] {
         assert!(
             js.contains(label),
@@ -2033,7 +2021,6 @@ fn embedded_web_root_js_module_registry_covers_app_imports() {
         "/branch-cleanup-modal.js",
         "/close-project-confirm-modal.js",
         "/migration-modal.js",
-        "/board-surface.js",
         "/update-cta.js",
         "/theme-manager.js",
         "/theme-toggle.js",
@@ -2306,111 +2293,6 @@ fn embedded_web_knowledge_bridge_correlates_detail_selection_without_resetting_r
     );
 }
 
-#[test]
-fn embedded_web_board_surface_uses_cache_backed_contract() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("board-root"),
-        "expected Board root scaffold in embedded html",
-    );
-    assert!(
-        html.contains("load_board"),
-        "expected Board load event in embedded html",
-    );
-    assert!(
-        html.contains("post_board_entry"),
-        "expected Board post event in embedded html",
-    );
-    assert!(
-        html.contains("runtime_hook_event") && html.contains("coordination_event"),
-        "expected Board surface to react to live coordination hook events",
-    );
-}
-
-#[test]
-fn embedded_web_board_composer_textarea_keeps_scroll_surface_marker() {
-    // SPEC-2008 FR-032 retired the per-class wheel whitelist; the
-    // `.board-scroll-surface` marker is now informational only but is
-    // still applied to the composer textarea so any future Board-specific
-    // styling can hang off it without reintroducing the whitelist.
-    let js = root_js_module_source("/react/islands.js");
-
-    assert!(
-        js.contains("board-textarea board-scroll-surface"),
-        "expected Board composer textarea to retain its scroll surface marker class",
-    );
-}
-
-#[test]
-fn embedded_web_board_surface_uses_chat_first_layout() {
-    let timeline = root_js_module_source("/react/islands.js");
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("board-chat-shell")
-            && html.contains("board-timeline-scroll")
-            && html.contains("board-composer-bar"),
-        "expected Board scaffold to be a chat timeline with a bottom-fixed composer",
-    );
-    assert!(
-        timeline.contains("board-message ${") && timeline.contains("board-replies"),
-        "expected Board entries to render as threads of posts and their replies",
-    );
-    assert!(
-        html.contains("board-works") && !html.contains("board-side-pane"),
-        "expected the Works column, not the old dashboard sidebar, beside the timeline",
-    );
-}
-
-#[test]
-fn embedded_web_board_surface_exposes_audience_reply_and_notification_ui() {
-    let timeline = root_js_module_source("/react/islands.js");
-    let html = frontend_bundle_source();
-
-    assert!(
-        timeline.contains("For you (${")
-            && timeline.contains("board-audience-badge")
-            && timeline.contains("board-reply-button")
-            && timeline.contains("board-reply-box")
-            && timeline.contains("board-reply-quote")
-            && html.contains("showBoardMentionNotification"),
-        "expected Board UI to expose mention audience, reply, quote, and notification affordances",
-    );
-}
-
-#[test]
-fn embedded_web_board_surface_does_not_render_workspace_or_planning_cards() {
-    // SPEC-3064 Phase 3 (E6c): the Board mount moved into the board & logs
-    // surface module (mountBoardWindow), so the render block is anchored on
-    // the extracted function instead of the app.js dispatch.
-    let html = frontend_bundle_source();
-    let board_block = html
-        .split("function mountBoardWindow(")
-        .nth(1)
-        .and_then(|tail| tail.split("function mountLogsWindow(").next())
-        .expect("board render block");
-
-    let frame = include_str!("../web-react/src/surfaces/BoardFrame.jsx");
-    assert!(
-        board_block.contains("mountIsland(\"board-frame\"")
-            && frame.contains("board-chat-shell")
-            && frame.contains("board-timeline")
-            && frame.contains("board-composer"),
-        "expected Board surface to remain a chat/event log",
-    );
-    assert!(
-        [
-            "Planning Session",
-            "workspace-card",
-            "active_work_projection"
-        ]
-        .iter()
-        .all(|retired| !board_block.contains(retired) && !frame.contains(retired)),
-        "expected Board surface not to render Workspace or Planning Session cards",
-    );
-}
-
 /// SPEC-2359 Phase W-12 Slice 3 (FR-351): the sidebar Active Works overview
 /// is removed and the Work surface (Workspace Overview / Kanban) is now the
 /// single home for Work lifecycle. The legacy sidebar render entrypoints and
@@ -2526,96 +2408,6 @@ fn embedded_web_board_entry_ids_are_diagnostics_only() {
         !root_js_module_source("/issue-other-surface.js")
             .contains("said(event.kind, event.updated_at, event.board_entry_id"),
         "raw Board entry ids must not leak into lifecycle titles or metadata",
-    );
-}
-
-#[test]
-fn embedded_web_board_threads_share_one_left_edge() {
-    // board-window FR-038: a thread reads top to bottom, whoever wrote it.
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains(".board-replies {"),
-        "expected replies to be indented under the post they answer",
-    );
-    assert!(
-        !html.contains(".board-message.user {") && !html.contains(".board-message.agent {"),
-        "Board posts must not move sideways by author",
-    );
-}
-
-#[test]
-fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
-    // SPEC-2963: the body is authored in Markdown and rendered from the
-    // host's typed Markdown tree (SPEC #5016 AC-019); only the plaintext fallback keeps
-    // pre-wrap to preserve author-provided newlines.
-    let html = frontend_bundle_source();
-    let plaintext_block = {
-        let start = html
-            .find(".board-message-body.is-plaintext {")
-            .expect("expected Board plaintext-fallback CSS block");
-        let rest = &html[start..];
-        let end = rest.find('}').expect("expected CSS block end");
-        &rest[..=end]
-    };
-
-    assert!(
-        plaintext_block.contains("white-space: pre-wrap"),
-        "Board plaintext fallback must preserve newlines, got: {plaintext_block}",
-    );
-    let timeline = include_str!("../web-react/src/surfaces/BoardTimeline.jsx");
-    assert!(
-        timeline.contains(r#"<MarkdownTree className="board-message-body" nodes={content.nodes}"#),
-        "Board body must render via the shared Markdown renderer",
-    );
-    assert!(
-        timeline.contains(r#"className="board-message-title">{entry.title}"#),
-        "Board card must render the optional post title",
-    );
-    assert!(
-        html.contains(".board-message-title {"),
-        "Board title styling must exist",
-    );
-}
-
-#[test]
-fn embedded_web_board_composer_is_body_first_and_resets_after_post() {
-    let html = frontend_bundle_source();
-    let composer_snippet = include_str!("../web-react/src/surfaces/BoardComposer.jsx");
-
-    assert!(
-        composer_snippet.contains("Share with agents and the Project Manager."),
-        "expected Board composer to expose body-first posting copy",
-    );
-    assert!(
-        html.contains("pendingSubmit: null")
-            && html.contains("existingEntryIds: new Set")
-            && html.contains("const pendingSubmit = state.pendingSubmit;")
-            && html.contains("const completedSubmit = Boolean(postedEntry)")
-            && html.contains("!pendingSubmit.existingEntryIds.has(entry.id)")
-            && html.contains("state.composerBody = \"\";")
-            && html.contains("state.pendingSubmit = null;")
-            && html.contains("state.pendingSelfPostScroll = true;"),
-        "expected Board post success to clear drafts only after matching submitted entry appears",
-    );
-    assert!(
-        !composer_snippet.contains("Post update")
-            && !composer_snippet.contains("Topics</span>")
-            && !composer_snippet.contains("Owners</span>"),
-        "expected Board composer to keep kind/topics/owners out of the primary posting path",
-    );
-}
-
-#[test]
-fn embedded_web_board_composer_shift_enter_submits_without_ime_conflict() {
-    let composer = include_str!("../web-react/src/surfaces/BoardComposer.jsx");
-    assert!(
-        composer.contains("event.key === \"Enter\"")
-            && composer.contains("event.shiftKey")
-            && composer.contains("event.nativeEvent.isComposing")
-            && composer.contains("event.preventDefault()")
-            && composer.contains("onKeyDown={submitOnShiftEnter(onSubmit)}"),
-        "expected Shift+Enter to submit while guarding IME composition",
     );
 }
 
@@ -2836,10 +2628,9 @@ fn embedded_web_frontend_units_group_stateful_surfaces() {
                 && html.contains("projectWorkspaceShell,")
                 && html.contains("workspaceWindowManager,")
                 && html.contains("terminalHost,")
-                && html.contains("boardSurface,")
                 && html.contains("logsSurface,")
                 && html.contains("knowledgeSettingsSurface,"),
-            "expected frontend unit registry to expose the extracted transport, workspace, terminal, wizard, Board, Logs, and knowledge/settings surfaces",
+            "expected frontend unit registry to expose the extracted transport, workspace, terminal, Logs, and knowledge/settings surfaces",
         );
     assert!(
         !html.contains("window.__POC__"),
@@ -2976,7 +2767,6 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
     let html = frontend_styles_bundle();
 
     let panel_surfaces = [
-        ".surface-board",
         ".surface-logs",
         ".surface-knowledge",
         ".surface-mock",
@@ -2985,11 +2775,11 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
 
     for (anchor, role) in [
         (
-            ".workspace-window.surface-board,",
+            ".workspace-window.surface-logs,",
             "workspace-window background",
         ),
-        (".surface-board .titlebar,", "titlebar background"),
-        (".surface-board .window-body,", "window-body background"),
+        (".surface-logs .titlebar,", "titlebar background"),
+        (".surface-logs .window-body,", "window-body background"),
     ] {
         let rule_start = html
             .find(anchor)
@@ -3100,16 +2890,10 @@ fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
         "expected the Tasks window to compose the split primitive so split layouts share it",
     );
 
-    let scroll_adopters = [
-        (
-            include_str!("../web-react/src/surfaces/IssueDetail.jsx"),
-            "knowledge-detail-scroll workspace-scroll",
-        ),
-        (
-            include_str!("../web-react/src/surfaces/BoardFrame.jsx"),
-            "board-timeline-scroll board-scroll-surface workspace-scroll",
-        ),
-    ];
+    let scroll_adopters = [(
+        include_str!("../web-react/src/surfaces/IssueDetail.jsx"),
+        "knowledge-detail-scroll workspace-scroll",
+    )];
     for (source, needle) in scroll_adopters {
         assert!(
                 source.contains(needle),
@@ -3204,10 +2988,10 @@ fn embedded_web_window_surface_enum_aligns_with_js_preset_surface() {
 
     let pairs: &[(WindowSurface, &str)] = &[
         (WindowSurface::Terminal, "terminal"),
+        // Nothing draws the Board any more; saved Board windows are dropped.
         // Branches and Work redirect to Knowledge in JS. Their enum variants
         // remain for persisted backend compatibility without a separate UI.
         (WindowSurface::Profile, "profile"),
-        (WindowSurface::Board, "board"),
         (WindowSurface::Logs, "logs"),
         (WindowSurface::Knowledge, "knowledge"),
         (WindowSurface::Index, "index"),

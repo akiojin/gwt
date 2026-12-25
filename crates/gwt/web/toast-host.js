@@ -126,7 +126,6 @@ export function createToastStack({
       title: String(notice?.title || ""), dismissible: notice?.dismissible !== false,
       message: notice?.message == null ? null : String(notice.message),
       source: notice?.source ? String(notice.source) : null,
-      agent: notice?.agent ?? null,
     };
     rows.update(items => {
       const retained = items.filter(item => toastId === null || item.toastId !== toastId);

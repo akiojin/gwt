@@ -40,7 +40,6 @@ node_check crates/gwt/web/repository-screen.js
 node_check crates/gwt/web/branch-cleanup-modal.js
 node_check crates/gwt/web/migration-modal.js
 node_check crates/gwt/web/project-clone-modal.js
-node_check crates/gwt/web/board-surface.js
 node_check crates/gwt/web/agent-kanban-surface.js
 node_check crates/gwt/web/agent-activity-model.js
 node_check crates/gwt/web/issue-other-surface.js
@@ -70,7 +69,8 @@ node_check crates/gwt/web/project-index-search-surface.js
 node_check crates/gwt/web/settings-surface.js
 node_check crates/gwt/web/launch-wizard-surface.js
 node_check crates/gwt/web/branches-cleanup-surface.js
-node_check crates/gwt/web/board-logs-surface.js
+node_check crates/gwt/web/logs-surface.js
+node_check crates/gwt/web/message-storage.js
 node_check crates/gwt/web/knowledge-kanban-surface.js
 node_check crates/gwt/web/profile-window-surface.js
 node_check crates/gwt/web/project-shell-surface.js

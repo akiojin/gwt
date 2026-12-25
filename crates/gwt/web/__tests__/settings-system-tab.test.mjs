@@ -24,7 +24,7 @@ test("Settings opens on General with the machine tabs first, then tools and the 
   const groups = [...body.querySelectorAll(".settings-tab-group")].map(group =>
     [...group.querySelectorAll('[role="tab"]')].map(tab => tab.textContent));
   assert.deepEqual(groups, [
-    ["General", "PM", "Work", "Environment variables", "Notifications & Board", "Measurement", "System"],
+    ["General", "PM", "Work", "Environment variables", "Notifications & messages", "Measurement", "System"],
     ["Custom Agents", "Agent Backends", "Usage & Limits"],
     ["This project", "Team"],
   ]);
@@ -154,12 +154,12 @@ test("an agent's share of the computer is a preset, with numbers only under Cust
   assert.deepEqual(sent.at(-1), { kind: "update_system_settings", language: "ja", codex_trust_managed_hooks: false });
 });
 
-test("Slack and Teams are not offered; a Board still kept there names it and can come back", () => {
+test("Slack and Teams are not offered; messages still kept there name it and can come back", () => {
   const { surface, show, body, sent } = createSettings();
   surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "local" });
   show(body);
   const board = () => panel(body, "board").querySelector(".settings-card");
-  assert.match(board().textContent, /Posts are kept on this computer/);
+  assert.match(board().textContent, /messages are kept on this computer/);
   assert.equal(board().querySelector("button, select, input"), null);
   assert.ok(!sent.some(message => message.kind === "get_board_auth_status"));
   surface.applySystemSettingsEvent({ kind: "system_settings", board_provider: "teams", language: "ja" });

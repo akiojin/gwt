@@ -31,7 +31,7 @@ Agent workspace を materialize するために worktree を使いますが、�
   会話の場所で、各プロジェクトはそれぞれのブラウザタブで開きます。共通ヘッダーから
   PM、Notifications、Projects、Environments へ移動でき、Settings は
   **Menu** の中にあります。プロジェクトのページでは、レールから Themes、Issues、
-  Agents、Board、Settings、診断用の画面を開きます。[画面構成](#画面構成) と
+  Agents、Settings、診断用の画面を開きます。[画面構成](#画面構成) と
   [用語集](#用語集) を参照してください。
 - **Execution environments** — プロジェクトの画面と開始画面のヘッダーの
   Environments から、エージェントが使う実行環境を確認できます。Accounts では、プロバイダーのアカウントごとの使用率・
@@ -285,10 +285,10 @@ gwt の画面では次の用語を使います。括弧内は #7007 の GUI 設�
 | **Account**（アカウント） | ツールが使うサインイン済みのプロバイダーアカウント。使用率・リセット時刻・制限状態とともに **Accounts** に並びます。 |
 | **Execution environment**（実行環境） | アカウントと、そこへ到達するツールの組。プロジェクトは実行環境を優先順に並べ、使える最初のものでセッションを始めます。 |
 | **Session**（セッション） | ある Issue でエージェントを 1 回ターミナル上で動かしたもの。 |
-| **Board**（掲示板） | エージェントとあなたの投稿（状況・判断・引き継ぎ・詰まり）の記録。作業を管理する場所ではなく記録です。 |
+| **Board**（掲示板） | エージェントと PM が互いに書いた状況・判断・引き継ぎ・詰まりの記録。専用の画面はなく、プロジェクトの **Logs** に **Messages** として並びます。 |
 | **Notifications**（通知） | 対応が必要な出来事。ヘッダーから開きます。 |
 | **Issues runtime** | 準備のできた Issue を選んでエージェントを起動する背景の仕組み。**Settings → This project** で設定します。 |
-| **Reports** | プロジェクトについての PM の状況報告。ホームの会話ではなくプロジェクトの **Board** に並び、会話には返答・判断・完了の要点だけを残します。 |
+| **Reports** | プロジェクトについての PM の状況報告。ホームの会話ではなくプロジェクトの **Logs** に並び、会話には返答・判断・完了の要点だけを残します。 |
 
 ## 使い方
 
@@ -369,11 +369,11 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
   **Projects awaiting shutdown** の一覧があります。プロジェクトは新しいブラウザタブで
   開きます。
 - **プロジェクトのページ**（`/p/<project-hash>`） — レールで **Themes**、
-  **Issues**、**Agent history**、**Board**、**Settings** を選び、その下に **Logs**、**Index**、
+  **Issues**、**Agent history**、**Settings** を選び、その下に **Logs**、**Index**、
   **Env vars** があります。PM の管理は **Settings → PM** で行います。**Themes** はテーマと
   その配下の Issue を一覧します。**Issues** は Issue のボードで、Issue ごとの詳細と
   エージェントの出力を表示します。**Agent history** でこのプロジェクトの
-  担当履歴と予定を確認できます。**Board** はエージェント・PM・あなたの投稿の記録で、PM の報告もここに並びます。
+  担当履歴と予定を確認できます。**Logs** にはエージェントと PM が互いに書いた連絡が並び、PM の報告もここで読めます。
   稼働中のエージェント端末は **Monitor** に並びます。
 - **Execution environments** — プロジェクトのセッションが起動する実行環境です。
   **Accounts** は登録済みのプロバイダーアカウントごとに、使用率・リセット時刻・
@@ -996,7 +996,7 @@ signal で停止できます。
 ## Agent Workflow
 
 1. プロジェクトを開く、GitHub から clone する、または前回のプロジェクトを復元する
-2. `Board`、`Issue`、Knowledge search surface で現在の作業、
+2. `Logs`、`Issue`、Knowledge search surface で現在の作業、
    関連 owner、過去の判断を把握する
 3. 新しい作業はホームで PM に相談します。設計が必要な作業は GitHub Issue に
    `gwt-spec` ラベルを付け、SPEC を記録します。
@@ -1011,7 +1011,6 @@ signal で停止できます。
 主なウィンドウ:
 
 - `Agent` — Open Workspace / Issues / Launch Agent から作成される実 coding-agent process window
-- `Board` — reasoning と coordination のための user / agent shared timeline
 - `Issue` — semantic search、detail pane、design-required tag、Launch Agent handoff
   を備えた cache-backed Work Item Knowledge Bridge。legacy `SPEC` window も同じ
   Work Item view を開きます。Issues が自動起動した Agent は、
@@ -1066,14 +1065,10 @@ signal で停止できます。
 終わります。`daemon.stop_seats` operation で、まとめて止めることもできます。
 既定ではオフで、Windows ではまだ効きません。
 
-`Agent` は coding agent セッション用の実プロセスウィンドウです。`Board` は
-Agent が status、decision、handoff、request を外部化する coordination surface です。
+`Agent` は coding agent セッション用の実プロセスウィンドウです。Board は
+Agent が status、decision、handoff、request を書く場所で、その連絡はプロジェクトの Logs で読めます。
 Work Item Knowledge Bridge は frontend から GitHub API response を直接描画せず、
 ローカル Issue cache と semantic index を使います。
-
-Board は各ウィンドウで最大1,000件を保持します。先頭までスクロールするか
-`Load earlier entries` を選ぶと、古い投稿を再取得できます。過去の履歴を閲覧中は
-`Back to latest entries` で最新の更新へ戻れます。
 
 エージェントの登録はありません。作業を始める時に、gwt がアカウントの順に、ツールと、枠に余裕のあるアカウントを選びます。
 **Settings → Work** には、この端末で同時に進める作業の数（全プロジェクトで 1 つ）と、Project Manager と全部の作業に共通の速さがあります。
@@ -2482,7 +2477,7 @@ project 固有の規約を明示的に渡すには、
 
 ## サーフェス操作
 
-- プロジェクトのページでは、レールから **Themes**、**Issues**、**Agent history**、**Board**、**Settings** を選びます。ヘッダーの **PM**、**Projects**、**Environments**、**Menu ▾ → Settings** はどのページでも同じです（[画面構成](#画面構成) を参照）。
+- プロジェクトのページでは、レールから **Themes**、**Issues**、**Agent history**、**Settings** を選びます。ヘッダーの **PM**、**Projects**、**Environments**、**Menu ▾ → Settings** はどのページでも同じです（[画面構成](#画面構成) を参照）。
 - **Themes** は、プロジェクトのテーマ（sub-issue を持つ GitHub Issue と、ホームの会話から PM が記録したテーマ）を一覧します。依頼や決定をすると、PM が追加の操作なしにテーマ（`gwt-theme` ラベル付きの GitHub Issue）として記録するか、既存のテーマに追記します。テーマにしたくないものは PM にそう伝えてください。記録されたテーマには **Source of this theme** が表示され、**Show in conversation** で元のメッセージを PM の会話で開けます。作業の単位を Issue として登録すると、PM はそのままテーマの配下に付けます。テーマの無い Issue を後から付けることや、別のテーマに付けた Issue の移動は、PM に伝えてください。各行には、テーマ配下の課題数と完了数を GitHub の集計どおりに表示します。テーマを選ぶと配下の課題が並び、課題を選ぶと Issues で開きます。**Issues completed today** は、gwt が今日取り込んだ Close の件数です。**Delete theme** は確認のあとで、テーマの GitHub Issue を not planned で閉じます。配下の課題は残り、GitHub で Issue を開き直すとテーマが戻ります。
 - **Logs**・**Index**・**Env vars** はサイドバーの各項目から直接開けます。高さが足りないときはサイドバーを縦にスクロールします。個別エージェントの停止・再起動は既存の操作から実行できます。
 - フッターに担当の Project Manager の名前が表示されます。ヘッダーの **PM** から判断待ちを、**Settings → PM** から PM の設定と端末を開けます。
@@ -2581,13 +2576,12 @@ test で検証されます。
 
 | 組合せ | 動作 |
 | --- | --- |
-| `⌘B` | Board サーフェスを focus |
 | `⌘G` | Issues サーフェスを focus |
 | `⌘L` | Logs サーフェスを focus |
 | `⌘?` | Hotkey Overlay (cheat sheet) を toggle |
 | `Esc` | 開いている Overlay / Drawer / Dropdown を閉じる |
 
-プロジェクトのレールには **Themes**、**Issues**、**Agent history**、**Board**、**Settings**、
+プロジェクトのレールには **Themes**、**Issues**、**Agent history**、**Settings**、
 **Logs**、**Index**、**Env vars** が並びます。選択した画面は固定ペインに表示します。Status Strip は
 コンテンツ領域の下に表示します。その他の操作はレールまたはホットキーから使えます。
 

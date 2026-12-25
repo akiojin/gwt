@@ -100,6 +100,17 @@ test("a task that could not start goes back into the queue from here", () => {
   at.close();
 });
 
+test("the agent shortcut begins with that agent's terminal, once", () => {
+  const at = page({ windows: [agentWindow("w1"), agentWindow("w2", { agent_id: "codex" })] });
+  at.screen.open(7, { windowId: "w2", terminal: true });
+  at.screen.setHost(at.host);
+  assert.equal(at.terminals.at(-1)?.id, "w2");
+  at.screen.open(7, { windowId: "w1" });
+  assert.deepEqual(at.calls.filter(call => String(call).startsWith("back")), ["back w2"]);
+  assert.equal(at.terminals.length, 1, "a link without it begins with the conversation");
+  at.close();
+});
+
 test("a link to one of a task's agents begins with that agent", () => {
   const at = page({ windows: [agentWindow("w1"), agentWindow("w2", { agent_id: "codex" })] });
   at.screen.open(7, { title: "Output tabs", windowId: "w2" });

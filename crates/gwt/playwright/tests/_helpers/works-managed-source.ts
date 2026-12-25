@@ -13,7 +13,7 @@ import { gotoLiveGwt } from "./live-gwt";
 import { linkSharedRuntime, unlinkSharedRuntime } from "./shared-runtime-link.mjs";
 
 const WAIT = 30_000;
-const assets = ["app.js", "works-surface.js", "terminal-viewport-reflow.js", "terminal-text-preview.js", "styles/tokens.css"];
+const assets = ["app.js", "task-screen.js", "terminal-viewport-reflow.js", "styles/tokens.css"];
 const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
 // Read only the captured PID. Recorder timestamps and kill(pid, 0) are not birth identity.

@@ -303,7 +303,7 @@ test("app.js feeds the Issue surface from the shared Work projection and helpers
 });
 
 
-test("Issue detail uses the related agent name with provider context", async (t) => {
+test("Issue detail keeps the recorded agent name with provider context", async (t) => {
   const fixture = await makeFixture();
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)]);

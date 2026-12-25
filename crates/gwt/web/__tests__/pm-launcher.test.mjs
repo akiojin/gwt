@@ -16,7 +16,6 @@ import { parseHTML } from "linkedom";
 import { shouldShowWindowWorktreeBadge } from "../window-worktree-form.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { projectManagerState } from "../pm-settings-panel.js";
-import { projectPm } from "../app-chrome.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
@@ -27,33 +26,26 @@ const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
 test("Issue #3823: PM titles use only their own typed operation activity", () => {
   const definitions = ["windowDisplayTitle", "windowTitleTooltip"].map(name =>
     appJs.match(new RegExp(`      function ${name}\\([^]*?\\n      \\}`))[0]).join("\n");
-  let roster = { project_key: "p1", revision: "1", members: [] };
-  const { title, tooltip } = new Function("PM_WINDOW_TITLE", "projectPm", "rosterModel", `${definitions};
-    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager", projectPm, { read: () => roster });
+  const { title, tooltip } = new Function("PM_WINDOW_TITLE", `${definitions};
+    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager");
   const foreign = {
     is_pm: true, agent_name: "Maple", title: "Another agent failed",
     dynamic_title: "Board: workspace.ensure refused", purpose_title: "Fix worker",
     dynamic_title_detail: "Other agent's blocked report", status: "error",
   };
-  assert.equal(title(foreign), "Project Manager · Maple — Starting");
+  assert.equal(title(foreign), "Project Manager — Starting");
   assert.equal(tooltip(foreign), title(foreign), "a tooltip must not reintroduce worker text");
-  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager · Maple — Reconciling");
-  assert.equal(title({ ...foreign, pm_activity: "driving_pr" }), "Project Manager · Maple — Driving PRs");
-  assert.equal(title({ ...foreign, pm_activity: "registering_issue" }), "Project Manager · Maple — Registering issues");
-  assert.equal(title({ ...foreign, pm_activity: "deciding" }), "Project Manager · Maple — Making a decision");
-  assert.equal(title({ ...foreign, pm_activity: "waiting" }), "Project Manager · Maple — Waiting for work");
+  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager — Reconciling");
+  assert.equal(title({ ...foreign, pm_activity: "driving_pr" }), "Project Manager — Driving PRs");
+  assert.equal(title({ ...foreign, pm_activity: "registering_issue" }), "Project Manager — Registering issues");
+  assert.equal(title({ ...foreign, pm_activity: "deciding" }), "Project Manager — Making a decision");
+  assert.equal(title({ ...foreign, pm_activity: "waiting" }), "Project Manager — Waiting for work");
   // Issue #7922 AC-4: a PM whose periodic wake has not arrived for several
   // intervals says so instead of repeating its last operation.
-  assert.equal(title({ ...foreign, pm_activity: "stalled" }), "Project Manager · Maple — Not receiving wakes");
+  assert.equal(title({ ...foreign, pm_activity: "stalled" }), "Project Manager — Not receiving wakes");
   assert.equal(title({ ...foreign, pm_activity: "Other agent's failure", agent_name: null }), "Project Manager — Starting");
   assert.equal(title({ ...foreign, pm_activity: "reconciling", status: "idle" }),
     title({ ...foreign, pm_activity: "reconciling", status: "running" }), "runtime state belongs to badges");
-  // Issue #8012: the ledger's PM names the pane, and nothing names it before
-  // the ledger loads, so a reload never paints the window's catalog name.
-  roster = { ...roster, members: [{ member_id: "o", name: "Ozawa", pm_project_key: "p1" }] };
-  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager · Ozawa — Reconciling");
-  roster = { project_key: "p1", revision: null, members: [] };
-  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager — Reconciling");
 });
 
 function doc() {
@@ -74,7 +66,7 @@ test("AC-11: PM framing publishes its target without releasing the layout", () =
     hasLayout: true,
   });
   frame("pm");
-  assert.deepEqual(calls, [{ windowId: "pm", notifyFocus: true, serial: 1 }]);
+  assert.deepEqual(calls, [{ windowId: "pm", notifyFocus: true, terminal: false, serial: 1 }]);
 });
 
 test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail target", () => {
@@ -195,6 +187,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   assert.equal(entry.dataset.pmState, "absent");
   assert.equal(entry.dataset.pmPaused, "true");
   assert.match(entry.title, /autonomous loop paused/i);
+  assert.equal(entry.textContent, "PM: Not running", "the state is written, not only colored");
 
   update({ windows: [{ id: "pm", is_pm: true, status: "running" }] });
   assert.equal(entry.dataset.pmState, "running");
@@ -214,8 +207,8 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   assert.match(appJs, /pmSettingsPanel\.subscribeProjectStatus[\s\S]{0,200}pmLauncherModel\.update/);
 });
 
-test("Choosing a Project Manager frames its exact terminal", () => {
-  assert.match(appJs, /onSelectPm: \(target\) => \{\s*if \(workspaceWindowById\(target\.window_id\)\?\.is_pm\) requestWindowFrame\(target\.window_id\)/);
+test("The Project Manager settings frame its exact terminal", () => {
+  assert.match(appJs, /createPmSettingsPanel\(\{[\s\S]{0,900}onOpenTerminal: windowId => requestWindowFrame\(windowId\)/);
 });
 
 test("FR-019: 死んだ server-driven center 契約は残さない", () => {

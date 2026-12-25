@@ -65,9 +65,19 @@ const LEVELS = { level_1: "Level 1", level_2: "Level 2", level_3: "Level 3" };
 const KIND_ORDER = Object.keys(KINDS);
 const place = kind => { const index = KIND_ORDER.indexOf(kind); return index < 0 ? KIND_ORDER.length : index; };
 
-// How the work of each kind and level ended, by kind and the highest level first.
-export function resultsView({ rows, error, loading }) {
-  return { error, loading, rows: rows && [...rows].sort((left, right) => place(left.kind) - place(right.kind)
+const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+// What gwt measures now. A value it could not read is left out.
+function measured({ tokens, verification } = {}) {
+  const used = [["in", tokens?.input], ["cached", tokens?.cached], ["out", tokens?.output]].filter(([, value]) => Number.isFinite(value))
+    .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
+  return [used && `Tokens used today: ${used}`,
+    Number.isInteger(verification?.capacity) && `Verification runs on this machine: ${verification.running} of ${verification.capacity}`].filter(Boolean);
+}
+
+// How the work of each kind and level ended, by kind and the highest level
+// first, and what gwt measures now.
+export function resultsView({ rows, error, loading }, now) {
+  return { error, loading, measured: measured(now), rows: rows && [...rows].sort((left, right) => place(left.kind) - place(right.kind)
     || String(right.level || "").localeCompare(String(left.level || "")) || right.done - left.done
     || String(left.model || left.tool).localeCompare(String(right.model || right.tool)))
     .map(row => ({ id: [row.kind, row.level, row.tool, row.model].join(":"), kind: KINDS[row.kind] || "Kind not set", level: LEVELS[row.level] || "No level",

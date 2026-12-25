@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { openPmTerminal } from "./_helpers/pm-settings";
 
@@ -38,33 +38,32 @@ test.describe("Agent title role and worktree badges", () => {
     await openPmTerminal(page);
     const pane = page.locator('.workspace-window[data-id="agent-1"]');
     const title = pane.locator(".title-text");
-    // Issue #8012: until the ledger loads, neither the header nor the pane
-    // paints the PM window's catalog name; the ledger's PM then names both.
+    // The PM is the PM: no name the ledger holds shows, before or after it loads.
     const headerPm = page.locator('[data-destination="pm"] .app-head__label');
-    const footerPm = page.locator("#app-foot-pm .app-foot__pm");
+    const footerPm = page.locator("#app-foot-pm");
     await expect(title).toHaveText("Project Manager — Starting");
     await expect(headerPm).toHaveText("PM");
-    await expect(footerPm).toHaveText("PM: —");
+    await expect(footerPm).toHaveText("PM: Running");
     await page.screenshot({ path: info.outputPath("pm-title-before-ledger.png") });
     await page.evaluate(() => (window as any).__releaseRoster());
-    await expect(title).toHaveText("Project Manager · Ozawa — Starting");
-    await expect(headerPm).toHaveText("Ozawa");
-    await expect(footerPm).toHaveText("PM: Ozawa");
+    await expect(title).toHaveText("Project Manager — Starting");
+    await expect(headerPm).toHaveText("PM");
+    await expect(footerPm).toHaveText("PM: Running");
     await expect(pane.locator(".window-role-badge")).toHaveText("PM");
     await page.evaluate(() => (window as any).__injectPmTitle("driving_pr", "running"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Driving PRs");
+    await expect(title).toHaveText("Project Manager — Driving PRs");
     await page.evaluate(() => (window as any).__injectPmTitle("driving_pr", "error"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Driving PRs");
-    await expect(title).toHaveAttribute("title", "Project Manager · Ozawa — Driving PRs");
+    await expect(title).toHaveText("Project Manager — Driving PRs");
+    await expect(title).toHaveAttribute("title", "Project Manager — Driving PRs");
     await page.evaluate(() => (window as any).__injectPmTitle("reconciling", "idle"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Reconciling");
+    await expect(title).toHaveText("Project Manager — Reconciling");
     // Issue #7922 AC-4: a recorded wake stall replaces the last operation.
     await page.evaluate(() => (window as any).__injectPmTitle("stalled", "waiting"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Not receiving wakes");
+    await expect(title).toHaveText("Project Manager — Not receiving wakes");
     await page.screenshot({ path: info.outputPath("pm-stalled-title.png") });
     // A restored runtime has no activity wire value until its own operation.
     await page.evaluate(() => (window as any).__injectPmTitle(null, "idle"));
-    await expect(title).toHaveText("Project Manager · Ozawa — Starting");
+    await expect(title).toHaveText("Project Manager — Starting");
     await page.screenshot({ path: info.outputPath("pm-operation-title.png") });
   });
 
@@ -72,35 +71,12 @@ test.describe("Agent title role and worktree badges", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, false, true);
     await page.goto(appUrl);
-    await openWorks(page);
-    const owner = page.locator('.work-row[data-window-id="agent-1"]');
-    const review = page.locator('.work-row[data-window-id="agent-2"]');
-    await expect(owner.locator(".work-purpose")).toHaveText("Deliver Issue #42");
-    await expect(review.locator(".work-purpose")).toHaveText("Review · Issue #42");
-    await review.locator(".work-open").click();
-    await expect(page.locator(".works-full-meta")).toContainText("Review · Issue #42");
-    // The legacy titlebar retains the shared semantic adapter while Works owns navigation.
+    const title = (id: string) => page.locator(`.workspace-window[data-id="${id}"] .title-text`);
+    await expect(title("agent-1")).toHaveText("Deliver Issue #42");
+    await expect(title("agent-2")).toHaveText("Review · Issue #42");
     await expect(page.locator('.workspace-window[data-id="agent-2"] .window-worktree-badge'))
       .toHaveAttribute("data-worktree-form", "ephemeral");
     await page.screenshot({ path: info.outputPath("independent-review.png") });
-  });
-
-  test("Board authors and replies retain assigned names in both themes", async ({ page }, info) => {
-    if (!liveBase) await installEmbeddedRoutes(page);
-    await installAgentTitleBadgeBackend(page, undefined, true);
-    await page.goto(appUrl);
-    await chooseInNavigation(page, '.project-screens [data-surface="board"]');
-    const board = page.locator(".workspace-window[data-id='board-1']");
-    await expect(board).toBeVisible();
-    const authored = board.locator("[data-board-entry-id='named-post']");
-    await expect(authored.locator(".board-message-meta").first()).toContainText("ミオ (Codex)");
-    await expect(authored.locator(".board-replies [data-board-entry-id='reply-post']")).toContainText("了解です。");
-    await authored.locator(":scope > .board-message-actions .board-reply-button").click();
-    await expect(authored.getByRole("textbox", { name: "Reply to ミオ (Codex)" })).toBeFocused();
-    await authored.locator(".board-message-meta").first().scrollIntoViewIfNeeded();
-    const screenshot = info.outputPath("board-agent-names.png");
-    await board.screenshot({ path: screenshot });
-    await info.attach("Board agent names", { path: screenshot, contentType: "image/png" });
   });
 
   test("Agent Kanban expands, collapses and moves a card through workspace updates", async ({ page }, info) => {
@@ -120,7 +96,7 @@ test.describe("Agent title role and worktree badges", () => {
     await board.screenshot({ path: info.outputPath("kanban-moved.png") });
   });
 
-  test("late names reach Kanban and live purpose updates reach Works in both themes", async ({ page }, info) => {
+  test("late names reach Kanban and live purpose updates reach the open agent in both themes", async ({ page }, info) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, true);
     await page.goto(appUrl);
@@ -138,56 +114,11 @@ test.describe("Agent title role and worktree badges", () => {
     const screenshot = info.outputPath("kanban-agent-names.png");
     await kanban.screenshot({ path: screenshot });
     await info.attach("Kanban agent names", { path: screenshot, contentType: "image/png" });
-    await openWorks(page);
-    await expect(page.locator(".work-row[data-window-id='agent-1'] .work-name")).toHaveText(assignedName);
-    await expect(page.locator(".work-row[data-window-id='agent-1'] .work-purpose")).toHaveText("Fix cache");
-    await expect(page.locator(".work-row[data-window-id='agent-2'] .work-purpose")).toHaveText("Intake Agent");
-    const frameResults = [];
-    for (const suspended of [false, true]) {
-      const result = await page.evaluate(async ({ suspended, assignedName }) => {
-        const title = document.querySelector<HTMLElement>(".works-surface .work-row[data-window-id='agent-1'] .work-purpose")!;
-        const before = title.textContent;
-        const label = suspended ? "Fallback" : "Frame";
-        const expected = `${label} 49`;
-        const originalFrame = window.requestAnimationFrame;
-        let renders = 0;
-        let completed: () => void;
-        const changed = new Promise<void>(resolve => { completed = resolve; });
-        const observer = new MutationObserver(records => {
-          renders += records.length;
-          if (title.textContent === expected) completed();
-        });
-        // React can update the existing text node instead of replacing it.
-        observer.observe(title, { childList: true, characterData: true, subtree: true });
-        if (suspended) window.requestAnimationFrame = () => 0;
-        const started = performance.now();
-        let deadline: ReturnType<typeof setTimeout> | undefined;
-        try {
-          for (let index = 0; index < 50; index++) (window as any).__injectAgentTitle(`${label} ${index}`);
-          const beforeFlush = title.textContent;
-          await Promise.race([changed, new Promise<never>((_, reject) => {
-            deadline = setTimeout(() => reject(new Error("Works frame did not render within one second")), 1000);
-          })]);
-          return { before, beforeFlush, renders, elapsed: performance.now() - started,
-            title: `${title.closest(".work-row")!.querySelector(".work-name")!.textContent} — ${title.textContent}`, expected: `${assignedName} — ${expected}` };
-        } finally {
-          clearTimeout(deadline);
-          observer.disconnect();
-          window.requestAnimationFrame = originalFrame;
-        }
-      }, { suspended, assignedName });
-      expect(result.beforeFlush, "receipts leave the displayed title intact until the frame").toBe(result.before);
-      expect(result.renders, "the burst renders the latest title once").toBe(1);
-      expect(result.title).toBe(result.expected);
-      expect(result.elapsed).toBeLessThan(1000);
-      frameResults.push({ suspended, ...result });
-    }
-    await info.attach("Works frame results", { body: JSON.stringify(frameResults, null, 2), contentType: "application/json" });
-    const agentTitle = page.locator('.work-row[data-window-id="agent-1"]');
-    await agentTitle.focus();
-    await agentTitle.hover();
-    await expect(agentTitle).toBeFocused();
-    await expect(agentTitle).toHaveAttribute("aria-label", new RegExp(`${assignedName}.*Fallback 49.*Open terminal`));
+    await openAgent(page, "agent-1");
+    const agentTitle = page.locator('.workspace-window[data-id="agent-1"] .title-text');
+    await expect(agentTitle).toHaveText("Fix cache");
+    await page.evaluate(() => { for (let index = 0; index < 50; index++) (window as any).__injectAgentTitle(`Step ${index}`); });
+    await expect(agentTitle).toHaveText("Step 49");
     await page.screenshot({ path: info.outputPath("agent-names.png") });
   });
 
@@ -286,9 +217,6 @@ async function installAgentTitleBadgeBackend(
         placement: { kind: "agent_kanban", board_id: "kanban-1", lane_id: "active", order: 0, collapsed: true } });
       windows.push({ ...windows[0], id: "kanban-1", preset: "agent_kanban", title: "Agent Kanban",
         agent_id: null, dynamic_title: null, geometry: { x: 600, y: 640, width: 720, height: 420 } });
-      windows.push({ ...windows[0], id: "board-1", preset: "board", title: "Board",
-        agent_id: null, agent_name: null, dynamic_title: null,
-        geometry: { x: 780, y: 20, width: 620, height: 540 } });
     }
     windows.push({ ...windows[0], id: "settings-1", preset: "settings", title: "Settings", is_pm: false,
       session_id: null, agent_id: null, agent_name: null, dynamic_title: null });
@@ -378,17 +306,6 @@ async function installAgentTitleBadgeBackend(
         if (msg.kind === "agent_roster" && pmScenario) {
           if (rosterReleased) this.emit(rosterReply(msg.request_id));
           else heldRosterRequests.push({ socket: this, request_id: msg.request_id });
-        }
-        if (msg.kind === "load_board") {
-          const post = { id: "named-post", author_kind: "agent", author: "Codex",
-            origin_agent_name: "ミオ", origin_agent_id: "codex", origin_session_id: "closed-session",
-            origin_branch: "work/issue-3824", kind: "status", body: "対応中です。",
-            created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z",
-            mentions: [], audience: [] };
-          this.emit({ kind: "board_entries", id: msg.id, has_more_before: false,
-            entries: [post, { ...post, id: "reply-post", author_kind: "user", author: "You",
-              origin_agent_name: null, origin_session_id: null, parent_id: post.id,
-              body: "了解です。", created_at: "2026-10-15T00:01:00Z", updated_at: "2026-10-15T00:01:00Z" }] });
         }
       }
 

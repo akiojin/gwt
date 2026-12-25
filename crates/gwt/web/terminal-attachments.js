@@ -703,10 +703,9 @@ export function createTerminalAttachments({
       }
 
       function attachmentWindowIdFromElement(element) {
-        const full = element?.closest?.(".works-full");
-        if (full && !full.hidden) {
-          return full.querySelector(".works-terminal[data-window-id]")?.dataset.windowId || null;
-        }
+        // A task's screen borrows the terminal from its agent's window.
+        const screen = element?.closest?.(".task-talk__terminal");
+        if (screen) return screen.querySelector(".terminal-root[data-window-id]")?.dataset.windowId || null;
         return element?.closest?.(".workspace-window")?.dataset?.id || null;
       }
 

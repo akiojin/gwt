@@ -165,11 +165,8 @@ pub fn board_entry_meta_line(entry: &BoardEntry) -> String {
     line
 }
 
-/// Audience / mention targeting labels, mirroring the Local board's
-/// `boardEntryAudienceLabels` (`board-surface.js`). Unlike the Local helper —
-/// which short-circuits on Workspace audience and so hides an explicit
-/// `@user` / `@agent` mention behind the Workspace label — this concatenates
-/// Workspace audience *and* explicit mentions so a directed ping is never
+/// Audience / mention targeting labels, for a post sent to another
+/// place. This concatenates Workspace audience *and* explicit mentions so a directed ping is never
 /// dropped. Falls back to `"Broadcast"` when a post targets no one.
 fn board_entry_audience_labels(entry: &BoardEntry) -> Vec<String> {
     let mut labels: Vec<String> = Vec::new();

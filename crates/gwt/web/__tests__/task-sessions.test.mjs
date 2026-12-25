@@ -49,6 +49,23 @@ test("a task that could not start, or stopped part-way, says why and can be put 
   assert.deepEqual([refused.failure.reason, refused.failure.canRetry], ["No such image.", false], "a start outside the queue has nothing to put back");
 });
 
+test("a session says what it used and what keeps its work open", () => {
+  const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_develop: 2, input_tokens: 12_300, output_tokens: 40,
+    tokens_per_minute: [0, 5, 0, 0], last_action: "status" } } } }),
+    works: [{ managed_hook_health: { status: "ready" }, works: [{ agents: [{ session_id: "s-a" }],
+      execution_diagnosis: { blocked_reason: "Waits for #5", verification_state: "failed", open_obligations: ["user_answer"] } }] }],
+    status: { autonomous_issues: [{ issue_number: 7, attempts: 2, gate_hold: { reason: "Checks are running" } }] } };
+  const [session] = taskOf(7, given).sessions, facts = Object.fromEntries(session.facts);
+  assert.deepEqual([facts.Kind, facts.Branch, facts.Tokens, facts.Activity, facts["Last action"]],
+    ["Bug fix", "work/7 · 2 ahead of develop", "12.3K in · 40 out", "Active 2 minutes ago", "status"]);
+  assert.deepEqual(session.open, [["Blocked by", "Waits for #5"], ["Verification state", "Failed"], ["Merge waits for", "Checks are running"],
+    ["Still open", "User answer"], ["Tries", "2 automatic tries"]]);
+  assert.deepEqual(taskOf(7, sources({ windows: [window("a")] })).sessions[0].open, []);
+  const standIn = by => Object.fromEntries(taskOf(7, sources({ windows: [window("a")], telemetry: { by_window: { a: by } } })).sessions[0].facts).Model;
+  assert.equal(standIn({ model: "sol", substituted_for: "astra" }), "sol (instead of astra)");
+  assert.equal(standIn({ substituted_for: "astra" }), "Tool default (instead of astra)");
+});
+
 test("another project's agents and activity are left out", () => {
   const given = sources({ windows: [window("a")] });
   given.activity.snapshot.project_key = "other";

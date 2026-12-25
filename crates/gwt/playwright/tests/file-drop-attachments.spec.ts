@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { startWorksManagedSource } from "./_helpers/works-managed-source";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent } from "./_helpers/agent-entry";
 
+// The agent works on a task, so its terminal is on the task's screen.
+const AGENT_TERMINAL = ".task-talk__terminal .terminal-root[data-window-id='agent-1']";
 let fileDropBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 let fileDropAppUrl = fileDropBase ? new URL(new URL(APP_URL).pathname, fileDropBase).href : APP_URL;
 
@@ -51,9 +53,9 @@ test.describe("Browser file drop attachments", () => {
     await installFileDropBackend(page);
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    const tile = page.locator(".works-terminal[data-window-id='agent-1']");
+    const tile = agentTerminal(page, "agent-1");
     await expect(tile).toBeVisible();
-    const tileNode = await tile.elementHandle();
+    const tileNode = await tile.locator(".xterm").elementHandle();
     const agent = page.locator(".workspace-window[data-id='agent-1']");
     const chip = agent.locator(".status-chip");
     const chipNode = await chip.elementHandle();
@@ -82,7 +84,7 @@ test.describe("Browser file drop attachments", () => {
     await expect(chip).toHaveClass(/\brunning\b/);
     await expect(shellChip).toHaveAttribute("class", shellBefore!);
     expect(await chip.evaluate((node, original) => node === original, chipNode)).toBe(true);
-    expect(await tile.evaluate((node, original) => node === original, tileNode)).toBe(true);
+    expect(await tile.locator(".xterm").evaluate((node, original) => node === original, tileNode)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("terminal-status.png") });
   });
 
@@ -94,9 +96,9 @@ test.describe("Browser file drop attachments", () => {
 
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
 
-    await dropTextFileOn(page, ".works-full-header", {
+    await dropTextFileOn(page, AGENT_TERMINAL, {
       name: "notes.txt",
       type: "text/plain",
       content: "hello from browser drop\n",
@@ -129,7 +131,7 @@ test.describe("Browser file drop attachments", () => {
 
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
     await openShell(page);
 
     await dropTextFileOn(page, ".workspace-window[data-id='shell-1'] .titlebar", {
@@ -152,7 +154,7 @@ test.describe("Browser file drop attachments", () => {
 
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
     await openShell(page);
 
     await dropTextFileOn(page, ".workspace-window[data-id='shell-1'] .terminal-root", {
@@ -173,7 +175,7 @@ test.describe("Browser file drop attachments", () => {
 
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
 
     await page.evaluate((selector) => {
       const target = document.querySelector(selector);
@@ -198,7 +200,7 @@ test.describe("Browser file drop attachments", () => {
           dataTransfer: transfer,
         }),
       );
-    }, ".works-full-header");
+    }, AGENT_TERMINAL);
 
     const progress = page.locator(".attachment-progress");
     expect(
@@ -232,10 +234,10 @@ test.describe("Browser file drop attachments", () => {
 
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
     await expect(page.locator(".workspace-window[data-id='shell-1']")).toBeAttached();
 
-    await dropTextFileOn(page, ".works-full-header", {
+    await dropTextFileOn(page, AGENT_TERMINAL, {
       name: "資料 日本語.txt",
       type: "text/plain",
       content: "nihongo filename\n",
@@ -252,10 +254,10 @@ test.describe("Browser file drop attachments", () => {
     });
 
     const agentProgress = page.locator(
-      ".works-terminal[data-window-id='agent-1'] .attachment-progress",
+      `${AGENT_TERMINAL} .attachment-progress`,
     );
     await expect(agentProgress).toBeVisible();
-    const tileBounds = (await page.locator(".works-terminal[data-window-id='agent-1']").boundingBox())!;
+    const tileBounds = (await agentTerminal(page, "agent-1").boundingBox())!;
     const progressBounds = (await agentProgress.boundingBox())!;
     expect(progressBounds.x).toBeGreaterThanOrEqual(tileBounds.x);
     expect(progressBounds.y).toBeGreaterThanOrEqual(tileBounds.y);
@@ -315,15 +317,15 @@ test.describe("Browser file drop attachments", () => {
 
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
 
     const agentProgress = page.locator(
-      ".works-terminal[data-window-id='agent-1'] .attachment-progress",
+      `${AGENT_TERMINAL} .attachment-progress`,
     );
 
     await emitAttachmentProgress(page, { operationId: "", phase: "failed", message: "ignored" });
     await expect(agentProgress).toHaveCount(0);
-    await dropTextFileOn(page, ".works-full-header", { name: "notes.txt", type: "text/plain", content: "1234567890123456" });
+    await dropTextFileOn(page, AGENT_TERMINAL, { name: "notes.txt", type: "text/plain", content: "1234567890123456" });
     const operation = await waitForAttachFiles(page);
     await emitAttachmentProgress(page, {
       operationId: operation.operation_id,
@@ -374,13 +376,13 @@ test.describe("Browser file drop attachments", () => {
 
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
 
     const agentProgress = page.locator(
-      ".works-terminal[data-window-id='agent-1'] .attachment-progress",
+      `${AGENT_TERMINAL} .attachment-progress`,
     );
 
-    await dropTextFileOn(page, ".works-full-header", { name: "notes.txt", type: "text/plain", content: "1234567890123456" });
+    await dropTextFileOn(page, AGENT_TERMINAL, { name: "notes.txt", type: "text/plain", content: "1234567890123456" });
     const operation = await waitForAttachFiles(page);
     await emitAttachmentProgress(page, {
       operationId: operation.operation_id,
@@ -404,7 +406,7 @@ test.describe("Browser file drop attachments", () => {
 
     // The next attachment operation reuses the same surface and replaces the
     // error in place.
-    await dropTextFileOn(page, ".works-full-header", { name: "report.pdf", type: "application/pdf", content: "next operation" });
+    await dropTextFileOn(page, AGENT_TERMINAL, { name: "report.pdf", type: "application/pdf", content: "next operation" });
     await expect.poll(() => attachFilesMessages(page).then(messages => messages.length)).toBe(2);
     const next = (await attachFilesMessages(page))[1];
     await emitAttachmentProgress(page, {
@@ -429,9 +431,9 @@ test.describe("Browser file drop attachments", () => {
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
     await page.setViewportSize({ width: 400, height: 800 });
-    await dropTextFileOn(page, ".works-full-header", { name: "notes.txt", type: "text/plain", content: "one body" });
+    await dropTextFileOn(page, AGENT_TERMINAL, { name: "notes.txt", type: "text/plain", content: "one body" });
     const operation = await waitForAttachFiles(page);
-    const progress = page.locator(".works-terminal[data-window-id='agent-1'] .attachment-progress");
+    const progress = page.locator(`${AGENT_TERMINAL} .attachment-progress`);
     await emitAttachmentProgress(page, { operationId: "unknown-operation", phase: "attached" });
     await expect(progress).toContainText("Queued");
     await emitAttachmentProgress(page, { operationId: operation.operation_id, phase: "attached", omitTarget: true });
@@ -455,11 +457,11 @@ test.describe("Browser file drop attachments", () => {
     await installFileDropBackend(page);
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await dropTextFileOn(page, ".works-full-header", { name: "notes.txt", type: "text/plain", content: "original body" });
+    await dropTextFileOn(page, AGENT_TERMINAL, { name: "notes.txt", type: "text/plain", content: "original body" });
     const operation = await waitForAttachFiles(page);
     await page.evaluate(() => window.__emitFileDropBackendEvent?.({ kind: "local_agent_activity", activity: {
       project_key: location.pathname.split("/").filter(Boolean).at(-1), host_id: "file-drop-fixture", observed_at: new Date().toISOString(),
-      agents: [{ window_id: "agent-1", session_id: "session-agent-1", runtime_incarnation: 2, is_pm: false, issue_number: null }],
+      agents: [{ window_id: "agent-1", session_id: "session-agent-1", runtime_incarnation: 2, is_pm: false, issue_number: 4777 }],
     } }));
     await expect(page.locator(".toast-alerts")).toContainText("Outcome unknown");
     await emitAttachmentProgress(page, { operationId: operation.operation_id, phase: "attached" });
@@ -480,7 +482,7 @@ test.describe("Browser file drop attachments", () => {
       }),
       readText: async () => "",
     } }));
-    const root = page.locator(".works-terminal[data-window-id='agent-1']");
+    const root = agentTerminal(page, "agent-1");
     await root.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Paste", exact: true }).click();
     await page.evaluate(() => window.__releaseAttachmentClipboardRead());
@@ -492,7 +494,7 @@ test.describe("Browser file drop attachments", () => {
     await page.getByRole("menuitem", { name: "Paste", exact: true }).click();
     await page.evaluate(() => window.__emitFileDropBackendEvent?.({ kind: "local_agent_activity", activity: {
       project_key: location.pathname.split("/").filter(Boolean).at(-1), host_id: "file-drop-fixture", observed_at: new Date().toISOString(),
-      agents: [{ window_id: "agent-1", session_id: "session-agent-1", runtime_incarnation: 2, is_pm: false, issue_number: null }],
+      agents: [{ window_id: "agent-1", session_id: "session-agent-1", runtime_incarnation: 2, is_pm: false, issue_number: 4777 }],
     } }));
     await expect(page.locator(".toast-alerts")).toContainText("Outcome unknown");
     await page.evaluate(() => window.__releaseAttachmentClipboardRead());
@@ -507,7 +509,7 @@ test.describe("Browser file drop attachments", () => {
 
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
 
     await page.evaluate((selector) => {
       const target = document.querySelector(selector);
@@ -525,7 +527,7 @@ test.describe("Browser file drop attachments", () => {
           clipboardData: transfer,
         }),
       );
-    }, ".works-terminal[data-window-id='agent-1']");
+    }, AGENT_TERMINAL);
 
     const progress = page.locator(".attachment-progress");
     expect(
@@ -559,9 +561,9 @@ test.describe("Browser file drop attachments", () => {
 
     await page.goto(fileDropAppUrl);
     await openAgentWork(page);
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
 
-    await dropTextFileOn(page, ".works-full-header", {
+    await dropTextFileOn(page, AGENT_TERMINAL, {
       name: "notes.txt",
       type: "text/plain",
       content: "upload failure\n",
@@ -576,10 +578,7 @@ test.describe("Browser file drop attachments", () => {
 });
 
 async function openAgentWork(page: Page) {
-  await openWorks(page);
-  const terminal = page.locator('.works-full .works-terminal[data-window-id="agent-1"]');
-  if (!await terminal.isVisible()) await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
-  await expect(terminal).toBeVisible();
+  await openAgent(page, "agent-1");
 }
 
 async function openShell(page: Page) {
@@ -802,7 +801,7 @@ async function installFileDropBackend(page, options: { failUploads?: boolean } =
           this.emit(workspaceState);
           this.emit({ kind: "active_work_projection", projection: { id: "file-drop-live", active_works: [], local_agent_activity: {
             project_key: location.pathname.split("/").filter(Boolean).at(-1), host_id: "file-drop-fixture", observed_at: new Date().toISOString(),
-            agents: [{ window_id: "agent-1", session_id: "session-agent-1", runtime_incarnation: 1, is_pm: false, issue_number: null }],
+            agents: [{ window_id: "agent-1", session_id: "session-agent-1", runtime_incarnation: 1, is_pm: false, issue_number: 4777 }],
           } } });
         }, 0);
       }
