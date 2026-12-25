@@ -36,7 +36,7 @@ pub use gh_guard::{
 };
 pub use hub::{global, set_global, ProcessConsoleHub, DEFAULT_RING_CAPACITY};
 pub use kind::{ParseProcessKindError, ProcessKind};
-pub use line::{ProcessLine, ProcessStream};
+pub use line::{ProcessConsoleScope, ProcessConsoleScopeGuard, ProcessLine, ProcessStream};
 pub use redact::{redact_line, REDACTED};
 pub use runner_probe_guard::{
     forbid_real_package_runner_probes_for_tests, real_package_runner_probe_denial,
