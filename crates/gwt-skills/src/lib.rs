@@ -1365,7 +1365,7 @@ mod tests {
             assert!(
                 fix_flow.contains("CI pending/queued --> check at most 3 times")
                     && fix_flow.contains("`params.kind:\"status\"`")
-                    && fix_flow.contains("`issue.monitor.wait`"),
+                    && fix_flow.contains("`scheduler.wait`"),
                 "expected bounded CI wait handoff guidance in {relative}"
             );
             assert!(
@@ -1898,10 +1898,10 @@ mod tests {
                     && content.contains("\"operation\":\"pane.list\"")
                     && content.contains("\"operation\":\"pane.read\"")
                     && content.contains("\"operation\":\"pane.close\"")
-                    && content.contains("\"operation\":\"issue.monitor.status\"")
-                    && content.contains("\"operation\":\"issue.monitor.priority.move\"")
-                    && content.contains("\"operation\":\"issue.monitor.priority.set\"")
-                    && content.contains("\"operation\":\"issue.monitor.config.set\"")
+                    && content.contains("\"operation\":\"scheduler.status\"")
+                    && content.contains("\"operation\":\"scheduler.priority.move\"")
+                    && content.contains("\"operation\":\"scheduler.priority.set\"")
+                    && content.contains("\"operation\":\"scheduler.config.set\"")
                     && content.contains("enabled=true")
                     && content.contains("autonomous_mode=true")
                     && content.contains("including the registered PM")
@@ -1936,10 +1936,10 @@ mod tests {
             command.contains("Board")
                 && command.contains("\"operation\":\"board.post\"")
                 && command.contains("`pane.list`, `pane.read`, or `pane.close`")
-                && command.contains("issue.monitor.status")
-                && command.contains("issue.monitor.priority.move")
-                && command.contains("issue.monitor.priority.set")
-                && command.contains("issue.monitor.config.set")
+                && command.contains("scheduler.status")
+                && command.contains("scheduler.priority.move")
+                && command.contains("scheduler.priority.set")
+                && command.contains("scheduler.config.set")
                 && !command.contains("[message]")
                 && !command.contains("sending"),
             "expected gwt-agent command to route pane operations through JSON and communication through Board"
@@ -1949,10 +1949,10 @@ mod tests {
             let readme = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             for operation in [
-                "issue.monitor.status",
-                "issue.monitor.priority.move",
-                "issue.monitor.priority.set",
-                "issue.monitor.config.set",
+                "scheduler.status",
+                "scheduler.priority.move",
+                "scheduler.priority.set",
+                "scheduler.config.set",
             ] {
                 assert!(
                     readme.contains(operation),
@@ -3157,7 +3157,7 @@ mod tests {
                 for required in [
                     "pending alone never counts",
                     "`params.kind:\"status\"`",
-                    "`issue.monitor.wait`",
+                    "`scheduler.wait`",
                     "owner Issue number",
                     "`params.number`",
                     "`resume_condition`",

@@ -25,7 +25,7 @@ test("Issue #7524 displays measured verification slots and only connected Works 
     await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
     await gotoLiveGwt(page, base, { enableTestBridge: true });
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await page.getByRole("button", { name: "Issues", exact: true }).click();
+    await openWorks(page);
     await sendLiveGwtEvent(page, { kind: "list_issue_monitor" });
     const measured = await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
       .filter(({ payload }: any) => payload.kind === "issue_monitor_status")
@@ -33,18 +33,18 @@ test("Issue #7524 displays measured verification slots and only connected Works 
     expect(measured.capacity).toBeGreaterThan(0);
     expect(measured.running).toBeGreaterThanOrEqual(0);
     expect(measured.available).toBeGreaterThanOrEqual(0);
-    const metric = page.locator('.issue-bridge-root [data-metric="verification"]').first();
+    // C-107: the verification slots are read in Monitor, also with an empty queue.
+    const metric = page.locator(".works-surface .works-panels > .monitor-note");
     await expect(metric).toBeVisible();
     await expect.poll(() => page.evaluate(() => {
       const slots = ((window as any).__gwtPlaywrightMessages ?? [])
         .filter(({ payload }: any) => payload.kind === "issue_monitor_status")
         .at(-1)?.payload.status.verification_capacity;
-      return slots && document.querySelector('.issue-bridge-root [data-metric="verification"]')?.textContent
-        === `${slots.running} of ${slots.capacity} · ${slots.available} available`;
+      return slots && document.querySelector(".works-surface .works-panels > .monitor-note")?.textContent
+        === `Verification runs on this machine: ${slots.running} of ${slots.capacity}`;
     })).toBe(true);
     await page.screenshot({ path: info.outputPath(`verification-${theme}.png`) });
-    await openWorks(page);
-    const today = page.locator(".works-surface:not(.works-surface--preview) .works-today");
+    const today = page.locator(".works-surface .works-today");
     await expect(today).toBeVisible();
     await expect(today).toContainText("Tokens");
     await expect(today).not.toContainText("Cost");

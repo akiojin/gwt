@@ -152,7 +152,7 @@ pub(super) fn run<E: CliEnv>(
                 if !panes_observed { return Err("orphan termination requires a complete current pane observation".into()); }
                 terminate_orphan(row, target)
             } else {
-                Err("Monitor-only rows have no process or pane to close; use issue.monitor lifecycle operations".into())
+                Err("Monitor-only rows have no process or pane to close; use the scheduler lifecycle operations".into())
             }
         })();
         match result {

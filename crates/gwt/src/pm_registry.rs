@@ -399,6 +399,7 @@ pub(crate) fn project_manager_places(
                 tool,
                 account: None,
                 room,
+                billed: false,
             });
             continue;
         }
@@ -410,6 +411,9 @@ pub(crate) fn project_manager_places(
                 tool: tool.clone(),
                 account: Some(account.to_string()),
                 room,
+                billed: store
+                    .account(account)
+                    .is_some_and(crate::account_homes::is_billed_by_api_key),
             });
         }
     }

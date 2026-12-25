@@ -13,6 +13,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { openWorks } from "./_helpers/works-entry";
 
 const configuredUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const liveUrl = configuredUrl
@@ -56,113 +57,73 @@ test.describe("Issue preview placement", () => {
     await info.attach("Issue assigned agent", { path: screenshot, contentType: "image/png" });
   });
 
-  test("Running rows show their live tail while pointed at, without selecting their terminals", async ({ page }, info) => {
+  // SPEC issue-window-sole-work-surface FR-034: the output is on the Monitor.
+  test("Running rows name their agents and carry no output", async ({ page }, info) => {
     // Match the Issue controls fixture's viewport and fixed window height.
     await page.setViewportSize({ width: 1600, height: 1100 });
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page, { issueHeight: 950 });
     await page.goto(liveUrl || APP_URL);
-    const outputs = page.locator('[data-queue-column="active"] .issue-card-output');
-    await expect(outputs).toHaveCount(3);
-    await expect(outputs.locator(".issue-agent-status-title")).toHaveText([
+    const agents = page.locator('[data-queue-column="active"] .issue-agent-status');
+    await expect(agents).toHaveCount(3);
+    await expect(agents.locator(".issue-agent-status-title")).toHaveText([
       "Aster — Issue #3671 agent", "Birch — Issue #3672 agent", "Cedar — Issue #3673 agent",
     ]);
-    await expect(outputs.locator("pre")).toHaveText(Array(3).fill("Waiting for output"));
-    await page.evaluate(() => {
-      for (const [index, id] of ["tab-issue::agent-preview", "tab-issue::agent-preview-2", "tab-issue::agent-preview-3"].entries()) {
-        window.__fixtureSocket.emit({ kind: "terminal_preview", id,
-          text: `agent ${index + 1} first\n  second\n<third>` });
-      }
-    });
-    for (let index = 0; index < 3; index += 1) {
-      const output = outputs.nth(index);
-      await expect(output.locator("pre"), "the output is not always on the list (FR-034)").toBeHidden();
-      await output.hover();
-      await expect(output.locator("pre")).toHaveText(`agent ${index + 1} first\n  second\n<third>`);
-      await expect(output).toHaveAttribute("aria-label", /Read-only/);
-      await expect(output.locator("pre")).toBeInViewport({ ratio: 1 });
-      await expect(output.locator("pre")).toHaveCSS("max-height", "56px");
-      await expect.poll(() => output.locator("pre").evaluate(element =>
-        element.isConnected && element.getBoundingClientRect().height > 0 &&
-        element.getBoundingClientRect().height <= 56)).toBe(true);
-      await expect.poll(() => output.locator(".issue-card-output-screen").evaluate(element =>
-        getComputedStyle(element, "::after").backgroundImage)).toContain("linear-gradient");
-      await expect(output.locator(".xterm, input, textarea, third")).toHaveCount(0);
-    }
-    expect(await page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview-2").hasRuntime)).toBe(false);
-    const search = page.locator(".surface-knowledge .knowledge-search");
-    await search.focus();
-    await outputs.nth(1).evaluate(element => element.setAttribute("data-preview-retained", "true"));
-    await page.evaluate(() => window.__fixtureSocket.emit({
-      kind: "terminal_preview", id: "tab-issue::agent-preview-2", text: "second\n<third>\nnewest",
-    }));
-    await expect(outputs.nth(1).locator("pre")).toHaveText("second\n<third>\nnewest");
-    await expect(outputs.nth(1)).toHaveAttribute("data-preview-retained", "true");
-    await expect(outputs.first().locator("pre")).toHaveText("agent 1 first\n  second\n<third>");
-    await expect(outputs.nth(2).locator("pre")).toHaveText("agent 3 first\n  second\n<third>");
-    await expect(search).toBeFocused();
-    await page.screenshot({ path: info.outputPath("active-live-tails.png") });
-    await outputs.first().hover();
-    await outputs.first().locator("pre").click();
-    await page.keyboard.type("no input");
-    expect(await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input"))).toEqual([]);
+    await page.evaluate(() => window.__emitAgentOutput("OUTPUT WHILE LISTED"));
+    await agents.first().hover();
+    await expect(page.locator('[data-queue-column="active"]').locator("pre, .xterm, textarea")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("active-agents.png") });
+    await openWorks(page);
+    await page.evaluate(() => window.__emitAgentOutput("OUTPUT FOR THE MONITOR"));
+    await expect(page.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail .terminal-text-preview'))
+      .toContainText("OUTPUT FOR THE MONITOR");
   });
 
-  test("Works shows inline agents while the Issue preview stays read-only", async ({ page }, info) => {
+  test("the Issue preview stays read-only while Monitor takes input for the same agent", async ({ page }, info) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssueOutput(page);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(right.locator(".work-row")).toHaveCount(3);
-    const preview = page.locator(".issue-preview .terminal-text-preview");
+    const preview = page.locator(".issue-preview .issue-preview-terminal .terminal-root");
+    const inputs = () => page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length);
     await expect(preview).toBeVisible(); await expect(page.locator(".issue-preview-mode")).toHaveText("Read-only preview");
-    await page.evaluate(() => window.__emitAgentOutput("SIMULTANEOUS LIVE OUTPUT"));
-    await expect(preview).toContainText("SIMULTANEOUS LIVE OUTPUT");
-    await expect(right.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail .terminal-text-preview')).toContainText("SIMULTANEOUS LIVE OUTPUT");
-    await right.locator('.work-row[data-window-id="tab-issue::agent-preview-2"] .work-open').click();
-    await page.evaluate(() => window.__emitAgentOutput("HIDDEN AGENT LIVE PREVIEW"));
-    await expect(preview).toContainText("HIDDEN AGENT LIVE PREVIEW");
+    await page.evaluate(() => window.__emitAgentOutput("ISSUE LIVE OUTPUT"));
+    await expect(preview).toContainText("ISSUE LIVE OUTPUT");
     await preview.click(); await page.keyboard.type("preview cannot send");
-    expect(await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input"))).toEqual([]);
-    await right.locator('.works-full [data-action="back"]').click();
-    await right.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-open').click();
+    expect(await inputs()).toBe(0);
+    await page.screenshot({ path: info.outputPath("issue-preview-read-only.png") });
+
+    await openWorks(page);
+    const works = page.locator(".works-surface");
+    await expect(works.locator(".work-row")).toHaveCount(3);
+    await expect(works.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail .terminal-text-preview')).toContainText("ISSUE LIVE OUTPUT");
+    await works.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-open').click();
     await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview").isReady)).toBe(true);
     await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview").readOnly)).toBe(false);
-    await right.locator('.works-full .xterm-helper-textarea').focus(); await page.keyboard.type("x");
-    await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length)).toBeGreaterThan(0);
-    await page.screenshot({ path: info.outputPath("works-with-preview.png") });
-    await page.locator(".surface-knowledge [data-issue-view='split']").click();
-    await expect(right.locator('.works-terminal .xterm')).toHaveCount(3);
-    await expect(page.locator(".issue-split-pair .terminal-text-preview")).toHaveCount(3);
-    await page.locator(".surface-knowledge [data-issue-view='list']").click(); await openIssueOutput(page);
-    await page.getByRole("combobox", { name: "Left pane surface" }).focus();
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
-    await expect(preview).toBeVisible();
+    await works.locator('.works-full .xterm-helper-textarea').focus(); await page.keyboard.type("x");
+    await expect.poll(inputs).toBeGreaterThan(0);
+    await page.evaluate(() => window.__emitAgentOutput("WHILE MONITOR IS OPEN"));
+
+    await openIssueOutput(page);
+    await expect(preview).toContainText("WHILE MONITOR IS OPEN");
     await expect(page.locator(".issue-preview-mode")).toHaveText("Read-only preview");
-    const inputCount = await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length);
+    const inputCount = await inputs();
     await preview.click(); await page.keyboard.type("preview remains read only");
-    expect(await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length)).toBe(inputCount);
+    expect(await inputs()).toBe(inputCount);
     await page.evaluate(() => window.__emitAgentOutput("RESTORED READ ONLY"));
     await expect(page.locator(".issue-preview")).toContainText("RESTORED READ ONLY");
   });
 
-  test("a new agent outside the selected fullscreen work updates its visible Issue preview", async ({ page }) => {
+  test("a replacement agent updates the visible Issue preview and its Monitor row", async ({ page }) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssueOutput(page);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await right.locator('.work-row[data-window-id="tab-issue::agent-preview-2"] .work-open').click();
     await page.evaluate(() => {
       window.__patchWindow("tab-issue::agent-preview", { id: "tab-issue::new-agent", session_id: "new-session", title: "New preview agent", agent_name: "Dune", purpose_title: "New preview agent" });
       window.__patchLiveAgent("tab-issue::agent-preview", { window_id: "tab-issue::new-agent", session_id: "new-session", runtime_incarnation: 2 });
     });
-    await expect(right.locator('.work-row[data-window-id="tab-issue::new-agent"] .work-name')).toHaveText("Dune");
     await page.evaluate(() => window.__emitAgentOutput("NEW AGENT LIVE PREVIEW", "tab-issue::new-agent"));
-    await expect(page.locator(".issue-preview .terminal-text-preview")).toContainText("NEW AGENT LIVE PREVIEW");
-    await expect(right.locator('.works-full-name')).toHaveText("Birch");
-    await expect(right.locator('.works-terminal[data-window-id="tab-issue::new-agent"]')).toBeHidden();
+    await expect(page.locator(".issue-preview")).toHaveAttribute("data-window-id", "tab-issue::new-agent");
+    await expect(page.locator(".issue-preview .issue-preview-terminal .terminal-root")).toContainText("NEW AGENT LIVE PREVIEW");
+    await openWorks(page);
+    await expect(page.locator('.work-row[data-window-id="tab-issue::new-agent"] .work-name')).toHaveText("Dune");
   });
 
   // 受け入れシナリオ 1 / FR-004.
@@ -605,15 +566,14 @@ test.describe("Issue preview placement", () => {
       ".surface-knowledge [data-issue-number='3671'] .issue-agent-status",
     );
     await expect(first.locator(".issue-agent-status-title")).toHaveText("Aster — Issue #3671 agent");
-    await expect(first.locator(".issue-card-output-text")).toHaveText("Waiting for output");
+    await expect(first.locator("pre")).toHaveCount(0);
     await expect(first.locator(".issue-agent-status-elapsed")).toHaveText("<1m");
     await expect(page.locator(".surface-knowledge .knowledge-list")).not.toContainText(
       /preview/i,
     );
 
     // Clicking the status row is not a selection gesture.
-    await first.hover();
-    await first.locator(".issue-card-output-text").click();
+    await first.locator(".issue-agent-status-title").click();
     await expect(page.locator(".surface-knowledge .knowledge-row.selected")).toHaveAttribute(
       "data-issue-number",
       "3671",

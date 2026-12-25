@@ -231,12 +231,6 @@ async function installWorkspaceFixture(page: any): Promise<void> {
       (window as any).__sent
         .filter((message: any) => message && message.kind === "launch_wizard_action")
         .map((message: any) => message.action);
-    try {
-      window.sessionStorage.setItem("gwt:ui:briefing", "1");
-    } catch {
-      /* no-op */
-    }
-
     const workspaceState = {
       kind: "workspace_state",
       workspace: {

@@ -58,7 +58,6 @@ async function installSpecsBackend(page: Page, options: { specs?: unknown[]; ref
   await page.addInitScript(({ list, details, refuse, appOrigin, theme }) => {
     // Init scripts can also run in the opaque document before app navigation.
     if (location.origin === appOrigin) localStorage.setItem("gwt:ui:theme", theme);
-    try { window.sessionStorage.setItem("gwt:ui:briefing", "1"); } catch { /* no-op */ }
     (window as any).__gwtPlaywrightTestBridge = true;
     const sent: unknown[] = [];
     (window as any).__specsSent = sent;

@@ -43,7 +43,7 @@ const COPY = {
     agents: { label: "Agent roster", title: "Agent roster: members, their order and Project Manager on this device" },
     environments: { label: "Environments", title: "Execution environments: accounts, usage and limits" },
     updates: { label: "gwt updates", title: "gwt updates: the version in use, its updates and what changed" },
-    bug: { label: "Report a bug", title: "Report a bug in gwt: you see everything before it is sent" },
+    bug: { label: "Report a gwt bug", title: "Report a bug in gwt: you see everything before it is sent" },
     settings: { label: "Settings", title: "Settings: agents, concurrency limit, and theme" },
     home: { label: "Home", title: "Home: talk with the Project Manager" },
     themes: { label: "Themes", title: "Themes: groups of issues and how far each has come" },

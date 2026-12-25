@@ -14,11 +14,6 @@ test("parked terminal windows mount no xterm until a pane shows them", async ({ 
   page.on("pageerror", (error) => pageErrors.push(String(error)));
   await installEmbeddedRoutes(page);
   await page.addInitScript((windowCount: number) => {
-    try {
-      window.sessionStorage.setItem("gwt:ui:briefing", "1");
-    } catch {
-      /* no-op */
-    }
     const windows = Array.from({ length: windowCount }, (_, index) => ({
       id: `project-pane-${index.toString(16).padStart(64, "0")}`,
       title: "Shell",

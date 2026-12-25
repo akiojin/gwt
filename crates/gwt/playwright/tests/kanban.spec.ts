@@ -34,77 +34,10 @@ test("Issue #6211: repository label choices preserve selections and bound colore
   await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const issues = settings.locator('[data-settings-panel="issues"]');
-  const choices = issues.getByRole("group", { name: "Allowed labels", exact: true });
-  await expect(choices).toBeVisible();
-  await expect(choices.locator('input[type="text"]')).toHaveCount(0);
-  await expect(choices.getByRole("checkbox", { name: "removed", exact: true })).toBeChecked();
-  await expect(choices).toContainText("Unavailable on GitHub");
-  const bug = choices.getByRole("checkbox", { name: "bug", exact: true });
-  const enhancement = choices.getByRole("checkbox", { name: "enhancement", exact: true });
-  await page.evaluate(() => { window.__holdRepositoryLabelWrites = true; });
-  await bug.click();
-  await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
-    .filter(message => message.kind === "set_issue_monitor_allowed_labels").at(-1)?.allowed_labels))
-    .toEqual(["removed", "bug"]);
-  await expect(bug).toBeDisabled();
-  await expect(bug).not.toBeChecked();
-  // A stale status is not this write's acknowledgement. Drain two rendering
-  // frames after fixture dispatch, without wall-clock sleeps, before asserting.
-  await page.evaluate(async () => {
-    window.__replyRepositoryLabelSave("stale");
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await expect(bug).toBeDisabled();
-  await expect(enhancement).toBeDisabled();
-  await page.evaluate(() => window.__replyRepositoryLabelSave("ack"));
-  await expect(bug).toBeEnabled();
-  await expect(bug).toBeChecked();
-  await expect(bug).toBeFocused();
-
-  await enhancement.click();
-  await expect(enhancement).toBeDisabled();
-  await page.evaluate(() => window.__replyRepositoryLabelSave("reject"));
-  await expect(enhancement).toBeEnabled();
-  await expect(enhancement).not.toBeChecked();
-  await expect(bug).toBeChecked();
-  await expect(enhancement).toBeFocused();
-  await page.evaluate(() => { window.__holdRepositoryLabelWrites = false; });
-  await enhancement.click();
-  await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
-    .filter(message => message.kind === "set_issue_monitor_allowed_labels").at(-1)?.allowed_labels))
-    .toEqual(["removed", "bug", "enhancement"]);
-  await expect(enhancement).toBeEnabled();
-  await expect(enhancement).toBeChecked();
-  const refresh = issues.getByRole("button", { name: "Refresh repository labels", exact: true });
-  await choices.getByRole("checkbox", { name: "removed", exact: true }).click();
-  await expect(choices.getByRole("checkbox", { name: "removed", exact: true })).toHaveCount(0);
-  await expect(refresh).toBeFocused();
-  await refresh.click();
-  await expect(issues.getByRole("alert")).toHaveText("Label refresh unavailable");
-  await expect(refresh).toBeFocused();
-  await expect(bug).toBeChecked();
-  await expect(enhancement).toBeChecked();
-  expect(await page.evaluate(() => window.__knowledgeLoadMessages
-    .filter(message => message.kind === "get_repository_labels" && message.refresh === true))).toHaveLength(1);
-  await page.mouse.move(5, 5);
-  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await expect(issues.getByRole("switch", { name: "Autonomous", exact: true })).toBeVisible();
+  // Labels describe an Issue; the Project Manager decides what starts.
+  await expect(issues).not.toContainText(/labels/i);
   await page.screenshot({ path: info.outputPath(`repository-labels-${theme}.png`) });
-  await page.evaluate(() => window.__issueBridgeFixtureSocket.emit({
-    kind: "repository_labels", project_root: "/fixture", loaded: true, error: null,
-    labels: Array.from({ length: 240 }, (_, index) => ({ name: `Label ${index}`, color: "0075ca" })),
-  }));
-  await expect(choices.getByRole("checkbox", { name: "Label 239", exact: true })).toHaveCount(1);
-  const firstLabel = choices.getByRole("checkbox", { name: "Label 0", exact: true });
-  await firstLabel.focus();
-  expect(await choices.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
-  await choices.evaluate(element => { element.scrollTop = 150; });
-  expect(await choices.evaluate(element => element.scrollTop)).toBe(150);
-  await page.evaluate(async () => {
-    window.__issueBridgeFixtureSocket.send(JSON.stringify({ kind: "list_issue_monitor" }));
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await expect(firstLabel).toBeFocused();
-  expect(await choices.evaluate(element => element.scrollTop), "status updates preserve the catalog scroll position").toBe(150);
   expect(errors, "zero console/page errors").toEqual([]);
 });
 
@@ -173,7 +106,7 @@ test("Issue #3165: missing settings are explained and Issues follows the project
   const start = surface.getByRole("button", { name: "Start", exact: true });
   // Observe the bootstrap status before injecting scenario status, so a late
   // initial saved-profile reply cannot overwrite the missing-settings state.
-  await expect(surface.locator('[data-metric="capacity"]')).toHaveText("1 of 2");
+  await expect(surface.locator('[data-action="monitor-settings"]')).toHaveAttribute("title", /Saved: codex \/ host/);
   await expect(guidance).toBeHidden();
   const status = { enabled: false, state: "disabled", active_count: 0, queue_len: 3, max_active_agents: 2 };
   for (const source of ["default", "last_settings"]) {
@@ -193,14 +126,12 @@ test("Issue #3165: missing settings are explained and Issues follows the project
   await page.evaluate(status => window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status }),
     { ...status, launch_profile_source: "saved" });
   await expect(guidance).toBeHidden();
-  await expect(surface.locator(".knowledge-monitor-pill")).toHaveText("Stopped");
+  await expect(assignment).toHaveText("Not assigning");
   await page.evaluate(status => window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status }),
     { ...status, launch_profile_source: "saved", enabled: true, state: "idle" });
   await expect(assignment).toHaveText("Assigning");
   await expect(surface.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await expect(guidance).toBeHidden();
-  await expect(surface.locator(".knowledge-monitor-pill")).toHaveAttribute("data-state", "idle");
-  await expect(surface.locator(".knowledge-monitor-pill")).toHaveText("Running");
   await info.attach(`monitor-saved-start-${theme}`, { body: await surface.screenshot(), contentType: "image/png" });
   expect(errors, "zero console/page errors").toEqual([]);
 });
@@ -230,13 +161,10 @@ test.describe("Legacy SPEC preset Work Item compatibility", () => {
       "Search by number, title or meaning",
     );
     await expect(page.locator(".surface-knowledge .kanban-board")).toHaveCount(0);
-    // SPEC #4499 AC-1 / AC-18: no open/closed filter; a closed item waits behind the Done filter.
+    // SPEC issue-window-sole-work-surface FR-035: a closed item is not in the list.
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
     await expect(page.getByText("SPEC Issue Kanban View")).toBeVisible();
-    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
-    await expect(
-      page.locator(".surface-knowledge [data-queue-column='done'] .knowledge-row[data-issue-number='2470']"),
-    ).toBeVisible();
+    await expect(page.locator(".surface-knowledge .knowledge-row[data-issue-number='2470']")).toHaveCount(0);
   });
 });
 
@@ -808,11 +736,6 @@ test.describe("Issue Bridge load recovery", () => {
       "placeholder",
       "Search by number, title or meaning",
     );
-    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
-    await expect(
-      page.locator(".surface-knowledge [data-queue-column='done'] .knowledge-row[data-issue-number='3094']"),
-    ).toBeVisible();
-    await page.locator('.surface-knowledge [data-issue-list-filter="open"]').click();
     await expect(page.getByText("Design-required work item shares Issue list")).toBeVisible();
     await expect(page.getByText("(plain)")).toHaveCount(0);
     expect(await page.evaluate(() => {
@@ -853,9 +776,9 @@ test.describe("Issue Bridge load recovery", () => {
     await page.screenshot({ path: info.outputPath("knowledge-list-receipt.png") });
   });
 
-  // SPEC issue-window-sole-work-surface FR-047: the list opens on the open
-  // issues; the closed ones that are already cached show under Done.
-  test("closed issues wait behind the Done filter", async ({
+  // SPEC issue-window-sole-work-surface FR-035 / FR-047: closed issues are not
+  // in the list; they open from a theme, Search or a link.
+  test("closed issues are not in the list", async ({
     page,
   }) => {
     await installEmbeddedRoutes(page);
@@ -865,11 +788,9 @@ test.describe("Issue Bridge load recovery", () => {
 
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await expect(page.locator(".surface-knowledge [data-issue-filter]")).toHaveCount(0);
-    const done = page.locator(".surface-knowledge [data-queue-column='done']");
-    await expect(done).toBeHidden();
-    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
-    await expect(done.locator(".knowledge-row")).toHaveCount(1);
-    await expect(done).toContainText("Closed issue hidden by default");
+    await expect(page.locator(".surface-knowledge [data-queue-column='done']")).toBeHidden();
+    await expect(page.locator(".surface-knowledge [data-issue-list-filter]")).toHaveText([/^Open/, /^In progress/, /^Waiting to start/, /^Not in the queue/]);
+    await expect(page.locator(".surface-knowledge .knowledge-list")).not.toContainText("Closed issue hidden by default");
   });
 
   test("selecting an Issue row renders cached detail in the right pane", async ({
@@ -1125,23 +1046,15 @@ test.describe("Issue Bridge load recovery", () => {
       "untrusted external Issue; PM triage required; use a separate curated execution owner",
     );
     await expect(issueSurface.locator("button button")).toHaveCount(0);
-    await expect(issueSurface.locator('.knowledge-monitor-bar [data-metric="queue"]')).toHaveText(
-      "Queue 3",
-    );
-    await expect(issueSurface.locator('.knowledge-monitor-bar [data-metric="active"]')).toHaveText(
-      "Active —",
-    );
+    // C-107: only the last scan is read here; the other numbers have their own places.
+    await expect(issueSurface.locator(".knowledge-monitor-bar [data-metric]")).toHaveCount(1);
+    await expect(issueSurface.locator('.knowledge-monitor-bar [data-metric="last-scan"]')).toHaveText("No scan yet");
     await expect(issueSurface.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
-    await expect(issueSurface.locator('[data-metric="active"]')).toHaveAttribute(
-      "aria-description", /Issues agent capacity: 1\/2/,
-    );
 
     const launchNow = issueSurface.locator('[data-issue-number="3273"] [data-action="launch-now"]');
     await expect(launchNow).toHaveAccessibleName("Launch now Issue #3273");
-    const monitorStatus = issueSurface.locator(".knowledge-monitor-pill");
-    const capacity = issueSurface.locator('[data-metric="capacity"]');
-    await expect(monitorStatus).toHaveText("Stopped");
-    await expect(capacity).toHaveText("1 of 2");
+    const assignment = issueSurface.locator('[data-role="monitor-state"]');
+    await expect(assignment).toHaveText("Not assigning");
     const launchCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
     await launchNow.click();
     const launchControls = await page.evaluate(cursor => window.__knowledgeLoadMessages.slice(cursor)
@@ -1149,8 +1062,7 @@ test.describe("Issue Bridge load recovery", () => {
     expect(launchControls, "Launch now targets one issue without opening or starting Issues").toEqual([
       { kind: "issue_monitor_launch_now", issue_number: 3273, linked_issue_kind: "spec" },
     ]);
-    await expect(monitorStatus).toHaveText("Stopped");
-    await expect(capacity).toHaveText("1 of 2");
+    await expect(assignment).toHaveText("Not assigning");
     // SPEC #3885 AC-5: queue reordering lives in the row's overflow menu.
     const menu3095 = issueSurface.locator('[data-issue-number="3095"] .knowledge-row-menu');
     await menu3095.locator("summary").click();
@@ -1199,10 +1111,6 @@ test.describe("Issue Bridge load recovery", () => {
       });
     });
     await expect(autonomous).toHaveAttribute("aria-checked", "true");
-    await expect(issueSurface.locator('[data-metric="active"]')).toHaveText("Active —");
-    await expect(issueSurface.locator('[data-metric="active"]')).toHaveAttribute(
-      "aria-description", /Issues agent capacity: 1\/4/,
-    );
     await expect(autonomousState).toHaveText("On");
     // The track color animates (motion-fast transition), so poll until the
     // computed value has left the Off color instead of sampling once.
@@ -1278,14 +1186,12 @@ test.describe("Issue Bridge load recovery", () => {
       issueSurface.locator('[data-issue-number="3098"] .knowledge-row-badge'),
     ).toHaveText("Agent failed");
 
-    // Issue #5284: the outage pill links to the center item and outranks
+    // Issue #5284: the outage button opens the center item and outranks
     // whichever per-issue launch first occupied `last_error`.
     await expect(issueSurface.locator(".knowledge-monitor-blackout")).toHaveCount(0);
-    const pill = issueSurface.locator(".knowledge-monitor-pill");
-    await expect(pill).toHaveText("⚠ Error");
-    await expect(pill).toHaveAttribute("title", "Details in notifications");
-    await expect(pill).toHaveAttribute("data-notification-key", "issue-monitor:agent_blackout");
-    await issueSurface.locator('[data-action="monitor-diagnostics"]').click();
+    const outageButton = issueSurface.locator('[data-action="monitor-diagnostics"]');
+    await expect(outageButton).toHaveAttribute("data-notification-key", "issue-monitor:agent_blackout");
+    await outageButton.click();
     const outage = page.locator('.notification-center__item[data-error-key="issue-monitor:agent_blackout"]');
     await expect(outage).toBeFocused();
     await expect(outage).toContainText("the fleet has been down since");
@@ -1366,7 +1272,8 @@ test.describe("Issue Bridge load recovery", () => {
         },
       });
     });
-    await expect(bar.locator(".knowledge-monitor-pill")).toHaveText("Running");
+    await expect(bar.locator('[data-role="monitor-state"]')).toHaveText("Assigning");
+    await expect(bar.locator('[data-action="monitor-diagnostics"]')).toBeHidden();
     await expect(bar.locator('[data-action="monitor-settings"]')).toHaveAttribute(
       "title",
       "Agent settings Saved: codex / host",
@@ -1453,7 +1360,7 @@ test.describe("Issue Bridge load recovery", () => {
     await dialog.locator('[data-action="issue-new-register"]').click();
     await expect(dialog).toHaveCount(0);
 
-    // AC-24: an error turns the pill ⚠ and adds no row to the toolbar.
+    // AC-24: an error shows "Issues details" and adds no row to the toolbar.
     const rootChildren = await root.evaluate((node) => node.childElementCount);
     await page.evaluate(() => {
       window.__issueBridgeFixtureSocket.emit({
@@ -1470,11 +1377,6 @@ test.describe("Issue Bridge load recovery", () => {
         },
       });
     });
-    await expect(bar.locator(".knowledge-monitor-pill")).toHaveText("⚠ Error");
-    await expect(bar.locator(".knowledge-monitor-pill")).toHaveAttribute(
-      "title",
-      "Details in notifications",
-    );
     await bar.locator('[data-action="monitor-diagnostics"]').click();
     const errorNotice = page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "issue #3785: scan failed" });
     await expect(errorNotice).toBeFocused();
@@ -3059,7 +2961,6 @@ async function installIssueBridgeBackend(
         { name: "documentation", color: "0075ca" },
         { name: "help wanted", color: "008672" },
       ];
-      let allowedLabels = shouldUseRepositoryLabels ? ["removed"] : [];
       if (shouldUseRepositoryLabels) entries.find(entry => entry.number === 3096).labels = repositoryLabels.map(label => label.name);
       const workspaceState = {
         kind: "workspace_state",
@@ -3166,21 +3067,7 @@ async function installIssueBridgeBackend(
           }
           if (message.kind === "get_repository_labels" && shouldUseRepositoryLabels) {
             this.emit({ kind: "repository_labels", project_root: "/fixture", labels: repositoryLabels,
-              loaded: true, error: message.refresh ? "Label refresh unavailable" : null });
-            return;
-          }
-          if (message.kind === "set_issue_monitor_allowed_labels" && shouldUseRepositoryLabels) {
-            const pending = message;
-            window.__replyRepositoryLabelSave = outcome => {
-              if (outcome === "reject") {
-                this.emit({ kind: "issue_monitor_allowed_labels_write_failed", request_id: pending.request_id,
-                  outcome_unknown: false });
-                return;
-              }
-              if (outcome === "ack") allowedLabels = pending.allowed_labels;
-              this.send(JSON.stringify({ kind: "list_issue_monitor" }));
-            };
-            if (!window.__holdRepositoryLabelWrites) window.__replyRepositoryLabelSave("ack");
+              loaded: true, error: null });
             return;
           }
           if (message.kind === "list_issue_monitor") {
@@ -3197,7 +3084,6 @@ async function installIssueBridgeBackend(
                     autonomous_mode: false,
                     launch_profile_source: "saved",
                     launch_profile_summary: "codex / host",
-                    allowed_labels: allowedLabels,
                     last_error:
                       "issue #3098: an execution generation already exists",
                     agent_blackout:
@@ -3213,7 +3099,6 @@ async function installIssueBridgeBackend(
                     autonomous_mode: false,
                     launch_profile_source: "saved",
                     launch_profile_summary: "codex / host",
-                    allowed_labels: allowedLabels,
                   },
             });
             return;

@@ -121,7 +121,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   }
   const selectionKey = "gwt:ui:agents-selected-member";
   const savedSelection = storage?.get(selectionKey);
-  let selectedId = typeof savedSelection === "string" && savedSelection ? savedSelection : null, tab = "team", previewElement = null, disposed = false;
+  let selectedId = typeof savedSelection === "string" && savedSelection ? savedSelection : null, tab = "team", disposed = false;
   let renderedRoster, renderedActivity, renderedCatalog, renderedSchedule, renderedSwitch;
   let renderedPlans = null;
   // Issue #7649 (SPEC #7007 T-031, design item 25): one roster, two screens.
@@ -531,20 +531,6 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     toolNavigation?.show(view === "ledger" ? "agents" : null);
     sync();
   }
-  function syncPreview() {
-    if (!previewElement) return;
-    const clone = element.cloneNode(true); clone.classList.add("agents-surface--preview"); clone.setAttribute("aria-label", "Agents read-only preview");
-    for (const node of clone.querySelectorAll("[id]")) node.removeAttribute("id");
-    for (const control of clone.querySelectorAll("button, select, input, textarea")) { control.disabled = true; control.tabIndex = -1; }
-    for (const row of clone.querySelectorAll(".roster-row")) row.tabIndex = -1;
-    previewElement.replaceChildren(clone);
-  }
-  function setPreviewHost(host) {
-    if (previewElement?.parentElement === host) return;
-    previewElement?.remove(); previewElement = null;
-    if (!host || disposed) return;
-    previewElement = document.createElement("div"); previewElement.className = "roster-preview-host"; host.append(previewElement); syncPreview();
-  }
   // Issue #7646 (A-26): one shared dialog confirms a deletion. What blocks it
   // is read from the live roster each time, so reassigning the Project Manager
   // lifts the guard without a reload.
@@ -670,7 +656,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         anchor = row;
       }
     }
-    // Commit before selectReview looks up the button and syncPreview clones it.
+    // Commit before selectReview looks up the button.
     const field = selected && memberNameField(selected);
     historyPlans.update({
       store: historyPlansStore, onAssign, onOpenIssue, rowContents, reviewHost, onOpenReview: openReview,
@@ -733,7 +719,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
     element.querySelector(".roster-team").hidden = tab !== "team"; pastHost.hidden = tab !== "past";
     element.dataset.catalogVersion = String(catalog.version);
     syncRegistration();
-    renderedRoster = roster; renderedActivity = activityPresentation(activity); renderedCatalog = catalog; renderedSchedule = schedule; renderedSwitch = switchState(); syncPreview();
+    renderedRoster = roster; renderedActivity = activityPresentation(activity); renderedCatalog = catalog; renderedSchedule = schedule; renderedSwitch = switchState();
   }
   for (const button of element.querySelectorAll('[data-action="add"]')) button.addEventListener("click", () => {
     nameTouched = true; syncRegistration();
@@ -743,11 +729,11 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   });
   for (const input of [nameInput]) {
     input.addEventListener("compositionstart", () => { registrationComposing.add(input); syncRegistration(); });
-    input.addEventListener("compositionend", () => { registrationComposing.delete(input); syncRegistration(); syncPreview(); });
+    input.addEventListener("compositionend", () => { registrationComposing.delete(input); syncRegistration(); });
     input.addEventListener("input", event => {
       if (input === nameInput) nameTouched = true;
       if (event.isComposing === true) registrationComposing.add(input);
-      syncRegistration(); syncPreview();
+      syncRegistration();
     });
   }
   for (const button of element.querySelectorAll("[data-tab]")) {
@@ -761,5 +747,5 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
   if (executionEnvironmentsModel) unsubscribers.push(executionEnvironmentsModel.subscribeFrame(state => state, sync));
   if (scheduleModel) unsubscribers.push(scheduleModel.subscribeFrame(state => state, value => { if (value !== renderedSchedule) { scheduleNotice = ""; sync(); } }));
   if (switchModel) unsubscribers.push(switchModel.subscribeFrame(state => state, value => { if (value !== renderedSwitch) sync(); }));
-  return { element, sync, syncPreview, selectMember, selectReview, selectPm, openPmSettings, setPreviewHost, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); plansHost.remove(); statsHost.remove(); currentHost.remove(); activityHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); setPreviewHost(null); closeRemoval(); removalContent?.unmount(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
+  return { element, sync, selectMember, selectReview, selectPm, openPmSettings, setView, get view() { return view; }, dispose() { if (disposed) return; toolNavigation?.unmount(); historyPlans.unmount(); plansHost.remove(); statsHost.remove(); currentHost.remove(); activityHost.remove(); assignmentHost.remove(); actionsHost.remove(); pmSettingsPanel?.unmount(element.querySelector('[data-role="pm-project-operations"]')); for (const unsubscribe of unsubscribers) unsubscribe(); closeRemoval(); removalContent?.unmount(); document.removeEventListener("keydown", removalEscape); removal.remove(); disposed = true; } };
 }

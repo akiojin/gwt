@@ -84,11 +84,11 @@ because the same checks are still running.
 
 At the bounded polling limit, post `board.post` with `params.kind:"status"`
 or `params.kind:"handoff"`, the PR number, pending check names, and a resume
-instruction. Declare `issue.monitor.wait` with the explicit owner Issue number
+instruction. Declare `scheduler.wait` with the explicit owner Issue number
 in `params.number`, a `reason`, and a `resume_condition` naming the pending CI.
 This ends the polling batch, not the execution: keep it Active, preserve
 auto-merge, and resume the bounded check path when CI progresses. Clear the
-declaration with `issue.monitor.wait` and `params.clear:true` when resuming.
+declaration with `scheduler.wait` and `params.clear:true` when resuming.
 Without a Monitor owner, use the status/handoff without inventing an Issue.
 Do not emit `params.kind:"blocked"` or NeedsHuman, call `execution.blocked`,
 or claim Delivered for a pending-only wait. Ready PR, required CI, and

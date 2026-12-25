@@ -75,15 +75,14 @@ test("AC-039: every issue is under exactly one heading, in the order a person lo
     ["Running · 1", [3]], ["Waiting to start · 1", [5]], ["Not in the queue · 1", [6]]]);
 });
 
-test("AC-040: the filters count what they show, and finished issues wait behind Done", async t => {
+test("AC-040: the filters count what they show, and closed issues are not in the list", async t => {
   const page = await mount();
   t.after(page.close);
-  page.show([issue(1, "launch_failed"), issue(2), issue(3, null, { state: "closed" })]);
-  const labels = () => ["open", "active", "waiting", "unqueued", "done"].map(name => page.filter(name).textContent);
-  assert.deepEqual(labels(), ["Open 2", "In progress 1", "Waiting to start 0", "Not in the queue 1", "Done 1"]);
+  page.show([issue(1, "launch_failed"), issue(2), issue(3, null, { state: "closed" }), issue(4, "released")]);
+  const labels = [...page.body.querySelectorAll("[data-issue-list-filter]")].map(node => node.textContent);
+  assert.deepEqual(labels, ["Open 3", "In progress 1", "Waiting to start 0", "Not in the queue 1"]);
   assert.equal(page.filter("open").getAttribute("aria-pressed"), "true");
-  page.filter("done").click();
-  assert.deepEqual(page.headings(), [["Done · 1", [3]]]);
+  assert.deepEqual(page.headings().at(-1), ["Done · 1", [4]], "work that landed on an issue GitHub still has open stays reachable");
   page.filter("active").click();
   assert.deepEqual(page.headings(), [["Error · 1", [1]]]);
 
@@ -95,6 +94,19 @@ test("AC-040: the filters count what they show, and finished issues wait behind 
   page.action("issue-list-search").click();
   assert.equal(search.value, "");
   assert.deepEqual(page.headings(), [["Error · 1", [1]]]);
+});
+
+test("AC-040: a closed issue opens in the detail, and a list of only closed issues says where they are", async t => {
+  let home = 0;
+  const page = await mount({ surface: { openHome: () => { home += 1; } } });
+  t.after(page.close);
+  const closed = issue(3, null, { state: "closed" });
+  page.show([closed]);
+  assert.equal(page.body.querySelectorAll(".knowledge-row").length, 0);
+  assert.match(page.body.querySelector(".issue-list-empty").textContent, /^No open issues\. Closed issues open from their theme, Search or a link\./);
+  page.action("issue-list-closed").click();
+  assert.equal(home, 1);
+  assert.match(page.openDetail(closed).textContent, /This issue is closed\. It is shown because you opened it\./);
 });
 
 test("AC-052: a search that lost its rows by meaning does not pass for a complete one", async t => {

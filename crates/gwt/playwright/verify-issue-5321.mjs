@@ -1,6 +1,6 @@
 // Issue #5321: checkout assets, fresh HOME, real Chromium.
 // Fixtures: [--suites queue,preview,kanban,rail] [--before] [Playwright arguments]
-// Backend: --live --suites <candidates|labels|tiers|capacity> --project=chromium-<dark|light> [Playwright arguments]
+// Backend: --live --suites <candidates|tiers|capacity> --project=chromium-<dark|light> [Playwright arguments]
 // Both modes accept --skip-build after the checkout binaries are freshly built.
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
@@ -15,7 +15,7 @@ const args = process.argv.slice(2);
 const before = args.includes("--before");
 const live = args.includes("--live");
 const suiteFiles = live ? {
-  candidates: "issue-monitor-candidate-pool-live.spec.ts", labels: "issue-monitor-labels-live.spec.ts",
+  candidates: "issue-monitor-candidate-pool-live.spec.ts",
   tiers: "issue-monitor-auto-tiers-live.spec.ts", capacity: "issue-monitor-capacity-live.spec.ts",
 } : { queue: "issue-queue-kanban.spec.ts", preview: "issue-preview.spec.ts", kanban: "kanban.spec.ts", rail: "surface-rail.spec.ts" };
 const playwrightArgs = [];
@@ -290,9 +290,6 @@ try {
   if (live) {
     const marker = { project, repo_hash: hash, url, gwtd, checkout: root };
     for (const issue of [3620, 4774]) await writeFile(join(home, `issue-${issue}-isolated.json`), JSON.stringify(marker));
-    await writeFile(join(home, "issue-4158-isolated.json"), JSON.stringify({ ...marker,
-      allowed_label: "agent:fixture", expected_admitted_issues: [fixtureIssues[0].number],
-      expected_excluded_issues: fixtureIssues.slice(1).map(issue => issue.number) }));
   }
   await writeFile(join(evidence, "launch.json"), JSON.stringify({ phase: before ? "before" : "after",
     checkout: root, branch: (await finish(start("git", ["branch", "--show-current"]))).trim(),

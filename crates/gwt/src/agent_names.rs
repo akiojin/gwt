@@ -1,5 +1,6 @@
 //! Persistent, localized Agent identities and exact project assignments.
 
+use crate::agent_registry::SessionMember;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -998,12 +999,18 @@ pub(crate) fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignm
         .is_none_or(|key| key == gwt_core::paths::project_scope_hash(root).as_str())
 }
 
-/// Resolve a retained Session through its exact source, without changing its bytes.
+/// Resolve a retained Session through its exact source, without changing its
+/// bytes. `None` is a session without a registered member, whether or not it
+/// recorded an id: that is no reason to refuse it (work-slots FR-021).
 pub fn registered_session_member_id(
     session: &gwt_agent::Session,
 ) -> Result<Option<String>, String> {
     crate::agent_registry::SessionMemberSnapshot::load()
-        .and_then(|snapshot| snapshot.resolve_session(session))
+        .and_then(|snapshot| snapshot.session_member(session))
+        .map(|member| match member {
+            SessionMember::Registered(id) => Some(id),
+            SessionMember::Unregistered | SessionMember::Unrecorded => None,
+        })
         .map_err(|error| error.to_string())
 }
 
@@ -2012,7 +2019,12 @@ pub(crate) fn reserve_review_member(
         {
             continue;
         }
-        excluded.insert(snapshot.resolve_session(&session).ok()??);
+        match snapshot.session_member(&session).ok()? {
+            SessionMember::Registered(member) => excluded.insert(member),
+            // Nobody registered did it, so nobody has to be kept out.
+            SessionMember::Unregistered => continue,
+            SessionMember::Unrecorded => return None,
+        };
     }
     if excluded.is_empty()
         || before
@@ -2827,8 +2839,10 @@ pub fn adopt_project_member_session(
     }
     if session.agent_member_id.is_some() || registered_session_member_id(session)?.is_some() {
         let roster = read_project_roster(root, sessions_dir)?;
-        let resolved = registered_session_member_id(session)?
-            .ok_or("Registered Agent identity is unavailable")?;
+        let Some(resolved) = registered_session_member_id(session)? else {
+            // The conversation goes on under the next free place.
+            return Ok(None);
+        };
         let member = roster
             .members
             .iter()
@@ -4528,6 +4542,23 @@ mod tests {
         );
         let mut changed = session.clone();
         changed.agent_member_id = Some(uuid::Uuid::new_v4().to_string());
+        assert_eq!(registered_session_member_id(&changed).unwrap(), None);
+        // work-slots AC-011: an id that is gone is no reason to refuse the
+        // conversation, and nothing is registered in its place.
+        let members = read_project_roster(&root, &sessions).unwrap().members.len();
+        assert_eq!(
+            adopt_project_member_session(&root, &sessions, &mut changed).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_project_roster(&root, &sessions).unwrap().members.len(),
+            members
+        );
+        let config = crate::session_launch::launch_config_to_go_on(
+            &changed,
+            &crate::conversation_move::ConversationMove::Resume,
+        );
+        assert!(!config.env_vars.contains_key("GWT_AGENT_MEMBER_ID"));
         assert!(reserve_project_member_for_session(
             &root, &sessions, "changed", None, None, &changed
         )

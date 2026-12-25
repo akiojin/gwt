@@ -1,4 +1,4 @@
-// SPEC bug-report-sheet — DOM tests of the "Report a bug" sheet.
+// SPEC bug-report-sheet — DOM tests of the "Report a gwt bug" sheet.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

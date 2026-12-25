@@ -2,12 +2,14 @@
 //!
 //! This crate provides:
 //! - [`client::AIClient`] — OpenAI Responses API client with retry logic
+//! - [`api_key_check`] — Whether a service takes an API key
 //! - [`branch_suggest`] — AI-powered branch name suggestions
 //! - [`issue_classify`] — AI-powered issue classification
 //! - [`model_endpoint`] — What a local model server offers and speaks
 //! - [`session_converter`] — Session format conversion between agents
 //! - [`error::AIError`] — Unified error type
 
+pub mod api_key_check;
 pub mod branch_suggest;
 pub mod client;
 pub mod error;
@@ -17,6 +19,7 @@ pub mod models_probe;
 pub mod session_converter;
 pub mod work_summary;
 
+pub use api_key_check::{check_api_key, KeyService};
 pub use branch_suggest::{parse_suggestions, suggest_branch_name};
 pub use client::{AIClient, ChatMessage};
 pub use error::AIError;

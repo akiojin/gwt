@@ -91,7 +91,7 @@ test.describe("Issues candidate pool", () => {
 
       // The order of the list is the order members are recommended to the PM.
       await chooseInNavigation(page, '[data-destination=agents]');
-      const row = (id: string) => page.locator(`.agents-surface:not(.agents-surface--preview) .roster-row[data-member-id="${id}"]`);
+      const row = (id: string) => page.locator(`.agents-surface .roster-row[data-member-id="${id}"]`);
       const before = await members();
       expect(before.indexOf(next)).toBe(before.indexOf(released) + 1);
       await row(next).locator('[data-action="move-up"]').click();

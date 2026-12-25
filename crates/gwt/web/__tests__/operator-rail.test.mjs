@@ -70,7 +70,7 @@ test("Issues strip batches the latest status while model reads and other subscri
     model.update(state => ({ ...state, unrelated: true }));
     flush();
     assert.equal(renders, 1);
-    model.update(state => ({ ...state, status: { ...state.status, total_candidates: 73, allowed_labels: ["ready"] },
+    model.update(state => ({ ...state, status: { ...state.status, total_candidates: 73 },
       counts: { ...state.counts } }));
     assert.equal(frames.size, 0, "status fields outside the strip and equal counts must not reserve a frame");
     flush();

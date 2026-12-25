@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::models_probe::parse_models_response;
 
 const NO_SUCH_PATH: &str = "v1/gwt-asks-for-a-path-that-does-not-exist";
-const TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
 /// More than any list of models needs, so that an answer without an end does
 /// not fill the memory.
 const MAX_BODY: u64 = 1024 * 1024;
@@ -104,6 +104,8 @@ pub enum EndpointProblem {
     Redirected,
     #[error("The server answered, but not as one that offers models.")]
     NotModels,
+    #[error("The service could not check the key right now. Try again later.")]
+    NotNow,
 }
 
 /// What a look at the server found.
@@ -276,7 +278,7 @@ fn key_problem(has_key: bool) -> EndpointProblem {
     }
 }
 
-fn not_answered(error: &reqwest::Error) -> EndpointProblem {
+pub(crate) fn not_answered(error: &reqwest::Error) -> EndpointProblem {
     if error.is_timeout() {
         EndpointProblem::TimedOut
     } else {

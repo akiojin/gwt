@@ -205,7 +205,7 @@ pub fn run<E: super::CliEnv>(
                     && !matches!(command, FeedbackCommand::Status { .. }) =>
             {
                 return Err(gwt_github::SpecOpsError::Operation(
-                    "a person wrote this report at the GUI; only they can send it, in Report a bug > History".into(),
+                    "a person wrote this report at the GUI; only they can send it, in Report a gwt bug > History".into(),
                 ));
             }
             StoredFeedback::Manual(_) => {}

@@ -66,8 +66,8 @@ test.describe("Runtime output batching (live backend)", () => {
           return pane?.session_id === session && !["stopped", "error"].includes(pane.status);
         }, { id, session: launched.session_id }), { message: "same live Agent Session remains in the workspace", timeout: 30_000 }).toBe(true);
         await openWorks(surfacePage);
-        if (await surfacePage.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-          await surfacePage.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+        if (await surfacePage.locator(".works-surface .works-full:not([hidden])").isVisible())
+          await surfacePage.locator('.works-surface [data-action="back"]').click();
         await expect(surfacePage.locator('.work-row[data-window-id="' + id + '"] .terminal-text-preview'))
           .toBeVisible({ timeout: 30_000 });
         await expect(surfacePage.locator('.work-row[data-window-id="' + id + '"] .terminal-text-preview'))

@@ -45,8 +45,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetClaudeAccountUsageEnabled` | 対応 | `usage.claude_account.set` | Claude の使用量収集のオン・オフ。利用者の確認が要る。 |
 | `RefreshUsage` | 対応 | `usage.refresh` | 認証済みアカウントの使用量を再取得する。 |
 | `AgentRoster` | 一部対応 | `agent.registry.status` | 登録状況の診断ができる。メンバーの追加、休止、改名、選出、設定変更は GUI の roster 編集契約に従う。 |
-| `AgentSchedule` | 対応 | `issue.monitor.schedule.read`, `issue.monitor.schedule.assign`, `issue.monitor.schedule.reassign` | 同じプロジェクトの割当表を取得・変更する。 |
-| `AgentSwitch` | 対応 | `issue.monitor.switch.read`, `issue.monitor.switch.request`, `issue.monitor.switch.cancel` | 安全なエージェント切替の状態取得・要求・取消を行う。 |
+| `AgentSchedule` | 対応 | `scheduler.schedule.read`, `scheduler.schedule.assign`, `scheduler.schedule.reassign` | 同じプロジェクトの割当表を取得・変更する。 |
+| `AgentSwitch` | 対応 | `scheduler.switch.read`, `scheduler.switch.request`, `scheduler.switch.cancel` | 安全なエージェント切替の状態取得・要求・取消を行う。 |
 | `StartupAutoResumeReady` | GUI 内部 | — | GUI 起動タイミングに合わせ、保存済みの再開処理を進める。 |
 | `StartupFirstFrame` | GUI 内部 | — | ブラウザの初回描画の計測点を記録する。 |
 | `StartupTerminalReady` | GUI 内部 | — | ブラウザ上の端末が入力可能になったことを報告する。 |
@@ -68,7 +68,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `CancelCloseProject` | GUI 内部 | — | 現在の接続の確認トークンを破棄する。 |
 | `ProjectViewReady` | GUI 内部 | — | ブラウザの project view が読み込み済みになったことを登録する。 |
 | `GetProjectExecutionStatus` | 対応 | `project.execution.status` | プロジェクトの実行方針と操作の状態を取得する。 |
-| `CreateWindow` | GUI 内部 | — | GUI に画面を開く。エージェントの作業は `issue.monitor.launch_now` などから始まる。 |
+| `CreateWindow` | GUI 内部 | — | GUI に画面を開く。エージェントの作業は `scheduler.launch_now` などから始まる。 |
 | `FocusWindow` | GUI 内部 | — | GUI ワークスペースで選択中のウィンドウを変更する。 |
 | `CycleFocus` | GUI 内部 | — | GUI の並び順で次または前のウィンドウへフォーカスを移す。 |
 | `ActivateWindowTab` | GUI 内部 | — | GUI ウィンドウの表示タブと最近の選択を更新する。 |
@@ -88,7 +88,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RestartWindow` | 後回し | — | 現在のウィンドウと出力履歴を保って保存済みペインを再開する。 |
 | `TerminalInput` | 一部対応 | `pane.send` | 自分のペインに一行を送信できる。GUI の対話的な端末入力はキー入力や改行をそのまま扱う。 |
 | `LoadPmConversation` | 読み取り | — | 正規 PM ペインに結び付く会話の履歴を表示用に読む。 |
-| `LoadHomeConversation` | 読み取り | — | ホームの会話に出す、開いている各プロジェクトの判断キューを読む。 |
+| `LoadHomeConversation` | 読み取り | — | ホームの会話に出す、開いている各プロジェクトの判断キューを読む。プロジェクトを指定すると、そのプロジェクトだけを読む。 |
 | `LoadDecisionCounts` | 読み取り | — | プロジェクト画面のヘッダーとステータスバーに出す、開いている各プロジェクトの判断キューの待ち件数を読む。 |
 | `HomePmSend` | 後回し | — | ホームからプロジェクトを指定して、そのプロジェクトの登録済み PM ペインへ文を送る。宛先のセッションはホストが解決する。プロジェクトの指定が無ければ、利用者の発言として記録し、全体の PM へ渡す。 |
 | `GetFirstRunSetup` | 読み取り | — | 初回セットアップに出す、登録済みのツール、台帳のエージェント、PM の指名、セットアップの要否を読む。`refresh` は導入済みツールを検出し直す。 |
@@ -101,7 +101,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ChangeCrew` | 人だけ | — | この端末の PM と担当の 1 人について、名前、アイコン、速さ、性格を変える、足す、外す。人の画面操作に限る。 |
 | `ChangeProjectCrew` | 人だけ | — | このプロジェクトだけの担当の変更（外す、戻す、速さと性格、このプロジェクトだけの担当）。人の画面操作に限る。 |
 | `InspectProject` | 読み取り | — | プロジェクトを開く前に、書き込みの権限、ブランチ、必須の検査、課題、指示の文書、フォルダーの形を読む。何も変えない。 |
-| `GithubApps` | 人だけ | — | 担当ごとの GitHub App の状態を読み、用意と片付けを進める。GitHub での登録・インストール・削除の確認は利用者が押す（github-identity-separation FR-032〜FR-047）。 |
+| `GithubApps` | 人だけ | — | gwt の GitHub App の状態を読み、用意、鍵の追加、片付け、プロジェクトごとの身元の切り替えを進める。GitHub での登録・インストール・鍵の作成・削除の確認は利用者が押す（github-identity-separation FR-028〜FR-050）。 |
 | `LoadPmReports` | 一部対応 | `pm.report.list` | 永続化された PM レポートを取得できる。GUI の応答は PM の状態・テーマ・判断待ちと表示 revision を返し、レポートの一覧は載せない。 |
 | `LoadPmRequestTask` | 対応 | `pm.request_tasks.read` | PM への依頼タスクとその詳細を取得する。 |
 | `ReopenPmRequestTask` | 一部対応 | `pm.request_tasks.apply` | 再開するドメイン操作を共有する。GUI は操作者として、envelope は正規 PM として処理する。 |
@@ -159,22 +159,23 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ListResumableAgents` | 読み取り | — | ワークスペースの再開候補と過去の会話を列挙する。 |
 | `ResumeWorkspaceAgent` | 一部対応 | `execution.continue` | Work の Execution 継続に対応する。個別の Session と会話の指定は GUI の再開経路で扱う。 |
 | `LoadSessionHistory` | 読み取り | — | 終わった担当の記録、会話、最後の端末の出力を表示用に読む。 |
+| `LoadSessionWork` | 読み取り | — | セッションの会話で、1 行に畳んだ作業の中身を表示用に読む。 |
 | `ContinueSession` | 一部対応 | `execution.continue` | 課題につながる担当は Execution の継続に対応する。書いた文を最初の入力として渡すのは GUI の経路だけである。 |
 | `ContinueWork` | 対応 | `execution.continue` | Work ID で作業中の Execution を開始または復旧する。 |
 | `ResumeBranchLatestAgent` | 一部対応 | `execution.continue` | Work の Execution 継続に対応する。GUI はブランチから最新の Session を選ぶ。 |
 | `OpenLaunchWizard` | GUI 内部 | — | 選択中の GUI ウィンドウに起動ウィザードを開く。 |
 | `OpenActiveWorkLaunchWizard` | GUI 内部 | — | 現在の Work を再利用するウィザードの起動入力を初期化する。 |
-| `LaunchWizardAction` | 一部対応 | `issue.monitor.launch_now` | Issue の起動に対応する。画面遷移と下書きは GUI のウィザードが持つ。 |
-| `SetIssueMonitorEnabled` | 対応 | `issue.monitor.config.set` | Issues モニターの有効状態を切り替える。GUI は起動設定が不足している場合にウィザードを開く。 |
-| `SetProjectAutonomy` | 一部対応 | `issue.monitor.config.set`, `pm.pause`, `pm.resume` | プロジェクトの停止・開始（Issue #7728）。GUI は Issues の割り当てと PM 巡回を 1 操作で切り替える。CLI は `issue.monitor.config.set` の `enabled` と `pm.pause` / `pm.resume` を組み合わせる。最初の開始で自動実行モードもオンにする知らせは GUI だけが出し、CLI の開始はモードを変えない。 |
-| `SetIssueMonitorAutonomousMode` | 対応 | `issue.monitor.config.set` | プロジェクトの自動実行モードを切り替える。 |
+| `LaunchWizardAction` | 一部対応 | `scheduler.launch_now` | Issue の起動に対応する。画面遷移と下書きは GUI のウィザードが持つ。 |
+| `SetIssueMonitorEnabled` | 対応 | `scheduler.config.set` | Issues モニターの有効状態を切り替える。GUI は起動設定が不足している場合にウィザードを開く。 |
+| `SetProjectAutonomy` | 一部対応 | `scheduler.config.set`, `pm.pause`, `pm.resume` | プロジェクトの停止・開始（Issue #7728）。GUI は Issues の割り当てと PM 巡回を 1 操作で切り替える。CLI は `scheduler.config.set` の `enabled` と `pm.pause` / `pm.resume` を組み合わせる。最初の開始で自動実行モードもオンにする知らせは GUI だけが出し、CLI の開始はモードを変えない。 |
+| `SetIssueMonitorAutonomousMode` | 対応 | `scheduler.config.set` | プロジェクトの自動実行モードを切り替える。 |
 | `GetUpdateSettings` | 対応 | `update.settings.status` | 更新の適用設定と現在の状態を取得する。 |
 | `GetHookDoctor` | 対応 | `hook.doctor` | プロジェクトの hook を診断し、明示された場合に修復する。 |
 | `UpdateUserHooks` | 一部対応 | `hook.doctor` | 登録済みフックの監査結果は同じ診断で読める。スクリプトの登録と削除は、利用者が画面で明示した操作に限る。 |
 | `SetAutoApplyUpdates` | 対応 | `update.settings.set` | アプリ全体の自動更新適用を変更する。envelope は既存の承認契約を使う。 |
 | `BugReport` | 一部対応 | `feedback.create`, `feedback.status`, `feedback.retry` | 不具合の報告を書く、公開される中身を見る、送る、送った後の状態を見る。GUI は利用者が全文を見てから送る。 |
-| `GetIssueMonitorProfiles` | 対応 | `issue.monitor.profiles` | 保存済みの Issues 起動プロファイルを取得する。 |
-| `IssueMonitorProfilesSet` | 対応 | `issue.monitor.profiles.set` | Issues が使う起動プロファイル群を更新する。 |
+| `GetIssueMonitorProfiles` | 対応 | `scheduler.profiles` | 保存済みの Issues 起動プロファイルを取得する。 |
+| `IssueMonitorProfilesSet` | 対応 | `scheduler.profiles.set` | Issues が使う起動プロファイル群を更新する。 |
 | `LoadThemes` | 読み取り | — | テーマ画面に出す、プロジェクトのテーマ（sub-issue を持つ Issue）と今日の完了数を読む（Issue #7643）。 |
 | `LoadLandedMetric` | 対応 | `metrics.landed` | Works に表示する、当日にプロジェクトの実装先ブランチへマージされた PR 数を既存の観測データから読む。 |
 | `DeleteTheme` | 対応 | `pm.theme.delete` | テーマの GitHub Issue を not planned で閉じる（Issue #7643）。利用者の確認が要る。 |
@@ -182,6 +183,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetExecutionEnvironments` | 読み取り | — | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。 |
 | `AddPoolAccount` | 人だけ | — | 追加アカウントを登録してブラウザ専用のサインインターミナルを開く（Issue #7842）。 |
 | `SignInPoolAccount` | 人だけ | — | 既存アカウントのサインインターミナルを開く（Issue #7842）。 |
+| `SaveApiKeyAccount` | 人だけ | — | Anthropic か OpenAI の API キーを確かめ、OS のキーチェーンに保存してアカウントを足す。使った分の支払いに本人が同意する操作なので、人の画面操作に限る。入力値は操作ログから除外する。 |
 | `SaveCopilotAccount` | 人だけ | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
 | `MovePoolAccount` | 後回し | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
 | `UsePoolAccount` | 後回し | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
@@ -204,18 +206,17 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetProjectExecutionEnvironments` | 後回し | — | プロジェクトの利用可能な実行環境リストを優先度順で保存する。プロジェクト設定からの操作に限る（Issue #7741）。 |
 | `SetPmExecutionEnvironments` | 後回し | — | この端末の PM 専用の実行環境リストを優先度順で保存する。空のリストは保存側で拒否する。アプリ設定からの操作に限る（Issue #7732）。 |
 | `SetAgentExecutionEnvironments` | 後回し | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |
-| `SetIssueMonitorMaxActiveAgents` | 対応 | `issue.monitor.config.set` | Issues の同時稼働エージェント上限を変更する。 |
-| `SetIssueMonitorAllowedLabels` | 対応 | `issue.monitor.config.set` | Issues の対象ラベルを変更する。 |
+| `SetIssueMonitorMaxActiveAgents` | 対応 | `scheduler.config.set` | Issues の同時稼働エージェント上限を変更する。 |
 | `GetRepositoryLabels` | 対応 | `repository.labels` | Issues の設定候補としてリポジトリのラベルを取得する。 |
-| `ReorderIssueMonitorIssues` | 対応 | `issue.monitor.priority.set` | Issues の優先順を一括で更新する。 |
-| `IssueMonitorQueuePush` | 対応 | `issue.monitor.queue.push` | 明示した Issue をキューに登録する。 |
-| `IssueMonitorQueueRemove` | 対応 | `issue.monitor.queue.remove` | 指定 Issue をキューから除外する。 |
-| `IssueMonitorQueueMove` | 対応 | `issue.monitor.queue.move` | 指定 Issue をキュー内で移動する。 |
+| `ReorderIssueMonitorIssues` | 対応 | `scheduler.priority.set` | Issues の優先順を一括で更新する。 |
+| `IssueMonitorQueuePush` | 対応 | `scheduler.queue.push` | 明示した Issue をキューに登録する。 |
+| `IssueMonitorQueueRemove` | 対応 | `scheduler.queue.remove` | 指定 Issue をキューから除外する。 |
+| `IssueMonitorQueueMove` | 対応 | `scheduler.queue.move` | 指定 Issue をキュー内で移動する。 |
 | `OpenIssueMonitor` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
-| `ListIssueMonitor` | 対応 | `issue.monitor.status` | Issues の実行状態を取得する。 |
+| `ListIssueMonitor` | 対応 | `scheduler.status` | Issues の実行状態を取得する。 |
 | `QuickRegisterIssue` | 一部対応 | `issue.create` | Issue の作成を行える。GUI には作成後に起動ウィザードへ進む選択がある。 |
 | `IssueMonitorLaunchNow` | GUI 内部 | — | Issue の手動起動ウィザードを開く。ウィザードで起動を確定する。 |
-| `IssueMonitorRequeue` | 対応 | `issue.monitor.requeue` | 失敗済みで稼働中の実行がない Issue をキューへ戻す。 |
+| `IssueMonitorRequeue` | 対応 | `scheduler.requeue` | 失敗済みで稼働中の実行がない Issue をキューへ戻す。 |
 | `IssueMonitorConfigureIssue` | GUI 内部 | — | 個別 Issue の起動設定ウィザードを開く。 |
 | `IssueMonitorConfigureProfile` | GUI 内部 | — | Issues の起動プロファイル編集ウィザードを開く。 |
 | `CheckForUpdates` | GUI 内部 | — | ヘッダーから明示的な更新確認を開始し、ホストの検出結果を表示へ反映する。 |
@@ -256,7 +257,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateBoardOauthPort` | 人だけ | — | 次回起動時にバインドするホストの OAuth コールバックポートを変更する。 |
 | `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティングを確認する。 |
 | `UpdateProjectBoardConfig` | 対応 | `board.config.set` | プロジェクト個別の Board 設定を変更する。envelope は既存の承認契約を使う。 |
-| `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語と Works の表示行数は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
+| `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
 | `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |
 | `GetMachineSettings` | 対応 | `settings.machine.read` | 端末で使うシェル、設定の保存先、常時計測の現在値を取得する。 |
 | `DeveloperMode` | 人だけ | — | 詳しい診断の記録（Developer Mode）の入り切り、時間を限った採取、次の起動の採取の予約、採取した中身の表示。コマンドの操作は持たない（specs/core/developer-mode.md）。 |

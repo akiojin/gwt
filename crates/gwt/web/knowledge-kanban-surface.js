@@ -391,7 +391,7 @@ const ISSUE_LIST_GROUPS = Object.freeze([
   Object.freeze({ key: "backlog", label: "Not in the queue",
     help: "Open issues that are not queued and have no running agent." }),
   Object.freeze({ key: "done", label: "Done",
-    help: "Closed issues or issues the monitor reports as merged or released." }),
+    help: "Issues whose work has landed and that are still open on GitHub." }),
 ]);
 
 // FR-054: why an issue in the launch queue does not start now. The project's
@@ -425,13 +425,13 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
   return null;
 }
 
-// FR-047: which headings each filter button shows.
+// FR-047: which headings each filter button shows. Closed issues have none:
+// they open from a theme, Search or a link.
 const ISSUE_LIST_FILTERS = Object.freeze([
-  Object.freeze({ key: "open", label: "Open", groups: ["needs", "error", "stopped", "active", "queued", "backlog"] }),
+  Object.freeze({ key: "open", label: "Open", groups: ["needs", "error", "stopped", "active", "queued", "backlog", "done"] }),
   Object.freeze({ key: "active", label: "In progress", groups: ["needs", "error", "stopped", "active"] }),
   Object.freeze({ key: "waiting", label: "Waiting to start", groups: ["queued"] }),
   Object.freeze({ key: "unqueued", label: "Not in the queue", groups: ["backlog"] }),
-  Object.freeze({ key: "done", label: "Done", groups: ["done"] }),
 ]);
 
 const ISSUE_STOPPED_MONITOR_STATES = new Set([
@@ -1029,7 +1029,6 @@ export function createKnowledgeKanbanSurface({
 }) {
       const knowledgeBridgeStateMap = new Map();
       let knowledgeTransportOnline = false;
-      const terminalPreviewText = new Map();
       const issueControlExplanations = new Map();
       const issueExplanationBindings = new WeakMap();
       const issueExplanationNodes = new Map();
@@ -1386,9 +1385,6 @@ export function createKnowledgeKanbanSurface({
         agent_capacity: null,
         total_candidates: 0,
         autonomous_mode: false,
-        allowed_labels: [],
-        label_excluded_count: 0,
-        label_excluded_issues: [],
         quota_hold: null,
         github_budget: null,
       }}, { scheduleFrame });
@@ -1450,7 +1446,7 @@ export function createKnowledgeKanbanSurface({
         if (["disabled", "error", "auth_required"].includes(state)) {
           return state;
         }
-        if (issueMonitorGitHubBudgetText(status)) return "github_budget_hold";
+        if (issueMonitorGitHubHeld(status)) return "github_budget_hold";
         if (
           quotaHold &&
           ["quota_hold", "active", "launching", "settings_required", "idle"].includes(state)
@@ -1467,35 +1463,20 @@ export function createKnowledgeKanbanSurface({
           state: effectiveIssueMonitorState(status, status.quota_hold) });
       }
 
-      function issueMonitorGitHubBudgetText(status) {
+      function issueMonitorGitHubHeld(status) {
         const budget = status?.github_budget;
-        if (!status?.enabled || !budget || typeof budget !== "object" || Array.isArray(budget)) return "";
-        return Object.entries(budget).filter(([, resource]) => resource?.throttled === true)
-          .map(([name, resource]) => {
-            const reason = typeof resource.reason === "string" ? resource.reason.trim() : "";
-            const resume = typeof resource.backoff_until === "string" ? resource.backoff_until.trim() : "";
-            return `GitHub API reads limited: ${name}: ${reason || "GitHub budget throttled"} | Retry ${resume || "time unavailable"}`;
-          }).join("\n");
+        return Boolean(status?.enabled && budget && typeof budget === "object")
+          && Object.values(budget).some(resource => resource?.throttled === true);
       }
 
       // #5321: current backend failures remain red; history stays in the bell.
-      function issueMonitorPillView(state) {
-        const status = issueMonitorModel.read().status;
-        const counts = issueMonitorModel.read().counts;
-        if (state === "disabled") return { label: "Stopped", tone: "idle" };
-        if (state === "github_budget_hold") return { label: "Limited · GitHub", tone: "idle" };
-        if (state === "error") return { label: "⚠ Error", tone: "blocked" };
-        if (["quota_hold", "auth_required", "settings_required", "update_drain"].includes(state)) {
-          return { label: "Waiting · Hold", tone: "idle" };
-        }
-        if (status.agent_blackout) return { label: "⚠ Error", tone: "blocked" };
-        if (counts.active >= counts.maxActive && counts.queue > 0) {
-          return { label: "Waiting · Full", tone: "idle" };
-        }
-        if (!counts.active && !counts.queue) {
-          return { label: "Waiting · Empty", tone: "idle" };
-        }
-        return { label: "Running", tone: "active" };
+      // Which recorded failure "Issues details" opens. An outage outranks a
+      // per-issue error (Issue #3628), and a hold is no failure.
+      function issueMonitorDiagnosticsKey(state) {
+        if (["disabled", "github_budget_hold", "quota_hold", "auth_required", "settings_required",
+          "update_drain"].includes(state)) return "";
+        if (issueMonitorModel.read().status.agent_blackout) return ISSUE_MONITOR_BLACKOUT_KEY;
+        return state === "error" && issueMonitorErrorText() ? ISSUE_MONITOR_ERROR_KEY : "";
       }
 
       function issueMonitorCapacityNotice() {
@@ -1586,62 +1567,13 @@ export function createKnowledgeKanbanSurface({
       function renderIssueMonitorControls(element, windowId) {
         const bar = element?.querySelector(".knowledge-monitor-bar");
         if (!bar) return;
-        const counts = issueMonitorModel.read().counts;
-        const maxActive = counts.maxActive;
         renderIssueMonitorCapacity(bar);
-        const quotaHold = normalizedIssueMonitorQuotaHold(issueMonitorModel.read().status);
-        const state = effectiveIssueMonitorState(issueMonitorModel.read().status, quotaHold);
-        const pill = bar.querySelector(".knowledge-monitor-pill");
-        if (pill) {
-          const view = issueMonitorPillView(state);
-          pill.textContent = view.label;
-          pill.dataset.tone = view.tone;
-          pill.dataset.state = state;
-          // Issue #3628 (AC-5): the outage outranks a per-issue error, which
-          // already occupies `last_error` in the notification center.
-          const errorKey = view.tone === "blocked"
-            ? issueMonitorModel.read().status.agent_blackout ? ISSUE_MONITOR_BLACKOUT_KEY
-              : state === "error" && issueMonitorErrorText() ? ISSUE_MONITOR_ERROR_KEY : ""
-            : "";
-          pill.dataset.notificationKey = errorKey;
-          pill.setAttribute("aria-disabled", "true");
-          const diagnostics = bar.querySelector('[data-action="monitor-diagnostics"]');
-          if (diagnostics) diagnostics.hidden = !errorKey;
-          pill.title = [
-            errorKey ? "Details in notifications" : state === "quota_hold"
-              ? `Provider ${quotaHold.provider} | Reset ${quotaHold.reset_at}` : "",
-            issueMonitorGitHubBudgetText(issueMonitorModel.read().status),
-            issueMonitorModel.read().decisionAttention.summary,
-          ].filter(Boolean).join(" | ");
-
-          explainIssueControl(pill, `Issues status: ${view.label}. ${pill.title || "The monitor checks the launch queue for eligible issues."}`);
-        }
-        const active = bar.querySelector('[data-metric="active"]');
-        if (active) {
-          const activity = agentActivityModel?.read();
-          active.textContent = activity?.count == null ? "Active —"
-            : `Active ${activity.count} · ${activity.issueCount} ${activity.issueCount === 1 ? "issue" : "issues"} · PM ${activity.pmCount}`;
-          explainIssueControl(active, `Live agents on this terminal, including PM. ${activity?.count == null ? "Runtime observation pending." : `Observed ${activity.snapshot.observed_at}.`} Issues agent capacity: ${counts.active}/${maxActive}.`);
-        }
-        const queue = bar.querySelector('[data-metric="queue"]');
-        if (queue) {
-          queue.textContent = `Queue ${counts.queue}`;
-          queue.title = issueMonitorModel.read().status.total_candidates
-            ? `Total ${issueMonitorModel.read().status.total_candidates}`
-            : "";
-          explainIssueControl(queue, `Issues waiting in the launch queue. ${queue.title}`.trim());
-        }
         const status = issueMonitorModel.read().status;
-        const verification = bar.querySelector('[data-metric="verification"]');
-        if (verification) {
-          const slots = status.verification_capacity;
-          const measured = slots && [slots.capacity, slots.running, slots.available]
-            .every(value => Number.isInteger(value) && value >= 0);
-          verification.textContent = measured
-            ? `${slots.running} of ${slots.capacity} · ${slots.available} available` : "Unavailable";
-          explainIssueControl(verification, measured
-            ? `Host verification slots: ${slots.running} running, ${slots.available} available, capacity ${slots.capacity}. Shared across projects.`
-            : "Host verification capacity is unavailable.");
+        const diagnostics = bar.querySelector('[data-action="monitor-diagnostics"]');
+        if (diagnostics) {
+          diagnostics.dataset.notificationKey = issueMonitorDiagnosticsKey(
+            effectiveIssueMonitorState(status, normalizedIssueMonitorQuotaHold(status)));
+          diagnostics.hidden = !diagnostics.dataset.notificationKey;
         }
         const setupGuidance = element.querySelector('[data-role="monitor-setup-guidance"]');
         if (setupGuidance) {
@@ -1650,14 +1582,10 @@ export function createKnowledgeKanbanSurface({
           setupGuidance.textContent = setupGuidance.hidden ? ""
             : "Agent not started: no saved Agent settings. Save Agent settings, then select Start.";
         }
-        const capacity = bar.querySelector('[data-metric="capacity"]');
-        if (capacity) capacity.textContent = `${counts.active} of ${maxActive}`;
-        const backlog = bar.querySelector('[data-metric="backlog"]');
-        if (backlog) backlog.textContent = String(status.unqueued_open_count ?? "—");
         const scan = bar.querySelector('[data-metric="last-scan"]');
         if (scan) {
           const instant = Date.parse(status.last_scan_at);
-          scan.textContent = Number.isFinite(instant) ? `${new Date(instant).toISOString().slice(11,19)} UTC` : "Not yet";
+          scan.textContent = Number.isFinite(instant) ? `Last scan ${new Date(instant).toISOString().slice(11,19)} UTC` : "No scan yet";
           scan.title = status.last_scan_at || "No scan has been reported.";
         }
         const usage = bar.querySelector('[data-role="agent-consumption"]');
@@ -2040,8 +1968,8 @@ export function createKnowledgeKanbanSurface({
           reportSurfaceNotice(notice);
           openSurfaceNotice(notice.key);
         });
-        bar.querySelector('[data-action="monitor-diagnostics"]')?.addEventListener("click", () => {
-          const key = bar.querySelector(".knowledge-monitor-pill").dataset.notificationKey;
+        bar.querySelector('[data-action="monitor-diagnostics"]')?.addEventListener("click", event => {
+          const key = event.currentTarget.dataset.notificationKey;
           if (!key) return;
           if (!openSurfaceNotice(key)) {
             const message = key === ISSUE_MONITOR_BLACKOUT_KEY
@@ -2376,7 +2304,6 @@ export function createKnowledgeKanbanSurface({
         }
         issueControlExplanations.get(windowId)?.dispose();
         issueControlExplanations.delete(windowId);
-        terminalPreviewText.delete(windowId);
         const state = knowledgeBridgeStateMap.get(windowId);
         state?.monitorSubscriptions?.forEach(unsubscribe => unsubscribe());
         if (state?.reportedError) {
@@ -2390,11 +2317,6 @@ export function createKnowledgeKanbanSurface({
         if (state?.pendingSearchTimer !== null && state?.pendingSearchTimer !== undefined) {
           clearTimeout(state.pendingSearchTimer);
           state.pendingSearchTimer = null;
-        }
-        if (state?.queueColumnNoticeTimer) {
-          clearTimeout(state.queueColumnNoticeTimer);
-          state.queueColumnNoticeTimer = null;
-          state.queueColumnNotice = null;
         }
         // AS-17.2: window destroy invalidates the silent retry owner.
         invalidateKnowledgeSemanticRetry(state);
@@ -3802,17 +3724,19 @@ export function createKnowledgeKanbanSurface({
       }
 
       // One message for a list that shows nothing, with the way out of it.
-      function renderIssueListEmpty(windowId, state, list, board, entries, visible) {
+      function renderIssueListEmpty(windowId, state, list, board, entries, visible, closed) {
         let empty = list.querySelector(".issue-list-empty");
         const query = state.query.trim();
         const kind = visible || state.loading || state.error ? ""
-          : query ? "search" : entries.length ? "filter" : "none";
+          : query ? "search" : entries.length ? "filter" : closed ? "closed" : "none";
         if (empty?.dataset.kind !== kind) { empty?.remove(); empty = null; }
         if (!kind) return;
         const text = kind === "search"
           ? state.semanticGap === "unavailable" ? `Nothing matches “${query}” here. ${SEMANTIC_UNAVAILABLE_TEXT}`
             : state.semanticGap === "waiting" ? `Searching by meaning is not ready yet, and nothing matches “${query}” exactly. This list updates by itself when it is ready.`
-              : `No issues match “${query}” here.`
+              : closed ? `No open issues match “${query}”. Closed issues open from their theme, Search or a link.`
+                : `No issues match “${query}” here.`
+          : kind === "closed" ? "No open issues. Closed issues open from their theme, Search or a link."
           : kind === "filter" ? "No issues are in this state."
             : "No issues yet. Ask the Project Manager on Home for what you want done; it sorts the work into issues that appear here.";
         if (!empty) {
@@ -3824,7 +3748,7 @@ export function createKnowledgeKanbanSurface({
           button.type = "button";
           button.dataset.action = `issue-list-${kind}`;
           button.addEventListener("click", () => {
-            if (kind === "none") { openHome(); return; }
+            if (kind === "none" || kind === "closed") { openHome(); return; }
             if (kind === "search") {
               const search = windowMap.get(windowId)?.querySelector(".knowledge-search");
               search.value = state.query = "";
@@ -3840,14 +3764,14 @@ export function createKnowledgeKanbanSurface({
         if (empty.firstElementChild.textContent !== text) empty.firstElementChild.textContent = text;
       }
 
-      function renderIssueQueueBoard(windowId, state, list, entries) {
+      function renderIssueQueueBoard(windowId, state, list, allEntries) {
+        // FR-035: a closed issue leaves the list as soon as no agent works on it.
+        const entries = allEntries.filter(entry => issueEntryStateKey(entry) !== "closed" || issueHasLocalAgent(entry));
         const feedback = list.querySelector(".issue-queue-feedback") || createNode("div", "issue-queue-feedback");
         feedback.setAttribute("role", "status");
         feedback.textContent = state.queueFeedback || "";
         const board = list.querySelector(".issue-queue-board") || createNode("div", "issue-queue-board");
         if (!board.parentNode) list.prepend(feedback, board);
-        // Drop handlers read this current snapshot, never a previous render's array.
-        state.queueBoardEntries = entries;
         state.queueSelection ??= new Set();
         const groups = Object.fromEntries(ISSUE_LIST_GROUPS.map(group => [group.key, []]));
         const movable = new Set();
@@ -3863,7 +3787,7 @@ export function createKnowledgeKanbanSurface({
         renderIssueBulkBar(windowId, state, list, board, entries);
         const visible = shown.some(key => groups[key].length > 0);
         renderIssueSearchGap(state, list, board, visible);
-        renderIssueListEmpty(windowId, state, list, board, entries, visible);
+        renderIssueListEmpty(windowId, state, list, board, entries, visible, allEntries.length - entries.length);
         const queued = canonicalQueuedKnowledgeEntries(state);
         const focusedNumber = Number(document.activeElement?.closest?.("[data-issue-number]")?.dataset.issueNumber);
         const queuePositions = new Map(queued.map((entry, index) => [entry.number, index]));
@@ -3874,9 +3798,7 @@ export function createKnowledgeKanbanSurface({
           const items = shown.includes(phase) ? groups[phase] : [];
           if (phase === "queued") items.sort((a,b) => a.queue_position - b.queue_position);
           // The queue keeps its heading while empty: it says why nothing starts.
-          // The other side stays while there is a queued row to drag out to it.
-          const keepsHeading = !state.query.trim() && entries.length > 0 &&
-            (phase === "queued" || (phase === "backlog" && groups.queued.length > 0));
+          const keepsHeading = phase === "queued" && !state.query.trim() && entries.length > 0;
           column.hidden = !shown.includes(phase) || (!items.length && !keepsHeading);
           let heading = column.querySelector("h3");
           let body = column.querySelector(".issue-queue-items");
@@ -3900,16 +3822,6 @@ export function createKnowledgeKanbanSurface({
             if (rule.textContent !== text) rule.textContent = text;
             rule.dataset.held = String(Boolean(held));
           }
-          const noticeText = state.queueColumnNotice?.phase === phase ? state.queueColumnNotice.message : "";
-          let notice = column.querySelector(".issue-queue-column-notice");
-          if (noticeText) {
-            if (!notice) {
-              notice = createNode("div", "issue-queue-column-notice");
-              notice.setAttribute("role", "status");
-              (rule || heading).after(notice);
-            }
-            if (notice.textContent !== noticeText) notice.textContent = noticeText;
-          } else notice?.remove();
           if (phase === "backlog" && items.some((entry,index) => index >= 5 &&
               (entry.number === focusedNumber || entry.number === state.selectedNumber))) state.backlogExpanded = true;
           const collapsed = phase === "backlog" && !state.backlogExpanded && !state.query.trim();
@@ -3964,27 +3876,16 @@ export function createKnowledgeKanbanSurface({
                 row.appendChild(createNode("div", "issue-card-updated",
                   updated ? `Updated ${updated}` : "Activity time not reported"));
                 const windows = issueCurrentAgentWindows(issueProjectWindows(windowId), entry);
+                // FR-034: the row names every agent; their output is on the Monitor.
+                if (windows.length > 0) row.querySelector(".issue-agent-status")?.remove();
                 for (const target of windows) {
-                  if (!row.classList.contains("has-live-output")) {
-                    row.querySelector(".issue-agent-status")?.remove();
-                    row.classList.add("has-live-output");
-                  }
-                  const output = renderIssueAgentStatusRow(windowId, state, entry,
+                  const status = renderIssueAgentStatusRow(windowId, state, entry,
                     target.placement?.kind === "issue_preview"
                       ? { inlineWindow: target } : { surfaceWindow: target });
-                  output.classList.add("issue-card-output");
-                  output.setAttribute("role", "group");
-                  const title = windowDisplayTitle?.(target) || target.title || target.id;
-                  output.setAttribute("aria-label", `Read-only live output: ${title}`);
-                  output.querySelector(".issue-agent-status-output")?.remove();
-                  const label = output.querySelector(".issue-agent-status-meta");
-                  label.classList.add("issue-card-output-label");
-                  label.textContent = `Read-only · ${label.textContent}`;
-                  const screen = createNode("div", "issue-card-output-screen");
-                  screen.appendChild(createNode("pre", "issue-card-output-text",
-                    terminalPreviewText.get(target.id) ?? "Waiting for output"));
-                  output.appendChild(screen);
-                  row.appendChild(output);
+                  status.setAttribute("role", "group");
+                  status.setAttribute("aria-label", `Agent on Issue #${entry.number}: ${windowDisplayTitle?.(target) || target.title || target.id}`);
+                  status.querySelector(".issue-agent-status-output")?.remove();
+                  row.appendChild(status);
                 }
               }
               if (issueQueueMovable(entry, windowId)) {
@@ -4003,118 +3904,20 @@ export function createKnowledgeKanbanSurface({
                 selection.addEventListener("click", event => event.stopPropagation());
                 selection.append(checkbox);
                 row.prepend(selection);
-                row.draggable = true;
-                row.addEventListener("dragstart", event => {
-                  event.dataTransfer?.setData("text/plain", String(entry.number));
-                });
               }
               return row;
             },
           });
           let empty = column.querySelector(".knowledge-empty");
-          if (!items.length && (phase === "queued" || phase === "backlog")) {
+          if (!items.length && phase === "queued") {
             if (!empty) {
               empty = createNode("div", "knowledge-empty");
               column.appendChild(empty);
             }
-            empty.textContent = phase === "backlog" ? "Every open issue is in the queue or already started."
-              : "Nothing will launch until an issue is queued. Select issues below and add them to the queue.";
+            empty.textContent = "Nothing will launch until an issue is queued. Select issues below and add them to the queue.";
           } else empty?.remove();
-          if (column.parentNode) continue;
-          const refuses = phase !== "queued" && phase !== "backlog";
-          // The two sides of the queue light up while a row is over them; the
-          // other headings refuse with dropEffect=none and explain at their top.
-          const hover = event => {
-            column.dataset.dropState = refuses ? "reject" : "accept";
-            if (refuses) {
-              if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
-              showQueueColumnNotice(windowId, state, phase);
-              return;
-            }
-            event.preventDefault();
-            if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-          };
-          column.addEventListener("dragenter", hover);
-          column.addEventListener("dragover", hover);
-          column.addEventListener("dragleave", event => {
-            if (!column.contains(event.relatedTarget)) delete column.dataset.dropState;
-          });
-          column.addEventListener("drop", event => {
-            event.preventDefault();
-            delete column.dataset.dropState;
-            const explain = message => {
-              state.queueFeedback = message;
-              issueWindowViewModel.update(() => ({windowId}));
-            };
-            const raw = event.dataTransfer?.getData("text/plain") || "";
-            const number = /^\d+$/.test(raw) ? Number(raw) : NaN;
-            if (!Number.isSafeInteger(number) || number <= 0) {
-              explain("Drop an issue into Waiting to start or Not in the queue.");
-              return;
-            }
-            const currentEntries = state.queueBoardEntries || [];
-            const entry = currentEntries.find(item => item.number === number);
-            if (!entry) {
-              explain(`Issue #${number} is no longer in this list. Refresh and try again.`);
-              return;
-            }
-            if (refuses) {
-              showQueueColumnNotice(windowId, state, phase);
-              return;
-            }
-            const origin = issueQueueColumnForEntry(entry, windowId);
-            if (origin !== "backlog" && origin !== "queued") {
-              explain("Running and done issues cannot be moved into the queue.");
-              return;
-            }
-            let message;
-            if (phase === "queued" && origin === "queued") {
-              const target = event.target?.closest?.("[data-issue-number]");
-              const queued = canonicalQueuedKnowledgeEntries(state);
-              const targetIndex = queued.findIndex(item => item.number === Number(target?.dataset.issueNumber));
-              message = {kind:"issue_monitor_queue_move", issue_number:number, position:targetIndex < 0 ? Math.max(0, queued.length - 1) : targetIndex};
-            } else if (origin !== phase) {
-              const numbers = state.queueSelection.has(number)
-                ? currentEntries.filter(item => state.queueSelection.has(item.number) && issueQueueColumnForEntry(item, windowId) === origin).map(item => item.number)
-                : [number];
-              message = {kind:phase === "queued" ? "issue_monitor_queue_push" : "issue_monitor_queue_remove", issue_numbers:numbers};
-            } else {
-              explain(`Issue #${number} is already in ${label}.`);
-              return;
-            }
-            sendIssueQueueChange(windowId, state, message);
-          });
-          board.appendChild(column);
+          if (!column.parentNode) board.appendChild(column);
         }
-        if (!board.dataset.dragEndWired) {
-          board.dataset.dragEndWired = "true";
-          board.addEventListener("dragend", () => {
-            for (const column of board.querySelectorAll("[data-drop-state]")) delete column.dataset.dropState;
-          });
-        }
-      }
-
-      const QUEUE_COLUMN_REFUSAL_REASONS = Object.freeze({
-        needs: "An issue appears here while it waits for a person. Answer it to move it on.",
-        error: "An issue appears here when its agent fails. Use Return to queue on the issue.",
-        stopped: "An issue appears here while it waits for something else. The issue says what it waits for.",
-        active: "The system controls issues while an implementation agent runs. To stop one, use Stop agent on its row.",
-        done: "Landed issues cannot be moved. Start new work with a fresh launch.",
-      });
-      const QUEUE_COLUMN_NOTICE_MS = 4000;
-
-      // The refusal stays readable after the drag ends, then clears itself so it
-      // is never mistaken for a lasting state (approved mock: about 4 seconds).
-      function showQueueColumnNotice(windowId, state, phase) {
-        const changed = state.queueColumnNotice?.phase !== phase;
-        state.queueColumnNotice = { phase, message: QUEUE_COLUMN_REFUSAL_REASONS[phase] };
-        clearTimeout(state.queueColumnNoticeTimer);
-        state.queueColumnNoticeTimer = setTimeout(() => {
-          state.queueColumnNoticeTimer = null;
-          state.queueColumnNotice = null;
-          issueWindowViewModel.update(() => ({windowId}));
-        }, QUEUE_COLUMN_NOTICE_MS);
-        if (changed) issueWindowViewModel.update(() => ({windowId}));
       }
 
       function kanbanEmptyMessage(state, phase) {
@@ -4929,7 +4732,7 @@ export function createKnowledgeKanbanSurface({
             || windowDisplayTitle?.(target) || target.title || "The agent").join(", ")} stops working on it.`));
         }
         effects.appendChild(createNode("li", null, "The GitHub issue is closed too."));
-        effects.appendChild(createNode("li", null, "It leaves the open list and stays under Done."));
+        effects.appendChild(createNode("li", null, "It leaves this list. It still opens from its theme, Search or a link."));
         box.appendChild(effects);
         const pending = issueEditPending(state, number);
         const close = reason => () => submitIssueEdit(windowId, state, number, "close",
@@ -5413,9 +5216,9 @@ export function createKnowledgeKanbanSurface({
         }, editable ? item => changeSubtask({ kind: "remove", start: item.remove_at, text: item.text }) : null);
         if (children) scroll.appendChild(children);
         if (editable) {
-          const form = createNode("form", "knowledge-section");
+          const form = createNode("form", "knowledge-section knowledge-subtask-form");
           const label = createNode("label", null, "Subtask title");
-          const input = createNode("input");
+          const input = createNode("input", "issue-new-title");
           input.type = "text";
           input.required = true;
           input.maxLength = 200;
@@ -5426,7 +5229,7 @@ export function createKnowledgeKanbanSurface({
             state.subtaskDrafts.set(number, input.value);
           });
           label.appendChild(input);
-          const button = createNode("button", null, "Add subtask");
+          const button = createNode("button", "wizard-button is-compact", "Add subtask");
           button.type = "submit";
           form.append(label, button);
           form.addEventListener("submit", event => {
@@ -6356,15 +6159,7 @@ export function createKnowledgeKanbanSurface({
           if (knowledgeKind === "issue") {
             body.innerHTML = `
               <div class="knowledge-root issue-bridge-root">
-                <section class="knowledge-monitor-bar" aria-label="Issues summary">
-                  <div class="knowledge-monitor-status" role="group" aria-label="Issues status">
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Issues</span><span class="knowledge-row-badge knowledge-monitor-pill" data-tone="idle" aria-live="polite" aria-disabled="true">Stopped</span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Agent slots</span><span class="issue-monitor-stat-value"><span class="knowledge-monitor-metric" data-metric="capacity">0 of 1</span><span class="knowledge-monitor-metric issue-monitor-census" data-metric="active">Active —</span></span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Queued</span><span class="knowledge-monitor-metric" data-metric="queue">Queue 0</span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Not in the queue</span><span class="knowledge-monitor-metric" data-metric="backlog">—</span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Verification slots</span><span class="knowledge-monitor-metric" data-metric="verification">Unavailable</span></div>
-                    <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Last scan</span><span class="knowledge-monitor-metric" data-metric="last-scan">Not yet</span></div>
-                  </div>
+                <div class="knowledge-monitor-bar">
                   <div class="knowledge-monitor-controls" role="group" aria-label="Issues controls">
                     <button type="button" class="knowledge-monitor-switch" role="switch" aria-checked="false" aria-label="Autonomous mode" data-action="monitor-autonomous" data-enabled="false">
                       <span class="knowledge-monitor-switch__label">Autonomous</span>
@@ -6374,10 +6169,11 @@ export function createKnowledgeKanbanSurface({
                     <span class="settings-help" data-role="agent-consumption"></span>
                     <button type="button" class="wizard-button is-compact" data-action="monitor-settings" aria-label="Issues settings">⚙ Issues settings</button>
                     <span class="project-autonomy__state" data-role="monitor-state" role="status" data-state="stopped">Not assigning</span>
+                    <span class="settings-help" data-metric="last-scan">No scan yet</span>
                     <button type="button" class="wizard-button is-compact" data-action="monitor-diagnostics" aria-haspopup="dialog" hidden>Issues details</button>
                     <button type="button" class="knowledge-row-badge knowledge-notification-badge knowledge-monitor-capacity-badge" aria-haspopup="dialog" hidden></button>
                   </div>
-                </section>
+                </div>
                 <div class="workspace-toolbar kanban-toolbar is-stacked">
                   <div class="workspace-toolbar-main">
                     <div class="knowledge-heading">${knowledgeHeading(knowledgeKind)}</div>
@@ -6573,11 +6369,6 @@ export function createKnowledgeKanbanSurface({
             applyKnowledgeCacheRevision(event);
             break;
           }
-          case "terminal_preview": {
-            terminalPreviewText.set(event.id, event.text);
-            knowledgeCompletionViewModel.update(() => ({ windowId: event.id, terminalPreview: true }));
-            break;
-          }
           case "knowledge_entries": {
             knowledgeCompletionViewModel.update(() => ({ windowId: event.id, entriesReceipt: event }));
             break;
@@ -6647,18 +6438,7 @@ export function createKnowledgeKanbanSurface({
       });
       // Receive commits completion state; the synchronous view owns list,
       // selection and detail rendering, including the open Drawer.
-      knowledgeCompletionViewModel.subscribe(model => model, ({ windowId, previousNumber, entriesReceipt, detailReceipt, errorReceipt, terminalPreview, searchReceipt }) => {
-        if (terminalPreview) {
-          const text = terminalPreviewText.get(windowId);
-          for (const element of windowMap.values()) {
-            for (const output of element.querySelectorAll(".issue-card-output")) {
-              if (output.dataset.windowId === windowId) {
-                output.querySelector("pre").textContent = text;
-              }
-            }
-          }
-          return;
-        }
+      knowledgeCompletionViewModel.subscribe(model => model, ({ windowId, previousNumber, entriesReceipt, detailReceipt, errorReceipt, searchReceipt }) => {
         const state = knowledgeBridgeStateMap.get(windowId);
         if (!state) return;
         if (entriesReceipt) {
