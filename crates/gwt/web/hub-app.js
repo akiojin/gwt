@@ -1,5 +1,5 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
-import { CONNECTION_OVERLAY_GRACE_MS } from "./connection-overlay.js";
+import { createChatNotices, noticeMark } from "./chat-notices.js";
 import { createProjectAutonomyControl } from "./project-autonomy.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
@@ -119,7 +119,7 @@ function initialCloneState() {
   };
 }
 
-function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setDevice = () => {}, setWaiting = () => {}, receiveSideList = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, receiveSideList = () => {} }) {
   const node = (tag, className, text) => {
     const element = doc.createElement(tag);
     if (className) element.className = className;
@@ -187,25 +187,18 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const notice = node("p", "gwt-hub__notice");
   notice.setAttribute("role", "status");
   notice.hidden = true;
-  // While the connection is down this page can still be read, so it says
-  // what does not work instead of covering it. A quick reconnect shows nothing.
-  const offline = node("div", "gwt-hub__offline");
+  // While the connection is down this page can still be read. The chat says so
+  // and the navigation marks it; the first setup has neither, so it says it itself.
+  const offline = node("p", "gwt-hub__offline");
   offline.setAttribute("role", "status");
   offline.hidden = true;
-  const reconnect = node("button", "text-button", "Reconnect now");
-  reconnect.type = "button";
-  reconnect.addEventListener("click", () => connect());
-  offline.append(node("span", "", "Connection to gwt was lost. Reconnecting automatically. What you send or press now does not reach gwt."), reconnect);
-  let offlineTimer = null;
-  function setOffline(lost) {
-    if (!lost) {
-      if (offlineTimer) win.clearTimeout(offlineTimer);
-      offlineTimer = null;
-      offline.hidden = true;
-    } else if (offline.hidden && !offlineTimer) {
-      offlineTimer = win.setTimeout(() => { offlineTimer = null; offline.hidden = false; }, CONNECTION_OVERLAY_GRACE_MS);
-    }
-  }
+  const notices = createChatNotices({ setTimeoutFn: (run, delay) => win.setTimeout(run, delay), clearTimeoutFn: timer => win.clearTimeout(timer) });
+  const drawOffline = () => {
+    const lost = notices.store.read().live.find(({ id }) => id === "connection");
+    offline.hidden = !lost || view !== "setup";
+    if (lost) offline.textContent = `${lost.title}. ${lost.text}`;
+  };
+  notices.store.subscribe(state => state.live, live => { drawOffline(); setNotice(noticeMark(live)); });
   const error = node("p", "gwt-hub__error");
   error.setAttribute("role", "alert");
   error.hidden = true;
@@ -273,7 +266,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   });
 
   const home = createHomeConversation({
-    document: doc, window: win, send,
+    document: doc, window: win, send, notices,
     onPmChange: setPm,
     onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); drawProjectFacts(); setWaiting(Object.fromEntries(notes.map(note => [note.key, note.waiting]))); },
     onOpenFolder: () => openFolderDialog(),
@@ -414,6 +407,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   function showView(next) {
     view = HUB_VIEWS.includes(next) ? next : "home";
     root.dataset.hubView = view;
+    drawOffline();
     homeView.hidden = view !== "home";
     tasksView.hidden = view !== "tasks";
     if (view === "tasks") tasks.open();
@@ -614,6 +608,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   catalogResults.subscribe(state => state, hub => {
     if (!hub) return;
     setDevice(hub.device_name);
+    notices.setGithubLimit(hub.github_limit);
     receiveCatalog(hub);
   });
 
@@ -817,7 +812,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     connection.addEventListener("open", () => {
       if (socket !== connection) return;
       setConnection("connected");
-      setOffline(false);
+      notices.setConnected(true);
       connection.send(JSON.stringify({ kind: "frontend_ready" }));
       closeController.reconnect();
       home.connected();
@@ -851,7 +846,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     connection.addEventListener("close", () => {
       if (socket !== connection) return;
       setConnection("disconnected");
-      setOffline(true);
+      notices.setConnected(false);
       closeController.connectionLost();
       home.connectionLost();
       setup.connectionLost();
@@ -952,7 +947,7 @@ export function mountHubApp({ window: win, document: doc }) {
   // Mock v4: the theme is chosen from the header on every page.
   const page = chrome.mountPage({ theme: createThemeToggleModel(createThemeManager(createBrowserEnv(doc, win))) });
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
-    setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setDevice: chrome.setDevice,
+    setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
     setWaiting: chrome.setWaiting, receiveSideList: chrome.receive });
   doc.body.className = "route-body";
   doc.body.replaceChildren(page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs);

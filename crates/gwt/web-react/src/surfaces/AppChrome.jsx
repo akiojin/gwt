@@ -62,6 +62,7 @@ function Entry({ entry, onActivate }) {
         </svg>
       ) : null}
       <span className="app-head__label">{entry.label}</span>
+      {entry.mark ? <TaskMark state={entry.mark} /> : null}
       {entry.count === undefined ? null : (
         <span className="app-head__count" hidden={!entry.count}>{entry.count}</span>
       )}

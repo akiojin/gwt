@@ -66,6 +66,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         launchTimeoutNotice,
       } from "/launch-pending-controller.js";
       import { createConnectionOverlay } from "/connection-overlay.js";
+      import { createChatNotices, noticeMark } from "/chat-notices.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
       import { formatObservedTime, formatClockTime } from "/time-format.js";
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
@@ -1170,6 +1171,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }),
       });
 
+      // The project's chat tells of its own lost connection; what concerns gwt
+      // as a whole is told on Home, and marked here.
+      const chatNotices = createChatNotices({ setTimeoutFn: (run, delay) => window.setTimeout(run, delay), clearTimeoutFn: timer => window.clearTimeout(timer) });
+      chatNotices.store.subscribe(state => state.live, live => appChrome.setNotice(noticeMark(live)));
+
       // Issue #3365 — persistent notice for render/receive failures that the
       // resilient paths below swallow (dispatcher warn-and-continue, per-window
       // sync isolation). Console-only reporting left the user with a silently
@@ -1200,6 +1206,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // alone is not evidence of recovery after repeated short connections.
         if (connected && projectRetryDelay > 1000 && projectReadyAt === null) return;
         connectionOverlay.setConnected(connected);
+        chatNotices.setConnected(connected);
         // SPEC-3038 US-4: the Status Strip (plus the SPEC-2359 W-17 full-
         // screen overlay above) is the home for connection state. The class
         // is set on the strip element and consumed via CSS.
@@ -2716,7 +2723,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       // The PM and Needs you tabs. They speak over the page's Hub connection.
       const projectChat = routeProjectKey ? createProjectChat({
-        document, window, projectKey: routeProjectKey,
+        document, window, projectKey: routeProjectKey, notices: chatNotices,
         send: message => {
           if (hubSocket?.readyState !== WebSocket.OPEN) return "unavailable";
           hubSocket.send(JSON.stringify(message));
@@ -5485,6 +5492,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       hubCatalogModel.subscribe(state => state, catalog => {
         if (!catalog) return;
         receiveHubState(catalog);
+        chatNotices.setGithubLimit(catalog.github_limit);
         updatePmLauncher(activeWorkspace());
       });
 
@@ -6580,7 +6588,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onBranchesHost: setBranchesHost,
         onSpecsHost: setSpecsHost,
         onNotificationsHost: host => notificationCenter.setHost(host),
-        onChatHost: (tab, host) => projectChat?.setHost(tab, host),
+        onChatHost: (tab, host) => {
+          projectChat?.setHost(tab, host);
+          connectionOverlay.setQuiet(Boolean(projectChat?.showing()));
+        },
 
         openSurface: (surface) => {
           const preset = surface === "issues" ? "issue" : surface;

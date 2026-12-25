@@ -91,7 +91,7 @@ function fixture({ routeProjectKey = null } = {}) {
       open: (...args) => { opened.push(args); return null; },
     },
     document: { getElementById: () => null },
-    droppedInputs: 0, connectionOverlay: {
+    droppedInputs: 0, chatNotices: { setConnected() {} }, connectionOverlay: {
       setConnected(connected) { context.connectionStates.push(connected); },
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },

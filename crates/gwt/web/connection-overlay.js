@@ -23,6 +23,9 @@ export function createConnectionOverlay({
   let island = null;
   let inputDropped = false;
   let disposed = false;
+  let quiet = false;
+  let lost = false;
+  const draw = () => store.update(() => ({ visible: lost && !quiet }));
 
   function reportInputDropped() {
     inputDropped = true;
@@ -37,7 +40,8 @@ export function createConnectionOverlay({
       container = createIslandContainer(documentRef.body);
       island = mountIsland("connection-overlay", container, { store });
     }
-    store.update(() => ({ visible: true }));
+    lost = true;
+    draw();
   }
 
   function cancelGraceTimer() {
@@ -51,15 +55,23 @@ export function createConnectionOverlay({
     if (disposed) return;
     if (connected) {
       cancelGraceTimer();
-      if (store.read().visible) store.update(() => ({ visible: false }));
+      lost = false;
+      draw();
       if (inputDropped) {
         inputDropped = false;
         onInputDropped(true);
       }
       return;
     }
-    if (store.read().visible || graceTimer !== null) return;
+    if (lost || graceTimer !== null) return;
     graceTimer = setTimeoutFn(show, CONNECTION_OVERLAY_GRACE_MS);
+  }
+
+  // The chat says it itself and sends nothing while the connection is down, so
+  // it is not covered.
+  function setQuiet(next) {
+    quiet = next;
+    if (!disposed) draw();
   }
 
   function dispose() {
@@ -71,5 +83,5 @@ export function createConnectionOverlay({
     store.dispose();
   }
 
-  return { setConnected, reportInputDropped, dispose };
+  return { setConnected, setQuiet, reportInputDropped, dispose };
 }

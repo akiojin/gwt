@@ -182,6 +182,12 @@ function chromeView(shown, handlers) {
       view.current = destination.sheet === "more" && Boolean(state.surface)
         && !TAB_SURFACES.has(state.surface) && state.surface !== "pm" && !(state.project && PROJECT_SURFACES.has(state.surface));
     }
+    // What is wrong with gwt as a whole is told in the chat; Home carries its mark.
+    if (view.icon === "home" && state.notice) {
+      view.mark = state.notice.tone === "error" ? "error" : "queued";
+      view.title = `${view.label}: ${state.notice.label}`;
+      view.ariaLabel = view.title;
+    }
     if (destination.id === "tab-projects" && state.project && PROJECT_SURFACES.has(state.surface)) view.current = true;
     return view;
   });
@@ -221,7 +227,7 @@ export function projectPm(roster, pmWindow) {
 export function createAppChrome({ document, handlers = {}, currentKey = null }) {
   const sideList = createSideList({ currentKey });
   let state = {
-    connection: "unavailable",
+    connection: "unavailable", notice: null,
     pmName: "", pmAvatar: null, decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
   };
   const model = createUiStateStore(chromeView(state, handlers));
@@ -293,6 +299,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => set({ surface }),
     setConnection: connection => set({ connection }),
+    setNotice: notice => { if (JSON.stringify(notice) !== JSON.stringify(state.notice)) set({ notice }); },
     setVersion: version => set({ version: version || "" }),
   };
 }

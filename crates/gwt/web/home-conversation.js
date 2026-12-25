@@ -410,6 +410,20 @@ function homeConversationView(state, route) {
   };
 }
 
+const NO_NOTICES = Object.freeze({ live: [], past: [] });
+
+// What was wrong stays in the chat where it happened; what is wrong now stands
+// at its end (FR-035).
+function withNotices(view, { live, past }) {
+  if (view.decisionsOnly || !past.length) return { ...view, notes: live };
+  const topics = [...view.topics];
+  for (const { id, at, text } of past) {
+    const before = topics.findLastIndex(topic => (Date.parse(topic.sortAt ?? topic.createdAt) || 0) <= at);
+    topics.splice(before + 1, 0, { id, kind: "notice", text, createdAt: isoTime(at) });
+  }
+  return { ...view, topics, notes: live };
+}
+
 const overallTopicId = id => `${OVERALL_PM}:${id}`;
 const byTime = (a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0);
 
@@ -554,7 +568,7 @@ function homeView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
-  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame,
+  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null,
   onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
 }) {
   const query = new URL(win.location.href).searchParams;
@@ -565,7 +579,14 @@ export function createHomeConversation({
       quote: takeHomeQuote(win) };
   // A link to a project's message opens that project's channel.
   const state = createUiStateStore(route.project ? { ...EMPTY_STATE, place: "channels", channel: route.project, jump: route.message } : EMPTY_STATE);
-  const model = createUiStateStore(homeView(EMPTY_STATE, route), { scheduleFrame });
+  // A project's own chat tells of its connection alone; the rest is Home's.
+  const shownNotices = () => {
+    const { live, past } = notices?.store.read() ?? NO_NOTICES;
+    const own = ({ id }) => !projectKey || id.startsWith("connection");
+    return { live: live.filter(own), past: past.filter(own) };
+  };
+  const shownView = current => withNotices(homeView(current, route), shownNotices());
+  const model = createUiStateStore(shownView(EMPTY_STATE), { scheduleFrame });
   let requestSequence = 0;
   let sendTimer = null;
   let refreshTimer = null;
@@ -770,7 +791,7 @@ export function createHomeConversation({
   }
 
   state.subscribe(current => current, current => {
-    const view = homeView(current, route);
+    const view = shownView(current);
     const total = view.total ?? { waiting: view.waiting, atLeast: view.waitingAtLeast };
     const waitingChanged = total.waiting !== lastTotal.waiting || total.atLeast !== lastTotal.atLeast;
     model.update(() => view);
@@ -828,6 +849,7 @@ export function createHomeConversation({
     });
   }
 
+  notices?.store.subscribe(current => current, () => model.update(() => shownView(state.read())));
   const container = createDetachedIslandContainer(document);
   const island = mountIsland("home-conversation", container, { store: model, actions });
 
@@ -838,7 +860,7 @@ export function createHomeConversation({
 
   function showDecisions(decisions) {
     route.decisions = decisions;
-    model.update(() => homeView(state.read(), route));
+    model.update(() => shownView(state.read()));
   }
 
   return { element: container, receive, receiveCatalog, showDecisions, connected, connectionLost, dispose, actions };

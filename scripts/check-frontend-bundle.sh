@@ -27,6 +27,7 @@ node_check crates/gwt/web/project-chat.js
 node_check crates/gwt/web/side-list.js
 node_check crates/gwt/web/tasks-view.js
 node_check crates/gwt/web/needs-you.js
+node_check crates/gwt/web/chat-notices.js
 node_check crates/gwt/web/home-quote.js
 node_check crates/gwt/web/first-run-setup.js
 node_check crates/gwt/web/project-specs.js

@@ -867,6 +867,32 @@ body {
   }
 }
 
+/* What is wrong with gwt as a whole, as one small line in the chat. */
+.chat-notice {
+  display: flex;
+  align-items: flex-start;
+  align-self: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  max-width: min(100%, 520px);
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  line-height: 1.65;
+}
+
+.chat-notice[data-tone="error"] { border-color: var(--color-state-blocked); }
+.chat-notice .task-mark { margin-top: 3px; }
+.chat-notice .task-mark:not([data-state="error"]) { color: var(--color-state-needs-input); }
+.chat-notice > div { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
+.chat-notice b { color: var(--color-text); font-weight: 600; }
+.chat-notice ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
+.chat-notice--past { display: block; border-color: transparent; background: none; text-align: center; }
+
 /* The Needs you tab (NeedsYou.jsx): every waiting question, answered where it
    stands. One page that scrolls. */
 .needs-you {

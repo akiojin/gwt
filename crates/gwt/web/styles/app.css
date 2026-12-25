@@ -6258,15 +6258,6 @@ body.route-body {
   color: var(--color-text-strong);
 }
 
-.gwt-hub__offline:not([hidden]) {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
 .gwt-hub__section + .gwt-hub__section {
   margin-top: var(--space-6);
 }

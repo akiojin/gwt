@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
@@ -82,6 +83,21 @@ function PmFace({ avatar }) {
 
 function Lines({ lines }) {
   return lines.map((line, index) => <p key={index}>{line}</p>);
+}
+
+// What is wrong with gwt right now, as one small line in the chat. It asks for
+// nothing the person does not have to do.
+function Notice({ notice }) {
+  return (
+    <div className="chat-notice" data-chat-notice={notice.id} data-tone={notice.tone} role="status">
+      <TaskMark state={notice.tone === "error" ? "error" : "queued"} />
+      <div>
+        <b>{notice.title}</b>
+        <span>{notice.text}</span>
+        {notice.steps.length ? <ul>{notice.steps.map(step => <li key={step}>{step}</li>)}</ul> : null}
+      </div>
+    </div>
+  );
 }
 
 // Where the overall PM passed a message, and the one action that puts it right.
@@ -188,7 +204,7 @@ export function HomeConversation({ store, actions, drafts }) {
     : rememberedEnd || view.topics.length;
   const start = Math.max(0, end - (wideHistory ? 100 : 50));
   const topics = view.topics.slice(start, end);
-  const timelineKey = topics.map(topic => topic.id).join("\n");
+  const timelineKey = [...topics, ...view.notes].map(item => item.id).join("\n");
 
   useLayoutEffect(() => {
     const target = messageRefs.current.get(requestedMessage);
@@ -453,7 +469,9 @@ export function HomeConversation({ store, actions, drafts }) {
 
         {view.pmNote ? <p className="gwt-home__note" role="status" data-home-pm-note>{view.pmNote}</p> : null}
 
-        {topics.map(topic => topic.kind === "reply-waiting" ? (
+        {topics.map(topic => topic.kind === "notice" ? (
+          <p className="chat-notice chat-notice--past" key={topic.id} data-chat-notice="past"><Time iso={topic.createdAt} /> {topic.text}</p>
+        ) : topic.kind === "reply-waiting" ? (
           <article className="gwt-home__msg gwt-home__msg--pm" key={topic.id} role="status" aria-label={COPY.replyWaiting}>
             …
           </article>
@@ -521,6 +539,7 @@ export function HomeConversation({ store, actions, drafts }) {
             {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
           </article>
         ))}
+        {view.notes.map(notice => <Notice key={notice.id} notice={notice} />)}
       </div>
 
       <form className="gwt-home__composer" aria-label={COPY.draft} onSubmit={submit}>
