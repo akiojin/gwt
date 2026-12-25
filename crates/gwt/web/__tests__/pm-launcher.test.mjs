@@ -236,5 +236,5 @@ test("FR-019: 死んだ server-driven center 契約は残さない", () => {
 
 test("PM fixed surface cannot close or restart its resident session (Issue #4777 AC13)", () => {
   assert.doesNotMatch(appJs, /requestCloseWindow|kind:\s*"close_window"/);
-  assert.match(appJs, /!isAgentWindow \|\| windowData\.is_pm \|\| windowData\.preset === "shell"/);
+  assert.match(appJs, /shouldShowRuntimeStatus\(windowData\) && !windowData\.is_pm && windowData\.preset !== "shell"/);
 });

@@ -16,10 +16,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
+import { html, openLoadDetail, operatorPage, settled } from "./operator-page.mjs";
 import { createUiStateStore } from "../ui-state-store.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const html = readFileSync(resolve(here, "../index.html"), "utf8");
 
 // SPEC #5016 AC-HS1: the derived operator summary lives in the page metadata.
 // A Home (non-project) instance needs no real document to derive it.
@@ -29,7 +29,7 @@ const operatorSummary = (createProjectPageMetadata, scheduleFrame = run => { run
     window: { addEventListener() {}, navigator: {} } });
 
 test("Issues strip batches the latest status while model reads and other subscribers stay synchronous", async () => {
-  const { subscribeIssueMonitorStatus } = await importOperatorShell();
+  const { subscribeOperatorSummary } = await importOperatorShell();
   const fixture = await mountFixture();
   const frames = new Set();
   const model = createUiStateStore({ status: { enabled: false } }, {
@@ -42,7 +42,7 @@ test("Issues strip batches the latest status while model reads and other subscri
     const operator = operatorSummary(createProjectPageMetadata,
       callback => { frames.add(callback); return () => frames.delete(callback); });
     const bridge = model.subscribe(state => state, state => operator.applyMonitor(state));
-    const strip = subscribeIssueMonitorStatus(fixture.document, operator.summary);
+    const strip = subscribeOperatorSummary(fixture.document, operator.summary);
     unsubscribe = () => { strip(); bridge(); };
     const cell = fixture.document.getElementById("op-strip-issue-monitor");
     const value = fixture.document.getElementById("op-strip-issue-monitor-value");
@@ -99,7 +99,7 @@ test("Issues strip batches the latest status while model reads and other subscri
     assert.equal(cell.dataset.state, "scan_waiting", "equal labels must not hide a changed semantic state");
     const commands = [];
     fixture.document.addEventListener("op:command", event => commands.push(event.detail.id));
-    cell.dispatchEvent(new fixture.window.Event("click"));
+    cell.dispatchEvent(new fixture.window.Event("click", { bubbles: true }));
     assert.deepEqual(commands, ["open-issue-monitor"]);
     model.update(state => ({ ...state, status: { enabled: false } }));
     assert.equal(frames.size, 1);
@@ -127,7 +127,7 @@ test("rail: 起動時に reveal 系 dataset 属性を一切設定しない", asy
 
 test("rail: retired window list and Add window controls are absent", async () => {
   const { applyTelemetryCounts } = await importOperatorShell();
-  const { document } = parseHTML(html);
+  const { document } = operatorPage();
   applyTelemetryCounts(document, { windows: 3 });
   for (const id of ["window-list-button", "window-list-panel", "op-rail-window-count", "add-button", "preset-modal"]) {
     assert.equal(Boolean(document.getElementById(id)), false, `${id} must be removed`);
@@ -138,7 +138,7 @@ test("FR-039 (安心): applyTelemetryCounts が waiting を WAITING cell に反�
   // The WAITING cell mirrors ERROR: waiting drives both the count value
   // and the --alert pulse so an agent waiting for the operator stays loud.
   const { applyTelemetryCounts } = await importOperatorShell();
-  const { document } = parseHTML(html);
+  const { document } = operatorPage();
   const value = document.getElementById("op-strip-waiting");
   const cell = document.querySelector(".op-status-strip__cell--waiting");
   assert.ok(value, "expected #op-strip-waiting value in the strip");
@@ -164,7 +164,7 @@ test("FR-039 (安心): applyTelemetryCounts が waiting を WAITING cell に反�
 
 test("Issues status strip cell stays visible and requests the canonical Issue entry", async () => {
   const { renderIssueMonitorStatus } = await importOperatorShell();
-  const { document, window } = parseHTML(html);
+  const { document, window } = operatorPage();
   const originalCustomEvent = globalThis.CustomEvent;
   globalThis.CustomEvent = window.CustomEvent;
   try {
@@ -219,7 +219,7 @@ test("Issues status strip cell stays visible and requests the canonical Issue en
 
 test("Issues status strip distinguishes and clears a quota hold", async () => {
   const { renderIssueMonitorStatus } = await importOperatorShell();
-  const { document } = parseHTML(html);
+  const { document } = operatorPage();
   const cell = document.getElementById("op-strip-issue-monitor");
   const value = document.getElementById("op-strip-issue-monitor-value");
 
@@ -259,7 +259,7 @@ test("Issues status strip distinguishes and clears a quota hold", async () => {
 
 test("Issues status strip preserves higher-priority states around quota-hold metadata", async () => {
   const { renderIssueMonitorStatus } = await importOperatorShell();
-  const { document } = parseHTML(html);
+  const { document } = operatorPage();
   const cell = document.getElementById("op-strip-issue-monitor");
   const value = document.getElementById("op-strip-issue-monitor-value");
   const quotaHold = {
@@ -385,7 +385,7 @@ test("migration: hover-reveal 機構と旧 chip ボタンは operator-shell か�
 
 async function mountFixture({ reducedMotion = false } = {}) {
   const { initOperatorShell } = await importOperatorShell();
-  const { document, window } = parseHTML(html);
+  const { document, window } = operatorPage();
   const storage = memoryStorage();
   const sessionStorage = memoryStorage();
   const matchMedia = (query) => {
@@ -447,17 +447,4 @@ function memoryStorage() {
   };
 }
 
-async function importOperatorShell() {
-  const modulePath = resolve(here, "../operator-shell.js");
-  const source = readFileSync(modulePath, "utf8")
-    .replace('from "/theme-manager.js"', `from "${pathToFileURL(resolve(here, "../theme-manager.js")).href}"`)
-    .replace('from "/hotkey.js"', `from "${pathToFileURL(resolve(here, "../hotkey.js")).href}"`)
-    .replace('from "/project-page-metadata.js"', `from "${new URL("../project-page-metadata.js", import.meta.url).href}"`)
-    .replace('from "/theme-toggle.js"', `from "${pathToFileURL(resolve(here, "../theme-toggle.js")).href}"`);
-  const module = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-  // Standalone view fixtures supply the same snapshot contract as the app model.
-  return { ...module, renderIssueMonitorStatus: (doc, status) => module.renderIssueMonitorStatus(doc, {
-    status, counts: { queue: status.queue_len ?? 0, active: status.active_count ?? 0,
-      maxActive: status.max_active_agents ?? 1 },
-  }) };
-}
+const importOperatorShell = () => import("./operator-page.mjs");
