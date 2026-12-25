@@ -488,6 +488,49 @@ test.describe("Issue Bridge load recovery", () => {
     await page.screenshot({ path: info.outputPath("knowledge-search-completion.png") });
   });
 
+  test("AC-052: a search without its rows by meaning says so instead of an empty result", async ({ page }, info) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const theme = info.project.name.includes("light") ? "light" : "dark";
+    const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
+    if (!base) await installEmbeddedRoutes(page);
+    await installIssueBridgeBackend(page, { theme });
+    await page.goto(base ? new URL("/p/0123456789abcdef", base).href : APP_URL);
+    const surface = page.locator(".surface-knowledge");
+    await expect(surface.locator('[data-issue-number="3096"]')).toBeVisible();
+    const search = surface.locator(".knowledge-search");
+    const answer = async (query: string, extra: object) => {
+      await search.fill(query);
+      await expect.poll(() => page.evaluate(text => window.__knowledgeLoadMessages
+        .some(message => message.kind === "search_knowledge_bridge" && message.query === text), query)).toBe(true);
+      await page.evaluate(({ text, fields }) => {
+        const request = window.__knowledgeLoadMessages
+          .filter(message => message.kind === "search_knowledge_bridge" && message.query === text).at(-1);
+        window.__issueBridgeFixtureSocket.emit({ ...request, kind: "knowledge_search_results",
+          entries: [], selected_number: null, refresh_enabled: true, ...fields });
+      }, { text: query, fields: extra });
+    };
+    const empty = surface.locator(".issue-list-empty");
+    const gap = surface.locator(".issue-search-gap");
+
+    await answer("slow start", { semantic_unavailable: true });
+    await expect(empty).toContainText("Searching by meaning is not working");
+    await expect(gap).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("issue-search-unavailable-empty.png") });
+
+    await answer("Exact title", { semantic_unavailable: true, entries: [{ number: 3096, title: "Exact title",
+      state: "open", labels: ["bug"], is_spec: false, monitor_state: "needs_human" }] });
+    await expect(gap).toContainText("only an exact number, title or label is found");
+    await expect(empty).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("issue-search-unavailable-rows.png") });
+
+    await answer("nothing at all", {});
+    await expect(empty).toContainText("No issues match “nothing at all” here.");
+    await expect(gap).toHaveCount(0);
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
   test("Issue #5395: projection snapshots update Related Work and hidden event bursts reload once on reveal", async ({ page, playwright }, testInfo) => {
     test.setTimeout(60_000);
     const errors: string[] = [];

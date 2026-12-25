@@ -9825,6 +9825,15 @@ fn prepare_issue_monitor_resume(
         else {
             return Ok(PreparedIssueMonitorResumeAttempt::default());
         };
+        // The conversation's own slot went on with another Issue. The work
+        // starts now in a free one, in a new conversation.
+        if session.agent_member_id.as_deref().is_some_and(|slot| {
+            prefs
+                .as_ref()
+                .is_ok_and(|prefs| prefs.slot_works_on_another_issue(slot, issue_number))
+        }) {
+            return Ok(PreparedIssueMonitorResumeAttempt::default());
+        }
         session
     };
     let session_record = std::fs::read(sessions_dir.join(format!("{}.toml", session.id)))

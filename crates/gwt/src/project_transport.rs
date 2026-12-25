@@ -63,6 +63,8 @@ pub enum DispatchTarget {
 #[derive(Debug, Clone)]
 pub enum KnowledgeWireMetadata {
     SemanticRetry(crate::KnowledgeSemanticRetry),
+    /// The search completed without its semantic rows and no retry helps.
+    SemanticUnavailable,
     NonSemanticError,
 }
 
@@ -208,6 +210,30 @@ impl OutboundEvent {
         event: BackendEvent,
         semantic_retry: Option<crate::KnowledgeSemanticRetry>,
     ) -> Self {
+        Self::reply_with_knowledge_search(
+            client_id,
+            event,
+            semantic_retry.map(KnowledgeWireMetadata::SemanticRetry),
+        )
+    }
+
+    /// A search completion that says its semantic rows are missing for good.
+    pub fn reply_with_knowledge_semantic_unavailable(
+        client_id: impl Into<String>,
+        event: BackendEvent,
+    ) -> Self {
+        Self::reply_with_knowledge_search(
+            client_id,
+            event,
+            Some(KnowledgeWireMetadata::SemanticUnavailable),
+        )
+    }
+
+    fn reply_with_knowledge_search(
+        client_id: impl Into<String>,
+        event: BackendEvent,
+        knowledge_wire_metadata: Option<KnowledgeWireMetadata>,
+    ) -> Self {
         assert!(
             matches!(event, BackendEvent::KnowledgeSearchResults { .. }),
             "knowledge semantic retry metadata requires KnowledgeSearchResults"
@@ -215,7 +241,7 @@ impl OutboundEvent {
         Self {
             target: DispatchTarget::Client(client_id.into()),
             event,
-            knowledge_wire_metadata: semantic_retry.map(KnowledgeWireMetadata::SemanticRetry),
+            knowledge_wire_metadata,
             terminal_stream_seq: None,
             terminal_project: None,
             error_origin: None,
@@ -680,6 +706,18 @@ pub fn prepare_outbound_event(outbound: &OutboundEvent) -> PreparedOutbound {
             object.insert(
                 "semantic_retry".to_string(),
                 serde_json::to_value(semantic_retry).expect("knowledge semantic retry value"),
+            );
+        }
+        KnowledgeWireMetadata::SemanticUnavailable => {
+            if !matches!(
+                outbound.event,
+                crate::BackendEvent::KnowledgeSearchResults { .. }
+            ) {
+                return prepared;
+            }
+            object.insert(
+                "semantic_unavailable".to_string(),
+                serde_json::Value::Bool(true),
             );
         }
         KnowledgeWireMetadata::NonSemanticError => {
@@ -5835,6 +5873,37 @@ mod tests {
         assert!(
             value.get("semantic_retry").is_none(),
             "None metadata must be absent from the wire: {value}"
+        );
+    }
+
+    #[test]
+    fn a_search_without_its_semantic_rows_says_so_on_the_wire() {
+        let hub = ClientHub::default();
+        let queue = hub.register("knowledge-client".to_string());
+        hub.dispatch(vec![
+            OutboundEvent::reply_with_knowledge_semantic_unavailable(
+                "knowledge-client",
+                knowledge_search_results(),
+            ),
+            OutboundEvent::reply_with_knowledge_semantic_retry(
+                "knowledge-client",
+                knowledge_search_results(),
+                None,
+            ),
+        ]);
+
+        let (payloads, _) = drain_all(&queue);
+        let values: Vec<serde_json::Value> = payloads
+            .iter()
+            .map(|payload| serde_json::from_str(payload).expect("knowledge search wire payload"))
+            .collect();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0]["semantic_unavailable"], true);
+        assert!(values[0].get("semantic_retry").is_none(), "{}", values[0]);
+        assert!(
+            values[1].get("semantic_unavailable").is_none(),
+            "a complete search says nothing: {}",
+            values[1]
         );
     }
 
