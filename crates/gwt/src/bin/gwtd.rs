@@ -963,6 +963,17 @@ fn format_pm_help() -> String {
         "  pm.message.send Deliver text to an authorized live agent pane in this project.",
         "               PM principal only. Params: id, text (operation_id to replay a delivery).",
         "               Use it instead of pane.send, which is self-only.",
+        "               reply_required=true asks the agent to answer within 15 minutes;",
+        "               reply_timeout_seconds (60..86400) sets another limit.",
+        "               replaces=<operation_id> withdraws that undelivered message first.",
+        "  pm.message.read Read sent messages: delivery, reply, overdue (read-only).",
+        "               Params: operation_id for one, or state (all, undelivered, awaiting_reply,",
+        "               overdue) and limit (1..100; default 20). Newest first.",
+        "  pm.message.reply Answer a PM message. Only the agent it was sent to.",
+        "               Required: operation_id, outcome (accepted, refused, completed).",
+        "               refused needs reason. A missing reply blocks nothing.",
+        "  pm.message.cancel Withdraw a message its agent has not taken up (registered PM).",
+        "               Required: operation_id, reason. A delivered message is refused.",
         "  pm.peer.send Send request/reply/notice to another live project's PM.",
         "               Requires this project's registered PM. Params: project (absolute path),",
         "               kind, text, reply_to (required for reply), timeout_seconds (1..86400; default 900).",
@@ -980,6 +991,7 @@ fn format_pm_help() -> String {
         "  pm.plan.apply Create, replace or delete one typed planning record (registered PM only).",
         "                Required: action {kind, value}, expected_revision, reason, idempotency_key.",
         "                kind: goal|milestone|risk|decision|policy|recurring|link; link uses RoadmapItem.",
+        "                kind=delete takes value {kind, id}; a record that a link still references is refused.",
         "                reason and idempotency_key must be nonempty. Exact retries return the receipt.",
         "                No project_root, path, or actor override; the current PM supplies authority.",
         "  pm.status    Report the per-project PM registration, auto-start setting,",
@@ -991,7 +1003,6 @@ fn format_pm_help() -> String {
         "               Requires a registered PM or a direct user CLI call.",
         "               Identical content and Monitor state do not renew it.",
         "  pm.branch_freshness.refresh Fetch origin and record success for the current PM turn.",
-        "                kind=delete takes value {kind, id}; a record that a link still references is refused.",
         "               Registered PM only. Params must be empty.",
         "  pm.theme.record Record the current human PM turn's theme decision (registered PM only).",
         "               Required: original (the latest human message), decision create|update|none|declined.",
@@ -1776,6 +1787,8 @@ mod tests {
         for expected in [
             "pm.plan.status",
             "pm.plan.apply",
+            "pm.plan.receipts",
+            "kind=delete",
             "expected_revision",
             "idempotency_key",
             "goal|milestone|risk|decision|policy|recurring|link",
@@ -1787,8 +1800,6 @@ mod tests {
                 "PM help must document {expected}: {help}"
             );
         }
-            "pm.plan.receipts",
-            "kind=delete",
     }
 
     /// Issue #4061: the PM steering route must be discoverable from the PM,

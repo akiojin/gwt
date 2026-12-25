@@ -14,6 +14,7 @@
 //! stays testable without a running pane.
 
 mod machine_settings;
+pub mod messages;
 
 pub(crate) use machine_settings::{
     has_pm_source, migrate_legacy_pm_settings, with_adopted_pm_settings,
@@ -1143,6 +1144,16 @@ fn finish_pm_delivery_receipt_unlocked(
                 ))
             }
         }
+    }
+    // Under the lock both share, so a cancellation and this acknowledgement
+    // cannot both win. The caller then keeps the prompt from its agent.
+    if status == PmDeliveryReceiptStatus::Verified
+        && messages::cancelled_pm_message(path, operation_id)?.is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the PM cancelled this message before it was delivered",
+        ));
     }
     let terminal = PmDeliveryReceipt {
         operation_id: operation_id.to_string(),

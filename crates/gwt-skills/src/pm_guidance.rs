@@ -1679,6 +1679,18 @@ drive them.
   receipt log. Use it to nudge an idle pane, announce a Board handoff,
   or tell an agent to stop what it is doing; never to smuggle
   instructions past the Monitor's launch path.
+- When you need to know what the agent did with a message, send it with
+  `params.reply_required:true` (a reply within 15 minutes) or your own
+  `params.reply_timeout_seconds`. The agent answers `accepted`, `refused` with a
+  reason, or `completed`. A missing reply never stops its work, its PR or its
+  completion, so never treat silence as a refusal or hold anything for it.
+  You are told once when a deadline passes; do not poll for replies.
+- `pm.message.read` shows what became of your messages: one by
+  `params.operation_id`, or a list by `params.state` (`undelivered`,
+  `awaiting_reply`, `overdue`). To take back a message the agent has not taken
+  up, use `pm.message.cancel` with a reason, or send the corrected one with
+  `params.replaces` set to its operation id. A refusal that says it was already
+  delivered means the agent has it: send a new message to change course.
 - Every `pm.message.send` result retains its operation id. Save it with the
   exact target window id from `pane.list` and the original text for recovery.
   An error before target resolution labels the input as a requested target.

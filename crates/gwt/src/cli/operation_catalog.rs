@@ -844,6 +844,18 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.message.cancel",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.message.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "pm.message.reply",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.message.send",
         aliases: &["pm.pane.send"],
     },

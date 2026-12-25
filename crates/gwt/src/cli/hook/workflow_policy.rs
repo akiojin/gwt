@@ -781,7 +781,8 @@ fn is_escalation_event(event: &HookEvent) -> bool {
         .get("operation")
         .and_then(serde_json::Value::as_str)
     {
-        Some("issue.comment") => true,
+        // Answering the PM: the PM may be asking why this window is stuck.
+        Some("issue.comment" | "pm.message.reply") => true,
         Some("board.post") => {
             envelope
                 .get("params")
@@ -1018,11 +1019,12 @@ pub(crate) fn is_read_only_json_envelope_operation(operation: &str) -> bool {
             | "perf.violations"
             | "pm.capabilities"
             | "pm.conversation.list"
+            | "pm.message.read"
             | "pm.overall.status"
             | "pm.projects"
+            | "pm.plan.receipts"
             | "pm.plan.status"
             | "pm.request_tasks.read"
-            | "pm.plan.receipts"
             | "pm.status"
             | "project.execution.status"
             | "pm.report.list"
@@ -2540,9 +2542,9 @@ JSON"#;
     fn pm_plan_operations_preserve_identity_and_mutation_boundaries() {
         for (operation, admitted) in [
             ("pm.plan.status", true),
+            ("pm.plan.receipts", true),
             ("pm.plan.apply", false),
             ("pm.request_tasks.read", true),
-            ("pm.plan.receipts", true),
             ("pm.request_tasks.apply", false),
             ("pm.request_tasks.capture", false),
             ("pm.request_tasks.sync", false),

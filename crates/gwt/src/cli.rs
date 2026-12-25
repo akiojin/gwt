@@ -317,6 +317,10 @@ pub enum PaneCommand {
         id: String,
         text: String,
         operation_id: Option<String>,
+        /// Ask the agent to answer within this many seconds.
+        reply_timeout_secs: Option<u64>,
+        /// The undelivered message to withdraw first.
+        replaces: Option<String>,
     },
 }
 /// Sub-action for `plan.*` / `build.*` (SPEC-1935 FR-014q/r).

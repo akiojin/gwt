@@ -1782,6 +1782,19 @@ scan time; unavailable or incomplete observations do not prove full coverage.
 Reported milestone health and confidence remain unverified until supporting
 evidence is connected.
 
+The PM can also delete a finished or mistaken plan record. A goal or milestone
+that other records still point to is kept, and the PM is told which records to
+change first. `pm.plan.status` shows the five latest changes;
+`pm.plan.receipts` lists all of them, including who deleted a record, when and
+why.
+
+When the PM sends a message to an agent, it can ask for a reply within a time
+limit (15 minutes by default). The agent answers accepted, refused with a
+reason, or completed. The PM can list messages that are undelivered, unanswered
+or overdue with `pm.message.read`, and cancel or replace one the agent has not
+taken up yet. An overdue reply is reported to the PM once. A missing reply never
+stops the agent's work, its pull request or its completion.
+
 The registered PM can inspect saved request tracking with `pm.request_tasks.read`.
 Omitting `selector` returns counts; `{"selector":{"kind":"pending"}}` lists
 unclassified source IDs, and `{"selector":{"kind":"tasks","limit":50}}` lists

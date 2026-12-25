@@ -28,7 +28,10 @@ use serde::Serialize;
 
 use crate::agent_names::{AgentMember, AgentRosterAction};
 use crate::cli::env::CliEnv;
-use crate::pm_registry;
+use crate::pm_registry::{
+    self,
+    messages::{self, PmMessageFilter, PmMessageOutcome},
+};
 
 /// Parsed `pm.*` command surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,14 +62,31 @@ pub enum PmCommand {
     },
     /// Read the canonical project's durable planning snapshot.
     PlanStatus,
-    /// Apply one planning-only update as the ambient registered PM.
-    PlanApply {
-        request: Box<crate::pm_planning::PlanningApplyRequest>,
     /// Read the receipts of past planning changes, newest first.
     PlanReceipts {
         before_revision: Option<u64>,
         limit: usize,
     },
+    /// Apply one planning-only update as the ambient registered PM.
+    PlanApply {
+        request: Box<crate::pm_planning::PlanningApplyRequest>,
+    },
+    /// Follow up the messages this project's PM sent to its agents.
+    MessageRead {
+        operation_id: Option<String>,
+        filter: PmMessageFilter,
+        limit: usize,
+    },
+    /// The addressed agent answers one PM message.
+    MessageReply {
+        operation_id: String,
+        outcome: PmMessageOutcome,
+        reason: Option<String>,
+    },
+    /// Withdraw a PM message its agent has not taken up.
+    MessageCancel {
+        operation_id: String,
+        reason: String,
     },
     /// Direct project-to-project PM communication; never a pane command.
     PeerSend {
@@ -497,10 +517,13 @@ pub(super) fn run<E: CliEnv>(
             struct PlanningStatus<'a> {
                 #[serde(flatten)]
                 state: &'a crate::pm_planning::PmPlanningState,
+                /// `pm.plan.receipts` reads the ones not listed here.
+                older_audit_receipts: bool,
                 policy: crate::pm_policy::PlanningAssessment,
             }
             let status = PlanningStatus {
                 state: &state,
+                older_audit_receipts: older_receipts,
                 policy: crate::pm_policy::assess_planning(&state, monitor.as_ref()),
             };
             out.push_str(
@@ -510,29 +533,6 @@ pub(super) fn run<E: CliEnv>(
             out.push('\n');
             Ok(0)
         }
-        PmCommand::PlanApply { request } => {
-            let receipt = apply_plan(env.repo_path(), &request)
-                .map_err(|error| refusal(format!("pm.plan.apply: {error}")))?;
-            out.push_str(
-                &serde_json::to_string_pretty(&receipt)
-                    .map_err(|error| refusal(format!("pm.plan.apply: {error}")))?,
-            );
-                /// `pm.plan.receipts` reads the ones not listed here.
-                older_audit_receipts: bool,
-            out.push('\n');
-            Ok(0)
-        }
-        PmCommand::PeerSend {
-                older_audit_receipts: older_receipts,
-            project,
-            kind,
-            text,
-            reply_to,
-            timeout_seconds,
-        } => {
-            let from = peer_registration(env.repo_path())
-                .map_err(|error| refusal(error.to_string()))?
-                .filter(|record| {
         PmCommand::PlanReceipts {
             before_revision,
             limit,
@@ -550,6 +550,93 @@ pub(super) fn run<E: CliEnv>(
             out.push('\n');
             Ok(0)
         }
+        PmCommand::PlanApply { request } => {
+            let receipt = apply_plan(env.repo_path(), &request)
+                .map_err(|error| refusal(format!("pm.plan.apply: {error}")))?;
+            out.push_str(
+                &serde_json::to_string_pretty(&receipt)
+                    .map_err(|error| refusal(format!("pm.plan.apply: {error}")))?,
+            );
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::MessageRead {
+            operation_id,
+            filter,
+            limit,
+        } => {
+            let path = message_receipts_path(env.repo_path());
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            let report = match operation_id {
+                Some(id) => messages::read_pm_message(&path, &id, now)
+                    .and_then(|message| serde_json::to_string(&message).map_err(Into::into)),
+                None => messages::list_pm_messages(&path, filter, limit, now)
+                    .and_then(|page| serde_json::to_string(&page).map_err(Into::into)),
+            }
+            .map_err(|error| refusal(format!("pm.message.read: {error}")))?;
+            out.push_str(&report);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::MessageReply {
+            operation_id,
+            outcome,
+            reason,
+        } => {
+            let message = ambient_session_id()
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "requires the managed session the message was sent to",
+                    )
+                })
+                .and_then(|session_id| {
+                    messages::reply_to_pm_message(
+                        &message_receipts_path(env.repo_path()),
+                        &session_id,
+                        &operation_id,
+                        outcome,
+                        reason.as_deref(),
+                        gwt_core::timestamp::UtcTimestamp::now(),
+                    )
+                })
+                .map_err(|error| refusal(format!("pm.message.reply: {error}")))?;
+            out.push_str(&serde_json::to_string(&message).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::MessageCancel {
+            operation_id,
+            reason,
+        } => {
+            // The PM, or the person at a terminal; never another agent.
+            let path = match ambient_session_id() {
+                Some(_) => registered_pm_message_log(env.repo_path()).ok_or_else(|| {
+                    refusal("pm.message.cancel requires this project's registered PM".into())
+                })?,
+                None => message_receipts_path(env.repo_path()),
+            };
+            let message = messages::cancel_pm_message(
+                &path,
+                &operation_id,
+                &reason,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            )
+            .map_err(|error| refusal(format!("pm.message.cancel: {error}")))?;
+            out.push_str(&serde_json::to_string(&message).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::PeerSend {
+            project,
+            kind,
+            text,
+            reply_to,
+            timeout_seconds,
+        } => {
+            let from = peer_registration(env.repo_path())
+                .map_err(|error| refusal(error.to_string()))?
+                .filter(|record| {
                     ambient_session_id().as_deref() == Some(record.registration.session_id.as_str())
                 })
                 .ok_or_else(|| {
@@ -1676,6 +1763,49 @@ fn resolve_repo_path<E: CliEnv>(env: &E, project_root: Option<String>) -> PathBu
     project_root
         .map(PathBuf::from)
         .unwrap_or_else(|| env.repo_path().to_path_buf())
+}
+
+fn message_receipts_path(repo: &Path) -> PathBuf {
+    peer_project_dir(repo).join("project-state/pm-delivery-receipts.jsonl")
+}
+
+/// The message log of this project, when the caller is its registered PM.
+pub(super) fn registered_pm_message_log(repo: &Path) -> Option<PathBuf> {
+    let session_id = ambient_session_id()?;
+    pm_registry::session_is_registered_pm(
+        &peer_project_dir(repo).join("project-state/agents.json"),
+        &session_id,
+    )
+    .then(|| message_receipts_path(repo))
+}
+
+/// Tell the registered PM, once, about each requested reply that is overdue.
+/// It rides on a turn the PM takes anyway; nothing polls for it (#9152).
+pub(crate) fn overdue_message_context(repo: &Path) -> Option<String> {
+    let path = registered_pm_message_log(repo)?;
+    let overdue =
+        messages::take_overdue_pm_messages(&path, gwt_core::timestamp::UtcTimestamp::now())
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "overdue PM messages are unreadable");
+                Vec::new()
+            });
+    if overdue.is_empty() {
+        return None;
+    }
+    let mut context = String::from("These PM messages got no reply before their deadline. This notice appears once per message. The agents keep working; look at the pane before you act, then ask again, cancel, or leave it.\n");
+    for message in &overdue {
+        context.push_str(&format!(
+            "- operation {} to {} ({}): {}\n",
+            message.operation_id,
+            message.target_window_id,
+            match message.state {
+                messages::PmMessageState::Undelivered => "delivery unconfirmed",
+                _ => "delivered, no reply",
+            },
+            message.excerpt
+        ));
+    }
+    Some(context)
 }
 
 fn peer_project_dir(repo: &Path) -> PathBuf {

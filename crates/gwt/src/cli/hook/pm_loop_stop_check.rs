@@ -33,6 +33,29 @@ const PM_LOOP_MAX_CONSECUTIVE: u32 = 12;
 // not cause the same expensive failed refresh on every cycle (#5391).
 const PM_PROMPT_REFRESH_RETRY_SECS: i64 = 300;
 
+/// Why this prompt must not reach its agent: the PM withdrew the message after
+/// it was typed into the pane and before the agent took it up (#9152).
+pub fn cancelled_delivery(worktree: &Path, input: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(input).ok()?;
+    let (operation_id, _) = value
+        .get("prompt")
+        .and_then(serde_json::Value::as_str)
+        .and_then(pm_registry::parse_protected_pm_delivery_prompt)?;
+    let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(worktree);
+    match pm_registry::messages::cancelled_pm_message(&receipt_path, &operation_id) {
+        Ok(cancelled) => cancelled.map(|cancelled| {
+            format!(
+                "The PM cancelled this message before it was delivered: {}. Nothing to do.",
+                cancelled.reason
+            )
+        }),
+        Err(error) => {
+            tracing::warn!(%error, operation_id, "PM message cancellation is unreadable");
+            None
+        }
+    }
+}
+
 /// Observe protected input for the exact target Session. Grok's prompt hook
 /// precedes user blocking hooks, so its receipt waits for an accepted-turn event.
 pub fn handle_delivery_acknowledgement(worktree: &Path, input: &str) {
