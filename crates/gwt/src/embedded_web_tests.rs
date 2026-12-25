@@ -1905,18 +1905,19 @@ fn embedded_web_workspace_state_renders_active_workspace_through_app_state_helpe
 #[test]
 fn embedded_web_project_bar_includes_app_version_surface() {
     let html = frontend_bundle_source();
+    let footer = include_str!("../web-react/src/surfaces/FooterInfo.jsx");
 
     assert!(
-        html.contains("id=\"app-version\""),
-        "expected embedded html to expose a project bar surface for the app version",
+        footer.contains("id=\"app-version\""),
+        "expected the bar at the bottom to expose the app version",
     );
     assert!(
         html.contains("function formatVersionLabel()"),
         "expected version label formatting to live in a named helper",
     );
     assert!(
-        html.contains("function renderAppVersion()"),
-        "expected project bar version rendering to live in a named helper",
+        html.contains("footerInfo.setVersion(formatVersionLabel())"),
+        "expected the version to reach the bar through one model",
     );
     assert!(
         html.contains("function setVersionState(current, latest = null)"),
