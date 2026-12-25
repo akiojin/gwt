@@ -11067,20 +11067,22 @@ mod tests {
         assert!(fetched(&env, 8).body.contains("FR-001"));
     }
 
-    fn tetsuya_writer() -> crate::session_launch::GithubWriter {
+    fn session_writer() -> crate::session_launch::GithubWriter {
         crate::session_launch::GithubWriter {
-            name: "テツヤ".to_string(),
+            name: String::new(),
             detail: "Grok Build".to_string(),
             role: crate::session_launch::GithubWriterRole::Agent,
-            session_id: "session-7707".to_string(),
+            session_id: "77070000-session".to_string(),
             phase: "write".to_string(),
+            project: None,
+            pm_session_id: None,
         }
     }
 
     #[test]
     fn issue_writes_stamp_the_agent_once_across_create_comment_and_edit() {
         let (_tmp, mut env) = seeded_edit_env(&["bug"]);
-        env.github_writer = Some(tetsuya_writer());
+        env.github_writer = Some(session_writer());
         let mut out = String::new();
         let code = run(
             &mut env,
@@ -11099,7 +11101,7 @@ mod tests {
         let body = created.body.clone();
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— テツヤ（Grok Build）")
+                .filter(|line| line.trim() == "— Grok Build · session 77070000")
                 .count(),
             1,
             "{body}"
@@ -11122,7 +11124,7 @@ mod tests {
             comment
                 .body
                 .lines()
-                .filter(|line| line.trim() == "— テツヤ（Grok Build）")
+                .filter(|line| line.trim() == "— Grok Build · session 77070000")
                 .count(),
             1
         );
@@ -11148,7 +11150,7 @@ mod tests {
         let body = edited.body.clone();
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— テツヤ（Grok Build）")
+                .filter(|line| line.trim() == "— Grok Build · session 77070000")
                 .count(),
             1,
             "{body}"
