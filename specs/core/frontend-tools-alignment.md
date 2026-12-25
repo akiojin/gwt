@@ -2,7 +2,7 @@
 id: frontend-tools-alignment
 title: フロントエンド型ツールの整合 — Hermes Agent・OpenCode・OpenClaw の共通要件と差分
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -42,7 +42,7 @@ OpenClaw には専用の仕様が無かった。3 本目の単独の仕様は作
 ### 共通の要件
 
 - **FR-001**: 起動は、ツール自身のコマンドを使う。gwt の設定の場所は環境変数で渡し、作業場所の `.gwt/<ツール名>/` に置く。
-- **FR-002**: モデル、プロバイダ、認証は、ツール自身の設定を正とする。gwt はその値を読んで表示し、書き換えない。起動で引数として渡すのは、エージェントに設定済みの値だけとし、その場かぎりの上書きは持たない（`specs/core/agent-registry.md` の FR-043・FR-047、2026-12-10 のオーナー裁定）。差分の表の「モデルの指定」と「推論の指定」は、設定済みの値を渡すときの引数を示す。
+- **FR-002**: モデルは、課題の熟練度から gwt が決めて、起動の引数で渡す（specs/core/model-capability-mapping.md）。どのつなぎ先でも同じ使い方で、人はモデルを選ばない。つなぎ先は実行環境の行で決める（specs/core/runtime-environment-model.md の FR-027）。つなぎ先をまだ gwt に保存していない間は、ツール自身の設定にあるプロバイダを読み、その契約が枠で動き、熟練度に合うモデルが分かる時だけ、そのプロバイダのモデルを渡す。分からない時は何も渡さず、ツール自身の設定で動かす。gwt は利用者の設定ファイルを書き換えない（2026-12-25 のオーナー決定で、「ツール自身の設定を正とする」を置き換えた）。
 - **FR-003**: フックは、橋渡しで gwt の共通のイベント（`SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop`）に置き換え、Claude Code や Codex と同じ判定を通す。操作の前の判定が拒否なら、理由をつけてその操作を止める。
 - **FR-004**: 橋渡しは、gwtd を呼べないときや答えを読めないときは操作を止めない（今の動き）。この場合に止めるかどうかは、管理フックの仕様でまとめて決め、ツールごとに変えない。ただし、`specs/skills/managed-hooks-v2.md` の FR-081 が守る操作（所有権が stale、conflict、backfill-required のときの成果物を作る変更と、PR・完了のゲート）は、この扱いを理由に通してはならない。今の橋渡しは、gwtd を呼べないときに操作の種類を見分けないので、この例外を満たしていない。満たす方法は管理フックの仕様で決める。
 - **FR-005**: 権限確認を省く手段が無いツールは「対応しないツール」とし、`specs/core/agent-registry.md` の FR-042 に従う。
@@ -63,7 +63,7 @@ OpenClaw には専用の仕様が無かった。3 本目の単独の仕様は作
 | 設定の渡し方 | `HERMES_HOME` | `OPENCODE_CONFIG_DIR` | `OPENCLAW_CONFIG_PATH`、`OPENCLAW_INCLUDE_ROOTS` |
 | 認証の置き場 | 利用者の Hermes のフォルダー。起動用の場所へつなぐ | 利用者の OpenCode のデータのフォルダー。つなぎ直しは不要 | 利用者の OpenClaw の設定。未設定かどうかは調べない |
 | 橋渡しの形 | シェルスクリプトと設定 | プラグイン（JavaScript） | プラグイン（TypeScript） |
-| モデルの指定 | `--model`（`--provider` と組み合わせる） | `--model <プロバイダ>/<モデル>` | 渡さない。設定に任せる |
+| モデルの指定 | `--model`（`--provider` と組み合わせる） | `--model <プロバイダ>/<モデル>` | gwt が書く設定の `agents.defaults.model.primary` に `<プロバイダ>/<モデル>` |
 | 推論の指定 | 渡さない | 渡さない | `--thinking` |
 | ID を指定した再開 | `--resume <ID>` | `--session <ID>` | `--session <ID>` |
 | 直前の続き | `--continue` | `--continue` | 対応しない |
@@ -89,4 +89,5 @@ OpenClaw には専用の仕様が無かった。3 本目の単独の仕様は作
 
 ## 変更履歴
 
+- v2 r1（2026-12-25、#9052）：意味変更。モデルを課題の熟練度から gwt が渡すオーナー決定を FR-002 と差分の表に反映した。
 - v1（2026-12-24、#8149）：新設。3 つを共通の要件と差分にまとめ、OpenClaw の欠けを埋めた（オーナー指摘 2026-12-08）。

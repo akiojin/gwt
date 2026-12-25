@@ -284,3 +284,49 @@ fn a_git_identity_is_checked_before_it_is_saved() {
     let refused = machine(&[("git config --global user.name Me", Ok((1, "")))]);
     assert!(identity.save(refused.as_ref()).is_err());
 }
+
+#[test]
+fn a_missing_tool_comes_with_the_command_that_installs_it() {
+    assert_eq!(
+        install_command("codex", "linux").as_deref(),
+        Some("npm install -g @openai/codex")
+    );
+    assert_eq!(
+        install_command("github", "macos").as_deref(),
+        Some("brew install gh")
+    );
+    // No one command fits every Linux, so none is claimed.
+    assert_eq!(install_command("git", "linux"), None);
+    let missing = SetupCheck::missing("claude", CheckReason::NotInstalled);
+    assert!(missing
+        .install_command
+        .unwrap()
+        .starts_with("npm install -g "));
+    let signed_out = SetupCheck::missing("claude", CheckReason::NotSignedIn);
+    assert_eq!(signed_out.install_command, None);
+}
+
+// setup-prerequisites-discoverability AC-002.
+#[test]
+fn a_tool_npm_installs_names_node_while_it_is_missing() {
+    let codex = |npm: Answer| {
+        with(&[
+            ("codex --version", Err(io::ErrorKind::NotFound)),
+            ("claude --version", Err(io::ErrorKind::NotFound)),
+            ("npm --version", npm),
+        ])
+    };
+    let checks = codex(Err(io::ErrorKind::NotFound));
+    assert_eq!(checks[1].needs_first.as_deref(), Some("node"));
+    assert_eq!(
+        checks[1].install_command.as_deref(),
+        node_install_command(std::env::consts::OS)
+    );
+    // Claude Code has its own installer.
+    assert_eq!(checks[0].needs_first, None);
+    for present in [Ok((0, "11.0.0")), Err(io::ErrorKind::TimedOut)] {
+        let checks = codex(present);
+        assert_eq!(checks[1].needs_first, None);
+        assert!(checks[1].install_command.is_some());
+    }
+}

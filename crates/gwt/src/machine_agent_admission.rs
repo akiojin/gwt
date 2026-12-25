@@ -425,11 +425,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         manual(4);
+        let record: PathBuf = ["runtime", "7", "unknown.json"].iter().collect();
         let refusal = with_inventory(
             AdmissionScope::Monitor { unattended: true },
             || MachineSessionInventory {
                 uncertainties: vec![SessionObservationUncertainty {
-                    runtime_path: PathBuf::from("sessions/runtime/7/unknown.json"),
+                    runtime_path: Path::new("sessions").join(&record),
                     session_id: None,
                     reason: "child_identity_missing".into(),
                 }],
@@ -439,7 +440,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            refusal.contains("child_identity_missing: runtime/7/unknown.json")
+            refusal.contains(&format!("child_identity_missing: {}", record.display()))
                 && refusal.contains("Auto"),
             "{refusal}"
         );

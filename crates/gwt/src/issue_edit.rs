@@ -1,5 +1,5 @@
 //! Issue #7007 (C-36, C-60, C-69): the changes a person makes to one GitHub
-//! Issue from the Issues screen: a new title, a comment, a close.
+//! Issue from the Issues screen: a new title or body, a comment, a close.
 //!
 //! Each change is written to GitHub first and the cache is rewritten from the
 //! answer, so the screen never shows a change GitHub did not take. Errors are
@@ -33,6 +33,11 @@ pub enum IssueEdit {
         title: String,
         previous: String,
     },
+    /// `previous` is the body the person saw, as in `Rename`.
+    Body {
+        body: String,
+        previous: String,
+    },
     Comment {
         body: String,
     },
@@ -60,6 +65,7 @@ pub fn edit_issue(
     let number = IssueNumber(number);
     match edit {
         IssueEdit::Rename { title, previous } => rename(cache, client, number, title, previous),
+        IssueEdit::Body { body, previous } => describe(cache, client, number, body, previous),
         IssueEdit::Comment { body } => comment(cache, client, number, body),
         IssueEdit::Close { reason } => close(project_root, cache, client, number, *reason),
     }
@@ -97,6 +103,48 @@ fn rename(
             .patch_title(number, title)
             .map_err(|error| refused("change the title", &error))?
     };
+    // The answer to the write carries no comments.
+    updated.comments = current.comments;
+    store(cache, &updated)
+}
+
+/// The screen shows the body without its trailing blanks and with plain line
+/// ends, so neither counts as a change made elsewhere.
+fn as_shown(body: &str) -> String {
+    body.replace("\r\n", "\n").trim_end().to_string()
+}
+
+fn describe(
+    cache: &Cache,
+    client: &dyn IssueClient,
+    number: IssueNumber,
+    body: &str,
+    previous: &str,
+) -> Result<(), String> {
+    let body = as_shown(body);
+    if body.is_empty() {
+        return Err("Write a description first.".to_string());
+    }
+    let current = read(client, number)?;
+    if gwt_github::body::is_spec_body(&current.body) {
+        return Err(
+            "gwt keeps this issue's description in sections. Ask the PM to change it.".to_string(),
+        );
+    }
+    let shown = as_shown(&current.body);
+    if shown == body {
+        return store(cache, &current);
+    }
+    if shown != as_shown(previous) {
+        store(cache, &current)?;
+        return Err(
+            "The description was changed meanwhile. Your text is still here: copy it, cancel, and make your change in the newer description."
+                .to_string(),
+        );
+    }
+    let mut updated = client
+        .patch_body(number, &body)
+        .map_err(|error| refused("change the description", &error))?;
     // The answer to the write carries no comments.
     updated.comments = current.comments;
     store(cache, &updated)
@@ -248,6 +296,37 @@ mod tests {
         assert!(refusal.contains("\"New\" meanwhile"), "{refusal}");
         assert_eq!(cached(&cache).title, "New");
         assert!(apply(home.path(), &cache, &client, rename(" \n", "New")).is_err());
+    }
+
+    #[test]
+    fn a_description_changed_elsewhere_meanwhile_is_not_overwritten() {
+        let (home, _guard, cache, client) = fixture("Title", "One\r\ntwo\r\n");
+        let describe = |body: &str, previous: &str| IssueEdit::Body {
+            body: body.into(),
+            previous: previous.into(),
+        };
+        apply(
+            home.path(),
+            &cache,
+            &client,
+            describe("One\nthree\n", "One\r\ntwo"),
+        )
+        .unwrap();
+        assert_eq!(cached(&cache).body, "One\nthree");
+
+        let refusal =
+            apply(home.path(), &cache, &client, describe("Mine", "One\ntwo")).unwrap_err();
+        assert!(refusal.contains("changed meanwhile"), "{refusal}");
+        assert_eq!(cached(&cache).body, "One\nthree");
+        assert!(apply(home.path(), &cache, &client, describe(" ", "One\nthree")).is_err());
+
+        let managed = "<!-- gwt-spec id=7 version=1 -->\nBody";
+        let (home, _guard, cache, client) = fixture("Title", managed);
+        assert!(apply(home.path(), &cache, &client, describe("Mine", managed)).is_err());
+        assert!(!client
+            .call_log()
+            .iter()
+            .any(|call| call.starts_with("patch_body")));
     }
 
     #[test]

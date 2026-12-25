@@ -2,7 +2,7 @@
 id: knowledge-bridge-window
 title: ナレッジブリッジウィンドウ — SPEC/Issue Kanban View 刷新
 area: gui
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -161,19 +161,19 @@ Kanban / D&D 系（新）：
 - **FR-001〜FR-012**: 既存仕様を維持（Issue cache 読み込み / semantic search / launch wizard / window contract など。本文は現行 artifact に残っていない。転記注記を参照）。
 - **FR-013**: Knowledge Bridge は 6 カラム Kanban レイアウト（`Backlog` / `Draft` / `Planning` / `Implementation` / `Review` / `Done`）を提供する。（v4 で置き換え：SPEC の表示に関わる部分は FR-041 に従い、この行のその部分は廃止済み。削除せず明記して残す）
 - **FR-014**: phase ラベル抽出ロジックは labels 配列から `phase/*` プレフィックスを取り出し、正規セット外のものは warning indicator 付きで Backlog に分類する。（v4 で置き換え：SPEC の表示に関わる部分は FR-041 に従い、この行のその部分は廃止済み。削除せず明記して残す）
-- **FR-015**: gwt-spec ラベル無しの Issue は Backlog カラムに集約され、type indicator「(plain)」が付与される。
-- **FR-016**: closed Issue と phase/done ラベル付き open Issue は Done カラムに統合表示される。主表示は `Done` lifecycle label に統一し、`CLOSED` / raw `phase/*` label は primary chip に使わない。
+- **FR-015**: gwt-spec ラベル無しの Issue は Backlog カラムに集約され、type indicator「(plain)」が付与される。（v4 で置き換え、2026-12-25 に明記：SPEC の表示を `phase/*` ラベルのカンバンで行う形は、裁定22（2026-12-13）で `specs/` のファイルの読み取り専用の投影に替わった。後継は FR-041。課題の一覧は #3273 FR-008 が持つ。削除せず明記して残す）
+- **FR-016**: closed Issue と phase/done ラベル付き open Issue は Done カラムに統合表示される。主表示は `Done` lifecycle label に統一し、`CLOSED` / raw `phase/*` label は primary chip に使わない。（v4 で置き換え、2026-12-25 に明記：SPEC の表示を `phase/*` ラベルのカンバンで行う形は、裁定22（2026-12-13）で `specs/` のファイルの読み取り専用の投影に替わった。後継は FR-041。課題の一覧は #3273 FR-008 が持つ。削除せず明記して残す）
 - **FR-017**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：D&D による phase 変更は楽観的 UI で即時反映され、失敗時は rollback + エラートーストが出る。
 - **FR-018**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：phase 書き戻し API は `gwtd` CLI の subcommand 経由で実行され、内部で gh API を呼ぶ。新規認証スコープは追加しない。
-- **FR-019**: カードクリック → Drawer で詳細表示。SPEC-2356 Drawer パターンと `focus-trap.js` を再利用。
-- **FR-020**: Hide done トグルで Done カラムを非表示にでき、localStorage で永続化される。
-- **FR-021**: Kanban カラム / カード / state chip / focus ring は WCAG 2.1 AA contrast を満たす（Operator Design System トークン経由）。
-- **FR-022**: 検索結果は既存 `knowledge_search_results` イベントの結果を Kanban 上に強調表示し、ヒットしないカードは半透明化される。
+- **FR-019**: カードクリック → Drawer で詳細表示。SPEC-2356 Drawer パターンと `focus-trap.js` を再利用。（v4 で置き換え、2026-12-25 に明記：SPEC の表示を `phase/*` ラベルのカンバンで行う形は、裁定22（2026-12-13）で `specs/` のファイルの読み取り専用の投影に替わった。後継は FR-041。課題の一覧は #3273 FR-008 が持つ。削除せず明記して残す）
+- **FR-020**: Hide done トグルで Done カラムを非表示にでき、localStorage で永続化される。（v4 で置き換え、2026-12-25 に明記：SPEC の表示を `phase/*` ラベルのカンバンで行う形は、裁定22（2026-12-13）で `specs/` のファイルの読み取り専用の投影に替わった。後継は FR-041。課題の一覧は #3273 FR-008 が持つ。削除せず明記して残す）
+- **FR-021**: Kanban カラム / カード / state chip / focus ring は WCAG 2.1 AA contrast を満たす（Operator Design System トークン経由）。（v4 で置き換え、2026-12-25 に明記：SPEC の表示を `phase/*` ラベルのカンバンで行う形は、裁定22（2026-12-13）で `specs/` のファイルの読み取り専用の投影に替わった。後継は FR-041。課題の一覧は #3273 FR-008 が持つ。削除せず明記して残す）
+- **FR-022**: 検索結果は既存 `knowledge_search_results` イベントの結果を Kanban 上に強調表示し、ヒットしないカードは半透明化される。（v4 で置き換え、2026-12-25 に明記：SPEC の表示を `phase/*` ラベルのカンバンで行う形は、裁定22（2026-12-13）で `specs/` のファイルの読み取り専用の投影に替わった。後継は FR-041。課題の一覧は #3273 FR-008 が持つ。削除せず明記して残す）
 - **FR-023**: Drawer は keyboard-only ナビゲーション（Tab cycling / Esc-close / focus 復元）を満たす。
 - **FR-024**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：Backlog カラムへの drop は phase ラベルの **削除**（無 phase 状態への遷移）として扱う。
-- **FR-025**: プレーン Issue（gwt-spec ラベル無し）は D&D 不可で、カード上に lock indicator を表示する。
-- **FR-026**: 楽観的 UI 中のカードには「pending」状態を示すスピナーまたは半透明化を適用する。
-- **FR-027**: 競合検出時、最新の cache を再取得して全カードを再描画する。
+- **FR-025**: プレーン Issue（gwt-spec ラベル無し）は D&D 不可で、カード上に lock indicator を表示する。（v4 で置き換え、2026-12-25 に明記：SPEC の表示を `phase/*` ラベルのカンバンで行う形は、裁定22（2026-12-13）で `specs/` のファイルの読み取り専用の投影に替わった。後継は FR-041。課題の一覧は #3273 FR-008 が持つ。削除せず明記して残す）
+- **FR-026**: 楽観的 UI 中のカードには「pending」状態を示すスピナーまたは半透明化を適用する。（v4 で置き換え、2026-12-25 に明記：SPEC の表示を `phase/*` ラベルのカンバンで行う形は、裁定22（2026-12-13）で `specs/` のファイルの読み取り専用の投影に替わった。後継は FR-041。課題の一覧は #3273 FR-008 が持つ。削除せず明記して残す）
+- **FR-027**: 競合検出時、最新の cache を再取得して全カードを再描画する。（v4 で置き換え、2026-12-25 に明記：SPEC の表示を `phase/*` ラベルのカンバンで行う形は、裁定22（2026-12-13）で `specs/` のファイルの読み取り専用の投影に替わった。後継は FR-041。課題の一覧は #3273 FR-008 が持つ。削除せず明記して残す）
 - **FR-028**: `KnowledgeDetailSection` は raw Markdown `body` に加えて、backend が許可リスト型の Markdown 節点木 `body_tree` を返す。HTML 文字列は返さない（2026-05-13 Update、v3 r2 で `body_html` から変更）。
 - **FR-029**: Markdown の解析は Rust 側で行い、frontend は節点木を要素に写すだけにする。frontend は HTML 文字列を解析せず、`innerHTML` を使ってはならない（2026-05-13 Update、v3 r2 で変更）。
 - **FR-030**: Markdown renderer は見出し、段落、箇条書き、番号リスト、task list、blockquote、inline code、fenced code、table、link を扱う（2026-05-13 Update）。
@@ -246,6 +246,7 @@ Kanban / D&D 系（新）：
 
 ## 変更履歴
 
+- v5 r1（2026-12-25、#8149）：意味変更。裁定22 の後継 FR-041 と食い違うカンバンの行（FR-015・FR-016・FR-019〜FR-022・FR-025〜FR-027）に、v4 と同じ置き換えの印を付けた。元の文面は変えていない。
 - v4 r1（2026-12-24、#8149）：裁定22（2026-12-13、棚卸し B-14）を FR-041・FR-042・AC-029・AC-030 に入れた。SPEC の表示を `phase/*` ラベルの付いた Issue に頼る行（FR-013・FR-014・FR-036、AC-011・AC-027）に置き換えを明記した。Issue の表示に関わる部分は変えていない。
 - v3 r2（2026-12-21、#5016 AC-019 / T-HTML-3）：Knowledge の section 本文を host が組んだ HTML（`body_html`）から許可リスト型の Markdown 節点木（`body_tree`）に替えた（PM 裁定 2026-12-20 案 D）。対象：FR-028・FR-029・FR-031・FR-032。
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-038。文面は変えていない。

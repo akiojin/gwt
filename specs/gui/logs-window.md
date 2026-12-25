@@ -2,7 +2,7 @@
 id: logs-window
 title: Logs & 診断ウィンドウ — ログ表示・フィルタリング・通知・severity
 area: gui
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -81,7 +81,7 @@ supersedes_issues:
 - **FR-003**: severity レベルによるフィルタリングを提供する（error / warn / info / debug）。
 - **FR-004**: キーワードによるフィルタリングを提供する。
 - **FR-005**: error / warn レベルの通知バッジとジャンプ機能を提供する。
-- **FR-006**: ウィンドウは canvas workspace の共通 contract（move / focus / arrange / stack / persistence）に準拠する。
+- **FR-006**: ウィンドウは canvas workspace の共通 contract（move / focus / arrange / stack / persistence）に準拠する。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。ログは固定の画面で、窓の移動、並べ替え、重ねる操作の約束を持たない。削除せず明記して残す）
 - **FR-007**: Logs ウィンドウは Process kind chip フィルタ（`all` / `gh` / `git` / `docker` / `agent` / `runner`）を提供する。
 - **FR-008**: Process kind フィルタは severity / keyword フィルタと直交し AND 結合される。
 - **FR-009**: Process line は live forward で表示され、ring buffer のサイズ上限（kind ごと 5000 行を初期値）を超えた行は古い順に破棄される。
@@ -114,7 +114,7 @@ supersedes_issues:
 - **AC-001**: Logs ウィンドウでログのリアルタイム閲覧ができる（原典 SC-001）。
 - **AC-002**: severity レベルとキーワードによるフィルタリングができる（原典 SC-002）。
 - **AC-003**: error / warn 通知のバッジ表示とジャンプができる（原典 SC-003）。
-- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。
+- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。FR-006 の注記と同じ。削除せず明記して残す）
 - **AC-005**: gh / git / docker / agent / runner の 5 つの kind すべてで live 出力が Logs ウィンドウに表示される（原典 SC-005）。
 - **AC-006**: Process kind フィルタが他 kind のトラフィックを隔離し、選択した kind のみの行が表示される（原典 SC-006）。
 
@@ -162,4 +162,5 @@ supersedes_issues:
 - v1 r3（2026-12-23、#5016）：T-LGAP の独立レビューで見つかった実害 3 件の修正に合わせ、FR-012・FR-013・AC-009・AC-010 を追加した。既存の FR / AC の文面と ID は変えていない。
 - v1 r4（2026-12-24、#5016）：PR #8965 の独立レビューの指摘 3 件に合わせ、FR-012 と AC-009 に、読み直し中の利用者の操作、最初の読み込みに失敗した後の扱い、同じ警告を 1 件と数えることを追記した。
 - v2 r1（2026-12-25、#7007、全体のモックの反映）：ログの画面を、決まった全体のモックに合わせた（FR-014〜FR-023、AC-011〜AC-016 を追加）。横に並ぶ詳細の欄を、行の下に開く形に替えた。モックの「30日で消えます」は、今の保存日数の 7 日に合わせた。既存の FR / AC の文面と ID は変えていない。
+- v3 r1（2026-12-25、#7007）：意味変更。キャンバスの窓としての約束（FR-006・AC-004）が廃止されたことを明記した。元の文面は変えていない。
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2011（GUI SPEC: Coordination and Diagnostics Windows）を本仕様と board-window（#2018）へ束ねた。根拠は #2011 本文自身の SUPERSEDED 宣言（#2018・#2019 への分割）とクローズコメント（issuecomment-4249404174）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2011 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Logs & 診断ウィンドウ分（ドメイン所有 #1924）は本仕様が引き継ぎ、#2011 の plan が定めた原則（error／notification を window 単位で回復可能に扱う）は本仕様の通知・severity 契約が担う。
