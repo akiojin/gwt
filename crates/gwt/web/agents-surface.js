@@ -620,7 +620,7 @@ export function createAgentsSurface({ document, mountToolNavigation, storage, ex
         const roster = rosterModel.read();
         const latest = roster.members.find(item => item.member_id === member.member_id);
         if (!latest?.active_assignments?.some(item => item.project_key === summary.project_key && item.session_id === summary.session_id)) return;
-        if (summary.project_key !== roster.project_key) { onNavigateProject(summary.project_key); return; }
+        if (summary.project_key !== roster.project_key) { onNavigateProject(summary.project_key, { issue: summary.issue_number, session: summary.session_id }); return; }
         if (liveWork(latest)?.session_id === summary.session_id) openCurrent(member.member_id, target);
         else selectMember(member.member_id);
       },

@@ -1166,7 +1166,7 @@ choose `Back to latest entries` to resume the latest updates.
 
 Implementation Agents are persistent members shared by projects on this computer, with memorable names in the output language.
 The same member can work in different projects at the same time, with one assignment per project and the shared machine budget still enforced.
-Agents lists those project assignments together; selecting another project's assignment opens that project.
+Agents lists those project assignments together; selecting another project's assignment opens that session in its project, or the Issue when the session is no longer open.
 Registered members become available for new work under the project’s launch settings when their assignment ends.
 If a new name is already registered, the message identifies its member and tool;
 **Show member** opens that member's row.

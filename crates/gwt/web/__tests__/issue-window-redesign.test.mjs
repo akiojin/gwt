@@ -790,6 +790,15 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   event(heading, "dragend");
   event(heading, "mouseover");
   assert.equal(popup.hidden, false, "hover explanations resume after the drag");
+  event(heading, "mouseout");
+  const returned = root.querySelector('.knowledge-row[data-issue-number="11"] .knowledge-row-select');
+  let focused = 0;
+  returned.focus = () => { focused += 1; event(returned, "focusin"); };
+  root.querySelector('[data-action="close-issue-preview"]').click();
+  assert.equal(focused, 1, "closing the detail returns to its row");
+  event(returned, "mouseover");
+  event(returned, "mouseout");
+  assert.equal(popup.hidden, true, "the returned focus opens no explanation over the list");
   surface.clearKnowledgeBridgeState("win-1");
   assert.equal(popup.isConnected, false, "closing a window removes its detached explanation");
 });

@@ -695,9 +695,11 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await firstRow.scrollIntoViewIfNeeded();
       await expect(firstRow).toBeVisible();
       await attachScreenshot(page, info, `shared-projects-${theme}`);
-      // The other project's assignment leads to that exact project.
+      // The other project's assignment leads to that exact project and Session.
       await firstRow.locator(`[data-assignment-project="${secondKey}"]`).click();
       await expect(page).toHaveURL(url => url.pathname.split("/")[2] === secondKey);
+      await expect(page.locator(`.works-terminal[data-window-id="${second.id}"]`)).toBeVisible();
+      await expect(page).toHaveURL(url => url.search === "");
       await gotoLiveGwt(page, liveGwtProjectUrl(fixture.url, firstKey), { enableTestBridge: true });
       await openAgents(page);
       await sendLiveGwtEvent(page, { kind: "close_window", id: first.id });
