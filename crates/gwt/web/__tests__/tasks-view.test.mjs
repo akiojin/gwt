@@ -1,7 +1,7 @@
 // What the Tasks screen shows (issue-window-sole-work-surface FR-059 to FR-064).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runNote, selectionView, tasksView } from "../tasks-view.js";
+import { looseWork, runNote, selectionView, tasksView } from "../tasks-view.js";
 
 const task = (number, group = "backlog", extra = {}) => ({ number, title: `Task ${number}`, group, position: null, idle: false,
   movable: ["queued", "backlog"].includes(group), who: [], reason: "", notes: [], pills: [], ...extra });
@@ -74,4 +74,23 @@ test("the note under the switch says what the project does now", () => {
   assert.match(runNote({ state: "stop_pending", agents: 2 }), /2 agents finish their work/);
   assert.equal(runNote({ state: "running", held: "All 2 places are in use." }), "All 2 places are in use.");
   assert.match(runNote({ state: "running" }), /Nothing is queued now/);
+});
+
+test("work without an issue stands under the whole list: agents by title and tool, then terminals", () => {
+  const windows = [
+    { id: "pm", preset: "agent", is_pm: true, status: "running" },
+    { id: "owned", preset: "agent", linked_issue_number: 7, status: "running" },
+    { id: "hand", preset: "agent", purpose_title: "Try the new parser", branch: "work/try", status: "running" },
+    { id: "rest", preset: "codex", title: "Codex", status: "idle" },
+    { id: "sh", preset: "shell", title: "Shell", branch: "develop", status: "running" },
+    { id: "logs", preset: "logs", title: "Logs" },
+  ];
+  const at = options => looseWork({ windows, issueOf: data => data.linked_issue_number, toolOf: data => data.preset === "codex" ? "Codex" : "Claude Code", ...options });
+  assert.deepEqual(at({}), {
+    agents: [{ id: "hand", mark: "running", state: "Running", title: "Try the new parser", meta: ["Claude Code", "work/try"] },
+      { id: "rest", mark: "idle", state: "Idle", title: "Codex", meta: ["Codex"] }],
+    terminals: [{ id: "sh", title: "Shell", meta: "develop" }],
+  });
+  assert.deepEqual(at({ filter: "active" }), { agents: at({}).agents.slice(0, 1), terminals: [] });
+  for (const options of [{ query: "parser" }, { filter: "waiting" }, { filter: "finished" }]) assert.deepEqual(at(options), { agents: [], terminals: [] });
 });

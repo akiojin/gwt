@@ -172,6 +172,19 @@ test.describe("Surface rail", () => {
     await main.locator('[data-action="open-shell"]').click();
     await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
     expect((await sentMessages(page)).filter(message => message.kind === "create_window")).toEqual([]);
+
+    // An agent started by hand and a terminal belong to no task, so the list ends with them.
+    await openTasks(page);
+    await page.screenshot({ path: test.info().outputPath("tasks-one-off.png") });
+    const terminals = main.getByRole("list", { name: "Open terminals", exact: true });
+    await terminals.getByRole("button", { name: /^Open / }).click();
+    await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
+    await openTasks(page);
+    await main.getByRole("list", { name: "One-off tasks", exact: true }).locator('[data-window-id="agent-one"] button').click();
+    await expect(main.locator('[data-id="agent-one"]')).toBeVisible();
+    await openTasks(page);
+    await terminals.getByRole("button", { name: /^Close / }).click();
+    await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "close_window")).toEqual([{ kind: "close_window", id: "shell-window" }]);
     expect(errors).toEqual([]);
   });
 

@@ -3804,6 +3804,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         issueThemes: () => readIssueThemes?.() ?? { themes: [], truncated: false, completedToday: null },
         projectAutonomy: projectAutonomyProps,
         openShell: () => openShell(),
+        openWindow: id => openAgentWindow(id),
         openReports: () => bugReport.open(),
         loadIssueThemes: () => loadIssueThemes(),
         currentProjectRoot: () => activeProjectTab()?.project_root,

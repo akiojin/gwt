@@ -1259,6 +1259,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-rows > .knowledge-row { content-visibility: auto; contain-intrinsic-size: auto 46px; }
 .knowledge-row[data-selected] { background: var(--color-accent-soft); }
 
+.task-terminal { flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: 46px; padding: var(--space-2) var(--space-4); }
+.task-terminal .task-row__text { flex: 1 1 200px; }
+
 .task-pick {
   display: grid;
   flex: none;

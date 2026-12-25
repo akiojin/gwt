@@ -4,7 +4,7 @@ import { clockTime, issueRecord } from "./monitor-issues.js";
 // windows and agents of the project, the roster's records and the issue's own
 // place in the queue. Nothing is requested, and what nobody recorded is left out.
 const TOOLS = { claude: "Claude Code", "claude-code": "Claude Code", codex: "Codex" };
-const STATES = { starting: "Starting", running: "Running", waiting: "Waiting", idle: "Idle", ready: "Idle", stopped: "Stopped", exited: "Stopped",
+export const AGENT_STATES = { starting: "Starting", running: "Running", waiting: "Waiting", idle: "Idle", ready: "Idle", stopped: "Stopped", exited: "Stopped",
   error: "Error", interrupted: "Interrupted" };
 const KINDS = { implementation: "Implementation", bug_fix: "Bug fix", design: "Design", verification: "Verification" };
 const RUNNING = new Set(["starting", "running", "waiting", "idle", "ready"]);
@@ -86,7 +86,7 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review";
     return [{ launch, running, session: sessionId && {
-      id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : STATES[status] ?? "Unknown",
+      id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
       reason: text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId }),
