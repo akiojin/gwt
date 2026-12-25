@@ -67,6 +67,17 @@ pub struct Account {
     pub sign_in_identity: Option<String>,
 }
 
+impl Account {
+    /// Whether the person named it, instead of gwt: the tool's name, with a
+    /// number from the second account on.
+    pub fn has_given_name(&self) -> bool {
+        let tool = tool_name(&self.tool);
+        self.name
+            .strip_prefix(tool.as_str())
+            .is_none_or(|rest| !rest.trim_start().bytes().all(|byte| byte.is_ascii_digit()))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountOrigin {
@@ -119,6 +130,11 @@ pub struct Store {
     /// it too, and a project only says which environments it uses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pm_environment_ids: Vec<String>,
+    /// Every account in the order of use, the user's model servers among them.
+    /// Empty until the user moves one: until then the order is made from the
+    /// Project Manager's list and the order of the accounts, which are kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    account_order: Vec<String>,
     /// The user allowed a speed that is paid on top of the plan (Issue #9052,
     /// launch-resolver FR-023). Nothing else ever turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -142,6 +158,7 @@ impl Default for Store {
             accounts: Vec::new(),
             environments: Vec::new(),
             pm_environment_ids: Vec::new(),
+            account_order: Vec::new(),
             paid_speed_allowed: false,
             agent_priorities: BTreeMap::new(),
             deleted_environment_ids: BTreeSet::new(),
@@ -387,6 +404,7 @@ impl Store {
         };
         if let Some(neighbor) = neighbor {
             self.accounts.swap(index, neighbor);
+            self.reorder_within_tools();
         }
         Ok(())
     }
@@ -403,7 +421,107 @@ impl Store {
             self.accounts.swap(index, previous);
             index = previous;
         }
+        self.reorder_within_tools();
         Ok(())
+    }
+
+    /// Every account in the order of use, with the model servers `servers`.
+    /// One that was added since the order was saved comes last.
+    pub fn account_order(&self, servers: &[String]) -> Vec<String> {
+        let mut known: Vec<&String> = self.accounts.iter().map(|account| &account.id).collect();
+        known.extend(servers);
+        let mut order: Vec<&String> = self.account_order.iter().collect();
+        if order.is_empty() {
+            for environment in self.pm_list().1 {
+                order.extend(
+                    self.accounts
+                        .iter()
+                        .filter(|account| self.runs_in(account, environment))
+                        .map(|account| &account.id),
+                );
+            }
+        }
+        order.extend(&known);
+        let mut seen = BTreeSet::new();
+        order
+            .into_iter()
+            .filter(|id| known.contains(id) && seen.insert(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// Save the order of use. It names every account, so one that was added or
+    /// deleted elsewhere meanwhile is not lost unseen.
+    pub fn set_account_order(
+        &mut self,
+        account_ids: &[String],
+        servers: &[String],
+    ) -> Result<(), Refusal> {
+        let sorted = |mut ids: Vec<String>| {
+            ids.sort();
+            ids
+        };
+        if sorted(account_ids.to_vec()) != sorted(self.account_order(servers)) {
+            return Err(Refusal(
+                "The accounts changed meanwhile. Look at the list again, then move the account."
+                    .into(),
+            ));
+        }
+        self.account_order = account_ids.to_vec();
+        self.sort_accounts();
+        Ok(())
+    }
+
+    /// Whether a session of `environment` may sign in with `account`.
+    fn runs_in(&self, account: &Account, environment: &ExecutionEnvironment) -> bool {
+        account.tool == environment.via_tool || account.id == environment.account_id
+    }
+
+    /// The accounts of one tool are tried in the order they are kept in.
+    fn sort_accounts(&mut self) {
+        if self.account_order.is_empty() {
+            return;
+        }
+        let order = &self.account_order;
+        self.accounts.sort_by_key(|account| {
+            let place = order.iter().position(|id| *id == account.id);
+            place.unwrap_or(usize::MAX)
+        });
+    }
+
+    /// Carry a new order of one tool's accounts over to the saved order: the
+    /// tool keeps its places there.
+    fn reorder_within_tools(&mut self) {
+        let accounts = &self.accounts;
+        let mut taken = BTreeSet::new();
+        for place in &mut self.account_order {
+            let Some(tool) = accounts.iter().find(|a| a.id == *place).map(|a| &a.tool) else {
+                continue;
+            };
+            let next = accounts
+                .iter()
+                .find(|account| account.tool == *tool && !taken.contains(&account.id));
+            if let Some(next) = next {
+                taken.insert(next.id.clone());
+                place.clone_from(&next.id);
+            }
+        }
+    }
+
+    /// Where the accounts of `tool`, or one of them, stand in the saved order.
+    /// `None` while none was saved.
+    pub(crate) fn place_in_order(&self, tool: &str, account_id: Option<&str>) -> Option<usize> {
+        if self.account_order.is_empty() {
+            return None;
+        }
+        let through = self
+            .environment_for_tool(tool)
+            .map(|environment| &environment.account_id);
+        let place = self.accounts.iter().position(|account| match account_id {
+            Some(id) => account.id == id,
+            None => account.tool == tool || Some(&account.id) == through,
+        });
+        Some(place.unwrap_or(usize::MAX))
     }
 
     pub fn pool_delete_refusal(&self, account_id: &str) -> Option<Refusal> {
@@ -549,6 +667,7 @@ impl Store {
             return Vec::new();
         };
         let removed = self.accounts.remove(index);
+        self.account_order.retain(|id| id != account_id);
         if let Some(next) = self
             .accounts
             .iter()
@@ -705,7 +824,9 @@ impl Store {
         list: &mut [crate::issue_monitor::ProjectExecutionEnvironment],
     ) {
         let registered = self.environments.iter().map(|environment| &environment.id);
-        let order: Vec<_> = self.pm_environment_ids.iter().chain(registered).collect();
+        let listed = self.pm_list();
+        let first = listed.0.then_some(listed.1).into_iter().flatten();
+        let order: Vec<_> = first.map(|e| &e.id).chain(registered).collect();
         list.sort_by_key(|entry| {
             order
                 .iter()
@@ -731,7 +852,15 @@ impl Store {
     /// The Project Manager's execution environments in priority order, and
     /// whether that list was saved (item 194). A machine that never saved
     /// one shows each account's own environment, in the order registered.
+    ///
+    /// Once the accounts have one order, the list is made from it and leaves
+    /// none out.
     pub fn pm_list(&self) -> (bool, Vec<&ExecutionEnvironment>) {
+        if !self.account_order.is_empty() {
+            let mut all: Vec<_> = self.environments.iter().collect();
+            all.sort_by_key(|environment| self.place_in_order(&environment.via_tool, None));
+            return (true, all);
+        }
         let saved: Vec<_> = self
             .pm_environment_ids
             .iter()
@@ -760,6 +889,17 @@ impl Store {
         }
         self.validate_priority_ids(environment_ids)?;
         self.pm_environment_ids = environment_ids.to_vec();
+        let place = |id: &String| {
+            let account = self.account(id)?;
+            environment_ids.iter().position(|environment| {
+                self.environment(environment)
+                    .is_some_and(|environment| self.runs_in(account, environment))
+            })
+        };
+        let mut order = self.account_order.clone();
+        order.sort_by_key(|id| place(id).unwrap_or(usize::MAX));
+        self.account_order = order;
+        self.sort_accounts();
         Ok(())
     }
 
@@ -859,7 +999,7 @@ fn load_from(path: &Path) -> io::Result<Store> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Store::default()),
         Err(error) => return Err(error),
     };
-    let store: Store = serde_json::from_str(&content)
+    let mut store: Store = serde_json::from_str(&content)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     if store.schema_version > SCHEMA_VERSION {
         return Err(io::Error::new(
@@ -867,6 +1007,7 @@ fn load_from(path: &Path) -> io::Result<Store> {
             "execution environments were saved by a newer gwt",
         ));
     }
+    store.sort_accounts();
     Ok(store)
 }
 
@@ -891,6 +1032,25 @@ pub fn mutate<T>(change: impl FnOnce(&mut Store) -> io::Result<T>) -> io::Result
         crate::issue_monitor::durable_atomic_write(&path(), &bytes)?;
     }
     Ok((store, result))
+}
+
+fn model_server_ids() -> io::Result<Vec<String>> {
+    let servers = model_servers::list().map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(servers.into_iter().map(|server| server.id).collect())
+}
+
+/// Every account of this computer in the order of use.
+pub fn account_order(store: &Store) -> Vec<String> {
+    let servers = model_server_ids().unwrap_or_else(|error| {
+        tracing::warn!(%error, "the saved model servers could not be read");
+        Vec::new()
+    });
+    store.account_order(&servers)
+}
+
+/// Save the order the accounts of this computer are used in.
+pub fn set_account_order(account_ids: &[String]) -> io::Result<()> {
+    mutate(|store| Ok(store.set_account_order(account_ids, &model_server_ids()?)?)).map(|_| ())
 }
 
 /// Register the account of every tool in `tools` that carries its own
@@ -1055,14 +1215,14 @@ pub(crate) fn adopt_default_accounts(tools: &[&str]) -> io::Result<Store> {
 /// session (item 78 (3): a change takes effect from the next session).
 ///
 /// A value set on the environment wins. An unset one keeps the candidate's
-/// own value, so an environment nobody edited changes no launch. An automatic
-/// tier chooses its own model, which the environment does not replace.
+/// own value, so an environment nobody edited changes no launch. A model
+/// that the Issue's level chose is not replaced.
 pub fn apply_runtime(
     profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
     runtime: &RuntimeOptions,
-    model_chosen_by_tier: bool,
+    model_is_chosen: bool,
 ) {
-    if !model_chosen_by_tier {
+    if !model_is_chosen {
         if let Some(model) = &runtime.model {
             profile.model = Some(model.clone());
         }
@@ -1126,7 +1286,6 @@ pub fn candidate_as_started(
     prefs: &crate::issue_monitor::IssueMonitorPrefs,
     mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
     issue_number: Option<u64>,
-    mut model_is_chosen: bool,
 ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
     let store = load();
     let work = prefs.work_to_start(
@@ -1135,8 +1294,8 @@ pub fn candidate_as_started(
         Some(&profile.agent_id),
     );
     let is_agent = profile.agent_member_id.is_some();
-    if is_agent || work.level_decided {
-        model_is_chosen = true;
+    let model_is_chosen = is_agent || work.level_decided;
+    if model_is_chosen {
         profile.model = match model_for(&profile.agent_id, work.level) {
             RankedModel::Model(model) => Some(model),
             // Selection skips an environment without the level's model, so only
@@ -1193,7 +1352,7 @@ pub fn candidate_as_started(
             "execution environments are unreadable; the launch candidate keeps its own options"
         ),
     }
-    if is_agent || work.level_decided {
+    if model_is_chosen {
         hold_paid_speed(&mut profile, paid_speed_allowed);
     }
     profile
@@ -1650,6 +1809,128 @@ mod tests {
             .is_empty());
     }
 
+    fn with_accounts(store: &mut Store, added: &[(&str, &str)]) {
+        for (id, tool) in added {
+            store.accounts.push(Account {
+                id: id.to_string(),
+                tool: tool.to_string(),
+                name: id.to_string(),
+                credential_home: Some(format!("/accounts/{id}")),
+                added_at: None,
+                origin: None,
+                sign_in_identity: None,
+            });
+        }
+    }
+
+    /// tools-and-accounts FR-020 and AC-015.
+    #[test]
+    fn the_accounts_have_one_order_made_from_the_two_saved_before() {
+        let mut store = store_with(&["claude", "codex", "grok"]);
+        with_accounts(&mut store, &[("claude-2", "claude"), ("codex-2", "codex")]);
+        store.set_pm_list(&ids(&["codex", "claude"])).unwrap();
+        let servers = ids(&["model-server-1"]);
+        let before = store.clone();
+        assert_eq!(
+            store.account_order(&servers),
+            ids(&[
+                "codex",
+                "codex-2",
+                "claude",
+                "claude-2",
+                "grok",
+                "model-server-1"
+            ])
+        );
+        assert_eq!(store, before, "looking at the order saves nothing");
+        assert_eq!(pm_ids(&store), (true, vec!["codex", "claude"]));
+
+        // Accounts of different tools can stand between each other.
+        let moved = ids(&[
+            "claude-2",
+            "codex",
+            "model-server-1",
+            "claude",
+            "grok",
+            "codex-2",
+        ]);
+        store.set_account_order(&moved, &servers).unwrap();
+        assert_eq!(store.account_order(&servers), moved);
+        assert_eq!(
+            store.pm_environment_ids, before.pm_environment_ids,
+            "what was saved before stays"
+        );
+        assert_eq!(pm_ids(&store), (true, vec!["claude", "codex", "grok"]));
+        assert_eq!(
+            store.accounts_without_extra_charge("claude"),
+            ["claude-2", "claude"]
+        );
+        let content = serde_json::to_string(&store).unwrap();
+        assert_eq!(serde_json::from_str::<Store>(&content).unwrap(), store);
+
+        // One added later comes last, and one deleted leaves no hole.
+        with_accounts(&mut store, &[("grok-2", "grok")]);
+        store.delete_account("codex");
+        assert_eq!(
+            store.account_order(&[]),
+            ids(&["claude-2", "claude", "grok", "codex-2", "grok-2"])
+        );
+    }
+
+    #[test]
+    fn the_project_manager_uses_the_accounts_from_the_top_across_tools() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        let places = |store: &Store| -> Vec<String> {
+            crate::pm_registry::project_manager_places(store, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+        assert_eq!(places(&store), ["claude", "claude-2", "codex"]);
+        let moved = ids(&["claude-2", "codex", "claude"]);
+        store.set_account_order(&moved, &[]).unwrap();
+        assert_eq!(places(&store), moved);
+    }
+
+    #[test]
+    fn an_order_that_misses_or_invents_an_account_is_refused() {
+        let mut store = store_with(&["claude", "codex"]);
+        let before = store.clone();
+        for order in [
+            ids(&["codex"]),
+            ids(&["codex", "claude", "gone"]),
+            ids(&["codex", "codex"]),
+            ids(&[]),
+        ] {
+            let refused = store.set_account_order(&order, &[]).unwrap_err();
+            assert!(refused.0.contains("changed meanwhile"), "{refused}");
+        }
+        assert_eq!(store, before);
+    }
+
+    #[test]
+    fn the_screens_of_before_move_the_same_one_order() {
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        store
+            .set_account_order(&ids(&["claude", "codex", "claude-2"]), &[])
+            .unwrap();
+        store.move_pool_account("claude-2", true).unwrap();
+        assert_eq!(
+            store.account_order(&[]),
+            ids(&["claude-2", "codex", "claude"])
+        );
+        store.set_pm_list(&ids(&["codex", "claude"])).unwrap();
+        assert_eq!(
+            store.account_order(&[]),
+            ids(&["codex", "claude-2", "claude"])
+        );
+        assert_eq!(pm_ids(&store), (true, vec!["codex", "claude"]));
+    }
+
     #[test]
     fn the_last_project_manager_environment_cannot_be_removed() {
         let mut store = store_with(&["claude", "codex"]);
@@ -1985,10 +2266,10 @@ mod tests {
         assert_eq!(profile.model.as_deref(), Some("sonnet"));
         assert!(profile.skip_permissions && profile.fast_mode);
 
-        let mut tiered = untouched.clone();
-        apply_runtime(&mut tiered, &runtime, true);
-        assert_eq!(tiered.model.as_deref(), Some("opus"), "the tier chose it");
-        assert!(tiered.skip_permissions && tiered.fast_mode);
+        let mut chosen = untouched.clone();
+        apply_runtime(&mut chosen, &runtime, true);
+        assert_eq!(chosen.model.as_deref(), Some("opus"), "the level chose it");
+        assert!(chosen.skip_permissions && chosen.fast_mode);
     }
 
     /// Issue #9052 (model-capability-mapping AC-001, AC-003, AC-004): the
@@ -2005,7 +2286,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let start = |tool: &str, member: Option<&str>, work: serde_json::Value, in_auto: bool| {
+        let start = |tool: &str, member: Option<&str>, work: serde_json::Value| {
             let mut prefs = crate::IssueMonitorPrefs::default();
             if work != serde_json::json!({}) {
                 prefs
@@ -2020,10 +2301,10 @@ mod tests {
                 "agent_id": tool, "agent_member_id": member, "model": "saved",
             }))
             .unwrap();
-            let profile = candidate_as_started(&prefs, candidate, Some(42), in_auto);
+            let profile = candidate_as_started(&prefs, candidate, Some(42));
             (profile.model, profile.reasoning)
         };
-        let started = |tool: &str, work: serde_json::Value| start(tool, Some("m"), work, false);
+        let started = |tool: &str, work: serde_json::Value| start(tool, Some("m"), work);
         let of =
             |model: &str, reasoning: &str| (Some(model.to_string()), Some(reasoning.to_string()));
 
@@ -2033,18 +2314,16 @@ mod tests {
             ("level_3", "fable", "gpt-6.3-astra"),
         ] {
             for (kind, reasoning) in [("implementation", "medium"), ("design", "high")] {
-                for in_auto in [false, true] {
-                    let work = serde_json::json!({"level": level, "kind": kind});
-                    assert_eq!(
-                        start("claude", Some("m"), work.clone(), in_auto),
-                        of(claude, reasoning)
-                    );
-                    assert_eq!(
-                        start("codex", None, work, in_auto),
-                        of(codex, reasoning),
-                        "a decided level holds for any candidate"
-                    );
-                }
+                let work = serde_json::json!({"level": level, "kind": kind});
+                assert_eq!(
+                    start("claude", Some("m"), work.clone()),
+                    of(claude, reasoning)
+                );
+                assert_eq!(
+                    start("codex", None, work),
+                    of(codex, reasoning),
+                    "a decided level holds for any candidate"
+                );
             }
         }
         let max = |level: &str| serde_json::json!({"level": level, "reasoning": "max"});
@@ -2065,7 +2344,7 @@ mod tests {
         let nobody = || serde_json::json!({});
         assert_eq!(started("claude", nobody()), of("opus", "medium"));
         assert_eq!(
-            start("claude", None, nobody(), true),
+            start("claude", None, nobody()),
             (Some("saved".to_string()), None)
         );
 
@@ -2140,7 +2419,7 @@ mod tests {
                 serde_json::json!({"agent_id": "claude", "agent_member_id": member}),
             )
             .unwrap();
-            let started = candidate_as_started(&prefs, profile, None, false);
+            let started = candidate_as_started(&prefs, profile, None);
             (started.skip_permissions, started.fast_mode)
         };
 
@@ -2152,13 +2431,13 @@ mod tests {
         );
 
         // What the launch really carries, not the profile on the way to it.
-        let launch = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
+        let launch = |member: &str, issue: Option<u64>, row_skips: bool| {
             let row = serde_json::from_value(serde_json::json!({
                 "agent_id": "claude", "agent_member_id": member,
-                "skip_permissions": tier_row.unwrap_or_default(),
+                "skip_permissions": row_skips,
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, row, issue, tier_row.is_some());
+            let started = candidate_as_started(&prefs, row, issue);
             let mut wizard = crate::LaunchWizardState::open_with_previous_profile(
                 crate::LaunchWizardContext {
                     selected_branch: crate::BranchListEntry {
@@ -2200,31 +2479,29 @@ mod tests {
             assert_eq!(config.linked_issue_number, issue);
             config
         };
-        let skips = |member: &str, issue: Option<u64>, tier_row: Option<bool>| {
-            launch(member, issue, tier_row)
+        let skips = |member: &str, issue: Option<u64>, row_skips: bool| {
+            launch(member, issue, row_skips)
                 .args
                 .contains(&"--dangerously-skip-permissions".to_string())
         };
-        // `None` is the agent's own profile, `Some` an Auto tier row, which
-        // carries its own permissions.
         for environment_skips in [true, false] {
             mutate(|store| {
                 store.environments[0].runtime.skip_permissions = environment_skips;
                 Ok(())
             })
             .unwrap();
-            for tier_row in [None, Some(true), Some(false)] {
+            for row_skips in [true, false] {
                 for member in ["own", "skips", "unset"] {
                     assert_eq!(
-                        skips(member, None, tier_row),
-                        environment_skips || tier_row == Some(true),
-                        "{member}: {tier_row:?}"
+                        skips(member, None, row_skips),
+                        environment_skips || row_skips,
+                        "{member}: {row_skips:?}"
                     );
                     // issue-auto-improve-monitor FR-029: work on an Issue never
                     // waits at a permission prompt.
                     assert!(
-                        skips(member, Some(4777), tier_row),
-                        "{member}: {tier_row:?}"
+                        skips(member, Some(4777), row_skips),
+                        "{member}: {row_skips:?}"
                     );
                 }
             }
@@ -2233,7 +2510,7 @@ mod tests {
         // Speed holds with and without a linked Issue. What the environment
         // saved earlier reaches only the agent that chose no speed.
         let is_fast = |member: &str, issue: Option<u64>| {
-            let config = launch(member, issue, None);
+            let config = launch(member, issue, false);
             assert_eq!(
                 config.fast_mode,
                 config.args.iter().any(|arg| arg == "--settings"),
@@ -2341,36 +2618,34 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        let started = |member: &str, saved: &str, in_auto: bool| {
+        let started = |member: &str, saved: &str| {
             let candidate = serde_json::from_value(serde_json::json!({
                 "agent_id": "claude", "agent_member_id": member, "runtime_target": saved,
                 "docker_service": "app", "windows_shell": "command_prompt",
             }))
             .unwrap();
-            let started = candidate_as_started(&prefs, candidate, None, in_auto);
+            let started = candidate_as_started(&prefs, candidate, None);
             assert_eq!(started.docker_service.as_deref(), Some("app"));
             (started.runtime_target, started.windows_shell)
         };
 
-        for in_auto in [false, true] {
-            save(serde_json::json!({}));
-            assert_eq!(
-                started("unset", "Docker", in_auto),
-                (Docker, Some(CommandPrompt)),
-                "nothing set on the environment"
-            );
-            save(serde_json::json!({"runtime_target": "Docker", "windows_shell": "power_shell_7"}));
-            assert_eq!(
-                started("unset", "Host", in_auto),
-                (Docker, Some(PowerShell7)),
-                "the environment decides"
-            );
-            assert_eq!(
-                started("own", "Host", in_auto).0,
-                Host,
-                "the agent's own Runtime wins"
-            );
-        }
+        save(serde_json::json!({}));
+        assert_eq!(
+            started("unset", "Docker"),
+            (Docker, Some(CommandPrompt)),
+            "nothing set on the environment"
+        );
+        save(serde_json::json!({"runtime_target": "Docker", "windows_shell": "power_shell_7"}));
+        assert_eq!(
+            started("unset", "Host"),
+            (Docker, Some(PowerShell7)),
+            "the environment decides"
+        );
+        assert_eq!(
+            started("own", "Host").0,
+            Host,
+            "the agent's own Runtime wins"
+        );
     }
 
     /// Issue #4777: a tool that reads its own settings still runs where gwt

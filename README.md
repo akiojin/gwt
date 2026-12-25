@@ -1436,7 +1436,8 @@ leaves the pool when it refuses a launch, not when a usage reading predicts it
 will; the exact rules are specified in SPEC
 [#3914](https://github.com/akiojin/gwt/issues/3914)), so one rate-limited
 provider no longer stops the queue. `issue.monitor.status` reports each
-provider's latest usage reading under `provider_usage`, or why there is none.
+provider's latest usage reading under `provider_usage`, one row per account, or
+why there is none.
 Every rate-limit refusal immediately holds its provider. If all candidates
 are held, the queue resumes at the earliest known reset; if every reset is
 unknown, `needs_human_fleet` reports `launch_candidates_exhausted` instead
@@ -1455,45 +1456,13 @@ approval or quota waits, and a replaced or
 settled session prevent the send. The existing PM notification remains available
 if the attempt fails; manually launched sessions are left for their operator.
 
-Automatic profile selection is opt-in with `issue.monitor.tiers.set` and
-`{"auto":true}`. It supplies three tiers without requiring a profile pool:
-Codex Luna / Claude Haiku, Codex Sol / Claude Sonnet, then Codex Astra / Claude
-Opus. Tier indices start at 0. The selected tier is the maximum of the agent
-failure count, the Issue's retained floor, and 1 for a `gwt-spec` Issue, capped
-at the last tier. Retry admission and terminal handling retain their existing
-rules. Eligible providers are selected within each tier using the existing
-pool rules; if none is eligible, the next tier is tried. Normal automatic
-launches start a fresh session to apply the current model and effort. Answered
-handoffs still return to their original session without changing tier history.
-Infrastructure failures and terminations without exit evidence do not raise
-the tier. They still count toward the existing retry budget and backoff.
-
-`issue.monitor.tiers.set` also accepts `tiers`, an ordered array of profile
-arrays. Omitting `tiers` restores the defaults. `{"auto":false}` restores the
-existing manual pool. `issue.monitor.tier.set` with `number` and `tier` raises
-an Issue's persistent minimum tier. `issue.monitor.tiers` reports the
-configuration, Issue history and lowest-tier landing rate (`null` until a
-landing is observed), plus the count of unclassified terminations.
-For a conditional `tiers.set`, read fresh `saved_config` and `config_token`
-from `issue.monitor.status` or `issue.monitor.tiers`, then pass the token as
-`expected_config_token`. A mismatch leaves all preferences unchanged; re-read
-status and reconsider the change, then read back success. The token includes
-saved `launch_auto` and `launch_tiers`. Omitting the guard keeps existing behavior;
-null, blank and non-string guards are rejected. This value comparison does not
-track ABA history.
-For a conditional `tier.set`, pass the same fresh configuration token as
-`expected_config_token`. This prevents applying a tier index after saved settings
-change. Conflicts preserve all preferences; re-read status and reconsider, then
-read back success. The same guard validation and omission behavior apply.
-This guards configuration, without versioning individual overrides or ABA history;
-the existing non-decreasing minimum-tier merge remains in effect.
-`issue.monitor.status` exposes `launch_tier`, `landing_tier`, total `attempts`,
-excluded `non_agent_attempts`, and their difference `tier_input` on each
-observed Issue row.
-Landing means a successful Work `done` update from the matching owner and
-session; closing or cancelling an Issue alone does not count. It measures
-agent-declared completion, so the rate can be optimistic if the PR fails later.
-PR merge is not required for this metric.
+gwt does not raise the model or the reasoning effort after a failure. The PM
+decides each Issue's level, and what to do after a failure. The earlier automatic
+tiers (`issue.monitor.tiers`) are gone; a project's saved values for them stay in
+its settings file and change nothing. `issue.monitor.status` exposes total
+`attempts` and, of those, `non_agent_attempts` (infrastructure failures and
+terminations without exit evidence) on each observed Issue row. Both count toward
+the retry budget and backoff.
 
 `issue.monitor.status` also exposes `event_history`: the newest 100 Monitor
 notifications, ordered oldest first, with an `id`, RFC3339 `recorded_at`,
@@ -1974,6 +1943,15 @@ Stopped work can be handed to one person. Push its branch, then offer it with
 For 24 hours, or until that person declines, nobody else can start the Issue.
 They take it by starting the Issue the usual way. `withdraw` takes the offer
 back, and `decline` answers no.
+
+The PMs of two people can also ask each other questions while the Board is
+shared on GitHub Discussions (`[board.discussions] enabled = true`).
+`pm.team_question` lists the open ones, and `pm.team_question.change` asks
+(`{"action":{"kind":"ask","to":"<GitHub account>","text":"...","issue":123}}`),
+answers or closes one. The text stays in the repository's Discussions, so in a
+public repository everybody can read it. After six posts of agents without a
+person, gwt refuses the next one; a comment of a person in that Discussion
+allows six more.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
@@ -2734,8 +2712,9 @@ stays readable there and is not imported into the Board.
 
 Talk to the device Project Manager on Home. Answer a pending decision from the
 conversation on Home or open **Decisions** with the PM button in the shared
-header. An answer from either location resolves the same decision. Find project
-PM reports on **Board**. To inspect PM session output, open the terminal from
+header. An answer from either location resolves the same decision. The PM's own
+questions arrive the same way: gwt refuses a choice screen that would open only
+inside the PM's terminal. Find project PM reports on **Board**. To inspect PM session output, open the terminal from
 the issue detail or the project’s Agents surface.
 
 Use **Tasks** on Home to choose an open project and inspect its saved request
@@ -2798,7 +2777,7 @@ an entry removes its copied policy on the next refresh.
 - **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is recommended to the PM first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager and a member with assigned work cannot be deleted until that role or work is moved. When a project's saved launch profile names the member, another member with the same tool takes it over. The only member a project can start work with cannot be deleted until you add another agent. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
 - Any idle member can be made the Project Manager: select the member and click **Select as Project Manager**. The project page's footer names the chosen member at once, and the project's Project Manager settings show it as **Project Manager for this project**. The ledger order is not used to pick the Project Manager.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Proficiency** chooses the model: Level 1 / 2 / 3 start Sonnet / Opus / Fable on Claude Code, and the newest Terra / Sol / Astra that Codex lists. A model saved on an execution environment is used instead. An environment that lists no model of the level is passed over, unless the agent's own list allows a downgrade there, and other tools use the model set in the tool. A higher level uses up the plan's limits faster, so choose a lower level for the agents that do not need it. When another model stands in for the requested one, **Works** and **Agent history** name both, as in `opus (instead of fable)`. gwt never answers a prompt about usage credits: the agent waits until you answer it in the terminal. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation; its Proficiency chooses the model when that profile names none. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
-- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Execution environment** is the one the project uses for that tool now. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
+- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. It names the project and its GitHub repository; when the repository cannot be read, only the project is named. The issue of a session recorded in a different repository, such as before the folder's remote changed, is marked **another repository** and does not open this project's issue of the same number. The **Past** tab does the same. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Execution environment** is the one the project uses for that tool now. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `issue.monitor.profiles.set`.
 - Use **Split view** to choose each pane independently; **Close split** keeps the active surface in one pane. Shells remain auxiliary terminals and do not count as members or live agents.
 

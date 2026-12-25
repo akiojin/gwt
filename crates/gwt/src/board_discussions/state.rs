@@ -93,6 +93,9 @@ pub struct Shared {
     /// Top-level comment of the thread; equals `comment` for its first post.
     pub thread: String,
     pub comment: String,
+    /// The GitHub account that wrote it. Absent for posts of this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// Read on first use: a round in which nothing moved never opens the file.

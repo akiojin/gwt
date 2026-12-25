@@ -4020,6 +4020,8 @@ mod tests {
                     roster: crate::AgentRosterView {
                         tuning_choices: None,
                         project_key: project_a().to_string(),
+                        project_name: "project".into(),
+                        repository: None,
                         revision,
                         revision_decimal: revision.to_string(),
                         members: Vec::new(),
@@ -4032,6 +4034,7 @@ mod tests {
                             name: "日本語🫧".repeat(64),
                             kind: "implementation".into(),
                             issue_numbers: vec![42],
+                            other_repository_issue_numbers: Vec::new(),
                             first_posted_at: None,
                             last_posted_at: None,
                             post_count: Some(0),
@@ -5331,7 +5334,7 @@ mod tests {
     // Issue #5016 AC-14 (T-TRES): a reply that ends a pending UI state or
     // mutates a model the UI never re-reads must survive a lossy flood.
     // Dropping one left the surface waiting until the next reconnect.
-    const REQUEST_TERMINAL_RESPONSES: [&str; 15] = [
+    const REQUEST_TERMINAL_RESPONSES: [&str; 16] = [
         "branch_cleanup_result",
         "clone_project_done",
         "clone_project_parent_selected",
@@ -5345,6 +5348,7 @@ mod tests {
         "ui_trace_saved",
         "hook_doctor",
         "bug_report",
+        "developer_mode",
         "orphan_daemon_result",
         "project_closed",
     ];

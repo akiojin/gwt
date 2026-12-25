@@ -17,8 +17,8 @@
 mod discussion;
 pub use discussion::{
     BoardDisagreement, BoardDiscussionAct, BoardDiscussionStore, BoardQuestion, Closing,
-    DisagreementEnding, QuestionEnding, DISCUSSION_INDEX_FILE_NAME, DISCUSSION_STORE_VERSION,
-    STALLED_ROUND_TRIPS,
+    DisagreementEnding, PersonQuestion, PersonThread, QuestionEnding, DISCUSSION_INDEX_FILE_NAME,
+    DISCUSSION_STORE_VERSION, PERSON_QUESTION_REPLIES, STALLED_ROUND_TRIPS,
 };
 
 use std::{
@@ -503,6 +503,10 @@ pub struct BoardEntry {
     /// What this post does to its Issue's open questions and disagreements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discussion: Option<BoardDiscussionAct>,
+    /// The question to another person this post asks, answers or closes. Such
+    /// posts travel to that person while the question is still open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_question: Option<PersonQuestion>,
     /// Server-rendered, sanitized HTML of `body` (Markdown), populated only at
     /// the protocol-emit boundary for the web UI (SPEC-2963). Never persisted:
     /// `skip_deserializing` keeps it `None` on load and it is omitted when
@@ -648,6 +652,7 @@ impl BoardEntry {
             mentions: Vec::new(),
             audience: Vec::new(),
             discussion: None,
+            person_question: None,
             body_html: None,
         }
     }
@@ -1865,6 +1870,7 @@ fn same_board_payload(left: &BoardEntry, right: &BoardEntry) -> bool {
         mentions,
         audience,
         discussion,
+        person_question,
     } = left;
 
     author_kind == &right.author_kind
@@ -1888,6 +1894,7 @@ fn same_board_payload(left: &BoardEntry, right: &BoardEntry) -> bool {
         && mentions == &right.mentions
         && audience == &right.audience
         && discussion == &right.discussion
+        && person_question == &right.person_question
 }
 
 pub fn append_event(

@@ -210,7 +210,7 @@ fn temporary_roots() -> Vec<PathBuf> {
 /// Resolve existing ancestors before appending missing names. Never normalize
 /// `..` before resolving a symlink, and fail closed on dangling links or I/O
 /// errors. Missing descendants are normal for mkdir/touch/cp destinations.
-fn resolve_path(path: &Path) -> Option<PathBuf> {
+pub(super) fn resolve_path(path: &Path) -> Option<PathBuf> {
     match dunce::canonicalize(path) {
         Ok(path) => Some(path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

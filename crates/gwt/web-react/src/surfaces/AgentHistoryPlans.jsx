@@ -34,9 +34,18 @@ function IssueLink({ number, label, onOpenIssue }) {
   return <button type="button" className="agent-history__issue" data-open-issue={number} onClick={() => onOpenIssue(number)}>{label}</button>;
 }
 
+// A folder whose remote changed keeps its earlier sessions. Their numbers
+// belong to the repository they were recorded in (Issue #4777).
+const issueNumberLabel = (number, otherRepository) => `#${number}${otherRepository ? " (another repository)" : ""}`;
+
+function HistoryScope({ projectName, repository }) {
+  if (!projectName) return null;
+  return <p className="roster-description" data-history-scope="">{`Project ${projectName}${repository ? ` · ${repository}` : ""}`}</p>;
+}
+
 function issueLabel(item) {
   const title = item.title ? ` ${item.title}` : "";
-  if (item.issue_number) return `#${item.issue_number}${title}`;
+  if (item.issue_number) return `${issueNumberLabel(item.issue_number, item.other_repository)}${title}`;
   if (item.role === "pm") return `Project Manager${item.title ? ` — ${item.title}` : ""}`;
   return item.title || "No linked issue";
 }
@@ -50,7 +59,7 @@ export function historyRows(members = []) {
     agent: member.name || item.name || "Unknown agent",
     pm: item.role === "pm",
     issue: issueLabel(item),
-    issueNumber: item.issue_number || null,
+    issueNumber: item.other_repository ? null : item.issue_number || null,
     environment: item.environment
       || (item.provider ? `${item.provider} (not registered as an execution environment)` : "Unknown"),
     model: item.model || TOOL_DEFAULT,
@@ -137,6 +146,7 @@ function HistoryPlans({ store, onAssign, onOpenIssue }) {
     <section className="agent-history-plans" aria-label="Agent history and plans">
       <section className="agent-history">
         <h3>Agent history</h3>
+        <HistoryScope projectName={model.projectName} repository={model.repository} />
         <p className="roster-description">
           Every session in this project, newest first, with the model and reasoning recorded when it started.
           {" "}Execution environment is the one this project uses for the session's tool now.
@@ -274,7 +284,7 @@ function MemberStats({ member, number }) {
 
 const PAST_COLUMNS = ["Agent", "Kind", "Issues", "Period", "Posts"];
 
-function PastContributors({ contributors, complete, date, number }) {
+function PastContributors({ contributors, complete, projectName, repository, date, number }) {
   const stats = [
     ["Contributors", contributors.length],
     ["Implementation", contributors.filter(item => item.kind === "implementation").length],
@@ -289,15 +299,20 @@ function PastContributors({ contributors, complete, date, number }) {
           <div key={label} className="roster-stat"><b>{number(complete === false ? null : value)}</b><span>{label}</span></div>
         ))}
       </div>
+      <HistoryScope projectName={projectName} repository={repository} />
       <p className="roster-description">Previous contributors recorded in sessions and Board. Times are in your local time.</p>
       <table>
         <thead><tr>{PAST_COLUMNS.map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>
           {contributors.map((item, index) => {
             const kind = { implementation: "Implementation", review: "Review" }[item.kind] || item.kind || "—";
+            const issues = [
+              ...(item.issue_numbers || []).map(n => issueNumberLabel(n)),
+              ...(item.other_repository_issue_numbers || []).map(n => issueNumberLabel(n, true)),
+            ];
             const values = [
               item.name || "—", kind,
-              item.issue_numbers?.length ? item.issue_numbers.map(n => `#${n}`).join(", ") : "—",
+              issues.length ? issues.join(", ") : "—",
               `${date(item.first_posted_at)} – ${date(item.last_posted_at)}`, number(item.post_count),
             ];
             return (
@@ -348,7 +363,7 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
         {entries.map(item => (
           <li key={item.session_id}>
             <small>{date(item.started_at)} – {date(item.ended_at)}</small>
-            <span>{item.issue_number ? `#${item.issue_number}` : "—"} {item.title || "—"}</span>
+            <span>{item.issue_number ? issueNumberLabel(item.issue_number, item.other_repository) : "—"} {item.title || "—"}</span>
             <small className="roster-history-config">{recordedConfig(item)}</small>
             <small className="roster-history-role">{recordedRole(item)}</small>
             <small>{item.result || "—"}</small>

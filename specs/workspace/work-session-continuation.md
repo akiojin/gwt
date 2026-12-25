@@ -2,7 +2,7 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on: []
@@ -1902,7 +1902,7 @@ Acceptance scenarios:
 
 - **FR-385**: 過去の home 側 event log（`~/.gwt/projects/<hash>/project-state/work-events.jsonl` 等）からの一括 backfill は行わない。過去作業の参照は branch / PR 履歴を正とする。
 
-- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。merged 検出による自動 Done close は行わない（US-61 維持）。
+- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。merged 検出による自動 Done close は行わない（US-61 維持）。調べた結果は、次に調べ終わるまで残し、担当のフックが届いただけでは捨てない。担当が作業を始めた時と終えた時に、Git だけで調べ直す（2026-12-25、#8153）。
 
 - **FR-392**（2026-06-10 ユーザー検証指摘）: 統合サーフェスのユーザー向け表記は「Workspace」を正としなければならない。サイドバー QUICK の「Work」ラベルを「Workspace」へ変更し、3 層モデル（Workspace = 場 / Work = launch / Session = 会話）の用語と一致させる。
 
@@ -3628,3 +3628,4 @@ Acceptance scenarios:
 - v3 r1（2026-12-24、#5767）：意味変更。FR-3447-2 の「自動では消さない」に、利用者が `auto` を選んだプロジェクトの完了したタスクという例外を認めた。`propose` では消さない。
 - v3 r2（2026-12-24、#8150）：FR-482 に、取り込みの正本が specs/workspace/work-history-intake.md であることを注記した。条文は変えていない。
 - v4 r1（2026-12-25、#8153）：意味変更。Issue #4624 の起動時の確認に、同じ branch の push 済みの先端からの遅れを加えた。
+- v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。

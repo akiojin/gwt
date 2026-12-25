@@ -1316,6 +1316,12 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::cli::user_report::BugReportRequest,
     },
+    /// SPEC developer-mode: the detailed diagnostic records of this computer.
+    DeveloperMode {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::perf::developer::Request,
+    },
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
         enabled: bool,
@@ -1411,6 +1417,11 @@ pub enum FrontendEvent {
     },
     UsePoolAccount {
         account_id: String,
+    },
+    /// Save the order this computer's accounts are used in: every id, first to
+    /// last (tools-and-accounts FR-020).
+    SetAccountOrder {
+        account_ids: Vec<String>,
     },
     /// Rename one sign-in of a tool.
     RenamePoolAccount {
@@ -1541,11 +1552,6 @@ pub enum FrontendEvent {
     IssueMonitorQueueMove {
         issue_number: u64,
         position: usize,
-    },
-    SetIssueMonitorTier {
-        issue_number: u64,
-        tier: u8,
-        expected_config_token: String,
     },
     /// Audit-only notice for client-side Open Monitor navigation.
     /// It does not control monitoring or create/focus a backend window.
@@ -2258,6 +2264,10 @@ pub struct HubStateView {
     pub device_name: String,
     pub projects: Vec<HubProjectView>,
     pub recent_projects: Vec<RecentProjectView>,
+    /// Set while GitHub refuses this machine's requests, for every project.
+    /// The page drops the notice itself once `until` has passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_limit: Option<gwt_core::github_budget::GithubRefusal>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2846,6 +2856,12 @@ pub struct AgentRosterView {
     #[serde(default, skip_deserializing)]
     pub tuning_choices: Option<Vec<crate::launch_wizard::IssueMonitorAgentChoices>>,
     pub project_key: String,
+    /// The project this history belongs to (Issue #4777).
+    #[serde(default)]
+    pub project_name: String,
+    /// Its GitHub repository as `owner/repo`; absent when it cannot be read.
+    #[serde(default)]
+    pub repository: Option<String>,
     pub revision: u64,
     #[serde(default)]
     pub revision_decimal: String,
@@ -2940,6 +2956,10 @@ pub struct AgentAssignmentHistoryView {
     #[serde(default)]
     pub environment: Option<String>,
     pub issue_number: Option<u64>,
+    /// The Session recorded a repository other than the project's, so its
+    /// issue number is not one of the project's issues.
+    #[serde(default)]
+    pub other_repository: bool,
     pub title: Option<String>,
     pub result: Option<String>,
     pub started_at: String,
@@ -2952,6 +2972,9 @@ pub struct AgentPastContributorView {
     pub name: String,
     pub kind: String,
     pub issue_numbers: Vec<u64>,
+    /// Issues of Sessions recorded in another repository.
+    #[serde(default)]
+    pub other_repository_issue_numbers: Vec<u64>,
     pub first_posted_at: Option<String>,
     pub last_posted_at: Option<String>,
     pub post_count: Option<usize>,
@@ -3163,6 +3186,9 @@ pub struct PmExecutionEnvironmentsView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionEnvironmentsView {
     pub accounts: Vec<ExecutionAccountView>,
+    /// Every account's id in the order of use, the saved model servers among
+    /// them.
+    pub account_order: Vec<String>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,
@@ -4258,6 +4284,12 @@ pub enum BackendEvent {
         request_id: u64,
         #[serde(flatten)]
         reply: crate::cli::user_report::BugReportReply,
+    },
+    /// The one answer to a [`FrontendEvent::DeveloperMode`].
+    DeveloperMode {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::perf::developer::Reply>,
     },
     /// SPEC-1933 US-4: response to [`FrontendEvent::GetSystemSettings`].
     /// Carries the raw global `[ai].language` value from `~/.gwt/config.toml`
@@ -5446,6 +5478,7 @@ impl BackendEvent {
             BackendEvent::UpdateSettings { .. } => "update_settings",
             BackendEvent::HookDoctor { .. } => "hook_doctor",
             BackendEvent::BugReport { .. } => "bug_report",
+            BackendEvent::DeveloperMode { .. } => "developer_mode",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
@@ -5800,23 +5833,6 @@ mod tests {
             assert_eq!(event.delivery_policy().kind, event.event_kind());
             assert!(!event.delivery_policy().coalesces_on_frontend());
         }
-    }
-
-    #[test]
-    fn issue_monitor_tier_set_requires_an_observed_configuration() {
-        let event = serde_json::json!({
-            "kind": "set_issue_monitor_tier",
-            "issue_number": 4499,
-            "tier": 1,
-            "expected_config_token": "observed-tier-config"
-        });
-        assert!(serde_json::from_value::<FrontendEvent>(event.clone()).is_ok());
-        let mut unguarded = event;
-        unguarded
-            .as_object_mut()
-            .unwrap()
-            .remove("expected_config_token");
-        assert!(serde_json::from_value::<FrontendEvent>(unguarded).is_err());
     }
 
     #[test]
@@ -6849,6 +6865,7 @@ mod tests {
                 missing: vec!["workflow".into()],
                 install_command: None,
                 needs_first: None,
+                tool: None,
             }],
             can_continue: false,
         };

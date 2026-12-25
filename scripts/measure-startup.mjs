@@ -97,7 +97,6 @@ function assertHookHealth(health) {
   }
 }
 try {
-  if (startup?.developer_mode) errors.push("Developer Mode was recording: turn it off, then measure again");
   assertHookHealth(operation("hook.doctor", { ...hookParams, repair: true }, auditEnv, root).health);
 } catch (error) {
   await writeFile(out, JSON.stringify({ passed: false, stage: "hook_preflight", errors: [error.message] }, null, 2) + "\n");
@@ -155,6 +154,7 @@ try {
   if (!hasShell || !hasDrain || (needsTerminal && !hasTerminal)) errors.push("Startup readiness deadline expired: required milestones missing");
   if (!countMatches) errors.push(`Restored count mismatch: expected ${expectedCount}, observed ${startup?.restored_window_count}`);
   if (startup?.first_frame_within_budget === false) errors.push("First frame exceeded startup budget");
+  if (startup?.developer_mode) errors.push("Developer Mode was recording: turn it off, then measure again");
   assertHookHealth(operation("hook.health", hookParams, auditEnv, root));
   const passed = startup?.first_frame_within_budget === true && hasShell && hasDrain
     && (!needsTerminal || hasTerminal) && countMatches && errors.length === 0;

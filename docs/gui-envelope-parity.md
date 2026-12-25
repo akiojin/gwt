@@ -185,6 +185,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SaveCopilotAccount` | 人だけ | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
 | `MovePoolAccount` | 後回し | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
 | `UsePoolAccount` | 後回し | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
+| `SetAccountOrder` | 人だけ | — | この端末のアカウントを使う順を、保存した手元のモデルも含めた 1 列で保存する。どの契約を先に使うかが変わるため、人の画面操作に限る。 |
 | `RenamePoolAccount` | 人だけ | — | この端末の実行環境のうち、ツール自身のサインイン 1 件の名前を変える。人の画面操作に限る。 |
 | `DeletePoolAccount` | 人だけ | — | 確認画面を経て追加アカウントをプールから削除する（Issue #7842）。 |
 | `ResumeNextPoolAccount` | 後回し | — | 対象のセッションのターン終了後に別のアカウントで再開する（Issue #7842）。 |
@@ -209,7 +210,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `IssueMonitorQueuePush` | 対応 | `issue.monitor.queue.push` | 明示した Issue をキューに登録する。 |
 | `IssueMonitorQueueRemove` | 対応 | `issue.monitor.queue.remove` | 指定 Issue をキューから除外する。 |
 | `IssueMonitorQueueMove` | 対応 | `issue.monitor.queue.move` | 指定 Issue をキュー内で移動する。 |
-| `SetIssueMonitorTier` | 対応 | `issue.monitor.tier.set` | 設定トークンで現在の revision を確認し、指定 Issue の tier を更新する。 |
 | `OpenIssueMonitor` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
 | `ListIssueMonitor` | 対応 | `issue.monitor.status` | Issues の実行状態を取得する。 |
 | `QuickRegisterIssue` | 一部対応 | `issue.create` | Issue の作成を行える。GUI には作成後に起動ウィザードへ進む選択がある。 |
@@ -258,6 +258,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語と Works の表示行数は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
 | `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |
 | `GetMachineSettings` | 対応 | `settings.machine.read` | 端末で使うシェル、設定の保存先、常時計測の現在値を取得する。 |
+| `DeveloperMode` | 人だけ | — | 詳しい診断の記録（Developer Mode）の入り切り、時間を限った採取、次の起動の採取の予約、採取した中身の表示。コマンドの操作は持たない（specs/core/developer-mode.md）。 |
 | `UpdateMachineSettings` | 対応 | `settings.machine.set` | 端末で使うシェルと、常時計測の入り切り、保持期間を変更する。利用者の確認が要る。 |
 | `GetAutostartStatus` | 対応 | `settings.autostart.read` | OS のユーザー別自動起動登録の状態を取得する。 |
 | `UpdateAutostart` | 対応 | `settings.autostart.set` | OS のユーザー別自動起動登録を追加・削除する。利用者の確認が要る。 |

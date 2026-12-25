@@ -68,8 +68,9 @@ Issue #3264 では、監視処理そのものが GUI event loop を飽和させ�
 - `crate::perf` の記録関数（`record_route` / `record_route_phase` / `record_route_metric` /
   `record_operation` / `RouteTimer` / `RoutePhaseClock`）は fail-open で、
   `[perf] enabled = false` で無効になる。
-- 合否の測定は Developer Mode（`[developer_mode] enabled`）を無効にして行う。有効の間の標本には
-  `developer_mode` が付き、`perf.summary` は対象ごとにその数を `developer_mode_count` に出す。
+- 合否の測定は Developer Mode（`[developer_mode] enabled`）を無効にし、時間を限った採取を止め、次の起動の採取の
+  予約（`capture_next_start`）を取り消してから行う。どれかが動いている間の標本には `developer_mode` が付く。
+  `perf.summary` が対象ごとに出す `developer_mode_count` が 0 でない結果は、合否に使わない。
 - self-budget governor（`crates/gwt/src/perf/self_budget.rs`、既定 CPU 1%）は
   サンプルを間引くだけで、記録 1 回のコストは下げない。
 - 記録 1 回ごとに、process 全体で共有する Mutex を取得し、日次 JSONL へ呼び出し元の thread で同期的に追記する。

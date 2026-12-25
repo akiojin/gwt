@@ -1089,8 +1089,12 @@ pub fn fetch_pr_quarantine_context_via_gh(
 }
 
 pub fn fetch_pr_reviews_via_gh(owner: &str, repo: &str, number: u64) -> io::Result<Vec<PrReview>> {
-    let endpoint = format!("repos/{owner}/{repo}/pulls/{number}/reviews");
-    let output = run_gh(&format!("gh api {endpoint}"), ["api", endpoint.as_str()])?;
+    // GitHub answers oldest first, so one page would hide the newest reviews.
+    let endpoint = format!("repos/{owner}/{repo}/pulls/{number}/reviews?per_page=100");
+    let output = run_gh(
+        &format!("gh api --paginate {endpoint}"),
+        ["api", "--paginate", "--slurp", endpoint.as_str()],
+    )?;
     if !output.success() {
         return Err(io::Error::other(format!(
             "gh api {endpoint}: {}",
@@ -1098,10 +1102,11 @@ pub fn fetch_pr_reviews_via_gh(owner: &str, repo: &str, number: u64) -> io::Resu
         )));
     }
 
-    let values: Vec<serde_json::Value> = serde_json::from_str(&output.stdout)
+    let pages: Vec<Vec<serde_json::Value>> = serde_json::from_str(&output.stdout)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
-    Ok(values
+    Ok(pages
         .into_iter()
+        .flatten()
         .map(|value| PrReview {
             id: value
                 .get("id")
@@ -1144,65 +1149,43 @@ pub fn fetch_pr_review_threads_via_gh(
     repo: &str,
     number: u64,
 ) -> io::Result<Vec<PrReviewThread>> {
-    let query = r#"
-query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) {
-    pullRequest(number: $number) {
-      reviewThreads(first: 100) {
-        nodes {
-          id
-          isResolved
-          isOutdated
-          path
-          line
-          comments(first: 100) {
-            nodes {
-              id
-              body
-              createdAt
-              updatedAt
-              author { login }
-            }
-          }
+    let nodes = fetch_review_thread_nodes_with(|query, cursor| {
+        let mut args = vec![
+            "api".to_string(),
+            "graphql".into(),
+            "-f".into(),
+            format!("query={query}"),
+            "-f".into(),
+            format!("owner={owner}"),
+            "-f".into(),
+            format!("repo={repo}"),
+            "-F".into(),
+            format!("number={number}"),
+        ];
+        if let Some(cursor) = cursor {
+            args.extend(["-f".into(), format!("after={cursor}")]);
         }
-      }
+        let output = run_gh("gh api graphql reviewThreads", args)?;
+        if !output.success() {
+            return Err(io::Error::other(format!(
+                "gh api graphql: {}",
+                output.stderr.trim()
+            )));
+        }
+        Ok(output.stdout)
+    })?;
+    if nodes.iter().any(|node| {
+        node.pointer("/comments/pageInfo/hasNextPage")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    }) {
+        crate::cli::operation_warnings::push(
+            "pr_review_thread_comments_truncated",
+            format!(
+                "a review thread of PR #{number} has more than 100 comments; only its first 100 are listed"
+            ),
+        );
     }
-  }
-}
-"#;
-    let output = run_gh(
-        "gh api graphql reviewThreads",
-        [
-            "api",
-            "graphql",
-            "-f",
-            &format!("query={query}"),
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("repo={repo}"),
-            "-F",
-            &format!("number={number}"),
-        ],
-    )?;
-    if !output.success() {
-        return Err(io::Error::other(format!(
-            "gh api graphql: {}",
-            output.stderr.trim()
-        )));
-    }
-
-    let value: serde_json::Value = serde_json::from_str(&output.stdout)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
-    let nodes = value
-        .get("data")
-        .and_then(|v| v.get("repository"))
-        .and_then(|v| v.get("pullRequest"))
-        .and_then(|v| v.get("reviewThreads"))
-        .and_then(|v| v.get("nodes"))
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
 
     Ok(nodes
         .into_iter()
@@ -1264,6 +1247,76 @@ query($owner: String!, $repo: String!, $number: Int!) {
                 .collect(),
         })
         .collect())
+}
+
+const REVIEW_THREADS_QUERY: &str = r#"
+query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          isOutdated
+          path
+          line
+          comments(first: 100) {
+            pageInfo { hasNextPage }
+            nodes {
+              id
+              body
+              createdAt
+              updatedAt
+              author { login }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"#;
+
+/// Every review thread of one PR, page by page. `run` answers one query from
+/// the given cursor. A page that fails fails the read: a partial list would
+/// pass for "nothing left to fix".
+fn fetch_review_thread_nodes_with(
+    mut run: impl FnMut(&str, Option<&str>) -> io::Result<String>,
+) -> io::Result<Vec<serde_json::Value>> {
+    let mut nodes = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let value: serde_json::Value =
+            serde_json::from_str(&run(REVIEW_THREADS_QUERY, cursor.as_deref())?)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+        let threads = value.pointer("/data/repository/pullRequest/reviewThreads");
+        if let Some(page) = threads
+            .and_then(|threads| threads.get("nodes"))
+            .and_then(serde_json::Value::as_array)
+        {
+            nodes.extend(page.iter().cloned());
+        }
+        let info = threads.and_then(|threads| threads.get("pageInfo"));
+        let more = info
+            .and_then(|info| info.get("hasNextPage"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        if !more {
+            return Ok(nodes);
+        }
+        let next = info
+            .and_then(|info| info.get("endCursor"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        if next.is_none() || next == cursor {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "review thread list is incomplete: GitHub reported another page without a cursor",
+            ));
+        }
+        cursor = next;
+    }
 }
 
 pub fn reply_and_resolve_pr_review_threads_via_gh(
@@ -1731,6 +1784,53 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn review_threads_are_read_to_the_last_page() {
+        let page = |ids: &[&str], info: serde_json::Value| {
+            let nodes: Vec<_> = ids
+                .iter()
+                .map(|id| serde_json::json!({ "id": id }))
+                .collect();
+            serde_json::json!({"data":{"repository":{"pullRequest":{
+                "reviewThreads":{"pageInfo": info, "nodes": nodes}}}}})
+            .to_string()
+        };
+        let mut cursors = Vec::new();
+        let nodes = fetch_review_thread_nodes_with(|_, cursor| {
+            cursors.push(cursor.map(str::to_string));
+            Ok(match cursor {
+                None => page(
+                    &["1", "2"],
+                    serde_json::json!({"hasNextPage": true, "endCursor": "c1"}),
+                ),
+                Some(_) => page(&["3"], serde_json::json!({"hasNextPage": false})),
+            })
+        })
+        .unwrap();
+        let ids: Vec<_> = nodes
+            .iter()
+            .map(|node| node["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["1", "2", "3"]);
+        assert_eq!(cursors, [None, Some("c1".to_string())]);
+
+        let stuck = fetch_review_thread_nodes_with(|_, _| {
+            Ok(page(
+                &["1"],
+                serde_json::json!({"hasNextPage": true, "endCursor": "c1"}),
+            ))
+        });
+        assert!(stuck.unwrap_err().to_string().contains("incomplete"));
+        let failed = fetch_review_thread_nodes_with(|_, cursor| match cursor {
+            None => Ok(page(
+                &["1"],
+                serde_json::json!({"hasNextPage": true, "endCursor": "c1"}),
+            )),
+            Some(_) => Err(io::Error::other("gh api graphql: offline")),
+        });
+        assert!(failed.is_err(), "a partial list is not an answer");
+    }
 
     fn review_thread(is_resolved: bool, is_outdated: bool) -> PrReviewThread {
         PrReviewThread {

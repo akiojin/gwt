@@ -201,6 +201,7 @@ pub(crate) fn execution_environments_view(
             .collect(),
     };
     ExecutionEnvironmentsView {
+        account_order: environments::account_order(store),
         pm,
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
@@ -1032,6 +1033,11 @@ impl AppRuntime {
                         .map(|_| ())
                 });
             }
+            FrontendEvent::SetAccountOrder { account_ids } => {
+                return self.refresh_execution_environments_after(client_id, context, move || {
+                    environments::set_account_order(&account_ids)
+                });
+            }
             FrontendEvent::RenamePoolAccount { account_id, name } => {
                 environments::mutate(|store| Ok(store.rename_account(&account_id, &name)?))
                     .map(|_| ())
@@ -1346,12 +1352,7 @@ impl AppRuntime {
         client_id: &str,
         tool: &str,
     ) -> Vec<OutboundEvent> {
-        let command = if gwt::setup_checks::SETUP_TOOLS.contains(&tool) {
-            account_homes::own_login_command(tool).map_err(|error| error.to_string())
-        } else {
-            Err("Sign in to this tool from its own command line.".into())
-        };
-        self.start_setup_sign_in(client_id, tool, command)
+        self.start_setup_sign_in(client_id, tool, gwt::setup_checks::tool_sign_in(tool))
     }
 
     fn start_setup_sign_in(

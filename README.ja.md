@@ -1320,8 +1320,8 @@ runtime 状態、ABA 履歴は対象外です。guard を省略した既存呼�
 使用率の読み値による予測ではなく、起動を拒否した時点でプールから外れる。
 詳細な規則は SPEC [#3914](https://github.com/akiojin/gwt/issues/3914) に定義）
 ため、1 つの provider が rate limit に入ってもキューは止まりません。
-`issue.monitor.status` は provider ごとの最新の使用率の読み値を `provider_usage` に
-返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
+`issue.monitor.status` は provider ごとの最新の使用率の読み値を、アカウントごとに 1 行ずつ
+`provider_usage` に返し、読み値が無い場合はその理由を返します。レートリミットの初回拒否で provider を
 hold し、全候補が hold 中なら最も早い既知の reset 時刻に自動再開します。
 reset がすべて不明なら定期再試行せず、`needs_human_fleet` の
 `launch_candidates_exhausted` として通知します。GUI にはこのプールの編集欄が
@@ -1338,38 +1338,12 @@ Monitor が自律起動した Codex が作業途中に「Selected model is at ca
 待ち、Session の置換・精算を検出した場合は送りません。再失敗時も既存の PM 通知を
 保持します。手動起動した Session の続行は操作者が行います。
 
-`issue.monitor.tiers.set` に `{"auto":true}` を渡すと、エージェント・モデル・
-推論レベルの自動選択を有効にできます。候補プールを設定しなくても、Codex Luna /
-Claude Haiku、Codex Sol / Claude Sonnet、Codex Astra / Claude Opus の3段を使えます。
-段は0始まりで、エージェントの成果に由来する失敗回数・Issueに保持した下限・SPEC Issueなら1の最大値を使い、
-最上段で頭打ちになります。再試行の許可条件と終端処理は従来どおりです。
-各段のprovider選択は既存の候補選択規則を使い、候補がなければ次の段へ進みます。
-通常の自動起動は、現在のモデルと推論レベルを反映するため新しいセッションを使います。
-回答済みhandoffは元のセッションへ配送し、段の履歴は変更しません。
-インフラ障害や終了証拠のない終了では段を上げません。ただし、従来の再試行予算と
-backoffに使う総試行回数には数えます。
-
-`issue.monitor.tiers.set` の `tiers` にプロファイル配列の配列を渡すと段を変更でき、
-省略すると既定に戻ります。`{"auto":false}` で保存済みの手動プールに戻ります。
-`issue.monitor.tier.set` の `number` と `tier` でIssueの段の下限を引き上げ、
-次回起動にも保持できます。`issue.monitor.tiers` は設定・Issue履歴・最下段での
-着地率を返します（着地の観測がなければ `null`）。判定不能な終了の累計も確認できます。
-条件付きで `tiers.set` を実行する場合は、`issue.monitor.status` または
-`issue.monitor.tiers` の fresh な `saved_config` と `config_token` を読み、
-その token を `expected_config_token` として渡します。不一致なら設定ファイル全体を
-変更せず拒否するため、status を再読して変更を再判断し、成功後も読み戻して確認します。
-token は保存された `launch_auto` と `launch_tiers` を含みます。guard の省略は従来互換を保ち、
-null・空白・文字列以外は拒否します。値の比較であり、ABA 履歴は検知しません。
-条件付きの `tier.set` にも、同じ fresh な設定 token を `expected_config_token` として渡せます。
-保存設定が変わった後の tier 番号の適用を防ぎます。競合時は設定ファイル全体を変更せず拒否するため、
-status を再読して変更を再判断し、成功後も読み戻して確認します。guard の検証と省略時の互換性は同じです。
-これは保存設定の比較であり、個別 override の履歴や ABA 履歴は検知しません。
-既存の段の下限を下げない更新は維持します。
-`issue.monitor.status` の各行には `launch_tier` と `landing_tier` に加え、総試行回数の
-`attempts`、段に数えなかった `non_agent_attempts`、差分の `tier_input` が表示されます。
-着地は、担当Issueとセッションが一致するWorkの `done` 更新成功を指します。
-Issueのcloseやcancelだけでは数えません。エージェントによる完了宣言を測るため、
-後からPRが失敗すると着地率は楽観的になります。この指標にPRのマージは不要です。
+失敗しても、gwt がモデルや推論を自動で強くすることはありません。課題ごとの Level と、
+失敗した後にどうするかは PM が決めます。以前あった段の自動選択（`issue.monitor.tiers`）は
+なくなりました。保存済みの値は設定ファイルに残りますが、何にも使いません。
+`issue.monitor.status` の各行には、総試行回数の `attempts` と、そのうちインフラ障害や
+終了証拠のない終了の回数である `non_agent_attempts` が表示されます。
+どちらも再試行の予算と backoff に数えます。
 
 `issue.monitor.status` の `event_history` には、最新100件の Monitor 通知を古い順に保持します。
 各項目は `id`、RFC3339形式の `recorded_at`、同時刻の通知順を保つ `sequence`、`issue_number`、通知種別の `level`
@@ -1783,6 +1757,13 @@ share_progress = true
 （`{"issue":123,"action":{"kind":"hand_over","to":"<GitHub のアカウント>","branch":"<枝>"}}`）で
 申し出ます。24 時間、または相手が断るまで、ほかの人はその Issue を始められません。相手は
 Issue を普段どおり始めると受け取れます。`withdraw` で取り下げ、`decline` で断ります。
+
+掲示板を GitHub Discussions で共有している間（`[board.discussions] enabled = true`）は、
+別の人の PM に相談できます。`pm.team_question` で開いている相談を読み、`pm.team_question.change`
+（`{"action":{"kind":"ask","to":"<GitHub のアカウント>","text":"...","issue":123}}`）で聞き、
+答え、閉じます。文はリポジトリの Discussions に残るので、公開リポジトリではだれでも読めます。
+人が書かないままエージェントの投稿が 6 つ続くと、次の投稿は断られます。人がその Discussion に
+コメントすると、また 6 つまで書けます。
 
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
@@ -2477,7 +2458,8 @@ Slack や Teams に投稿した内容は、それぞれのサービスで読め�
 
 ホームで端末の Project Manager に相談できます。未回答の判断には、ホームの会話に
 ある選択肢か、共通ヘッダーの PM ボタンで開く **Decisions** から回答できます。
-どちらから回答しても同じ判断が解決済みになります。プロジェクトの PM の報告は
+どちらから回答しても同じ判断が解決済みになります。PM 自身の質問も同じ判断として
+出ます。PM の端末の中だけに出る選択画面は、gwt が開く前に断ります。プロジェクトの PM の報告は
 **Board** で確認できます。PM のセッション出力は、課題詳細やプロジェクトの
 エージェント画面からターミナルで開けます。
 
@@ -2534,7 +2516,7 @@ project 固有の規約を明示的に渡すには、
 - ヘッダーの **Agent roster** はエージェント台帳を開きます。各メンバーの行にある **▲** / **▼** でメンバーの並び順を変えられ、待機中のメンバーは上にあるほど先に、PM へ推奨候補として示されます。**Delete** は確認のうえ、そのメンバーをこの端末の全プロジェクトから削除します。現在の Project Manager と作業を担当中のメンバーは、その役割や作業を外すまで削除できません。プロジェクトの保存済み起動プロファイルがそのメンバーを指しているときは、同じツールの別のメンバーが引き継ぎます。プロジェクトで作業を始められるメンバーがほかにいないときは、別のエージェントを追加するまで削除できません。**Settings → System → Open agent ledger** からも同じ台帳を開けます。Home では、ヘッダーの **Agent roster** が最初に開いているプロジェクトで台帳を開きます。プロジェクトが開いていないときは **Projects** を表示します。
 - 待機中のメンバーなら誰でも Project Manager にできます。メンバーを選び **Select as Project Manager** を押します。選んだメンバーは、プロジェクトページのフッターにすぐ表示されます。プロジェクトの Project Manager 設定にも **Project Manager for this project** として表示されます。台帳の並び順は Project Manager の選出に使いません。
 - 台帳の各メンバーの **Traits**（特性）は、どのツールで動くときもそのエージェントに固定です。**Proficiency**（熟練度）はモデルを決めます。Level 1 / 2 / 3 は、Claude Code では Sonnet / Opus / Fable、Codex では Codex が一覧に出す最新の Terra / Sol / Astra で始まります。実行環境に保存済みのモデルがあれば、そちらを使います。その段のモデルが一覧に無い実行環境は飛ばします（エージェント自身の並びで格下げを許した環境だけは、下の段で始まります）。ほかのツールは、ツール側の設定のモデルを使います。上の段ほどプランの枠を早く使うので、必要のないエージェントは段を下げると枠を抑えられます。要求したモデルの代わりに別のモデルが動いたときは、**Works** と **Agent history** に `opus (instead of fable)` のように両方を示します。従量のクレジットを使うかどうかの確認には gwt は答えず、端末で答えるまでそのエージェントは待ちます。**Reasoning level**（Low / Standard / High / Max）と **Speed**（Normal / Fast / Fastest）は全ツール共通の段階で、Issues がそのエージェントで始めるセッションは、選んだ段階以下でそのツールが持つ最も近い段階を使います。**Tool default** はツール自身の設定のままにします。Speed が効くのは Claude Code と Codex です。Project Manager を務めるエージェントにも同じ特性が効き、起動プロファイルの推論と速度より優先されます（次の新しい会話から）。モデルは、起動プロファイルに指定が無いときに Proficiency で決まります。**Personality** は 4,000 文字までの指示文で、Claude Code・Codex・Grok のセッション開始時にエージェントが読み込みます。**Save traits** で保存します。起動時にそのセッションだけ値を上書きできますが、保存した特性は変わりません。
-- サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。モデルと推論は、セッションの開始時に記録した値です。**Tool default** は、指定がなかったことを示します。**Execution environment** は、このプロジェクトが今そのツールに使う実行環境です。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。台帳にはどちらも表示しません。
+- サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。プロジェクト名と GitHub のリポジトリも示します。リポジトリを読み取れないときは、プロジェクト名だけを示します。フォルダーのリモートを変える前など、別のリポジトリで記録されたセッションの課題には **another repository** と付き、このプロジェクトの同じ番号の課題は開きません。**Past** タブも同じです。モデルと推論は、セッションの開始時に記録した値です。**Tool default** は、指定がなかったことを示します。**Execution environment** は、このプロジェクトが今そのツールに使う実行環境です。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。台帳にはどちらも表示しません。
 - 登録済みの PM は `pm.agent.add` JSON operation に `name` と `agent_id` を渡し、共有名簿にメンバーを1人追加して ID を取得できます。保存済みのメンバープロファイルを使うプロジェクトでは、`issue.monitor.profiles.set` でその ID を指定できます。
 - **Split view** では左右の面を独立して選び、**Close split** で選択中の面を残します。Shell は補助端末として開け、メンバー人数や稼働 Agent 数へ含めません。
 

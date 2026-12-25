@@ -15,7 +15,29 @@
 //! Whether guidance and refusal text name operations that exist is a separate
 //! problem, owned by Issue #4396.
 
-/// One dispatched operation plus the spellings that resolve to it.
+/// What running an operation does to what it reaches (Issue #9168).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    /// Changes nothing that lasts.
+    Read,
+    /// Writes, sends, starts or stops something.
+    Change,
+    /// Removes saved data, files, branches or a paired device.
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Everything gwt does on this machine.
+    Machine,
+    /// The caller's project.
+    Project,
+}
+
+/// One dispatched operation: the spellings that resolve to it and what a
+/// caller has to know before it runs it.
 ///
 /// `name` is the canonical spelling — the one guidance and refusals print.
 /// `aliases` are the accepted variants (usually the `-` spelling of a `_`
@@ -24,1294 +46,393 @@
 pub struct Operation {
     pub name: &'static str,
     pub aliases: &'static [&'static str],
+    pub class: Class,
+    pub scope: Scope,
+    /// The parameters it refuses to run without. `a|b` is at least one of the
+    /// two. What gwt takes from the calling session itself is not listed.
+    pub required: &'static [&'static str],
+    /// The switches that make a reading operation write.
+    pub changes_with: &'static [&'static str],
 }
+
+const fn op(
+    name: &'static str,
+    aliases: &'static [&'static str],
+    class: Class,
+    scope: Scope,
+    required: &'static [&'static str],
+) -> Operation {
+    Operation {
+        name,
+        aliases,
+        class,
+        scope,
+        required,
+        changes_with: &[],
+    }
+}
+
+impl Operation {
+    const fn changes_with(mut self, switches: &'static [&'static str]) -> Self {
+        self.changes_with = switches;
+        self
+    }
+
+    /// Whether this call only reads. A switch counts as used unless it is
+    /// plainly off, so a value the parser refuses never passes as a read.
+    pub fn only_reads(&self, params: Option<&serde_json::Value>) -> bool {
+        self.class == Class::Read
+            && self.changes_with.iter().all(|switch| {
+                params
+                    .and_then(|params| params.get(switch))
+                    .is_none_or(|value| {
+                        matches!(
+                            value,
+                            serde_json::Value::Null | serde_json::Value::Bool(false)
+                        )
+                    })
+            })
+    }
+}
+
+use Class::{Change, Delete, Read};
+use Scope::{Machine, Project};
 
 /// Every operation `crate::cli::json_envelope` dispatches, canonical name
 /// first. Kept sorted so a diff against the dispatch source stays readable.
+///
+/// This is the one list of them: `pm.capabilities` prints it and the hooks ask
+/// it which calls only read.
 pub const OPERATIONS: &[Operation] = &[
-    Operation {
-        name: "actions.cancel",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.diagnostic.cancel",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.diagnostic.observe",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.diagnostic.policy.add",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.diagnostic.policy.rollback",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.diagnostic.policy.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.diagnostic.request",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.dispatch",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.job_logs",
-        aliases: &["actions.job-logs"],
-    },
-    Operation {
-        name: "actions.logs",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.queued",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.release_policy.add",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.release_policy.rollback",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.release_policy.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "actions.rerun",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.backend.delete",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.backend.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.custom.delete",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.custom.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.registry.reconcile",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.registry.restore_closed_history",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.registry.restore_schema3",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.registry.restore_schema4",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.registry.restore_schema5",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.registry.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.tool.auto_update.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.tool.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "agent.tool.maintain",
-        aliases: &[],
-    },
-    Operation {
-        name: "board.config.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "board.config.show",
-        aliases: &["board.config-show"],
-    },
-    Operation {
-        name: "board.post",
-        aliases: &[],
-    },
-    Operation {
-        name: "board.show",
-        aliases: &[],
-    },
-    Operation {
-        name: "board.sync",
-        aliases: &[],
-    },
-    Operation {
-        name: "branch.prune_merged",
-        aliases: &["branch.prune-merged"],
-    },
-    Operation {
-        name: "build.abort",
-        aliases: &[],
-    },
-    Operation {
-        name: "build.complete",
-        aliases: &[],
-    },
-    Operation {
-        name: "build.phase",
-        aliases: &[],
-    },
-    Operation {
-        name: "build.start",
-        aliases: &[],
-    },
-    Operation {
-        name: "concern.create",
-        aliases: &[],
-    },
-    Operation {
-        name: "concern.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "concern.measure",
-        aliases: &[],
-    },
-    Operation {
-        name: "concern.resolve",
-        aliases: &[],
-    },
-    Operation {
-        name: "concern.update",
-        aliases: &[],
-    },
-    Operation {
-        name: "daemon.start",
-        aliases: &[],
-    },
-    Operation {
-        name: "daemon.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "daemon.stop_seats",
-        aliases: &[],
-    },
-    Operation {
-        name: "daemon.subscribe",
-        aliases: &[],
-    },
-    Operation {
-        name: "decision.answer",
-        aliases: &[],
-    },
-    Operation {
-        name: "decision.attach",
-        aliases: &[],
-    },
-    Operation {
-        name: "decision.defer",
-        aliases: &[],
-    },
-    Operation {
-        name: "decision.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "decision.merge",
-        aliases: &[],
-    },
-    Operation {
-        name: "decision.register",
-        aliases: &[],
-    },
-    Operation {
-        name: "decision.withdraw",
-        aliases: &[],
-    },
-    Operation {
-        name: "diagnostics.cpu",
-        aliases: &[],
-    },
-    Operation {
-        name: "discuss.clear_next_question",
-        aliases: &["discuss.clear-next-question"],
-    },
-    Operation {
-        name: "discuss.goal_failed",
-        aliases: &["discuss.goal-failed"],
-    },
-    Operation {
-        name: "discuss.goal_pending",
-        aliases: &["discuss.goal-pending"],
-    },
-    Operation {
-        name: "discuss.goal_skipped",
-        aliases: &["discuss.goal-skipped"],
-    },
-    Operation {
-        name: "discuss.goal_started",
-        aliases: &["discuss.goal-started"],
-    },
-    Operation {
-        name: "discuss.park",
-        aliases: &[],
-    },
-    Operation {
-        name: "discuss.reject",
-        aliases: &[],
-    },
-    Operation {
-        name: "discuss.resolve",
-        aliases: &[],
-    },
-    Operation {
-        name: "discussion.create",
-        aliases: &[],
-    },
-    Operation {
-        name: "discussion.update",
-        aliases: &[],
-    },
-    Operation {
-        name: "errors.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.adopt",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.blocked",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.complete",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.continue",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.no_action",
-        aliases: &["execution.no-action"],
-    },
-    Operation {
-        name: "execution.rebind",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.release_prepared",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.reopen",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.repair",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.settle_delivered",
-        aliases: &[],
-    },
-    Operation {
-        name: "execution.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "feedback.create",
-        aliases: &[],
-    },
-    Operation {
-        name: "feedback.process",
-        aliases: &[],
-    },
-    Operation {
-        name: "feedback.retry",
-        aliases: &[],
-    },
-    Operation {
-        name: "feedback.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "fleet.disposition",
-        aliases: &[],
-    },
-    Operation {
-        name: "fleet.inventory",
-        aliases: &[],
-    },
-    Operation {
-        name: "fleet.orphan.terminate",
-        aliases: &[],
-    },
-    Operation {
-        name: "fleet.orphans",
-        aliases: &[],
-    },
-    Operation {
-        name: "github.budget",
-        aliases: &[],
-    },
-    Operation {
-        name: "handover.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "handover.save",
-        aliases: &[],
-    },
-    Operation {
-        name: "hook.doctor",
-        aliases: &[],
-    },
-    Operation {
-        name: "hook.health",
-        aliases: &[],
-    },
-    Operation {
-        name: "hook.register_codex_managed_hook_trust",
-        aliases: &["hook.register-codex-managed-hook-trust"],
-    },
-    Operation {
-        name: "hook.register_codex_managed_project_trust",
-        aliases: &["hook.register-codex-managed-project-trust"],
-    },
-    Operation {
-        name: "index.cancel",
-        aliases: &[],
-    },
-    Operation {
-        name: "index.rebuild",
-        aliases: &[],
-    },
-    Operation {
-        name: "index.repair",
-        aliases: &[],
-    },
-    Operation {
-        name: "index.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "intake.outcome.record",
-        aliases: &["intake.outcome-record"],
-    },
-    Operation {
-        name: "issue.cache.repair",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.close",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.comment",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.comments",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.create",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.edit",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.label",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.linked_prs",
-        aliases: &["issue.linked-prs"],
-    },
-    Operation {
-        name: "issue.monitor.assignment.read",
-        aliases: &[],
-    },
-    // Only the registered PM releases a member or writes areas.
-    Operation {
-        name: "issue.monitor.assignment.release",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.assignment.set_scope",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.config.set",
-        aliases: &["issue.monitor.config-set"],
-    },
-    Operation {
-        name: "issue.monitor.failover",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.first_order.propose",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.launch_now",
-        aliases: &["issue.monitor.launch-now"],
-    },
-    Operation {
-        name: "issue.monitor.outside_issue.ask",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.priority.move",
-        aliases: &["issue.monitor.priority-move"],
-    },
-    Operation {
-        name: "issue.monitor.priority.set",
-        aliases: &["issue.monitor.priority-set"],
-    },
-    Operation {
-        name: "issue.monitor.tiers",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.tiers.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.tier.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.profiles",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.profiles.set",
-        aliases: &["issue.monitor.profiles-set"],
-    },
-    Operation {
-        name: "issue.monitor.question.answer",
-        aliases: &["issue.monitor.question-answer"],
-    },
-    Operation {
-        name: "issue.monitor.questions",
-        aliases: &[],
-    },
-    // The operator's hand on the implementation queue: list what is queued,
-    // put an Issue in, take one out, and reorder what is left.
-    Operation {
-        name: "issue.monitor.queue.adopt",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.queue.demote",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.queue.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.queue.move",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.queue.push",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.queue.remove",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.quota_hold.clear",
-        aliases: &["issue.monitor.quota-hold.clear"],
-    },
-    Operation {
-        name: "issue.monitor.quota_hold.list",
-        aliases: &["issue.monitor.quota-hold.list"],
-    },
-    Operation {
-        name: "issue.monitor.reconcile",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.release_idle",
-        aliases: &["issue.monitor.release-idle"],
-    },
-    Operation {
-        name: "issue.monitor.requeue",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.recovery.record",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.review_verdict",
-        aliases: &["issue.monitor.review-verdict"],
-    },
-    Operation {
-        name: "issue.monitor.review_merged_evidence",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.schedule.assign",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.schedule.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.schedule.reassign",
-        aliases: &[],
-    },
-    // The source Session acknowledges its own verified saved checkpoint.
-    Operation {
-        name: "issue.monitor.switch.ack",
-        aliases: &[],
-    },
-    // The registered PM may cancel before the captured runtime is stopped.
-    Operation {
-        name: "issue.monitor.switch.cancel",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.switch.read",
-        aliases: &[],
-    },
-    // The registered PM requests a checkpointed switch to the next planned Issue.
-    Operation {
-        name: "issue.monitor.switch.request",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.start_gate.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.stop",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.verification.declare",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.wait",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.monitor.wait.invalidate",
-        aliases: &["issue.monitor.wait-invalidate"],
-    },
-    Operation {
-        name: "issue.reopen",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.settle",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.audit",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.create",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.edit",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.inspection.complete",
-        aliases: &["issue.spec.inspection-complete"],
-    },
-    Operation {
-        name: "issue.spec.lint",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.pull",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.rename",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.repair",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.spec.section",
-        aliases: &[],
-    },
-    Operation {
-        name: "issue.view",
-        aliases: &[],
-    },
-    Operation {
-        name: "memory.add",
-        aliases: &[],
-    },
-    Operation {
-        name: "metrics.landed",
-        aliases: &[],
-    },
-    Operation {
-        name: "mobile.disable",
-        aliases: &[],
-    },
-    Operation {
-        name: "mobile.list_devices",
-        aliases: &[],
-    },
-    Operation {
-        name: "mobile.restore_disabled",
-        aliases: &[],
-    },
-    Operation {
-        name: "mobile.revoke",
-        aliases: &[],
-    },
-    Operation {
-        name: "mobile.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "pane.close",
-        aliases: &["pane.stop"],
-    },
-    Operation {
-        name: "pane.health",
-        aliases: &[],
-    },
-    Operation {
-        name: "pane.layout.place",
-        aliases: &[],
-    },
-    Operation {
-        name: "pane.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "pane.name",
-        aliases: &[],
-    },
-    Operation {
-        name: "pane.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "pane.recover",
-        aliases: &[],
-    },
-    Operation {
-        name: "pane.send",
-        aliases: &[],
-    },
-    Operation {
-        name: "perf.startup",
-        aliases: &[],
-    },
-    Operation {
-        name: "perf.summary",
-        aliases: &[],
-    },
-    Operation {
-        name: "perf.violations",
-        aliases: &[],
-    },
-    Operation {
-        name: "plan.abort",
-        aliases: &[],
-    },
-    Operation {
-        name: "plan.complete",
-        aliases: &[],
-    },
-    Operation {
-        name: "plan.phase",
-        aliases: &[],
-    },
-    Operation {
-        name: "plan.start",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.agent.add",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.approval.revoke",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.approval.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.auto_start.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.conversation.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.forward",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.forward.offer",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.outcome.report",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.overall.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.overall.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.projects",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.summary.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.capabilities",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.loop_interval.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.operation.execute",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.peer.send",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.plan.apply",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.plan.receipts",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.plan.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.message.cancel",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.message.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.message.reply",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.message.send",
-        aliases: &["pm.pane.send"],
-    },
-    Operation {
-        name: "pm.request_tasks.apply",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.request_tasks.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.request_tasks.capture",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.request_tasks.sync",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.request_tasks.request_change",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.shared_work.change",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.team_work",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.team_work.change",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.branch_freshness.refresh",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.status.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.report.post",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.report.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.theme.delete",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.theme.record",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.theme.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.theme.link",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.theme.unlink",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.pause",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.resume",
-        aliases: &[],
-    },
-    Operation {
-        name: "pm.stop",
-        aliases: &["pm.deregister"],
-    },
-    Operation {
-        name: "pr.checks",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.close",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.auto_merge.enable",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.reopen",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.review.submit",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.comment",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.create",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.create_from_ci",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.current",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.edit",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.head_check",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.list",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.ready",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.review_threads",
-        aliases: &["pr.review-threads"],
-    },
-    Operation {
-        name: "pr.review_threads.reply_and_resolve",
-        aliases: &["pr.review-threads.reply-and-resolve"],
-    },
-    Operation {
-        name: "pr.reviews",
-        aliases: &[],
-    },
-    Operation {
-        name: "pr.update_branch",
-        aliases: &["pr.update-branch"],
-    },
-    Operation {
-        name: "pr.view",
-        aliases: &[],
-    },
-    Operation {
-        name: "project.clone",
-        aliases: &[],
-    },
-    Operation {
-        name: "project.environment_set.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "project.environment_set.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "project.execution.choose",
-        aliases: &[],
-    },
-    Operation {
-        name: "project.execution.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "project.open",
-        aliases: &[],
-    },
-    Operation {
-        name: "provider.reset",
-        aliases: &[],
-    },
-    Operation {
-        name: "provider.reset.proposals",
-        aliases: &[],
-    },
-    Operation {
-        name: "register.abort",
-        aliases: &[],
-    },
-    Operation {
-        name: "register.complete",
-        aliases: &[],
-    },
-    Operation {
-        name: "register.phase",
-        aliases: &[],
-    },
-    Operation {
-        name: "register.start",
-        aliases: &[],
-    },
-    Operation {
-        name: "release.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "release.metadata.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "release.update.defer",
-        aliases: &[],
-    },
-    Operation {
-        name: "repository.branch_protection.update",
-        aliases: &[],
-    },
-    Operation {
-        name: "repository.labels",
-        aliases: &[],
-    },
-    Operation {
-        name: "repository.required_checks.update",
-        aliases: &[],
-    },
-    Operation {
-        name: "repository.search",
-        aliases: &[],
-    },
-    Operation {
-        name: "repository.settings.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "search",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.agent_resource.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.autostart.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.autostart.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.board_auth.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.board_provider.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.machine.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.machine.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.notifications.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.notifications.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.system.read",
-        aliases: &[],
-    },
-    Operation {
-        name: "settings.system.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "update.apply_when_idle",
-        aliases: &[],
-    },
-    Operation {
-        name: "update.auto_apply.cancel",
-        aliases: &[],
-    },
-    Operation {
-        name: "update.download",
-        aliases: &[],
-    },
-    Operation {
-        name: "update.download.cancel",
-        aliases: &[],
-    },
-    Operation {
-        name: "update.restart_impact",
-        aliases: &[],
-    },
-    Operation {
-        name: "update.settings.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "update.settings.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "usage.claude_account.set",
-        aliases: &[],
-    },
-    Operation {
-        name: "usage.refresh",
-        aliases: &[],
-    },
-    Operation {
-        name: "verify.adjudicate",
-        aliases: &[],
-    },
-    Operation {
-        name: "verify.cancel",
-        aliases: &[],
-    },
-    Operation {
-        name: "verify.lease.acquire",
-        aliases: &["verify.lease-acquire"],
-    },
-    Operation {
-        name: "verify.lease.extend",
-        aliases: &["verify.lease-extend"],
-    },
-    Operation {
-        name: "verify.lease.hold",
-        aliases: &[],
-    },
-    Operation {
-        name: "verify.lease.release",
-        aliases: &["verify.lease-release"],
-    },
-    Operation {
-        name: "verify.lease.status",
-        aliases: &["verify.lease-status"],
-    },
-    Operation {
-        name: "verify.plan",
-        aliases: &[],
-    },
-    Operation {
-        name: "verify.run",
-        aliases: &[],
-    },
-    Operation {
-        name: "verify.status",
-        aliases: &[],
-    },
-    Operation {
-        name: "workflow.bypass",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.candidates",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.create",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.ensure",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.events_reconcile",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.join",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.project_prune",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.project_scan",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.projection_list",
-        aliases: &["workspace.projection-list"],
-    },
-    Operation {
-        name: "workspace.projection_prune",
-        aliases: &["workspace.projection-prune"],
-    },
-    Operation {
-        name: "workspace.receipt",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.reopen",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.repair_close_proof",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.close",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.store_consolidate",
-        aliases: &["workspace.store-consolidate"],
-    },
-    Operation {
-        name: "workspace.update",
-        aliases: &[],
-    },
-    Operation {
-        name: "workspace.work_prune",
-        aliases: &["workspace.work-prune"],
-    },
-    Operation {
-        name: "workspace.work_repair",
-        aliases: &[],
-    },
-    Operation {
-        name: "worktree.gc_build_artifacts",
-        aliases: &["worktree.gc-build-artifacts"],
-    },
-    Operation {
-        name: "worktree.remove_merged",
-        aliases: &["worktree.remove-merged"],
-    },
+    op("actions.cancel", &[], Change, Project, &["run_id"]),
+    op("actions.diagnostic.cancel", &[], Change, Project, &["request_id", "expected_run_id", "expected_revision"]),
+    op("actions.diagnostic.observe", &[], Change, Project, &["request_id|profile_id"]),
+    op("actions.diagnostic.policy.add", &[], Change, Project, &["request_id", "expected_token", "reason"]),
+    op("actions.diagnostic.policy.rollback", &[], Change, Project, &["request_id", "expected_token", "reason"]),
+    op("actions.diagnostic.policy.status", &[], Read, Project, &[]),
+    op("actions.diagnostic.request", &[], Change, Project, &["request_id", "profile_id", "expected_profile_digest"]),
+    op("actions.dispatch", &[], Change, Project, &["workflow", "ref"]),
+    op("actions.job_logs", &["actions.job-logs"], Read, Project, &["job_id"]),
+    op("actions.logs", &[], Read, Project, &["run_id"]),
+    op("actions.queued", &[], Read, Project, &[]),
+    op("actions.release_policy.add", &[], Change, Project, &["request_id", "expected_token", "reason"]),
+    op("actions.release_policy.rollback", &[], Change, Project, &["request_id", "expected_token", "reason"]),
+    op("actions.release_policy.status", &[], Read, Project, &[]),
+    op("actions.rerun", &[], Change, Project, &["run_id"]),
+    op("agent.backend.delete", &[], Delete, Machine, &["agent", "id"]),
+    op("agent.backend.list", &[], Read, Machine, &["agent"]),
+    op("agent.custom.delete", &[], Delete, Machine, &["agent_id"]),
+    op("agent.custom.list", &[], Read, Machine, &[]),
+    op("agent.registry.reconcile", &[], Change, Machine, &["expected_phase", "expected_registry_revision", "source_key", "expected_transaction_id", "expected_source_sha256", "action"]),
+    op("agent.registry.restore_closed_history", &[], Change, Machine, &[]),
+    op("agent.registry.restore_schema3", &[], Change, Machine, &[]),
+    op("agent.registry.restore_schema4", &[], Change, Machine, &[]),
+    op("agent.registry.restore_schema5", &[], Change, Machine, &[]),
+    op("agent.registry.status", &[], Read, Machine, &[]),
+    op("agent.tool.auto_update.set", &[], Change, Machine, &["enabled"]),
+    op("agent.tool.list", &[], Read, Machine, &[]),
+    op("agent.tool.maintain", &[], Change, Machine, &["agent_id", "action"]),
+    op("board.config.set", &[], Change, Project, &[]),
+    op("board.config.show", &["board.config-show"], Read, Project, &[]),
+    op("board.post", &[], Change, Project, &["body", "kind"]),
+    op("board.show", &[], Read, Project, &[]),
+    op("board.sync", &[], Change, Project, &[]),
+    op("branch.prune_merged", &["branch.prune-merged"], Delete, Project, &[]),
+    op("build.abort", &[], Change, Project, &["spec"]),
+    op("build.complete", &[], Change, Project, &["spec"]),
+    op("build.phase", &[], Change, Project, &["label", "spec"]),
+    op("build.start", &[], Change, Project, &["spec"]),
+    op("concern.create", &[], Change, Project, &["summary", "symptom_measurement", "baseline", "verification_predicate", "owner_issues"]),
+    op("concern.list", &[], Read, Project, &[]),
+    op("concern.measure", &[], Change, Project, &["id", "cycle_id", "measurement", "owner_progress"]),
+    op("concern.resolve", &[], Change, Project, &["id", "state"]),
+    op("concern.update", &[], Change, Project, &["id"]),
+    op("daemon.start", &[], Change, Project, &[]),
+    op("daemon.status", &[], Read, Project, &[]),
+    op("daemon.stop_seats", &[], Change, Project, &[]),
+    op("daemon.subscribe", &[], Read, Project, &["channels"]),
+    op("decision.answer", &[], Change, Project, &["answer", "id"]),
+    op("decision.attach", &[], Change, Project, &["id"]),
+    op("decision.defer", &[], Change, Project, &["id"]),
+    op("decision.list", &[], Read, Project, &[]),
+    op("decision.merge", &[], Change, Project, &["into"]),
+    op("decision.register", &[], Change, Project, &["kind", "target", "question", "materials"]),
+    op("decision.withdraw", &[], Change, Project, &["id", "gone", "subject", "reason"]),
+    op("diagnostics.cpu", &[], Read, Machine, &[]),
+    op("discuss.clear_next_question", &["discuss.clear-next-question"], Change, Project, &["proposal"]),
+    op("discuss.goal_failed", &["discuss.goal-failed"], Change, Project, &["proposal", "reason"]),
+    op("discuss.goal_pending", &["discuss.goal-pending"], Change, Project, &["condition", "proposal"]),
+    op("discuss.goal_skipped", &["discuss.goal-skipped"], Change, Project, &["proposal", "reason"]),
+    op("discuss.goal_started", &["discuss.goal-started"], Change, Project, &["proposal"]),
+    op("discuss.park", &[], Change, Project, &["proposal"]),
+    op("discuss.reject", &[], Change, Project, &["proposal"]),
+    op("discuss.resolve", &[], Change, Project, &["proposal"]),
+    op("discussion.create", &[], Change, Project, &["body", "category", "title"]),
+    op("discussion.update", &[], Change, Project, &["next", "summary", "title"]),
+    op("errors.list", &[], Read, Project, &[]),
+    op("execution.adopt", &[], Change, Project, &["reason"]),
+    op("execution.blocked", &[], Change, Project, &["reason"]),
+    op("execution.complete", &[], Change, Project, &[]),
+    op("execution.continue", &[], Change, Project, &["operation_id"]),
+    op("execution.no_action", &["execution.no-action"], Change, Project, &["reason"]),
+    op("execution.rebind", &[], Change, Project, &["previous_worktree"]),
+    op("execution.release_prepared", &[], Change, Project, &["issue|spec", "reason"]),
+    op("execution.reopen", &[], Change, Project, &["reason"]),
+    op("execution.repair", &[], Change, Project, &["reason"]),
+    op("execution.settle_delivered", &[], Change, Project, &["reason"]),
+    op("execution.status", &[], Read, Project, &[]),
+    op("feedback.create", &[], Change, Project, &["title", "kind", "operation", "refusal", "reproduction"]),
+    op("feedback.process", &[], Change, Project, &["id"]),
+    op("feedback.retry", &[], Change, Project, &["id"]),
+    op("feedback.status", &[], Read, Project, &["id"]),
+    op("fleet.disposition", &[], Change, Machine, &["targets"]),
+    op("fleet.inventory", &[], Read, Machine, &[]),
+    op("fleet.orphan.terminate", &[], Change, Machine, &["targets"]),
+    op("fleet.orphans", &[], Read, Machine, &[]),
+    op("github.budget", &[], Read, Machine, &[]),
+    op("handover.read", &[], Read, Project, &[]),
+    op("handover.save", &[], Change, Project, &["decisions", "state", "unfinished"]),
+    op("hook.doctor", &[], Read, Project, &[]).changes_with(&["repair"]),
+    op("hook.health", &[], Read, Project, &[]),
+    op("hook.register_codex_managed_hook_trust", &["hook.register-codex-managed-hook-trust"], Change, Machine, &[]),
+    op("hook.register_codex_managed_project_trust", &["hook.register-codex-managed-project-trust"], Change, Machine, &[]),
+    op("index.cancel", &[], Change, Project, &[]),
+    op("index.rebuild", &[], Change, Project, &[]),
+    op("index.repair", &[], Change, Project, &[]),
+    op("index.status", &[], Read, Project, &[]),
+    op("intake.outcome.record", &["intake.outcome-record"], Change, Project, &["kind"]),
+    op("issue.cache.repair", &[], Change, Project, &["number"]),
+    op("issue.close", &[], Change, Project, &["number"]),
+    op("issue.comment", &[], Change, Project, &["body", "number"]),
+    op("issue.comments", &[], Read, Project, &["number"]),
+    op("issue.create", &[], Change, Project, &["body", "title"]),
+    op("issue.edit", &[], Change, Project, &["number"]),
+    op("issue.label", &[], Change, Project, &["number", "action", "labels"]),
+    op("issue.linked_prs", &["issue.linked-prs"], Read, Project, &["number"]),
+    op("issue.monitor.assignment.read", &[], Read, Project, &[]),
+    op("issue.monitor.assignment.release", &[], Change, Project, &["reservation_id"]),
+    op("issue.monitor.assignment.set_scope", &[], Change, Project, &["areas", "reservation_id", "shared"]),
+    op("issue.monitor.config.set", &["issue.monitor.config-set"], Change, Project, &["allowed_labels|enabled|autonomous_mode|max_active|auto_close_merged_issues|launch_agent|update_drain"]),
+    op("issue.monitor.failover", &[], Change, Project, &["number", "reason"]),
+    op("issue.monitor.first_order.propose", &[], Change, Project, &["order"]),
+    op("issue.monitor.launch_now", &["issue.monitor.launch-now"], Change, Project, &["number"]),
+    op("issue.monitor.outside_issue.ask", &[], Change, Project, &["issue_number", "summary"]),
+    op("issue.monitor.priority.move", &["issue.monitor.priority-move"], Change, Project, &["number"]),
+    op("issue.monitor.priority.set", &["issue.monitor.priority-set"], Change, Project, &["issue_numbers"]),
+    op("issue.monitor.profiles", &[], Read, Project, &[]),
+    op("issue.monitor.profiles.set", &["issue.monitor.profiles-set"], Change, Project, &["profiles"]),
+    op("issue.monitor.question.answer", &["issue.monitor.question-answer"], Change, Project, &["answer", "handoff_id"]),
+    op("issue.monitor.questions", &[], Read, Project, &[]),
+    op("issue.monitor.queue.adopt", &[], Change, Project, &["terminal"]),
+    op("issue.monitor.queue.demote", &[], Change, Project, &["number"]),
+    op("issue.monitor.queue.list", &[], Read, Project, &[]),
+    op("issue.monitor.queue.move", &[], Change, Project, &["number", "position"]),
+    op("issue.monitor.queue.push", &[], Change, Project, &["numbers"]),
+    op("issue.monitor.queue.remove", &[], Change, Project, &["numbers"]),
+    op("issue.monitor.quota_hold.clear", &["issue.monitor.quota-hold.clear"], Change, Project, &["provider", "reason"]),
+    op("issue.monitor.quota_hold.list", &["issue.monitor.quota-hold.list"], Read, Project, &[]),
+    op("issue.monitor.reconcile", &[], Change, Project, &[]),
+    op("issue.monitor.release_idle", &["issue.monitor.release-idle"], Change, Project, &[]),
+    op("issue.monitor.requeue", &[], Change, Project, &["number", "reason"]),
+    op("issue.monitor.recovery.record", &[], Change, Project, &["body", "number", "recovered_at", "recovery_id"]),
+    op("issue.monitor.review_verdict", &["issue.monitor.review-verdict"], Change, Project, &["issue_number", "reviewed_sha", "verdict_raw"]),
+    op("issue.monitor.review_merged_evidence", &[], Change, Project, &["evidence_revision", "issue_number", "pr_number", "reviewed_sha"]),
+    op("issue.monitor.schedule.assign", &[], Change, Project, &["agent_member_id", "expected_queue_revision", "expected_roster_revision", "expected_schedule_revision", "issue_number"]),
+    op("issue.monitor.schedule.read", &[], Read, Project, &[]),
+    op("issue.monitor.schedule.reassign", &[], Change, Project, &["expected_queue_revision", "expected_roster_revision", "expected_schedule_revision", "issue_number", "source_member_id", "target_member_id"]),
+    op("issue.monitor.switch.ack", &[], Change, Project, &["board_entry_id", "head", "operation_id", "work_id"]),
+    op("issue.monitor.switch.cancel", &[], Change, Project, &["operation_id"]),
+    op("issue.monitor.switch.read", &[], Read, Project, &[]),
+    op("issue.monitor.switch.request", &[], Change, Project, &["expected_roster_revision", "member_id", "operation_id", "target_issue_number"]),
+    op("issue.monitor.start_gate.read", &[], Read, Project, &[]),
+    op("issue.monitor.status", &[], Read, Project, &[]),
+    op("issue.monitor.stop", &[], Change, Project, &["number", "reason"]),
+    op("issue.monitor.verification.declare", &[], Change, Project, &["number", "criteria"]),
+    op("issue.monitor.wait", &[], Change, Project, &["reason", "resume_condition"]),
+    op("issue.monitor.wait.invalidate", &["issue.monitor.wait-invalidate"], Change, Project, &["number", "reason"]),
+    op("issue.reopen", &[], Change, Project, &["number"]),
+    op("issue.settle", &[], Change, Project, &["criteria", "number"]),
+    op("issue.spec.audit", &[], Read, Project, &[]),
+    op("issue.spec.create", &[], Change, Project, &["body", "title"]),
+    op("issue.spec.edit", &[], Change, Project, &["body", "number", "section"]),
+    op("issue.spec.inspection.complete", &["issue.spec.inspection-complete"], Change, Project, &["number"]),
+    op("issue.spec.lint", &[], Read, Project, &["number"]),
+    op("issue.spec.list", &[], Read, Project, &[]),
+    op("issue.spec.pull", &[], Change, Project, &[]),
+    op("issue.spec.read", &[], Read, Project, &["number"]),
+    op("issue.spec.rename", &[], Change, Project, &["number", "title"]),
+    op("issue.spec.repair", &[], Change, Project, &["number"]),
+    op("issue.spec.section", &[], Read, Project, &["number", "section"]),
+    op("issue.view", &[], Read, Project, &["number"]),
+    op("memory.add", &[], Change, Project, &["context", "future_action", "learning", "title"]),
+    op("metrics.landed", &[], Read, Project, &[]),
+    op("mobile.disable", &[], Change, Machine, &[]),
+    op("mobile.list_devices", &[], Read, Machine, &[]),
+    op("mobile.restore_disabled", &[], Change, Machine, &["binding", "project"]),
+    op("mobile.revoke", &[], Delete, Machine, &["device_id"]),
+    op("mobile.status", &[], Read, Machine, &[]),
+    op("pane.close", &["pane.stop"], Change, Project, &["id"]),
+    op("pane.health", &[], Read, Project, &[]),
+    op("pane.layout.place", &[], Change, Project, &["id", "board_id", "lane_id"]),
+    op("pane.list", &[], Read, Project, &[]),
+    op("pane.name", &[], Change, Project, &[]),
+    op("pane.read", &[], Read, Project, &["id"]),
+    op("pane.recover", &[], Change, Project, &["started_after", "started_before"]),
+    op("pane.send", &[], Change, Project, &["text"]),
+    op("perf.startup", &[], Read, Machine, &[]),
+    op("perf.summary", &[], Read, Machine, &[]),
+    op("perf.violations", &[], Read, Machine, &[]),
+    op("plan.abort", &[], Change, Project, &["spec"]),
+    op("plan.complete", &[], Change, Project, &["spec"]),
+    op("plan.phase", &[], Change, Project, &["label", "spec"]),
+    op("plan.start", &[], Change, Project, &["spec"]),
+    op("pm.agent.add", &[], Change, Project, &["agent_id", "name"]),
+    op("pm.approval.revoke", &[], Change, Project, &["id"]),
+    op("pm.approval.status", &[], Read, Project, &[]),
+    op("pm.auto_start.set", &[], Change, Project, &["enabled"]),
+    op("pm.conversation.list", &[], Read, Project, &[]),
+    op("pm.forward", &[], Change, Machine, &["projects"]),
+    op("pm.forward.offer", &[], Change, Machine, &[]),
+    op("pm.outcome.report", &[], Change, Project, &["text"]),
+    op("pm.overall.set", &[], Change, Machine, &["enabled"]),
+    op("pm.overall.status", &[], Read, Machine, &[]),
+    op("pm.projects", &[], Read, Machine, &[]),
+    op("pm.summary.set", &[], Change, Project, &["text"]),
+    op("pm.capabilities", &[], Read, Project, &[]),
+    op("pm.loop_interval.set", &[], Change, Project, &["loop_interval_secs"]),
+    op("pm.operation.execute", &[], Change, Project, &["operation", "params"]),
+    op("pm.peer.send", &[], Change, Project, &["project", "kind", "text"]),
+    op("pm.plan.apply", &[], Change, Project, &["action", "expected_revision", "reason", "idempotency_key"]),
+    op("pm.plan.receipts", &[], Read, Project, &[]),
+    op("pm.plan.status", &[], Read, Project, &[]),
+    op("pm.message.cancel", &[], Change, Project, &["operation_id", "reason"]),
+    op("pm.message.read", &[], Read, Project, &[]),
+    op("pm.message.reply", &[], Change, Project, &["operation_id", "outcome"]),
+    op("pm.message.send", &["pm.pane.send"], Change, Project, &["id", "text"]),
+    op("pm.request_tasks.apply", &[], Change, Project, &["operation_id", "expected_revision", "reason", "action"]),
+    op("pm.request_tasks.read", &[], Read, Project, &[]),
+    op("pm.request_tasks.capture", &[], Change, Project, &["operation_id", "expected_revision", "reason", "provider", "conversation_id", "id", "prompt_sha256"]),
+    op("pm.request_tasks.sync", &[], Change, Project, &[]),
+    op("pm.request_tasks.request_change", &[], Change, Project, &["item", "seen", "action"]),
+    op("pm.shared_work.change", &[], Change, Project, &["issue", "action"]),
+    op("pm.status", &[], Read, Project, &[]),
+    op("pm.team_question", &[], Read, Project, &[]),
+    op("pm.team_question.change", &[], Change, Project, &["action"]),
+    op("pm.team_work", &[], Read, Project, &[]),
+    op("pm.team_work.change", &[], Change, Project, &["issue", "action"]),
+    op("pm.branch_freshness.refresh", &[], Change, Project, &[]),
+    op("pm.status.set", &[], Change, Project, &["items"]),
+    op("pm.report.post", &[], Change, Project, &["submission|kind"]),
+    op("pm.report.list", &[], Read, Project, &[]),
+    op("pm.theme.delete", &[], Delete, Project, &["number"]),
+    op("pm.theme.record", &[], Change, Project, &["original", "decision"]),
+    op("pm.theme.list", &[], Read, Project, &[]),
+    op("pm.theme.link", &[], Change, Project, &["issue", "theme"]),
+    op("pm.theme.unlink", &[], Change, Project, &["issue", "theme"]),
+    op("pm.pause", &[], Change, Project, &[]),
+    op("pm.resume", &[], Change, Project, &[]),
+    op("pm.stop", &["pm.deregister"], Change, Project, &[]),
+    op("pr.checks", &[], Read, Project, &["number"]),
+    op("pr.close", &[], Change, Project, &["number"]),
+    op("pr.auto_merge.enable", &[], Change, Project, &["number", "reviewed_head_sha"]),
+    op("pr.reopen", &[], Change, Project, &["number"]),
+    op("pr.review.submit", &[], Change, Project, &["number", "event"]),
+    op("pr.comment", &[], Change, Project, &["body", "number"]),
+    op("pr.create", &[], Change, Project, &["base", "body", "title"]),
+    op("pr.create_from_ci", &[], Change, Project, &["base", "head", "head_sha", "title", "body"]),
+    op("pr.current", &[], Read, Project, &[]),
+    op("pr.edit", &[], Change, Project, &["number", "base|title|body|add_labels"]),
+    op("pr.head_check", &[], Read, Project, &["base"]),
+    op("pr.list", &[], Read, Project, &[]),
+    op("pr.ready", &[], Change, Project, &["number"]),
+    op("pr.review_threads", &["pr.review-threads"], Read, Project, &["number"]),
+    op("pr.review_threads.reply_and_resolve", &["pr.review-threads.reply-and-resolve"], Change, Project, &["body", "number"]),
+    op("pr.reviews", &[], Read, Project, &["number"]),
+    op("pr.update_branch", &["pr.update-branch"], Change, Project, &["number"]),
+    op("pr.view", &[], Read, Project, &["number"]),
+    op("project.clone", &[], Change, Machine, &["url", "parent_path"]),
+    op("project.environment_set.read", &[], Read, Project, &[]),
+    op("project.environment_set.set", &[], Change, Project, &["name"]),
+    op("project.execution.choose", &[], Change, Project, &["choice", "expected_generation", "expected_revision", "operation_id"]),
+    op("project.execution.status", &[], Read, Project, &[]),
+    op("project.open", &[], Change, Machine, &["path"]),
+    op("provider.reset", &[], Change, Machine, &["provider", "window_id"]),
+    op("provider.reset.proposals", &[], Read, Machine, &[]),
+    op("register.abort", &[], Change, Project, &["spec"]),
+    op("register.complete", &[], Change, Project, &["spec"]),
+    op("register.phase", &[], Change, Project, &["label", "spec"]),
+    op("register.start", &[], Change, Project, &["spec"]),
+    op("release.status", &[], Read, Project, &[]).changes_with(&["ensure_release_pr"]),
+    op("release.metadata.set", &[], Change, Project, &["tag", "name|body|prerelease"]),
+    op("release.update.defer", &[], Change, Machine, &["version"]),
+    op("repository.branch_protection.update", &[], Change, Project, &["branch", "allow_force_pushes|required_conversation_resolution|enforce_admins|strict"]),
+    op("repository.labels", &[], Read, Project, &[]),
+    op("repository.required_checks.update", &[], Change, Project, &["branch", "add|remove"]),
+    op("repository.search", &[], Read, Machine, &["query"]),
+    op("repository.settings.set", &[], Change, Project, &[]),
+    op("search", &[], Read, Project, &["query"]),
+    op("settings.agent_resource.set", &[], Change, Machine, &["agent_resource"]),
+    op("settings.autostart.read", &[], Read, Machine, &[]),
+    op("settings.autostart.set", &[], Change, Machine, &["enabled"]),
+    op("settings.board_auth.read", &[], Read, Machine, &[]),
+    op("settings.board_provider.set", &[], Change, Machine, &["board_provider"]),
+    op("settings.machine.read", &[], Read, Machine, &[]),
+    op("settings.machine.set", &[], Change, Machine, &["terminal_shell|measurement_enabled|measurement_retention_days"]),
+    op("settings.notifications.read", &[], Read, Machine, &[]),
+    op("settings.notifications.set", &[], Change, Machine, &["settings"]),
+    op("settings.system.read", &[], Read, Machine, &[]),
+    op("settings.system.set", &[], Change, Machine, &["language|works_preview_lines"]),
+    op("update.apply_when_idle", &[], Change, Project, &["version"]),
+    op("update.auto_apply.cancel", &[], Change, Machine, &[]),
+    op("update.download", &[], Change, Machine, &["version"]),
+    op("update.download.cancel", &[], Change, Machine, &[]),
+    op("update.restart_impact", &[], Read, Project, &[]),
+    op("update.settings.set", &[], Change, Machine, &["auto_apply_updates"]),
+    op("update.settings.status", &[], Read, Machine, &[]),
+    op("usage.claude_account.set", &[], Change, Machine, &["enabled"]),
+    op("usage.refresh", &[], Change, Machine, &[]),
+    op("verify.adjudicate", &[], Change, Project, &["board_entry_id", "command", "record_id"]),
+    op("verify.cancel", &[], Change, Project, &["attempt_id", "reason"]),
+    op("verify.lease.acquire", &["verify.lease-acquire"], Change, Machine, &[]),
+    op("verify.lease.extend", &["verify.lease-extend"], Change, Machine, &["lease_id"]),
+    op("verify.lease.hold", &[], Change, Machine, &["control", "ttl_minutes"]),
+    op("verify.lease.release", &["verify.lease-release"], Change, Machine, &["lease_id"]),
+    op("verify.lease.status", &["verify.lease-status"], Read, Machine, &[]),
+    op("verify.plan", &[], Change, Project, &["commands|derive"]),
+    op("verify.run", &[], Change, Project, &[]),
+    op("verify.status", &[], Read, Project, &[]),
+    op("workflow.bypass", &[], Change, Project, &["mode"]),
+    op("workspace.candidates", &[], Read, Project, &[]),
+    op("workspace.create", &[], Change, Project, &["purpose"]),
+    op("workspace.ensure", &[], Change, Project, &["purpose"]),
+    op("workspace.events_reconcile", &[], Change, Project, &["reference"]),
+    op("workspace.join", &[], Change, Project, &["workspace_id"]),
+    op("workspace.project_prune", &[], Delete, Machine, &[]),
+    op("workspace.project_scan", &[], Read, Machine, &[]),
+    op("workspace.projection_list", &["workspace.projection-list"], Read, Project, &[]),
+    op("workspace.projection_prune", &["workspace.projection-prune"], Delete, Project, &[]),
+    op("workspace.receipt", &[], Read, Project, &["operation_id"]),
+    op("workspace.reopen", &[], Change, Project, &["observed_done_event_id", "reason"]),
+    op("workspace.repair_close_proof", &[], Change, Project, &["reason"]),
+    op("workspace.close", &[], Change, Project, &["work_id", "close_kind"]),
+    op("workspace.store_consolidate", &["workspace.store-consolidate"], Change, Project, &[]),
+    op("workspace.update", &[], Change, Project, &[]),
+    op("workspace.work_prune", &["workspace.work-prune"], Delete, Project, &[]),
+    op("workspace.work_repair", &[], Change, Project, &["work_id"]),
+    op("worktree.gc_build_artifacts", &["worktree.gc-build-artifacts"], Delete, Project, &[]),
+    op("worktree.remove_merged", &["worktree.remove-merged"], Delete, Project, &[]),
 ];
 
 /// Canonical spellings only — the names worth suggesting.
 pub fn canonical_names() -> impl Iterator<Item = &'static str> {
     OPERATIONS.iter().map(|operation| operation.name)
+}
+
+/// The operation `name` resolves to, by any of its spellings.
+pub fn find(name: &str) -> Option<&'static Operation> {
+    OPERATIONS
+        .iter()
+        .find(|operation| operation.name == name || operation.aliases.contains(&name))
 }
 
 /// Every spelling that resolves, aliases included.
@@ -1489,7 +610,281 @@ pub fn unknown_subcommand_message(unknown: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::{json, Map, Value};
+
     use super::*;
+
+    /// The parameters `operation` refuses to run without, asked of its parser:
+    /// each one it names as missing is given a value until nothing is missing.
+    /// The flag says whether the parser was satisfied in the end. Where it
+    /// wants a value this cannot guess, more may be required.
+    fn required_by_the_parser(operation: &str) -> (BTreeSet<String>, bool) {
+        use crate::cli::{json_envelope::parse_operation, CliParseError};
+        // `Err` is a refusal about something other than a missing parameter.
+        let missing = |params: &Map<String, Value>| {
+            let error = match parse_operation(operation, &Value::Object(params.clone())) {
+                Ok(_) => return Ok(None),
+                Err(error) => error,
+            };
+            if let CliParseError::MissingFlag(key) = error {
+                return Ok(Some((key.to_string(), true)));
+            }
+            let text = error.to_string();
+            let named = text.split_once("missing field `");
+            named
+                .and_then(|(_, rest)| rest.split('`').next())
+                .map(|key| Some((key.to_owned(), false)))
+                .ok_or(())
+        };
+        let mut params = Map::new();
+        let mut required = BTreeSet::new();
+        loop {
+            let (key, by_flag) = match missing(&params) {
+                Ok(None) => return (required, true),
+                Ok(Some((key, by_flag))) if required.insert(key.clone()) => (key, by_flag),
+                _ => return (required, false),
+            };
+            let guesses = [
+                json!("1"),
+                json!(1),
+                json!(["1"]),
+                json!([1]),
+                json!({}),
+                json!(true),
+            ];
+            let accepted = guesses.into_iter().any(|guess| {
+                params.insert(key.clone(), guess);
+                missing(&params).is_ok_and(|next| next.is_none_or(|(next, _)| next != key))
+            });
+            if !accepted {
+                // A name that comes from a decoder can also be a field inside
+                // a value given before, so an unanswered one proves nothing.
+                if !by_flag {
+                    required.remove(&key);
+                }
+                return (required, false);
+            }
+        }
+    }
+
+    /// Issue #9168 AC-5: the listed parameters are the ones the parser asks
+    /// for, so neither side changes alone.
+    #[test]
+    fn required_parameters_are_the_ones_the_parser_asks_for() {
+        // The calling session provides these.
+        const FROM_THE_SESSION: [&str; 2] = ["agent_session", "GWT_SESSION_ID"];
+        // The decision queue names everything that is missing at once.
+        const ASKED_LATER: &str = "decision.register";
+        let mut wrong = Vec::new();
+        for operation in OPERATIONS {
+            let (asked, satisfied) = required_by_the_parser(operation.name);
+            let listed: Vec<BTreeSet<&str>> = operation
+                .required
+                .iter()
+                .map(|name| name.split('|').collect())
+                .collect();
+            let asked: Vec<BTreeSet<&str>> = asked
+                .iter()
+                .filter(|name| !FROM_THE_SESSION.contains(&name.as_str()))
+                .map(|name| name.split('|').collect())
+                .collect();
+            let unlisted = asked
+                .iter()
+                .any(|asked| !listed.iter().any(|listed| asked.is_subset(listed)));
+            let unasked = satisfied && asked.len() != listed.len();
+            if unlisted || unasked && operation.name != ASKED_LATER {
+                wrong.push(format!(
+                    "{}: listed {listed:?}, asked {asked:?}",
+                    operation.name
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Issue #9168 AC-2/AC-3: what the hooks let through as a read before they
+    /// asked the catalog still is one, and so are the reads that list missed.
+    #[test]
+    fn known_reads_are_reads_by_every_spelling() {
+        use crate::cli::hook::workflow_policy::is_read_only_json_envelope_call;
+        const BEFORE: &[&str] = &[
+            "actions.diagnostic.policy.status",
+            "actions.job-logs",
+            "actions.job_logs",
+            "actions.logs",
+            "actions.queued",
+            "actions.release_policy.status",
+            "agent.registry.status",
+            "board.config-show",
+            "board.config.show",
+            "board.show",
+            "concern.list",
+            "daemon.status",
+            "decision.list",
+            "diagnostics.cpu",
+            "execution.continue",
+            "execution.status",
+            "feedback.status",
+            "fleet.inventory",
+            "fleet.orphans",
+            "github.budget",
+            "hook.health",
+            "index.status",
+            "issue.comments",
+            "issue.linked-prs",
+            "issue.linked_prs",
+            "issue.monitor.profiles",
+            "issue.monitor.status",
+            "issue.spec.audit",
+            "issue.spec.list",
+            "issue.spec.read",
+            "issue.spec.section",
+            "issue.view",
+            "pane.health",
+            "pane.list",
+            "pane.read",
+            "perf.startup",
+            "perf.summary",
+            "perf.violations",
+            "pm.approval.status",
+            "pm.capabilities",
+            "pm.conversation.list",
+            "pm.overall.status",
+            "pm.plan.status",
+            "pm.projects",
+            "pm.report.list",
+            "pm.request_tasks.read",
+            "pm.status",
+            "pm.theme.list",
+            "pr.checks",
+            "pr.current",
+            "pr.head_check",
+            "pr.list",
+            "pr.review-threads",
+            "pr.review_threads",
+            "pr.reviews",
+            "pr.view",
+            "project.execution.status",
+            "search",
+            "update.settings.status",
+            "workspace.candidates",
+            "workspace.projection-list",
+            "workspace.projection_list",
+            "workspace.receipt",
+        ];
+        const MISSED: &[&str] = &[
+            "errors.list",
+            "issue.monitor.assignment.read",
+            "issue.monitor.questions",
+            "issue.monitor.queue.list",
+            "issue.monitor.schedule.read",
+            "issue.monitor.switch.read",
+            "release.status",
+            "verify.lease.status",
+            "verify.status",
+        ];
+        for name in BEFORE.iter().chain(MISSED) {
+            assert!(is_read_only_json_envelope_call(name, None), "{name}");
+        }
+        for operation in OPERATIONS {
+            for alias in operation.aliases {
+                assert_eq!(find(alias), Some(operation), "{alias}");
+            }
+        }
+        assert_eq!(find("no.such.operation"), None);
+        assert!(!is_read_only_json_envelope_call("no.such.operation", None));
+    }
+
+    /// Issue #9168 AC-4: nothing that writes passes as a read. The names say
+    /// what an operation does, so a row that contradicts its own name fails.
+    #[test]
+    fn nothing_that_writes_passes_as_a_read() {
+        use crate::cli::hook::workflow_policy::is_read_only_json_envelope_call;
+        const WRITING: &str = "abort ack acquire add adopt adjudicate answer apply approve ask assign attach \
+            blocked bypass cancel capture choose clear clone close comment complete continue create declare defer \
+            delete demote disable dispatch disposition download edit enable ensure execute extend failover \
+            forward hold invalidate join label link maintain merge move name offer open park pause phase place \
+            post process propose prune push ready rebind rebuild reconcile record recover register reject \
+            release remove rename reopen repair reply request requeue rerun reset resolve restore resume retry \
+            revoke rollback run save send set settle start stop submit sync take terminate unlink update withdraw";
+        let writing: BTreeSet<&str> = WRITING.split_whitespace().collect();
+        for operation in OPERATIONS {
+            let verb = operation.name.rsplit('.').next().unwrap();
+            let verb = verb.split('_').next().unwrap();
+            let writes = writing.contains(verb);
+            if operation.class == Class::Read {
+                assert!(!writes, "{} is listed as a read", operation.name);
+            } else {
+                // One known way out of the states the hooks report.
+                assert_eq!(
+                    is_read_only_json_envelope_call(operation.name, None),
+                    operation.name == "execution.continue",
+                    "{}",
+                    operation.name
+                );
+            }
+            let removes = ["delete", "prune", "remove"].contains(&verb);
+            assert!(
+                !removes || operation.class == Class::Delete || operation.name.contains(".queue."),
+                "{} removes something",
+                operation.name
+            );
+            assert!(
+                operation.changes_with.is_empty() || operation.class == Class::Read,
+                "{} always writes",
+                operation.name
+            );
+        }
+        // A reading operation that this call makes write.
+        for (operation, switch) in [
+            ("release.status", "ensure_release_pr"),
+            ("hook.doctor", "repair"),
+        ] {
+            for off in [json!({}), json!({switch: false}), json!({switch: null})] {
+                assert!(
+                    is_read_only_json_envelope_call(operation, Some(&off)),
+                    "{off}"
+                );
+            }
+            for on in [
+                json!({switch: true}),
+                json!({switch: "true"}),
+                json!({switch: 1}),
+            ] {
+                assert!(
+                    !is_read_only_json_envelope_call(operation, Some(&on)),
+                    "{on}"
+                );
+            }
+        }
+    }
+
+    /// The screen operations declare the same twice, for the running gwt and
+    /// for the PM. The two never disagree.
+    #[test]
+    fn the_catalog_agrees_with_the_screen_operations() {
+        use crate::host_operations::{Access, Reach, TABLE};
+        for screen in TABLE {
+            let listed = find(screen.name).expect("listed");
+            assert_eq!(
+                listed.class == Class::Read,
+                screen.access == Access::Read,
+                "{}",
+                screen.name
+            );
+            assert_eq!(
+                listed.scope == Scope::Machine,
+                screen.reach == Reach::Machine,
+                "{}",
+                screen.name
+            );
+        }
+        for name in gwt_core::pm_authorization::ADMINISTRATION {
+            assert_ne!(find(name).unwrap().class, Class::Read, "{name}");
+        }
+    }
 
     /// The anti-drift guard. `json_envelope.rs` dispatches on string literals
     /// in one `match`; this reads those literals back out of the source and

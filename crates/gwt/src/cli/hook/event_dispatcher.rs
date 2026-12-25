@@ -9,10 +9,11 @@ use std::{path::Path, time::Instant};
 
 use super::{
     action_obligation_stop_check, autonomous_question_guard, board_reminder, diagnostics,
-    execution_control_stop_check, pm_loop_stop_check, skill_build_spec_stop_check,
-    skill_discussion_stop_check, skill_plan_spec_stop_check, skill_register_spec_stop_check,
-    work_event_settlement_stop_check, workflow_policy, workspace_identity, GwtSessionId,
-    HookAgentSessionId, HookError, HookOutput, IntentBoundaryEvent, RawHookEvent,
+    execution_control_stop_check, pm_loop_stop_check, pm_question_guard,
+    skill_build_spec_stop_check, skill_discussion_stop_check, skill_plan_spec_stop_check,
+    skill_register_spec_stop_check, work_event_settlement_stop_check, workflow_policy,
+    workspace_identity, GwtSessionId, HookAgentSessionId, HookError, HookOutput,
+    IntentBoundaryEvent, RawHookEvent,
 };
 use crate::discussion_resume::{
     load_pending_goal, load_pending_goal_from_worktree_files, PendingDiscussionGoal,
@@ -88,7 +89,9 @@ fn handle_with_observation(
         "UserPromptSubmit" => {
             handle_user_prompt_submit(event, input, worktree_root, is_pm, completion)
         }
-        "PreToolUse" => handle_pre_tool_use(event, input, completion),
+        "PreToolUse" => {
+            handle_pre_tool_use(event, input, worktree_root, current_session, completion)
+        }
         "PostToolUse" => handle_post_tool_use(event, input, completion),
         "Stop" => handle_stop(event, input, worktree_root, current_session, completion),
         other => Err(HookError::InvalidEvent(other.to_string())),
@@ -738,6 +741,8 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
 fn handle_pre_tool_use(
     event: &str,
     input: &str,
+    worktree_root: &Path,
+    current_session: Option<&str>,
     completion: Option<&super::runtime_state::HookCompletionContext>,
 ) -> Result<HookOutput, HookError> {
     // Issue #3478 (FR-025): the question guard runs before every other policy.
@@ -749,6 +754,13 @@ fn handle_pre_tool_use(
     })?;
     if question_guard != HookOutput::Silent {
         return Ok(question_guard);
+    }
+    // Issue #9174: refused at the same point, for the same reason.
+    let pm_question = run_step(event, "pm-question-guard", || {
+        pm_question_guard::handle_with_input(input, worktree_root, current_session)
+    })?;
+    if pm_question != HookOutput::Silent {
+        return Ok(pm_question);
     }
     let output = run_step(event, "workflow-policy", || {
         workflow_policy::handle_with_input(input)
@@ -2790,6 +2802,63 @@ mod tests {
             .expect("PreToolUse output");
 
         assert_eq!(output, HookOutput::Silent);
+    }
+
+    /// Issue #9174 AC-1/AC-2: a registered PM is refused before its provider
+    /// opens the screen and gets the call that registers the question. Any
+    /// other session of the same worktree keeps the screen.
+    #[test]
+    fn pre_tool_use_turns_a_pm_question_into_a_decision() {
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let worktree = gwt_core::paths::gwt_projects_dir().join("0123456789abcdef/pm/worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        init_git_repo(&worktree);
+        register_pm(&worktree, "pm-a");
+        let runtime_path = home.path().join("runtime.json");
+        let before = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Idle);
+        before.save(&runtime_path).unwrap();
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "pm-a");
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+        let _autonomous =
+            ScopedEnvOverride::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
+        for tool in ["AskUserQuestion", "request_user_input"] {
+            let input = serde_json::json!({
+                "tool_name": tool,
+                "tool_input": {"questions": [{"question": "Ship today?",
+                    "options": [{"label": "Ship"}, {"label": "Wait"}]}]}
+            })
+            .to_string();
+            let refused = handle_with_input("PreToolUse", &input, &worktree, Some("pm-a")).unwrap();
+            assert_eq!(
+                refused.summary(),
+                crate::cli::hook::pm_question_guard::PM_QUESTION_SUMMARY
+            );
+            let detail = refused.permission_decision_reason();
+            for part in ["decision.register", "Ship today?", "recommendation"] {
+                assert!(detail.contains(part), "{part}: {detail}");
+            }
+            assert_eq!(
+                gwt_agent::SessionRuntimeState::load(&runtime_path).unwrap(),
+                before,
+                "a refused question is no accepted tool start"
+            );
+            for other in [Some("someone-else"), None] {
+                assert_eq!(
+                    super::super::pm_question_guard::handle_with_input(&input, &worktree, other)
+                        .unwrap(),
+                    HookOutput::Silent
+                );
+            }
+        }
     }
 
     #[test]
