@@ -1644,6 +1644,7 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         recommendation: Some("Keep JSON".into()),
         reason: None,
         session_id: Some(session_id.into()),
+        from_pm: false,
     }
 }
 
