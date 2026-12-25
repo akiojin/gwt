@@ -143,10 +143,16 @@ impl OwnerSavedSessionRestore {
             code: "restore_launch_failed".into(),
             remove_placeholder: false,
             source_session_id: self.source.id.clone(),
-            retryable: true,
+            retryable: restore_failure_is_retryable(detail),
         });
         serde_json::json!({"restore_refusal":refusal})
     }
+}
+
+/// Issue #8623: a PM whose conversation cannot resume starts a new one, but
+/// only for a refusal that says a retry would not help.
+fn restore_failure_is_retryable(detail: &str) -> bool {
+    !crate::account_switch::refuses_conversation_account(detail)
 }
 
 pub(crate) fn mark_restore_source_completed_exact(
@@ -311,7 +317,8 @@ pub(crate) fn finish_owner_restore_failure(
         restore.pm_prior_assignment = None;
     }
     if restore.refusal.is_none() {
-        restore.refuse("restore_launch_failed", detail, true);
+        let retryable = restore_failure_is_retryable(detail);
+        restore.refuse("restore_launch_failed", detail, retryable);
         if restore.launch_started
             && restore.origin == gwt_agent::SessionLaunchOrigin::AutomaticRestore
         {
