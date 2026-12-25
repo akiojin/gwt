@@ -1287,6 +1287,7 @@ pub(crate) use gui_slice::GuiSliceBudget;
 mod seat_wait;
 mod session_history;
 mod side_list;
+mod task_notes;
 pub(crate) mod terminal_convergence;
 mod title_sync;
 mod ui_trace;
@@ -12312,6 +12313,7 @@ impl AppRuntime {
             | FrontendEvent::RestartWedgedOwner { .. }
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
+            | FrontendEvent::LoadTaskNotes { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -13750,6 +13752,10 @@ impl AppRuntime {
             } => self.load_session_work_events(
                 context, client_id, request_id, session_id, work_id, before,
             ),
+            FrontendEvent::LoadTaskNotes {
+                request_id,
+                issue_number,
+            } => self.load_task_notes_events(context, client_id, request_id, issue_number),
             FrontendEvent::ContinueSession {
                 operation_id,
                 session_id,

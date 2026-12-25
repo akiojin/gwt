@@ -968,6 +968,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadHomeSessions { .. }
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
+        | FrontendEvent::LoadTaskNotes { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadFinishedWork { .. }
         | FrontendEvent::LoadThemes { .. }
