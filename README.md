@@ -1938,6 +1938,14 @@ change with `pm.request_tasks.request_change`; the machine that holds the Task
 applies it once, or refuses it if the Task has changed since it was read.
 `pm.request_tasks.sync` exchanges immediately.
 
+The same setting also shows what each machine is doing on which Issue: its
+state, tool, branch and pull request, under `work` in the same reply. The
+claim on the Issue still decides which machine may work. To continue stopped
+work elsewhere, push its branch, offer it with `pm.shared_work.change`
+(`{"issue":123,"action":{"kind":"hand_over","to":"<machine id>"}}`), and answer
+it on the other machine with `accept` or `decline`. The other machine becomes
+the holder when it starts the Issue and takes the claim.
+
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
 Task, even if the source is marked `standing`. The language
