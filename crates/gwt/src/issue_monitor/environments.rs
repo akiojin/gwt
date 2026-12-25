@@ -491,8 +491,19 @@ impl IssueMonitorPrefs {
     /// Why each of the project's tools cannot start this Issue now; empty when
     /// one can. The level is never changed instead.
     pub fn unavailable_tools_reason(&self, issue_number: u64) -> String {
+        self.tools_for_issue(issue_number)
+            .into_iter()
+            .map(|(_, reason)| reason)
+            .collect::<Option<Vec<_>>>()
+            .map(|reasons| reasons.join("; "))
+            .unwrap_or_default()
+    }
+
+    /// The project's tools in the order they are tried, each with why it
+    /// cannot start this Issue now.
+    pub fn tools_for_issue(&self, issue_number: u64) -> Vec<(String, Option<String>)> {
         let Ok(store) = execution_environments::load() else {
-            return String::new();
+            return Vec::new();
         };
         let mut work = self.work_to_start(Some(&store), issue_number, None);
         let now = gwt_core::timestamp::UtcTimestamp::now();
@@ -509,11 +520,10 @@ impl IssueMonitorPrefs {
         }
         let places = self.places(&store, tools.clone(), work.level, false, |_| true);
         let known = tools.iter().any(|tool| has_levels(tool));
-        let mut reasons = Vec::new();
-        for tool in &tools {
+        let reason = |tool: &String| {
             let name = gwt_agent::resolve_agent_id(tool)
                 .map_or(tool.clone(), |agent| agent.display_name().to_string());
-            let reason = level_unavailable(tool, work.level)
+            level_unavailable(tool, work.level)
                 .or_else(|| {
                     (has_levels(tool) != known)
                         .then(|| format!("{name} chooses its own model, so its level is unknown"))
@@ -537,13 +547,12 @@ impl IssueMonitorPrefs {
                             room.left
                         )
                     })
-                });
-            match reason {
-                Some(reason) => reasons.push(reason),
-                None => return String::new(),
-            }
-        }
-        reasons.join("; ")
+                })
+        };
+        tools
+            .iter()
+            .map(|tool| (tool.clone(), reason(tool)))
+            .collect()
     }
 
     pub(crate) fn environment_allows_tool(&self, tool: &str) -> bool {

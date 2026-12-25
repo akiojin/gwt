@@ -25,7 +25,7 @@ const ADVISORY_DELAY_MS = 280;
 // The rail names the steps, gwt the phases it can go back to.
 const STEP_PHASES = { path: "path", setup: "settings", runtime: "runtime", start: "confirm",
   // The three stages of a launch on an Issue.
-  assignee: "settings", plan: "runtime", confirm: "confirm" };
+  tool: "settings", plan: "runtime", confirm: "confirm" };
 
 const METHOD_GROUPS = [
   { id: "recommended", title: "Recommended", copy: "Best next step for the current state." },
@@ -93,14 +93,6 @@ function speedOf(wizard) {
   return { options, selected: wizard.codex_speed || "off", unavailable };
 }
 
-function membersOf(wizard) {
-  if (!wizard.issue_monitor_pool) return null;
-  const options = [...(wizard.agent_member_options || [])], selected = wizard.selected_agent_member_id || "";
-  if (!options.some(member => member.value === selected))
-    options.push({ value: selected, label: selected ? `${selected} · Unavailable member` : "Select a registered member…" });
-  return { options, selected, explanation: options.find(member => member.value === selected)?.description || "" };
-}
-
 function runtimeOf(wizard, confirmation, confirm, setup) {
   const service = Boolean(wizard.show_docker_service && wizard.docker_service_options?.length);
   const lifecycle = Boolean(wizard.show_docker_lifecycle && wizard.docker_lifecycle_options?.length);
@@ -166,7 +158,7 @@ function launchWizardView(state) {
     // The picker opened on its own also says that the branches are still being fetched.
     branches: picker || starts && candidates.length ? candidates.map(value => ({ value, label: branchLabel(value) })) : null,
     branch: (settings || plan === "plan") && wizard.show_branch_controls !== false ? { draft: state.branch.draft } : null,
-    speed: speedOf(wizard), members: membersOf(wizard), runtime: runtimeOf(wizard, confirmation, confirm, setup),
+    speed: speedOf(wizard), runtime: runtimeOf(wizard, confirmation, confirm, setup),
   };
 }
 

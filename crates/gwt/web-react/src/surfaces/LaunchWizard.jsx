@@ -120,27 +120,17 @@ const Branches = ({ branches, actions }) => (
   </Section>
 );
 
-const Personality = ({ agent }) => agent.personality ? (
-  <div className="assignee-traits">
-    <span className="assignee-trait assignee-trait--personality">Personality <b>{agent.personality}</b></span>
-  </div>
-) : null;
-
-const Assignees = ({ plan, send }) => <>
+const IssueTool = ({ plan, send }) => <>
   <Section title="Issue" copy="The work this launch starts.">
     <div className="launch-static-value issue-plan-issue">#{plan.issue_number}</div>
   </Section>
-  <Section title="Assignee candidates" copy="Registered agents in roster order. The first one that can take the launch is chosen; pick another to change it.">
-    <div className="start-method-list assignee-list">{(plan.assignees || []).map(agent => (
-      <button key={agent.agent_member_id} type="button" className={`start-method-button assignee-option${agent.selected ? " selected" : ""}`}
-        data-agent-member-id={agent.agent_member_id} disabled={agent.available !== true} aria-pressed={Boolean(agent.selected)}
-        onClick={() => { if (!agent.selected) send({ kind: "set_agent_member", agent_member_id: agent.agent_member_id }); }}>
-        <div className="start-method-head">
-          <div className="start-method-title">{agent.name}</div>
-          {agent.selected ? <div className="start-method-badge">Assignee</div> : null}
-        </div>
-        <div className="start-method-summary">{agent.status || ""}</div>
-        <Personality agent={agent} />
+  <Section title="Tool" copy="gwt picks the tool that has room, and the model for this work. Choose one yourself only when you need it.">
+    <div className="start-method-list" role="group" aria-label="Tool">{(plan.tools || []).map(tool => (
+      <button key={tool.tool || ""} type="button" className={`start-method-button issue-tool-option${tool.selected ? " selected" : ""}`}
+        data-issue-tool={tool.tool || ""} disabled={tool.available !== true} aria-pressed={Boolean(tool.selected)}
+        onClick={() => { if (!tool.selected) send({ kind: "set_issue_tool", tool: tool.tool ?? null }); }}>
+        <div className="start-method-title">{tool.name}</div>
+        <div className="start-method-summary">{tool.status || ""}</div>
       </button>))}</div>
   </Section>
 </>;
@@ -148,26 +138,26 @@ const Assignees = ({ plan, send }) => <>
 function Environment({ environment }) {
   return (
     <div className="launch-note launch-environment" role="note" data-priority={environment.priority ? String(environment.priority) : ""}>
-      <div className="launch-environment__title">{`Execution environment · ${environment.name || ""}`}</div>
+      <div className="launch-environment__title">{`Account · ${environment.name || ""}`}</div>
       <div className="launch-environment__detail">{environment.note || ""}</div>
       {(environment.skipped || []).map(skipped => (
         <div key={skipped.priority} className="launch-environment__skipped">{`${skipped.priority}. ${skipped.name} — ${skipped.reason}`}</div>))}
-      <div className="launch-environment__detail">Execution environments are tried in the order of this project's list.</div>
+      <div className="launch-environment__detail">Accounts are tried in the order of this project's list.</div>
     </div>
   );
 }
 
 function Plan({ plan, environment, fixedBranch, actions }) {
-  const agent = (plan.assignees || []).find(candidate => candidate.selected);
+  const tool = (plan.tools || []).find(candidate => candidate.selected);
   return <>
-    <Section title="Assignee" copy="The agent this launch starts as.">
-      <div className="launch-note issue-plan-assignee">
-        <div className="launch-environment__title">{agent ? agent.name : "No agent assigned"}</div>
-        {agent ? <Personality agent={agent} /> : null}
+    <Section title="Tool" copy="What this launch starts.">
+      <div className="launch-note issue-plan-tool">
+        <div className="launch-environment__title">{tool ? tool.name : "No tool"}</div>
+        {tool?.status ? <div className="launch-environment__detail">{tool.status}</div> : null}
       </div>
-      <button type="button" className="wizard-button issue-plan-change-assignee" onClick={() => actions.goto("settings")}>Change assignee</button>
+      <button type="button" className="wizard-button issue-plan-change-tool" onClick={() => actions.goto("settings")}>Change tool</button>
     </Section>
-    {environment ? <Section title="Execution environment" copy="Decided by the order of this project's list."><Environment environment={environment} /></Section> : null}
+    {environment ? <Section title="Account" copy="Decided by the order of this project's list."><Environment environment={environment} /></Section> : null}
     <Section title="Plan" copy="What this launch sets up. Where the session runs is chosen below.">
       <Grid>
         {fixedBranch ? <LaunchField label="Branch" wide className="issue-plan-branch">
@@ -230,13 +220,8 @@ function Model({ wizard: w, send }) {
   return null;
 }
 
-const Agent = ({ wizard: w, speed, members, send }) => <>
-  {members ? <>
-    <LaunchSelect label="Agent" options={members.options} value={members.selected} onChange={value => send({ kind: "set_agent_member", agent_member_id: value })}>
-      {members.explanation ? <Help>{members.explanation}</Help> : null}
-    </LaunchSelect>
-    <LaunchField label="Tool"><Note>{w.selected_agent_id || "Unavailable tool"}</Note></LaunchField>
-  </> : <LaunchChoice label="Agent" options={w.agent_options || []} value={w.selected_agent_id} onChange={value => send({ kind: "set_agent", agent_id: value })} />}
+const Agent = ({ wizard: w, speed, send }) => <>
+  <LaunchChoice label="Agent" options={w.agent_options || []} value={w.selected_agent_id} onChange={value => send({ kind: "set_agent", agent_id: value })} />
   <Model wizard={w} send={send} />
   {w.model_fallback_notice ? <LaunchField label="Model changed" wide><Note>{w.model_fallback_notice}</Note></LaunchField> : null}
   {speed ? <LaunchChoice label="Speed" options={speed.options} value={speed.selected} onChange={value => send({ kind: "set_codex_speed", speed: value })}>
@@ -274,12 +259,12 @@ const PoolImpact = ({ impact }) => (
   </div>
 );
 
-const Launch = ({ wizard: w, speed, members, send }) => (
+const Launch = ({ wizard: w, speed, send }) => (
   <Section title="Launch" copy="Choose what to launch on the selected branch.">
     <Grid>
       <LaunchChoice label="Target" options={w.launch_target_options || []} value={w.selected_launch_target}
         onChange={value => send({ kind: "set_launch_target", target: value === "shell" ? "shell" : "agent" })} />
-      {w.show_agent_settings ? <Agent wizard={w} speed={speed} members={members} send={send} />
+      {w.show_agent_settings ? <Agent wizard={w} speed={speed} send={send} />
         : <LaunchField label="Shell" wide><Note>Open a plain shell in the selected branch and runtime.</Note></LaunchField>}
       {w.show_windows_shell ? <LaunchChoice label="Shell" options={w.windows_shell_options || []} value={w.selected_windows_shell}
         onChange={shell => send({ kind: "set_windows_shell", shell })} /> : null}
@@ -289,7 +274,7 @@ const Launch = ({ wizard: w, speed, members, send }) => (
       {w.safety_hooks_notice ? <SafetyHooks notice={w.safety_hooks_notice} /> : null}
       {w.issue_monitor_pool_impact ? <PoolImpact impact={w.issue_monitor_pool_impact} /> : null}
       {/* The settings of the scheduler are saved as shown, so they carry no such note. */}
-      {w.issue_monitor_pool ? null : <Help className=" launch-override-note">Model, reasoning and speed chosen here apply to this launch only. They take priority over the execution environment's settings, and the agent's saved traits stay as they are.</Help>}
+      {w.issue_monitor_pool ? null : <Help className=" launch-override-note">Model, reasoning and speed chosen here apply to this launch only. They take priority over the account's settings, which stay as they are.</Help>}
       {w.execution_environment ? <Environment environment={w.execution_environment} /> : null}
     </> : null}
   </Section>
@@ -323,7 +308,7 @@ const OpenCode = ({ wizard: w, send }) => (
 );
 
 const PoolOrder = ({ summary }) => summary ? (
-  <div className="launch-note launch-agent-sets__order" role="note">{`The first member in the list fixes the launch tool. Only selected members using that tool are tried in order. If none is available, new launches wait; tools never switch automatically. After saving: ${summary}`}</div>
+  <div className="launch-note launch-agent-sets__order" role="note">{`The first entry fixes the tool. Only entries with that tool are tried, in order. If none is available, new launches wait; tools never switch automatically. After saving: ${summary}`}</div>
 ) : null;
 
 // One set of settings for each candidate, in the order they are tried. gwt
@@ -366,7 +351,7 @@ function Sets({ pool, send, children }) {
 function Settings({ view, send }) {
   const w = view.wizard;
   const forms = <>
-    <Launch wizard={w} speed={view.speed} members={view.members} send={send} />
+    <Launch wizard={w} speed={view.speed} send={send} />
     {w.show_hermes_options ? <Hermes wizard={w} send={send} /> : null}
     {w.show_opencode_options ? <OpenCode wizard={w} send={send} /> : null}
   </>;
@@ -412,7 +397,7 @@ function Body({ view, actions }) {
             </Section> : null}
             {view.methods ? <StartMethods groups={view.methods} blocked={view.blocked} actions={actions} /> : null}
             {view.branches ? <Branches branches={view.branches} actions={actions} /> : null}
-            {plan === "assignee" ? <Assignees plan={w.issue_plan} send={send} /> : null}
+            {plan === "tool" ? <IssueTool plan={w.issue_plan} send={send} /> : null}
             {plan === "plan" ? <Plan plan={w.issue_plan} environment={w.execution_environment} fixedBranch={w.show_branch_controls === false} actions={actions} /> : null}
             {view.branch ? <Branch wizard={w} draft={view.branch.draft} actions={actions} /> : null}
             {view.settings ? <Settings view={view} send={send} /> : null}

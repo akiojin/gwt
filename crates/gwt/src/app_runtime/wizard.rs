@@ -1597,37 +1597,25 @@ impl AppRuntime {
                 ))
                 .ok()
                 .and_then(|prefs| prefs.agent_roster);
-            view.agent_member_options = roster
+            // Nobody registers an agent, so the form offers the tools and
+            // finds the place for the one that is chosen (work-slots FR-001).
+            let tools: Vec<_> = roster
                 .iter()
                 .flat_map(|roster| &roster.members)
-                .map(|member| gwt::LaunchWizardOptionView {
-                    value: member.agent_member_id.clone(),
-                    label: format!(
-                        "{} ({})",
-                        member.name,
-                        member.agent_id.as_deref().unwrap_or("unavailable")
-                    ),
-                    description: Some(format!(
-                        "{} · {}",
-                        member.agent_id.as_deref().unwrap_or("Tool unavailable"),
-                        if !member.implementation_eligible() {
-                            "Configured or reserved as PM; unavailable for implementation"
-                        } else if member.assignment.is_some() {
-                            "Busy; launches wait"
-                        } else {
-                            "Available"
-                        }
-                    )),
-                    color: None,
-                })
+                .filter(|member| member.implementation_eligible())
+                .filter_map(|member| member.agent_id.as_deref())
+                .map(agent_settings_provider_key)
                 .collect();
+            view.agent_options.retain(|option| {
+                option.value == view.selected_agent_id
+                    || tools.contains(&agent_settings_provider_key(&option.value))
+            });
             view.selected_agent_member_id = save_context
                 .sets
                 .as_ref()
                 .and_then(|sets| sets.profiles.get(sets.active))
                 .or_else(|| save_context.pool.first())
                 .and_then(|profile| profile.agent_member_id.clone());
-            view.agent_options.clear();
             view.title = "Configure Issues".to_string();
             if view.primary_action_label == "Create and launch"
                 || view.primary_action_label == "Launch"
@@ -1681,7 +1669,7 @@ impl AppRuntime {
                 view.launch_summary.insert(
                     after_agent,
                     gwt::LaunchWizardSummaryView {
-                        label: "Execution environment".to_string(),
+                        label: "Account".to_string(),
                         value: format!("{} · {}", environment.name, environment.note),
                     },
                 );
@@ -1711,30 +1699,7 @@ impl AppRuntime {
                         summary: if index == sets.active {
                             Vec::new()
                         } else {
-                            let mut summary =
-                                agent_settings_set_summary(profile, &wizard.detected_agents);
-                            if let Some(member) = gwt::load_issue_monitor_prefs(
-                                &gwt::issue_monitor_prefs_path_for_repo_path(
-                                    &wizard.context.quick_start_root,
-                                ),
-                            )
-                            .ok()
-                            .and_then(|prefs| prefs.agent_roster)
-                            .and_then(|roster| {
-                                roster.members.into_iter().find(|member| {
-                                    Some(&member.agent_member_id)
-                                        == profile.agent_member_id.as_ref()
-                                })
-                            }) {
-                                summary.insert(
-                                    0,
-                                    gwt::LaunchWizardSummaryView {
-                                        label: "Member".into(),
-                                        value: member.name,
-                                    },
-                                );
-                            }
-                            summary
+                            agent_settings_set_summary(profile, &wizard.detected_agents)
                         },
                     },
                 )
@@ -2215,11 +2180,8 @@ impl AppRuntime {
         Self::apply_agent_configuration_state(&mut wizard);
         wizard.mark_runtime_context_unresolved();
         if let Some(number) = linked_issue_number.filter(|_| workspace_resume_context.is_none()) {
-            wizard.enable_issue_plan(issue_plan_assignee_candidates(
-                project_root,
-                number,
-                &self.installed_tools(),
-            ));
+            let (place, tools) = issue_plan_tools(project_root, number, &self.installed_tools());
+            wizard.enable_issue_plan(place, tools);
         }
         let origin = if workspace_resume_context.is_some() {
             super::LaunchWizardOrigin::WorkspaceResume
@@ -6947,13 +6909,10 @@ impl AppRuntime {
                     linked_issue_kind,
                 ) {
                     Ok(()) => {
-                        let candidates = issue_plan_assignee_candidates(
-                            &project_root,
-                            issue_number,
-                            &self.installed_tools(),
-                        );
+                        let (place, tools) =
+                            issue_plan_tools(&project_root, issue_number, &self.installed_tools());
                         if let Some(session) = self.launch_wizard_for_mut(&context) {
-                            session.wizard.enable_issue_plan(candidates);
+                            session.wizard.enable_issue_plan(place, tools);
                         }
                         vec![self.launch_wizard_state_outbound(&context)]
                     }
@@ -7968,8 +7927,7 @@ impl AppRuntime {
                             issue_monitor_review_dispatch: false,
                             pending_review_dispatch: None,
                         });
-                    let agent_member_id =
-                        session.wizard.issue_plan_assignee_id().map(str::to_string);
+                    let agent_member_id = session.wizard.issue_plan_place().map(str::to_string);
                     let alongside = (session.origin == super::LaunchWizardOrigin::AddAgent
                         || (session.issue_monitor_launch_issue_number.is_some()
                             && monitor_issue.is_none()))
@@ -8351,24 +8309,36 @@ impl AppRuntime {
     }
 }
 
-/// Issue #7771: the registered agents a launch on an Issue can be assigned
-/// to, in roster order, each as its session on this Issue starts: the Issue's
-/// level and reasoning on the project's first usable tool (Issue #9052). An agent that cannot take
-/// the launch stays on the list with the reason. A roster or settings that
-/// cannot be read offers nobody, which leaves the launch on the settings
+/// The place that a launch on `issue_number` takes, and the tools it can start
+/// on: gwt's own choice first, then the project's tools in the order they are
+/// tried. One that cannot start stays on the list with the reason. Settings
+/// that cannot be read offer nothing, which leaves the launch on the settings
 /// form.
-fn issue_plan_assignee_candidates(
+fn issue_plan_tools(
     project_root: &Path,
     issue_number: u64,
     installed: &[String],
-) -> Vec<gwt::LaunchWizardAssigneeCandidate> {
+) -> (Option<String>, Vec<gwt::LaunchWizardToolCandidate>) {
     let Ok(prefs) =
         gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(project_root))
     else {
-        return Vec::new();
+        return Default::default();
     };
     let Some(roster) = prefs.agent_roster.as_ref() else {
-        return Vec::new();
+        return Default::default();
+    };
+    let project_key = prefs.agent_registry_project_key.as_deref().unwrap_or("");
+    let places = || {
+        roster.members.iter().filter(|member| {
+            !member.belongs_to_another_project(project_key)
+                && member.implementation_eligible()
+                && !member.left_out
+        })
+    };
+    let free = places().find(|member| member.assignment.is_none());
+    // Without a free one, the list still says which tools there are.
+    let Some(place) = free.or_else(|| places().next()) else {
+        return Default::default();
     };
     let is_installed = |tool: &str| {
         gwt_agent::resolve_agent_id(tool).is_some_and(|agent| {
@@ -8377,61 +8347,58 @@ fn issue_plan_assignee_candidates(
                 .any(|id| gwt_agent::resolve_agent_id(id).as_ref() == Some(&agent))
         })
     };
-    let project_key = prefs.agent_registry_project_key.as_deref().unwrap_or("");
-    roster
-        .members
-        .iter()
-        .filter(|member| !member.belongs_to_another_project(project_key))
-        .map(|member| {
-            let profile = prefs
-                .member_launch_candidate_with_tool_filter(
-                    &member.agent_member_id,
+    let full = free.is_none().then(|| {
+        "As many tasks run now as this computer is set to. Start this one after another ends, or raise \"Tasks at once\" in gwt settings."
+            .to_string()
+    });
+    let profile = |only: Option<&str>| {
+        prefs
+            .member_launch_candidate_with_tool_filter(
+                &place.agent_member_id,
+                Some(issue_number),
+                |tool| is_installed(tool) && only.is_none_or(|only| only == tool),
+            )
+            .filter(|candidate| {
+                is_installed(&candidate.agent_id)
+                    && only.is_none_or(|only| only == candidate.agent_id)
+            })
+            .map(|candidate| {
+                gwt::LaunchWizardPreviousProfile::from(with_environment_runtime(
+                    &prefs,
+                    candidate,
                     Some(issue_number),
-                    is_installed,
-                )
-                .map(|candidate| {
-                    with_environment_runtime(&prefs, candidate, Some(issue_number))
-                });
-            let unavailable_reason = if member.left_out && member.assignment.is_none() {
-                Some(
-                    "This project does not use this agent. Use it again in Settings → This project."
-                        .to_string(),
-                )
-            } else if !member.implementation_eligible() {
-                Some("Reserved as Project Manager.".to_string())
-            } else if let Some(assignment) = member.assignment.as_ref() {
-                Some(match assignment.issue_number {
-                    Some(number) => format!(
-                        "Working on #{number} now. It can be chosen once that work ends."
-                    ),
-                    None => "Working on another launch now. It can be chosen once that work ends."
-                        .to_string(),
-                })
+                ))
+            })
+    };
+    let own = profile(None);
+    let mut tools = vec![gwt::LaunchWizardToolCandidate {
+        tool: None,
+        unavailable_reason: full.clone().or_else(|| {
+            own.is_none()
+                .then(|| "No tool can start this work now. The reasons are below.".to_string())
+        }),
+        profile: own,
+    }];
+    for (tool, reason) in prefs.tools_for_issue(issue_number) {
+        let name = gwt_agent::resolve_agent_id(&tool)
+            .map_or_else(|| tool.clone(), |agent| agent.display_name().to_string());
+        let profile = profile(Some(&tool));
+        let unavailable_reason = full.clone().or_else(|| {
+            if !is_installed(&tool) {
+                Some(format!("{name} is not installed on this computer."))
+            } else if profile.is_none() {
+                reason.or_else(|| Some(format!("{name} cannot start this work now.")))
             } else {
-                match profile.as_ref() {
-                    None => Some(
-                        "This project has no available execution environment for this agent. Add one in Settings → Issues."
-                            .to_string(),
-                    ),
-                    Some(profile) if !is_installed(&profile.agent_id) => Some(format!(
-                        "{} is not installed on this machine.",
-                        gwt_agent::resolve_agent_id(&profile.agent_id).map_or_else(
-                            || profile.agent_id.clone(),
-                            |agent| agent.display_name().to_string(),
-                        )
-                    )),
-                    Some(_) => None,
-                }
-            };
-            gwt::LaunchWizardAssigneeCandidate {
-                agent_member_id: member.agent_member_id.clone(),
-                name: member.name.clone(),
-                traits: prefs.project_crew.traits(member),
-                unavailable_reason,
-                profile: profile.map(Into::into),
+                None
             }
-        })
-        .collect()
+        });
+        tools.push(gwt::LaunchWizardToolCandidate {
+            tool: Some(tool),
+            unavailable_reason,
+            profile,
+        });
+    }
+    (free.map(|member| member.agent_member_id.clone()), tools)
 }
 
 fn agent_settings_launch_defaults(

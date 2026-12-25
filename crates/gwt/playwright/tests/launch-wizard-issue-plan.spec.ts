@@ -1,44 +1,23 @@
 /* Issue #7771 (SPEC #7007 mock v3) — a new launch that starts work on an
  * Issue is planned in three stages after the start method is chosen: Issue &
- * assignee, Launch plan, Confirm.
+ * tool, Launch plan, Confirm.
  *
  * Boots the embedded frontend with a deterministic WebSocket stub (no live gwt
  * process) and injects one `launch_wizard_state` per stage through the
  * `__gwt_test_inject` seam, then drives the real DOM in Chromium for both
  * colour schemes (chromium-dark / chromium-light projects).
  */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 
-const ASSIGNEES = [
-  {
-    agent_member_id: "busy",
-    name: "Himeno Daiki",
-    selected: false,
-    available: false,
-    status: "Working on #7007 now. It can be chosen once that work ends.",
-    personality: "Screens and experience first.",
-  },
-  {
-    agent_member_id: "oda",
-    name: "Oda Yohei",
-    selected: true,
-    available: true,
-    status: "Assigned to this launch",
-    personality: "Implementation first.",
-  },
-  {
-    agent_member_id: "ando",
-    name: "Ando Kenji",
-    selected: false,
-    available: true,
-    status: "Can take this launch",
-    personality: null,
-  },
+const TOOLS = [
+  { tool: null, name: "Let gwt choose", selected: true, available: true, status: "Now Codex · gpt-6.1-sol · medium" },
+  { tool: "claude", name: "Claude Code", selected: false, available: false, status: "Claude Code is at its usage limit until 18:00" },
+  { tool: "codex", name: "Codex", selected: false, available: true, status: "gpt-6.1-sol · medium" },
 ];
 
 const rail = (states: [string, string, string]) => [
-  { key: "assignee", label: "Issue & assignee", state: states[0], detail: null },
+  { key: "tool", label: "Issue & tool", state: states[0], detail: null },
   { key: "plan", label: "Launch plan", state: states[1], detail: null },
   { key: "confirm", label: "Confirm", state: states[2], detail: null },
 ];
@@ -69,14 +48,14 @@ const BASE = {
 const plan = (stage: string | null) => ({
   stage,
   issue_number: 5561,
-  assignees: ASSIGNEES,
+  tools: TOOLS,
   branch: "work/issue-5561",
   branch_detail: "Created from develop",
   permissions: "Skips permission prompts",
 });
 
 const START_METHODS = [
-  { kind: "configure_and_start", label: "Configure and start", badge: "Settings", group: "recommended", recommended: true, summary: "Choose the assignee and plan the launch", enabled: true },
+  { kind: "configure_and_start", label: "Configure and start", badge: "Settings", group: "recommended", recommended: true, summary: "Choose the tool and plan the launch", enabled: true },
   { kind: "start_with_last_settings", label: "Start with last settings", badge: "New", group: "available", recommended: false, summary: "New session with saved settings", enabled: true },
   { kind: "continue_last_session", label: "Continue last session", badge: "Session", group: "available", recommended: false, summary: "Resume conversation history", enabled: true },
   { kind: "focus_running_session", label: "Focus running session", badge: "Running", group: "unavailable", recommended: false, summary: "Switch to running session", enabled: false, disabled_reason: "No running session" },
@@ -117,12 +96,12 @@ const MANUAL_SETUP = {
   primary_action_label: "Continue",
 };
 
-const STAGE_ASSIGNEE = {
+const STAGE_TOOL = {
   ...BASE,
   show_manual_setup: true,
   primary_action_label: "Continue to launch plan",
   progress_steps: rail(["active", "pending", "pending"]),
-  issue_plan: plan("assignee"),
+  issue_plan: plan("tool"),
 };
 
 const STAGE_PLAN = {
@@ -159,12 +138,23 @@ const STAGE_CONFIRM = {
   issue_plan: plan("confirm"),
   launch_summary: [
     { label: "Issue", value: "#5561" },
-    { label: "Assignee", value: "Oda Yohei · Implementation first." },
     { label: "Branch", value: "work/issue-5561" },
+    { label: "Agent", value: "Codex" },
     { label: "Runtime", value: "host" },
     { label: "Permissions", value: "skip" },
   ],
 };
+
+// Each stage as the person sees it, on a desktop and on a phone.
+async function photos(page: Page, testInfo: TestInfo, stage: string) {
+  for (const [width, height] of [[390, 844], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    const path = testInfo.outputPath(`issue-plan-${stage}-${width}.png`);
+    await page.screenshot({ path });
+    await testInfo.attach(`issue-plan-${stage}-${width}`, { path, contentType: "image/png" });
+  }
+}
 
 test.describe("Launch Wizard — an Issue launch in three stages", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
@@ -175,53 +165,49 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
     const steps = modal.locator(".wizard-progress-step");
     const submit = page.locator("#wizard-submit-button");
 
-    // Stage 1 — Issue & assignee: every registered agent with its personality.
-    await injectWizard(page, STAGE_ASSIGNEE);
+    // Stage 1 — Issue & tool: gwt chooses unless the person does.
+    await injectWizard(page, STAGE_TOOL);
     await expect(modal).toHaveClass(/open/);
     await expect(steps.locator(".wizard-progress-label")).toHaveText([
-      "Issue & assignee",
+      "Issue & tool",
       "Launch plan",
       "Confirm",
     ]);
     await expect(steps.nth(0)).toHaveAttribute("data-state", "active");
     await expect(modal.locator(".issue-plan-issue")).toHaveText("#5561");
-    const options = modal.locator(".assignee-option");
+    const options = modal.locator(".issue-tool-option");
     await expect(options).toHaveCount(3);
-    await expect(options.nth(1)).toHaveAttribute("aria-pressed", "true");
-    await expect(options.nth(1).locator(".assignee-trait")).toHaveText([
-      "Personality Implementation first.",
-    ]);
-    await expect(options.nth(2).locator(".assignee-trait")).toHaveCount(0);
-    await expect(options.nth(0)).toBeDisabled();
-    await expect(options.nth(0)).toContainText("Working on #7007 now.");
+    await expect(options.nth(0)).toHaveAttribute("aria-pressed", "true");
+    await expect(options.nth(0)).toContainText("Now Codex");
+    await expect(options.nth(1)).toBeDisabled();
+    await expect(options.nth(1)).toContainText("at its usage limit");
+    // Nobody is registered, so nobody is chosen (work-slots FR-002).
+    await expect(modal.getByText(/assignee|personality/i)).toHaveCount(0);
     // The settings form is replaced by the stage, not drawn next to it.
     await expect(modal.getByRole("combobox", { name: "Model", exact: true })).toHaveCount(0);
     await expect(modal.getByText("Linked issue")).toHaveCount(0);
     // The Issue exists, so the stage does not ask to register one.
     await expect(modal.locator(".launch-intake-input")).toHaveCount(0);
-    await testInfo.attach(`issue-plan-assignee-${testInfo.project.name}`, {
-      body: await modal.screenshot(),
-      contentType: "image/png",
-    });
+    await photos(page, testInfo, "tool");
 
     await options.nth(2).click();
     await expect
       .poll(() => page.evaluate(() => sentWizardActions()))
-      .toContainEqual({ kind: "set_agent_member", agent_member_id: "ando" });
+      .toContainEqual({ kind: "set_issue_tool", tool: "codex" });
     await expect(submit).toHaveText("Continue to launch plan");
     await submit.click();
     await expect
       .poll(() => page.evaluate(() => sentWizardActions()))
       .toContainEqual({ kind: "submit" });
 
-    // Stage 2 — Launch plan: assignee, execution environment, branch, the
+    // Stage 2 — Launch plan: tool, account, branch, the
     // place to run and permissions.
     await injectWizard(page, STAGE_PLAN);
     await expect(steps.nth(0)).toHaveAttribute("data-state", "done");
     await expect(steps.nth(1)).toHaveAttribute("data-state", "active");
-    await expect(modal.locator(".issue-plan-assignee")).toContainText("Oda Yohei");
+    await expect(modal.locator(".issue-plan-tool")).toContainText("Let gwt choose");
     await expect(modal.locator(".launch-environment__title")).toContainText([
-      "Execution environment · Codex 1",
+      "Account · Codex 1",
     ]);
     await expect(modal.locator(".launch-environment__skipped")).toHaveText(
       "1. Claude Code 1 — Claude Code is not installed on this machine.",
@@ -234,13 +220,10 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
     await expect(modal.locator(".launch-runtime-note")).toHaveText(
       "Same as this project's last launch.",
     );
-    await expect(modal.locator(".assignee-option")).toHaveCount(0);
-    await testInfo.attach(`issue-plan-plan-${testInfo.project.name}`, {
-      body: await modal.screenshot(),
-      contentType: "image/png",
-    });
+    await expect(modal.locator(".issue-tool-option")).toHaveCount(0);
+    await photos(page, testInfo, "plan");
 
-    await modal.getByRole("button", { name: "Change assignee" }).click();
+    await modal.getByRole("button", { name: "Change tool" }).click();
     await expect
       .poll(() => page.evaluate(() => sentWizardActions()))
       .toContainEqual({ kind: "goto_step", phase: "settings" });
@@ -264,21 +247,15 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
     const summary = modal.locator(".wizard-confirm-summary .wizard-summary-item");
     await expect(summary.locator(".wizard-summary-label")).toHaveText([
       "Issue",
-      "Assignee",
       "Branch",
+      "Agent",
       "Runtime",
       "Permissions",
     ]);
-    await expect(summary.nth(1).locator(".wizard-summary-value")).toHaveText(
-      "Oda Yohei · Implementation first.",
-    );
-    await expect(modal.locator(".issue-plan-assignee")).toHaveCount(0);
+    await expect(modal.locator(".issue-plan-tool")).toHaveCount(0);
     await expect(submit).toHaveText("Start");
     await expect(submit).toBeEnabled();
-    await testInfo.attach(`issue-plan-confirm-${testInfo.project.name}`, {
-      body: await modal.screenshot(),
-      contentType: "image/png",
-    });
+    await photos(page, testInfo, "confirm");
     const submitsBefore = await page.evaluate(
       () => sentWizardActions().filter((action: any) => action.kind === "submit").length,
     );
@@ -329,7 +306,7 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
     for (const index of [0, 1, 2]) {
       await expect(steps.nth(index)).toHaveAttribute("data-state", "pending");
     }
-    await expect(modal.locator(".assignee-option")).toHaveCount(0);
+    await expect(modal.locator(".issue-tool-option")).toHaveCount(0);
 
     const titles = modal.locator(".start-method-group .start-method-title");
     await expect(titles).toHaveText([
@@ -340,10 +317,7 @@ test.describe("Launch Wizard — an Issue launch in three stages", () => {
       "Focus running session",
     ]);
     await expect(modal.locator("[data-existing-branch]")).toHaveCount(1);
-    await testInfo.attach(`issue-plan-start-${testInfo.project.name}`, {
-      body: await modal.screenshot(),
-      contentType: "image/png",
-    });
+    await photos(page, testInfo, "start");
 
     // Each way in tells the backend which one it is, as before.
     for (const [label, method] of [
