@@ -22,7 +22,8 @@ test.describe("Machine settings", () => {
       const sent: any[] = [];
       (window as any).__settingsSent = sent;
       const machine: any = { settings_directory: "~/.gwt", projects_folder: "/home/dev/Workspace", projects_folder_chosen: false, terminal_shell: null,
-        terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30 };
+        terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30,
+        worker_count: 3, lower_when_busy: true };
       let notifications: any = { decision: true, report: true, info: true, sound: true,
         quiet_hours: { enabled: false, start: "22:00", end: "07:00" } };
       const profiles = [
@@ -164,11 +165,12 @@ test.describe("Machine settings", () => {
     const settings = page.locator(".settings-root");
     for (const [width, height] of WIDTHS) {
       await page.setViewportSize({ width, height });
-      for (const tab of ["general", "environment", "board", "metrics", "system", "issues", "team"]) {
+      for (const tab of ["general", "work", "environment", "board", "metrics", "system", "issues", "team"]) {
         await settings.locator(`[data-settings-tab="${tab}"]`).click();
         const panel = settings.locator(`[data-settings-panel="${tab}"]`);
         await expect(panel).toBeVisible();
         if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
+        if (tab === "work") await expect(panel.getByRole("spinbutton", { name: "Tasks at once", exact: true })).toHaveValue("3");
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
         if (tab === "issues") await expect(panel.getByRole("switch", { name: "Codex 1", exact: true })).toBeVisible();
         if (tab === "team") await expect(panel.getByText("#7 Keep the relay open while the network changes")).toBeVisible();

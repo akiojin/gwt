@@ -8562,6 +8562,8 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 
 /* Branches screen (specs/gui/repository-browser-window.md FR-077..FR-093). */
 .repo-screen { container: repo-screen / inline-size; display: flex; flex-direction: column; gap: var(--space-8); width: 100%; height: 100%; min-width: 0; min-height: 0; box-sizing: border-box; padding: var(--space-6) var(--space-10) var(--space-16); overflow-x: hidden; overflow-y: auto; color: var(--color-text); background: var(--color-surface); font: 400 13px/1.5 var(--font-body); }
+:root[data-theme="dark"] .settings-input { color-scheme: dark; }
+:root[data-theme="light"] .settings-input { color-scheme: light; }
 :root[data-theme="dark"] .repo-screen { color-scheme: dark; }
 :root[data-theme="light"] .repo-screen { color-scheme: light; }
 .repo-screen > * { width: 100%; max-width: 1120px; box-sizing: border-box; flex-shrink: 0; }

@@ -163,25 +163,16 @@ function retentionLabel(days) {
   return RETENTION_CHOICES.find(([value]) => value === days)?.[1] || `${days} day${days === 1 ? "" : "s"}`;
 }
 
-// What the shared limit is now and what holds it there, so Auto is not a
-// number nobody can see (core/scheduler FR-041).
-function agentLimitNote(status) {
-  const limit = status?.max_active_agents;
-  if (!Number.isInteger(limit) || limit < 1) return "";
-  const manual = Number.isInteger(status.max_active_agents_override);
-  const agents = count => `${count} agent${count === 1 ? "" : "s"}`;
-  const capacity = status.agent_capacity;
-  if (!capacity?.measurement_complete) {
-    return manual ? `Fixed at ${agents(limit)}.` : `Auto now allows ${agents(limit)}. Measuring what this computer can carry…`;
-  }
-  if (manual) {
-    const recommended = capacity.recommended_worker_limit;
-    return `Fixed at ${agents(limit)}. Auto would allow ${agents(recommended)} now.`
-      + (limit > recommended ? " Lower it if this computer slows down." : "");
-  }
-  const resources = String(capacity.limiting_constraint || "").split(",").filter(Boolean)
-    .map(name => ({ cpu: "CPU", ram: "memory", disk: "free disk space" })[name] || name);
-  return `Auto now allows ${agents(limit)}${resources.length ? `, held by ${resources.join(", ")}` : ""}.`;
+// While a busy computer gets fewer tasks than the setting allows, how many and
+// why (core/work-slots FR-005).
+function tasksAtOnceNote({ workerCount, lowerWhenBusy }, capacity) {
+  if (!lowerWhenBusy || !capacity?.measurement_complete || !Number.isInteger(workerCount)) return "";
+  const elsewhere = Math.max(0, (capacity.other_live_agents || 0) - (capacity.other_pm_agents || 0));
+  const now = (capacity.recommended_worker_limit || 0) + elsewhere + (capacity.own_untracked_workers || 0);
+  if (now >= workerCount) return "";
+  const short = String(capacity.limiting_constraint || "").split(",").filter(Boolean)
+    .map(name => ({ cpu: "CPU", ram: "memory", disk: "disk space" })[name] || name);
+  return `Up to ${now} for now${short.length ? `, because this computer is short of ${short.join(" and ")}` : ""}.`;
 }
 
 const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex" };
@@ -947,6 +938,8 @@ export function createSettingsSurface({
         terminalShells: [],
         measurementEnabled: true,
         measurementRetentionDays: 30,
+        workerCount: null,
+        lowerWhenBusy: true,
       }, { scheduleFrame });
       function setSystemStatus(statusMessage, statusKind) {
         systemSettingsModel.update(state => ({ ...state, statusMessage, statusKind }));
@@ -969,9 +962,19 @@ export function createSettingsSurface({
           terminalShells: event.terminal_shells || [],
           measurementEnabled: event.measurement_enabled !== false,
           measurementRetentionDays: Number.isInteger(event.measurement_retention_days) ? event.measurement_retention_days : 30,
+          workerCount: Number.isInteger(event.worker_count) ? event.worker_count : null,
+          lowerWhenBusy: event.lower_when_busy !== false,
         }));
         if (event.error) setSystemStatus(`Settings were not saved: ${event.error}`, "error");
         else if (saving) setSystemStatus("Saved.", "success");
+      }
+      function renderTasksAtOnceNote(body, state = machineSettingsModel.read()) {
+        const note = body.querySelector("[data-machine-setting='workers-note']");
+        if (!note) return;
+        note.textContent = state.loaded && state.workerCount === null
+          ? "gwt shows the number once it has read every project."
+          : tasksAtOnceNote(state, projectSettingsSnapshot(body).status?.agent_capacity);
+        note.hidden = !note.textContent;
       }
       // Every control stays in place, so an answer never closes an open list.
       function renderMachineSettings(body, state = machineSettingsModel.read()) {
@@ -1012,6 +1015,14 @@ export function createSettingsSurface({
           ? RETENTION_CHOICES : [...RETENTION_CHOICES, [days, retentionLabel(days)]], days);
         retention.disabled = !state.loaded || !state.measurementEnabled;
         body.querySelector("[data-machine-setting='retention-note']").hidden = state.measurementEnabled;
+        const workers = body.querySelector("[data-machine-setting='workers']");
+        const known = state.workerCount !== null;
+        workers.disabled = !known;
+        if (!workers.dataset.draft) workers.value = known ? String(state.workerCount) : "";
+        const lower = body.querySelector("[data-machine-setting='lower-when-busy']");
+        lower.checked = state.lowerWhenBusy;
+        lower.disabled = !known;
+        renderTasksAtOnceNote(body, state);
       }
       machineSettingsModel.subscribe(state => state, state => {
         purgeDetachedSettingsBodies();
@@ -1236,14 +1247,7 @@ export function createSettingsSurface({
       function renderProjectSettings(body) {
         const root = body.dataset.settingsProjectRoot || "";
         const current = projectSettingsSnapshot(body);
-        const limit = body.querySelector('[data-action="monitor-limit"]');
-        if (limit) {
-          const override = current.status?.max_active_agents_override;
-          limit.disabled = !current.status || activeProjectTab()?.project_root !== root;
-          if (!limit.dataset.draft) limit.value = String(override ?? "");
-          body.querySelector('[data-action="monitor-limit-auto"]').disabled = limit.disabled || override == null;
-          body.querySelector("[data-agent-limit-note]").textContent = agentLimitNote(current.status);
-        }
+        renderTasksAtOnceNote(body);
         const project = { project_root: root, name: body.dataset.settingsProjectName };
         const launchControls = [...body.querySelectorAll('[data-action="monitor-autonomous"]')];
         for (const control of launchControls) {
@@ -1694,45 +1698,38 @@ export function createSettingsSurface({
         const githubAppsHost = createDiv();
         machinePanels.general.append(createNode("h3", "settings-card-title", "What gwt uses"), setupCard, githubAppsHost);
 
-        const agentLimit = createNode("input", "settings-input");
-        agentLimit.type = "number";
-        agentLimit.min = "1";
-        agentLimit.step = "1";
-        agentLimit.placeholder = "Auto";
-        agentLimit.setAttribute("aria-label", "Agent limit");
-        agentLimit.dataset.action = "monitor-limit";
-        agentLimit.disabled = true;
-        const automatic = createNode("button", "wizard-button is-compact", "Auto");
-        automatic.type = "button";
-        automatic.dataset.action = "monitor-limit-auto";
-        automatic.setAttribute("aria-label", "Set Agent limit to Auto");
-        automatic.disabled = true;
-        const resetLimit = () => {
-          delete agentLimit.dataset.draft;
-          agentLimit.value = String(projectSettingsSnapshot(body).status?.max_active_agents_override ?? "");
+        const workers = createNode("input", "settings-input");
+        Object.assign(workers, { type: "number", min: "1", max: "32", step: "1", disabled: true });
+        workers.setAttribute("aria-label", "Tasks at once");
+        workers.dataset.machineSetting = "workers";
+        const showSavedWorkers = () => {
+          delete workers.dataset.draft;
+          renderMachineSettings(body);
         };
-        const setLimit = value => {
-          if (body.dataset.settingsProjectRoot && activeProjectTab()?.project_root === body.dataset.settingsProjectRoot) {
-            send({ kind: "set_issue_monitor_max_active_agents", max_active_agents: value });
-          }
-          resetLimit();
-        };
-        agentLimit.addEventListener("input", () => { agentLimit.dataset.draft = "true"; });
-        agentLimit.addEventListener("blur", resetLimit);
-        agentLimit.addEventListener("change", () => {
-          const value = Number(agentLimit.value);
-          if (!agentLimit.disabled && Number.isSafeInteger(value) && value > 0) setLimit(value);
-          else resetLimit();
+        workers.addEventListener("input", () => { workers.dataset.draft = "true"; });
+        workers.addEventListener("blur", showSavedWorkers);
+        workers.addEventListener("change", () => {
+          const count = Number(workers.value);
+          // The backend says what is wrong with a number it cannot take.
+          if (workers.value.trim() && Number.isSafeInteger(count) && count >= 0) saveMachineSettings({ worker_count: count });
+          else showSavedWorkers();
+          delete workers.dataset.draft;
         });
-        automatic.addEventListener("click", () => { if (!automatic.disabled) setLimit(null); });
-        const limitNote = createNode("p", "settings-help");
-        limitNote.dataset.agentLimitNote = "";
+        const lowerWhenBusy = settingsSwitch(document, { label: "Do less while this computer is busy" });
+        lowerWhenBusy.disabled = true;
+        lowerWhenBusy.dataset.machineSetting = "lower-when-busy";
+        lowerWhenBusy.addEventListener("change", () => saveMachineSettings({ lower_when_busy: lowerWhenBusy.checked }));
         machinePanels.work.appendChild(card(
           row({
-            title: "Agent limit",
-            help: "Shared across all projects. Existing agents continue running when the limit changes.",
-            controls: [agentLimit, automatic],
-            details: [limitNote],
+            title: "Tasks at once",
+            help: "Across all projects. Project Managers are not counted. If you lower it, running tasks go on until they are done.",
+            controls: [workers],
+            details: [machineNote("workers-note")],
+          }),
+          row({
+            title: "Do less while this computer is busy",
+            help: "gwt starts fewer tasks while CPU, memory or disk space is short.",
+            controls: [lowerWhenBusy],
           }),
           systemSlot("work"),
         ));
