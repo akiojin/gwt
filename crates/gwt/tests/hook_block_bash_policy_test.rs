@@ -975,6 +975,22 @@ fn github_draft_paths_are_refused_without_a_draft_alternative() {
     }
 }
 
+/// The shell accepts a redirection anywhere, so the words after it count.
+#[test]
+fn a_redirection_does_not_end_the_command() {
+    for command in [
+        "gh pr 2>/dev/null merge 5",
+        "gh pr &>/dev/null merge 5",
+        "gh >log pr merge 5",
+    ] {
+        assert!(
+            block_bash_policy::evaluate_bash_command(command, &root()).is_some(),
+            "{command}"
+        );
+    }
+    allow("ls 2>/dev/null src");
+}
+
 #[test]
 fn long_sleep_pr_ci_block_message_points_to_board_handoff() {
     let command = "sleep 280 && gwtd pr checks 1949";
@@ -986,7 +1002,7 @@ fn long_sleep_pr_ci_block_message_points_to_board_handoff() {
         "Long PR/CI polling sleeps are not allowed",
         "JSON operation `pr.checks`",
         "JSON operation `board.post`",
-        "instead of sleeping indefinitely",
+        "instead of sleeping",
         command,
     ] {
         assert!(

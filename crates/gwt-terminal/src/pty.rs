@@ -221,6 +221,29 @@ pub struct ProcessPolicy {
 /// [`PtyHandle::release_descriptors`] dropped the master and writer.
 const RELEASED_DESCRIPTORS: &str = "PTY descriptors were released after the child exited";
 
+/// Tell the kernel that a character can take several bytes. Without it, a
+/// Backspace in a program that leaves editing to the terminal (`cat`, `read`)
+/// removes one byte of a Japanese character and leaves the rest.
+#[cfg(unix)]
+fn erase_whole_characters(master: &dyn MasterPty) -> std::io::Result<()> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| std::io::Error::other("PTY master has no descriptor"))?;
+    // SAFETY: `fd` belongs to `master`; termios is plain data, filled in by the
+    // first call before the second one reads it.
+    unsafe {
+        let mut settings: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut settings) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        settings.c_iflag |= libc::IUTF8;
+        if libc::tcsetattr(fd, libc::TCSANOW, &settings) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Issue #4142 AC-5: descriptor exhaustion is a process-wide budget failure,
 /// not a fault of the pane that happened to ask next. The bare OS message
 /// ("Too many open files") names neither how many descriptors are open nor
@@ -671,6 +694,9 @@ impl CursorPositionReport {
 pub enum TerminalReply {
     CursorPosition(CursorPositionReport),
     PrimaryDeviceAttributes,
+    SecondaryDeviceAttributes,
+    DeviceStatus,
+    SynchronizedOutputMode,
     ForegroundColor,
     BackgroundColor,
 }
@@ -1117,6 +1143,10 @@ impl PtyHandle {
                 );
                 TerminalError::PtyCreationFailed { reason }
             })?;
+        #[cfg(unix)]
+        if let Err(error) = erase_whole_characters(&*pair.master) {
+            tracing::warn!(target: "gwt::pty", %error, "PTY line editing stays byte-wise");
+        }
 
         let mut cmd = CommandBuilder::new(&config.command);
         cmd.args(&config.args);
@@ -1397,6 +1427,10 @@ impl PtyHandle {
             // Match xterm.js and its fixed XTERM_THEME_DARK palette in app.js
             // (SPEC-2356), which applies in both application themes.
             TerminalReply::PrimaryDeviceAttributes => b"\x1b[?1;2c",
+            TerminalReply::SecondaryDeviceAttributes => b"\x1b[>0;276;0c",
+            TerminalReply::DeviceStatus => b"\x1b[0n",
+            // Known and off: an update is always over by the time it asks.
+            TerminalReply::SynchronizedOutputMode => b"\x1b[?2026;2$y",
             TerminalReply::ForegroundColor => b"\x1b]10;rgb:e8e8/eaea/eded\x1b\\",
             TerminalReply::BackgroundColor => b"\x1b]11;rgb:0a0a/0d0d/1212\x1b\\",
         };
@@ -3532,6 +3566,33 @@ mod tests {
         assert!(String::from_utf8_lossy(&output).contains("unread teardown output"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn backspace_removes_a_whole_japanese_character() {
+        let _pty_guard = lock_pty_test();
+        let handle = PtyHandle::spawn(SpawnConfig {
+            command: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "IFS= read -r line; printf 'read<%s>' \"$line\"; exec /bin/sleep 60".to_string(),
+            ],
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+            remove_env: Vec::new(),
+            cwd: None,
+        })
+        .expect("spawn failed");
+        let reader = handle.reader().expect("reader");
+        handle
+            .write_input("日本\x7f語\r".as_bytes())
+            .expect("type and correct");
+        let output = read_until_contains(reader, ">").expect("the line that was read");
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.contains("read<日語>"), "{output:?}");
+        handle.kill().expect("kill");
+    }
+
     /// Issue #3705 AC-2: `portable-pty` waits up to ~200ms after SIGHUP before
     /// SIGKILL. A TUI that installs a SIGHUP handler (Codex at a usage-limit
     /// prompt) made that wait land on the GUI event loop and freeze pane.*.
@@ -4147,6 +4208,9 @@ mod tests {
         let current = AtomicBool::new(true);
         for reply in [
             TerminalReply::PrimaryDeviceAttributes,
+            TerminalReply::SecondaryDeviceAttributes,
+            TerminalReply::DeviceStatus,
+            TerminalReply::SynchronizedOutputMode,
             TerminalReply::ForegroundColor,
             TerminalReply::BackgroundColor,
         ] {
@@ -4154,7 +4218,7 @@ mod tests {
         }
         assert_eq!(
             std::mem::take(&mut *bytes.lock().unwrap()),
-            b"\x1b[?1;2c\x1b]10;rgb:e8e8/eaea/eded\x1b\\\x1b]11;rgb:0a0a/0d0d/1212\x1b\\"
+            b"\x1b[?1;2c\x1b[>0;276;0c\x1b[0n\x1b[?2026;2$y\x1b]10;rgb:e8e8/eaea/eded\x1b\\\x1b]11;rgb:0a0a/0d0d/1212\x1b\\"
         );
         handle.write_input(b"human").unwrap();
         let reservation = handle.reserve_input_transaction().unwrap();

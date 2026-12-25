@@ -850,11 +850,14 @@ GUI supervisor は起動・復旧時に別の製品版数の daemon を認証し
 呼び出しごとに確認します。
 
 `workspace.project_prune` は既定で `~/.gwt/projects` の退避候補を調べるだけです。
+180 日を超えて書き込みの無い store を一覧にします。
 候補の hash と `manifest_hash` を確認し、その hash と `dry_run:false` を渡すと
-対象を `~/.gwt/project-quarantine/<id>/` へ移動します。ファイルは削除しません。
+対象を `~/.gwt/project-quarantine/<id>/` へ移動します。`ids` を加えると、選んだ
+store だけを移動します。ファイルは削除しません。
 開いている project、稼働中 Session、PM、直近の書き込み、未知・破損状態は保持します。
 走査中に稼働情報が変わったドライランは `protection_changed:true` を返します。
-適用時は保護対象を再読込し、その後の変化があれば中断します。計画が変わった場合は
+適用時は、稼働情報が変わるたびに保護対象を読み直し、新しく保護対象になった store は
+移動しません。計画が変わった場合は
 ドライランをやり直します。退避先の manifest に復元対象が残り、
 gwt を閉じた後、元の hash の保存先が存在しない場合だけ元へ移動して復元できます。
 
@@ -1217,6 +1220,9 @@ live な claim/window の識別情報が失われた場合も、operator は `is
 `params.number` と `params.reason` を渡して失敗した launch を停止できます。
 保存済みの失敗 window は同じ Issue の所有である場合だけ使用し、永続的な停止状態と
 閉じる対象の pane を返します。
+動いているエージェントの作業を残したい時は、`params.wait_for_save` を `true` にします。
+コミットと引き継ぎを先に頼み、確かめてから終わらせます。自律駆動を切った時も、
+動いているエージェントごとに1回、同じことを頼みます。
 停止した Issue は理由付きの保留として表示され、既定ではこの端末の起動キューから
 外れます。`params.remove_from_queue` を `false` にすると、保留したままキューへの
 所属を維持します。起動失敗には原因の分類と次の回復操作を表示し、同じ原因の失敗が
@@ -1760,6 +1766,16 @@ remote = "https://github.com/<you>/<private-repository>.git"
 決めます。止めた作業を別のマシンで続けるには、枝を push し、`pm.shared_work.change`
 （`{"issue":123,"action":{"kind":"hand_over","to":"<マシンの id>"}}`）で渡し、相手のマシンで
 `accept` か `decline` を送ります。相手が Issue を開始して着手宣言を取った時に、持ち主が替わります。
+
+同じリポジトリで開発するほかの人の作業は、`pm.team_work` で読めます。GitHub のほかに用意する
+ものはありません。人（GitHub のアカウント）、マシン、Issue、期限が出ます。自分の進み具合
+（状態、ツール、枝、PR）も見せる時は、`~/.gwt/config.toml` に次のように書きます。既定は無効です。
+Issue のコメントに書くので、リポジトリを読める人はだれでも読めます。
+
+```toml
+[team]
+share_progress = true
+```
 
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
