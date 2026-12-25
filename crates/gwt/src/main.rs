@@ -2434,6 +2434,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSetupChecks
             | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::StartGithubSignIn { .. }
+            | FrontendEvent::GithubApps { .. }
             | FrontendEvent::FrontendReady
             | FrontendEvent::StartupFirstFrame { .. }
             | FrontendEvent::RefreshUsage
@@ -3649,6 +3650,10 @@ mod tests {
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::GetSetupChecks));
+        assert!(hub_frontend_event_allowed(&FrontendEvent::GithubApps {
+            action: gwt::github_apps::GithubAppsAction::Read,
+            project_key: None,
+        }));
         assert!(!hub_frontend_event_allowed(
             &FrontendEvent::RestartPmAgent {
                 new_conversation: false
@@ -12013,6 +12018,10 @@ fn main() -> std::io::Result<()> {
                     ready.set_agent_capability_issuer(server.agent_capability_issuer());
                     ready.set_server_url(browser_url.clone());
                     ready.set_usage_refresh(usage_refresh.clone());
+                    // A removal that the last run did not finish goes on.
+                    let _ = std::thread::Builder::new()
+                        .name("gwt-github-app-startup".into())
+                        .spawn(gwt::github_apps::follow_deleted_agents);
                     if let Ok(mut roots) = capacity_projects.write() {
                         *roots = ready.capacity_observation_contexts();
                     }
