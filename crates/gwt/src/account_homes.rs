@@ -366,9 +366,6 @@ fn has_secret(value: &Value) -> bool {
 }
 
 fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
-    if cfg!(test) || gwt_config::home::gwt_home_override().is_some() {
-        return false;
-    }
     let (args, credential_overrides): (&[&str], &[&str]) = match agent {
         AgentId::ClaudeCode => (&["auth", "status", "--json"], CLAUDE_AUTH_OVERRIDES),
         AgentId::Codex => (&["login", "status"], CODEX_AUTH_OVERRIDES),
@@ -379,10 +376,38 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     if agent == &AgentId::ClaudeCode && !home.unwrap_or(user_home).join(".claude.json").is_file() {
         return false;
     }
-    let Some(key) = home_env_key(agent.command()) else {
-        return false;
-    };
-    let mut options = SpawnOptions::new("Check local CLI sign-in")
+    account_cli(
+        agent,
+        home,
+        user_home,
+        "Check local CLI sign-in",
+        args,
+        credential_overrides,
+    )
+    .is_some_and(|output| {
+        output.success()
+            && (agent != &AgentId::ClaudeCode
+                || serde_json::from_str::<Value>(&output.stdout)
+                    .is_ok_and(|body| body["loggedIn"].as_bool() == Some(true)))
+    })
+}
+
+/// Run the provider's own command against one account home, isolated from the
+/// credentials in this process's environment. Never in a test or a relocated
+/// gwt home, which must not reach the person's real sign-ins.
+fn account_cli(
+    agent: &AgentId,
+    home: Option<&Path>,
+    user_home: &Path,
+    label: &str,
+    args: &[&str],
+    credential_overrides: &[&str],
+) -> Option<process_console::SpawnOutput> {
+    if cfg!(test) || gwt_config::home::gwt_home_override().is_some() {
+        return None;
+    }
+    let key = home_env_key(agent.command())?;
+    let mut options = SpawnOptions::new(label)
         .env("HOME", user_home)
         .env("USERPROFILE", user_home)
         .current_dir(user_home.to_path_buf())
@@ -396,20 +421,15 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     for key in credential_overrides {
         options = options.env_remove(key);
     }
-    let result = spawn_logged_blocking_with_deadline(
+    spawn_logged_blocking_with_deadline(
         &process_console::global(),
         ProcessKind::AgentBootstrap,
         agent.command(),
         args,
         options,
         Instant::now() + PROBE_TIMEOUT,
-    );
-    result.is_ok_and(|output| {
-        output.success()
-            && (agent != &AgentId::ClaudeCode
-                || serde_json::from_str::<Value>(&output.stdout)
-                    .is_ok_and(|body| body["loggedIn"].as_bool() == Some(true)))
-    })
+    )
+    .ok()
 }
 
 /// Verified provider program and optional in-memory credential for its child.
@@ -552,6 +572,9 @@ pub(crate) fn save_copilot_token(_id: &str, _token: &str, _replace: bool) -> io:
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn remove_copilot_token(_id: &str) {}
+
+mod sign_in_removal;
+pub use sign_in_removal::{remove_requested_sign_ins, request_sign_in_removal};
 
 fn copilot_executable(
     env: &HashMap<String, String>,

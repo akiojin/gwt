@@ -931,6 +931,9 @@ fn nothing_written_before_the_switch_ever_leaves() {
     assert_eq!(github.posts(), 1);
     assert!(all.contains("new reply"));
     assert!(!all.contains("old"), "{all}");
+    let kept = a.bodies();
+    assert!(kept.contains(&"old decision".to_string()), "{kept:?}");
+    assert!(kept.contains(&"old why?".to_string()), "{kept:?}");
 }
 
 #[test]

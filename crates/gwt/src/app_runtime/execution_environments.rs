@@ -1040,6 +1040,7 @@ impl AppRuntime {
             FrontendEvent::DeletePoolAccount { account_id } => {
                 return match self.delete_pool_account(&account_id) {
                     Ok(()) => {
+                        self.schedule_sign_in_removal();
                         let mut events = self.resume_after_account_deletion(&account_id);
                         events.extend(self.refresh_execution_environments(client_id, context));
                         events
@@ -1421,6 +1422,12 @@ impl AppRuntime {
                 return Err(refusal.into());
             }
             let before = store.clone();
+            // The sign-in goes once no process uses it any more. The request
+            // has no effect while the account is still registered, so a
+            // failure below leaves nothing half done.
+            if let Some(account) = store.account(account_id) {
+                account_homes::request_sign_in_removal(account)?;
+            }
             let deleted = store.delete_account(account_id);
             for (root, list) in lists_without_environments(&before, &projects, &deleted) {
                 self.save_project_execution_environments(&root, list)
@@ -1433,6 +1440,18 @@ impl AppRuntime {
         .map_err(|error| error.to_string())?;
         self.forget_deleted_environments(&projects);
         Ok(())
+    }
+
+    /// Remove the sign-ins of deleted accounts that no session uses any more.
+    pub(super) fn schedule_sign_in_removal(&self) {
+        let sessions_dir = self.sessions_dir.clone();
+        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            if let Err(error) = account_homes::remove_requested_sign_ins(&sessions_dir) {
+                tracing::warn!(%error, "Deleted accounts' sign-ins could not be removed");
+            }
+        }) {
+            tracing::warn!(%error, "Removing deleted accounts' sign-ins could not be scheduled");
+        }
     }
 
     fn set_project_execution_environments(
@@ -1572,6 +1591,36 @@ mod tests {
         .unwrap();
         assert!(!format!("{event:?}").contains(token));
         assert!(super::super::frontend_user_action_log(&event).is_none());
+    }
+
+    #[test]
+    fn deleting_an_account_removes_its_sign_in_and_keeps_its_conversations() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (_, account) = environments::mutate(|store| {
+            store.register_account("codex");
+            store.add_pool_account("claude")
+        })
+        .unwrap();
+        let home = PathBuf::from(account.credential_home.unwrap());
+        let credentials = home.join(".credentials.json");
+        std::fs::write(&credentials, "{}").unwrap();
+        let conversation = home.join("projects/one.jsonl");
+        std::fs::write(&conversation, "{}").unwrap();
+
+        let mut runtime = super::super::tests::sample_runtime(temp.path(), Vec::new(), None);
+        let (spawner, tasks) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        runtime.handle_frontend_event(
+            "client".into(),
+            FrontendEvent::DeletePoolAccount {
+                account_id: account.id,
+            },
+        );
+        super::super::tests::drain_queued_blocking_tasks(&tasks);
+
+        assert!(!credentials.exists());
+        assert!(conversation.exists());
     }
 
     #[test]
