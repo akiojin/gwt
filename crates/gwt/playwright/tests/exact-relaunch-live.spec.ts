@@ -1771,7 +1771,11 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         const git = (...args: string[]) => execFileSync("git", args, { cwd: project, env, encoding: "utf8" });
         git("clone", "--bare", "--quiet", project, join(home, "origin.git"));
         git("remote", "add", "origin", join(home, "origin.git")); git("fetch", "--quiet", "origin");
-        for (let i = 1; i <= 4; i += 1) git("branch", `worker-${i}`);
+        // A restart does not bring back a branch that already landed, and one
+        // without a commit of its own counts as landed: give each worker one.
+        for (let i = 1; i <= 4; i += 1)
+          git("branch", `worker-${i}`, git("-c", "user.name=gwt", "-c", "user.email=gwt@example.invalid",
+            "commit-tree", "-p", "HEAD", "-m", `worker ${i}`, "HEAD^{tree}").trim());
         const codexScript = join(bin, process.platform === "win32" ? "codex.cjs" : "codex");
         const claudeScript = join(bin, process.platform === "win32" ? "claude.cjs" : "claude");
         let provider = await readFile(codexScript, "utf8");
