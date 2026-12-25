@@ -58,8 +58,8 @@ pub fn retry_on_sharing_violation<T>(
 /// The temp file is created next to the destination, which keeps the rename
 /// within one filesystem — a rename across filesystems is not atomic and would
 /// reintroduce the very race this exists to close. An existing destination is
-/// replaced; a failed rename removes the temp file rather than leaving litter
-/// behind.
+/// replaced; a failed write or rename removes the temp file rather than leaving
+/// litter behind, which on a full disk would keep it full.
 ///
 /// This publishes atomically, it does not make the write durable: the payload
 /// may still be lost to a machine crash because nothing is fsynced. Callers
@@ -76,9 +76,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    file.write_all(bytes)?;
+    let written = file.write_all(bytes);
     drop(file);
-    match fs::rename(&temp, path) {
+    match written.and_then(|()| fs::rename(&temp, path)) {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = fs::remove_file(&temp);
