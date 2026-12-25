@@ -954,7 +954,7 @@ test.describe("Project Index status surface", () => {
         await fits(width);
         if (phone) {
           await targets(width);
-          await expect(page.locator('.app-tabs [aria-current="page"]')).toHaveAttribute("data-destination", "tab-more");
+          await expect(page.locator('.app-tabs [aria-current="page"]')).toHaveAttribute("data-destination", "tab-projects");
         }
         await shot(`search-empty-${width}`);
 

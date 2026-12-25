@@ -780,9 +780,10 @@ test.describe("Surface rail", () => {
     expect(await createdPresets(page)).toEqual([]);
 
     // Every entry explains itself on hover.
-    for (const surface of ["issues", "agents", "board", "notifications", "settings"]) {
+    for (const surface of ["issues", "agents", "board", "settings"]) {
       await expect(entry(surface)).toHaveAttribute("title", /\S/);
     }
+    await expect(page.locator("#op-notifications-button")).toHaveAttribute("title", /\S/);
     await expect(entry("issues")).toHaveAttribute("title", /⌘G/);
 
     // The retired picker/list/kill-switch do not leave hidden controls behind.

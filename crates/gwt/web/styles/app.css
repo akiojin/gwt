@@ -4406,6 +4406,10 @@ summary.profile-group-title:focus-visible {
   .logs-process-kind-select,
   .logs-search-input { min-width: 44px; min-height: 44px; }
   .logs-entry-main { min-height: 44px; }
+  /* On a short phone the controls would take the whole screen: the messages
+     keep room for a few lines, and the screen scrolls to reach them. */
+  .logs-root { overflow-y: auto; }
+  .logs-timeline { flex-shrink: 0; min-height: 240px; }
   /* A smaller font makes iOS zoom the page when the field takes focus. */
   .logs-search-input { font-size: var(--type-md); }
 }

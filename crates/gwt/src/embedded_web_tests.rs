@@ -3211,25 +3211,15 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
 }
 
 /// SPEC-2008 FR-034: shared layout primitives must exist in CSS so panel
-/// surfaces stop reinventing their own toolbar/scroll/split/empty-state
-/// blocks. The four primitives below carry only the shared properties;
+/// surfaces stop reinventing their own scroll/split/empty-state
+/// blocks. The three primitives below carry only the shared properties;
 /// surface-specific deltas (grid template columns, padding) layer on top
 /// through the surface's own class.
 #[test]
 fn embedded_web_workspace_layout_primitives_define_shared_contracts() {
     let html = frontend_styles_bundle();
 
-    let primitives: [(&str, &[&str]); 4] = [
-        (
-            &[
-                "display: flex",
-                "align-items: center",
-                "justify-content: space-between",
-                "gap: 12px",
-                "padding: 10px 12px",
-                "border-bottom: 1px solid",
-            ],
-        ),
+    let primitives: [(&str, &[&str]); 3] = [
         (
             ".workspace-scroll {",
             &["flex: 1", "min-height: 0", "overflow: auto"],

@@ -288,6 +288,9 @@ export function ProjectScreens({ store, onChoose }) {
   }, [open]);
 
   const choose = entry => {
+    // The menu closes over its focused item, so the focus goes to the tab that
+    // now names the screen; a screen with a place to type takes it from there.
+    if (open) focusElement(moreRef.current);
     setOpen(false);
     onChoose(entry.opens);
   };

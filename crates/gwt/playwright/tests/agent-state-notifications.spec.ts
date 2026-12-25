@@ -407,7 +407,7 @@ test.describe("Notification center touch targets", () => {
     });
     await inject({ kind: "window_command_error", id: "tab-1::agent", message: "spawn failed: permission denied" });
     await page.setViewportSize({ width: 601, height: 900 });
-    await page.locator("#op-notifications-button").click();
+    await page.locator("[data-destination=\"tab-notifications\"]").click();
     const drawer = page.locator("#notification-center");
     const rows = drawer.locator(".notification-center__item");
     await expect(rows).toHaveCount(2);
