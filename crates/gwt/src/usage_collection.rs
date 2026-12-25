@@ -763,36 +763,36 @@ fn collect_sessions_with_clock(
         Some(read) if read.directory() == dir => read.into_current().unwrap_or_default(),
         _ => gwt_agent::session_ledger::load_sessions_shared(&dir).unwrap_or_default(),
     };
-    let mut references = Vec::new();
-    let mut owners: HashMap<(UsageProvider, String), Vec<Arc<gwt_agent::Session>>> = HashMap::new();
-    for session in sessions {
+    // Borrowed from the ledger's Sessions: a host keeps tens of thousands of
+    // them, and every poll walks them all (Issue #8121).
+    let mut references = Vec::with_capacity(sessions.len());
+    let mut owners: HashMap<(UsageProvider, &str), Vec<&gwt_agent::Session>> =
+        HashMap::with_capacity(sessions.len());
+    for session in &sessions {
+        let session: &gwt_agent::Session = session;
         let Some(provider) = session_provider(&session.agent_id) else {
             continue;
         };
         if provider == UsageProvider::Codex && !config.codex_enabled {
             continue;
         }
-        let mut seen = HashSet::new();
-        let mut ids = Vec::new();
+        let mut ids = Vec::<&str>::new();
         for id in session.agent_session_id.iter().map(String::as_str).chain(
             session
                 .session_history
                 .iter()
                 .map(|entry| entry.agent_session_id.as_str()),
         ) {
-            if !id.trim().is_empty() && seen.insert(id.to_owned()) {
-                ids.push(id.to_owned());
+            if !id.trim().is_empty() && !ids.contains(&id) {
+                ids.push(id);
             }
         }
         if ids.is_empty() && is_active_status(session.status) {
-            ids.push(String::new());
+            ids.push("");
         }
         for id in ids {
-            owners
-                .entry((provider, id.clone()))
-                .or_default()
-                .push(session.clone());
-            references.push((session.clone(), provider, id));
+            owners.entry((provider, id)).or_default().push(session);
+            references.push((session, provider, id));
         }
     }
     let confirmed_identity = |session: &gwt_agent::Session| {
@@ -828,7 +828,7 @@ fn collect_sessions_with_clock(
     let mut project_paths = HashMap::<PathBuf, Option<PathBuf>>::new();
     for (session, provider, agent_sid) in references {
         let (ambiguous, selected_session_id) = conversation_decisions
-            .entry((provider, agent_sid.clone()))
+            .entry((provider, agent_sid))
             .or_insert_with_key(|conversation_key| {
                 let conversation_owners = owners
                     .get(conversation_key)
@@ -880,16 +880,13 @@ fn collect_sessions_with_clock(
                             })
                         })
                         .expect("a shared conversation has owners");
-                    Some(selected.id.clone())
+                    Some(selected.id.as_str())
                 } else {
                     None
                 };
                 (ambiguous, selected_session_id)
             });
-        if selected_session_id
-            .as_ref()
-            .is_some_and(|selected| selected != &session.id)
-        {
+        if selected_session_id.is_some_and(|selected| selected != session.id) {
             continue;
         }
         let usage_home = if *ambiguous || agent_sid.is_empty() {
@@ -902,23 +899,23 @@ fn collect_sessions_with_clock(
                     .map(|root| &root.path)
                     .or(codex_home.as_ref())
                     .cloned(),
-                UsageProvider::ClaudeCode => crate::account_homes::claude_session_home(&session),
+                UsageProvider::ClaudeCode => crate::account_homes::claude_session_home(session),
                 _ => None,
             }
         };
         let usage = usage_home.as_deref().and_then(|home| match provider {
-            UsageProvider::Codex => cache.codex_session(home, &agent_sid),
-            UsageProvider::ClaudeCode => cache.claude_session(home, &agent_sid),
+            UsageProvider::Codex => cache.codex_session(home, agent_sid),
+            UsageProvider::ClaudeCode => cache.claude_session(home, agent_sid),
             _ => None,
         });
         let telemetry_home = usage.as_ref().and(usage_home);
         // `session_provider` maps only Codex and Claude sessions.
         let mut usage = usage.unwrap_or_else(|| match provider {
-            UsageProvider::ClaudeCode => claude::parse_claude_transcript(&agent_sid, ""),
-            _ => codex::parse_codex_session(&agent_sid, ""),
+            UsageProvider::ClaudeCode => claude::parse_claude_transcript(agent_sid, ""),
+            _ => codex::parse_codex_session(agent_sid, ""),
         });
         usage.session_id = session.id.clone();
-        usage.provider_session_id = (!agent_sid.is_empty()).then_some(agent_sid.clone());
+        usage.provider_session_id = (!agent_sid.is_empty()).then(|| agent_sid.to_owned());
         usage.agent_member_id = session.agent_member_id.clone();
         let project = session
             .project_state_root
@@ -933,11 +930,10 @@ fn collect_sessions_with_clock(
             }
         };
         usage.active = is_active_status(session.status)
-            && (session.agent_session_id.as_deref() == Some(agent_sid.as_str())
-                || agent_sid.is_empty());
+            && (session.agent_session_id.as_deref() == Some(agent_sid) || agent_sid.is_empty());
         usage.eligible = session.backend_id.is_none();
         if usage.active && usage.eligible {
-            note_model_substitution(&dir, &session, &mut usage);
+            note_model_substitution(&dir, session, &mut usage);
         }
         out.push((usage, telemetry_home));
     }
@@ -1180,6 +1176,7 @@ mod tests {
             assert_eq!(telemetry.minute_buckets.last().unwrap().tokens, Some(12));
         }
         // An event beyond the real observation end remains untrusted, then becomes measured.
+        cache.begin_poll();
         let future = collect_sessions_at(&config, &mut cache, observed);
         assert!(future
             .iter()
