@@ -189,6 +189,10 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
         "Read logs, re-run failures, and cancel GitHub Actions runs",
     ),
     ("board", "Read/write the coordination Board (SPEC-1974)"),
+    (
+        "handover",
+        "Read the conversation a Session took over, and leave notes for the next",
+    ),
     ("hook", "Dispatch Claude Code / Codex hook events"),
     ("index", "Manage the local search index"),
     (

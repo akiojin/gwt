@@ -400,6 +400,20 @@ pub fn prepare_agent_launch(
             &provider_cwd,
             |message| emit(AgentLaunchEvent::Progress { message }),
         )?;
+        if let Some(message) =
+            member_reservation
+                .as_ref()
+                .filter(|_| !pm_launch)
+                .and_then(|(member, _)| {
+                    gwt::agent_names::standard_speed_reason(
+                        Path::new(&project_root),
+                        member,
+                        &config,
+                    )
+                })
+        {
+            emit(AgentLaunchEvent::Progress { message });
+        }
         let (execution_account, verified_copilot) = selected_account
             .map_or((None, None), |selected| {
                 (Some(selected.account), selected.copilot)

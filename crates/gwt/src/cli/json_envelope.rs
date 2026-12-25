@@ -13,9 +13,9 @@ use crate::protocol::{IndexSearchMatchMode, IndexSearchScope};
 use super::pm_overall::OverallPmCommand;
 use super::{
     memory::MemoryAddCommand, perf::PerfCommand, workflow::WorkflowBypassMode, ActionsCommand,
-    CliCommand, CliEnv, CliParseError, DaemonCommand, DiagnosticsCommand, HookCommand,
-    IndexCommand, IndexScope, IssueCommand, IssueLabelAction, MemoryCommand, PaneCommand,
-    PrCommand, SearchCommand, SkillStateAction, WorkflowCommand, WorkspaceCommand,
+    CliCommand, CliEnv, CliParseError, DaemonCommand, DiagnosticsCommand, HandoverCommand,
+    HookCommand, IndexCommand, IndexScope, IssueCommand, IssueLabelAction, MemoryCommand,
+    PaneCommand, PrCommand, SearchCommand, SkillStateAction, WorkflowCommand, WorkspaceCommand,
 };
 use super::{verification_lease::VerificationLeaseCommand, BoardCommand, BoardPostCommand};
 
@@ -1936,6 +1936,23 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .transpose()?
                 .unwrap_or(IndexScope::All),
         }),
+        "handover.read" => {
+            reject_unknown_params(params, &["session", "before"], "handover.read")?;
+            CliCommand::Handover(HandoverCommand::Read {
+                session: optional_string(params, "session")?,
+                before: optional_string(params, "before")?,
+            })
+        }
+        "handover.save" => {
+            let parts = ["decisions", "disputes", "state", "unfinished"];
+            reject_unknown_params(params, &parts, "handover.save")?;
+            CliCommand::Handover(HandoverCommand::Save(crate::conversation_move::Notes {
+                decisions: required_string(params, "decisions")?,
+                disputes: optional_string(params, "disputes")?.unwrap_or_default(),
+                state: required_string(params, "state")?,
+                unfinished: required_string(params, "unfinished")?,
+            }))
+        }
         "diagnostics.cpu" => CliCommand::Diagnostics(DiagnosticsCommand::Cpu { json: true }),
         "daemon.start" => CliCommand::Daemon(DaemonCommand::Start {
             startup_intent: match optional_string(params, "startup_intent")?.as_deref() {

@@ -13,25 +13,6 @@ const STAGE_ASSIGNEE: &str = "assignee";
 const STAGE_PLAN: &str = "plan";
 const STAGE_CONFIRM: &str = "confirm";
 
-fn reasoning_label(traits: &crate::agent_names::AgentTraits) -> Option<&'static str> {
-    use crate::agent_names::TraitReasoningLevel as Level;
-    traits.reasoning_level.map(|level| match level {
-        Level::Low => "Low",
-        Level::Standard => "Standard",
-        Level::High => "High",
-        Level::Max => "Max",
-    })
-}
-
-fn speed_label(traits: &crate::agent_names::AgentTraits) -> Option<&'static str> {
-    use crate::agent_names::TraitSpeed as Speed;
-    traits.speed.map(|speed| match speed {
-        Speed::Normal => "Normal",
-        Speed::Fast => "Fast",
-        Speed::Fastest => "Fastest",
-    })
-}
-
 /// The first line of the personality text, which is what a row has room for.
 fn personality_excerpt(traits: &crate::agent_names::AgentTraits) -> Option<String> {
     traits
@@ -111,9 +92,8 @@ impl LaunchWizardState {
         self.apply_assignee_profile();
     }
 
-    /// Start the selected agent as its traits and the project's execution
-    /// environment say. The plan offers nothing that overrides them
-    /// (SPEC #7007 item 26).
+    /// Start the selected agent on the tool, model and reasoning the Issue's
+    /// work gets. Nobody chooses a model here (agent-presets FR-032).
     pub(super) fn apply_assignee_profile(&mut self) {
         let Some(profile) = self
             .selected_assignee()
@@ -222,12 +202,6 @@ impl LaunchWizardState {
                                 "Can take this launch".to_string()
                             }
                         }),
-                        reasoning: reasoning_label(&candidate.traits)
-                            .unwrap_or("Tool default")
-                            .to_string(),
-                        speed: speed_label(&candidate.traits)
-                            .unwrap_or("Tool default")
-                            .to_string(),
                         personality: personality_excerpt(&candidate.traits),
                     }
                 })
@@ -264,12 +238,9 @@ impl LaunchWizardState {
             });
         }
         if let Some(candidate) = self.selected_assignee() {
-            let traits = &candidate.traits;
             let parts = [
                 Some(candidate.name.clone()),
-                reasoning_label(traits).map(|label| format!("Reasoning {label}")),
-                speed_label(traits).map(|label| format!("Speed {label}")),
-                personality_excerpt(traits),
+                personality_excerpt(&candidate.traits),
             ];
             summary.push(LaunchWizardSummaryView {
                 label: "Assignee".to_string(),
@@ -488,7 +459,7 @@ mod tests {
         assert_eq!(view.launch_summary[0].value, "#5561");
         assert_eq!(
             view.launch_summary[1].value,
-            "Oda Yohei · Reasoning Max · Speed Fastest · Focus on implementation."
+            "Oda Yohei · Focus on implementation."
         );
 
         state.apply(LaunchWizardAction::Submit);
@@ -524,15 +495,11 @@ mod tests {
         );
         assert_eq!(plan.assignees[0].status, "Working on #7007 now.");
         let oda = &plan.assignees[1];
-        assert_eq!(oda.reasoning, "Max");
-        assert_eq!(oda.speed, "Fastest");
         assert_eq!(oda.personality.as_deref(), Some("Focus on implementation."));
         let ando = &plan.assignees[2];
-        assert_eq!(ando.reasoning, "Standard");
-        assert_eq!(ando.speed, "Tool default");
         assert_eq!(ando.personality, None);
-        // The agent's traits on the project's environment decide the tool
-        // and its tuning; the plan has nothing that overrides them.
+        // The Issue's work decides the tool and its tuning; the plan has
+        // nothing that overrides them.
         assert_eq!(state.agent_id, "codex");
         assert_eq!(state.reasoning, "high");
         assert_eq!(state.codex_speed, gwt_agent::CodexSpeed::Ultrafast);

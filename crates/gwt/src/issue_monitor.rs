@@ -105,8 +105,8 @@ pub use tiers::{
     IssueMonitorTierSelectionProjection,
 };
 pub use work_settings::{
-    first_reasoning, IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord,
-    WorkSettingsAuthor,
+    first_level, first_reasoning, IssueWorkSettings, IssueWorkSettingsChange,
+    IssueWorkSettingsRecord, WorkSettingsAuthor,
 };
 mod environments;
 mod project_crew;
@@ -1831,6 +1831,11 @@ impl IssueMonitorPrefs {
         let pool = self.launch_profile_pool();
         let host = crate::process::current_hostname();
         let saved = self.saved_switch_resume(issue_number);
+        // Saved work resumes its own conversation on the tool it ran on.
+        let store = crate::execution_environments::load();
+        let work = saved
+            .is_none()
+            .then(|| self.work_to_start(store.as_ref().ok(), issue_number, None));
         let allowed = |tool: &str| {
             usable(tool)
                 && saved.is_none_or(|intent| intent.source_agent_id.as_deref() == Some(tool))
@@ -1850,16 +1855,11 @@ impl IssueMonitorPrefs {
             .or(delivery_member)
             .or_else(|| reservation.map(|entry| entry.agent_member_id.as_str()));
         if let Some(roster) = &self.agent_roster {
-            let Ok(store) = crate::execution_environments::load() else {
+            let Ok(store) = store else {
                 return Vec::new();
             };
             let project_order = self.environment_tools().is_some();
-            if project_order
-                || roster.members.iter().any(|member| {
-                    store.agent_priority_ids(&member.agent_member_id).is_some()
-                        && self.registered_member_can_take(member, scheduled, issue_number)
-                })
-            {
+            if project_order {
                 return roster
                     .members
                     .iter()
@@ -1867,16 +1867,13 @@ impl IssueMonitorPrefs {
                         self.registered_member_can_take(member, scheduled, issue_number)
                     })
                     .filter_map(|member| {
-                        let candidate =
-                            self.member_candidate_with_store(&store, &pool, member, &allowed)?;
-                        (project_order
-                            || scheduled.is_some()
-                            || store.agent_priority_ids(&member.agent_member_id).is_some()
-                            || pool.first().is_some_and(|primary| {
-                                primary.agent_member_id.is_some()
-                                    && primary.agent_id == candidate.agent_id
-                            }))
-                        .then_some(candidate)
+                        self.member_candidate_with_store(
+                            &store,
+                            &pool,
+                            member,
+                            work.clone(),
+                            &allowed,
+                        )
                     })
                     .collect();
             }
@@ -1887,7 +1884,7 @@ impl IssueMonitorPrefs {
                 .iter()
                 .flat_map(|roster| &roster.members)
                 .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-                .filter_map(|member| self.legacy_member_candidate(&pool, member))
+                .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
                 .filter(|profile| {
                     intent.source_agent_id.as_deref() == Some(profile.agent_id.as_str())
                         && allowed(&profile.agent_id)
@@ -1907,7 +1904,7 @@ impl IssueMonitorPrefs {
             .iter()
             .flat_map(|roster| &roster.members)
             .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-            .filter_map(|member| self.legacy_member_candidate(&pool, member))
+            .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
             .filter(|profile| {
                 scheduled.is_some()
                     || normalize_issue_monitor_provider(&profile.agent_id) == primary_tool
@@ -17099,15 +17096,23 @@ impl IssueMonitorState {
     /// SPEC #3914 FR-008: every distinct provider in the candidate pool, in
     /// pool order.
     ///
-    /// A member-bound pool keeps every pooled member's own tool (Issue #7027:
-    /// a planned member launches with its registered tool), so one provider's
-    /// hold does not hold Issues planned for other tools' members (#7171).
+    /// Registered agents start with any of the project's tools (Issue #9052),
+    /// so one provider's hold does not hold the queue while another is free
+    /// (#7171). Where none is named, each keeps the tool of its saved profile.
     fn saved_launch_providers(&self) -> Vec<String> {
-        if self
+        let names_agent = self
             .launch_profiles
             .first()
-            .is_some_and(|profile| profile.agent_member_id.is_some())
-        {
+            .is_some_and(|profile| profile.agent_member_id.is_some());
+        if names_agent || !self.launch_auto {
+            let store = crate::execution_environments::load().ok();
+            if let Some(tools) = self.agent_roster.as_ref().and_then(|_| {
+                environments::agent_environment_tools(&self.execution_environments, store.as_ref())
+            }) {
+                return tools;
+            }
+        }
+        if names_agent {
             return launch_pool_providers(&self.launch_profiles);
         }
         if self.launch_auto {

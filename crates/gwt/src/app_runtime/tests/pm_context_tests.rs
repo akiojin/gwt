@@ -1159,7 +1159,8 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
                     model: None,
                     reasoning: None,
                     version: None,
-                },
+                }
+                .for_project_manager("codex", None),
             )
         };
         assert_eq!(config.working_dir.as_deref(), Some(worktree.as_path()));
@@ -1391,6 +1392,11 @@ fn pm_launch_config_resolves_the_configured_agent_and_defaults_on_a_fresh_projec
         assert_eq!(config.agent_id, agent_id);
         let prompt = gwt::pm_registry::pm_bootstrap_prompt(&agent_id);
         assert!(gwt::pm_registry::is_pm_bootstrap_prompt(prompt));
+        let moved = gwt::pm_registry::pm_handover_prompt(&agent_id, "Codex", "session-1", false);
+        assert!(moved.starts_with(prompt) && gwt::pm_registry::is_pm_bootstrap_prompt(&moved));
+        assert!(moved.contains("`pm.plan.status`"));
+        let over_all = gwt::pm_registry::pm_handover_prompt(&agent_id, "Codex", "session-1", true);
+        assert!(over_all.contains("`pm.projects`") && !over_all.contains("`pm.plan.status`"));
         assert!(prompt.contains("`gwt-pm` skill"));
         let given = |config: &gwt_agent::LaunchConfig| match option {
             Some(option) => config.args.windows(2).any(|pair| pair == [option, prompt]),
@@ -3684,7 +3690,8 @@ fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
     let mut profile = gwt::pm_registry::PmLaunchProfile::default_profile();
     profile.agent_id = "codex".into();
     let restart = Some((temp.path(), source.id.as_str()));
-    let (config, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    let (config, reason) =
+        AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart, None);
     assert!(reason.is_none());
     assert!(config
         .args
@@ -3702,7 +3709,8 @@ fn restart_pm_agent_carries_only_the_exact_conversation_into_a_new_launch() {
     assert!(!config.env_vars.contains_key("GWT_AGENT_RESERVATION_ID"));
 
     profile.agent_id = "claude".into();
-    let (changed, reason) = AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart);
+    let (changed, reason) =
+        AppRuntime::pm_launch_config_with_restart(&worktree, &profile, restart, None);
     assert!(reason.is_some());
     assert_eq!(changed.session_mode, gwt_agent::SessionMode::Normal);
     assert!(changed.resume_session_id.is_none());

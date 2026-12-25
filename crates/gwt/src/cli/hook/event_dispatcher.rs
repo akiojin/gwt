@@ -108,7 +108,11 @@ fn handle_with_observation(
                     })
                 })
                 .flatten();
-            append_additional_context(output, intent_event, context)
+            let output = append_additional_context(output, intent_event, context);
+            let handover = run_value(event, "conversation-handover", || {
+                conversation_handover(intent_event, input, worktree_root, current_session, is_pm)
+            });
+            append_additional_context(output, intent_event, handover)
         }
         None => output,
     });
@@ -1086,6 +1090,33 @@ fn append_pending_discussion_goal_context(
     append_additional_context(output, event, Some(pending_discussion_goal_context(&goal)))
 }
 
+/// What a Session has to know from the conversation it goes on from, and what
+/// one that is about to end is asked to write down.
+fn conversation_handover(
+    event: IntentBoundaryEvent,
+    input: &str,
+    worktree_root: &Path,
+    session: Option<&str>,
+    is_pm: bool,
+) -> Option<String> {
+    use crate::conversation_move;
+    let session = session?;
+    match event {
+        // A conversation that is opened again or was shortened knows it.
+        IntentBoundaryEvent::SessionStart => {
+            let input: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+            if matches!(input["source"].as_str(), Some("resume" | "compact")) {
+                return None;
+            }
+            conversation_move::handover_context(session, worktree_root, is_pm)
+        }
+        IntentBoundaryEvent::UserPromptSubmit => {
+            conversation_move::ask_for_notes(session, gwt_core::timestamp::UtcTimestamp::now())
+        }
+        _ => None,
+    }
+}
+
 fn append_pm_standing_context(
     output: HookOutput,
     event: IntentBoundaryEvent,
@@ -1180,6 +1211,34 @@ mod tests {
     use serde_json::Value;
     use std::{collections::BTreeMap, rc::Rc, sync::mpsc, time::Duration};
     use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot};
+
+    /// agent-seat-and-conversation FR-031 (Issue #9052): only a conversation
+    /// that starts from nothing is told what the one before it left.
+    #[test]
+    fn a_new_conversation_gets_the_handover_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let mut session = Session::new(root.path(), "work", AgentId::Codex);
+        session.took_over_from = Some("gone".into());
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let handover = |event, source: &str| {
+            let input = serde_json::json!({"source": source}).to_string();
+            conversation_handover(event, &input, root.path(), Some(&session.id), false)
+        };
+        let start = IntentBoundaryEvent::SessionStart;
+        assert!(handover(start, "startup")
+            .unwrap()
+            .starts_with("# You go on from another conversation"));
+        assert_eq!(handover(start, "resume"), None);
+        assert_eq!(handover(start, "compact"), None);
+        assert_eq!(
+            handover(IntentBoundaryEvent::UserPromptSubmit, "startup"),
+            None
+        );
+    }
 
     fn register_pm(worktree: &Path, session_id: &str) {
         crate::pm_registry::save_pm_prefs(

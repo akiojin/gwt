@@ -861,6 +861,8 @@ mod tests {
             sample_agent_options(),
             Vec::new(),
         );
+        // Only a saved profile still offers Fast mode (Issue #9052).
+        state.use_profile_launch_preferences();
         // SPEC-2014 FR-126: Settings フォーム項目は ConfigureAndStart の Settings
         // ステップ（未解決）で表示される。
         state.mark_runtime_context_unresolved();
@@ -1034,8 +1036,9 @@ mod tests {
                     "docker_service": "app", "docker_lifecycle_intent": "Restart",
                 }))
                 .unwrap();
-                let started =
-                    crate::execution_environments::candidate_as_started(&prefs, candidate, in_auto);
+                let started = crate::execution_environments::candidate_as_started(
+                    &prefs, candidate, None, in_auto,
+                );
                 let previous = LaunchWizardPreviousProfiles::from_profile(Some(started.into()));
                 let mut state = LaunchWizardState::open_with_previous_profiles(
                     context(branch("feature/gui"), "feature/gui"),

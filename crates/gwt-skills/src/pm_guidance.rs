@@ -1354,9 +1354,6 @@ body cannot hold `plan` / `tasks` sections.
   record shows that this kind passes more often on one tool. It is a preference:
   at that tool's limit, another one of the same level does the work. `tool:"any"`
   takes it back.
-- This version saves `level`, `reasoning` and `tool` and shows them to you, but a
-  launch does not use them yet: the model still follows the member's own setting.
-  Set them anyway, and do not read a result as the outcome of the level you set.
 - Every cycle, read `assignment_waits` in `issue.monitor.status`. Each entry is
   a queued Issue that waits for you (a wake names it as `assign:N`), with
   `since` and a `cause`: `undecided`,
