@@ -445,7 +445,7 @@ fn embedded_web_terminal_clipboard_fallback_restores_terminal_focus() {
         "expected clipboard fallback to invoke restoreFocus after textarea copy",
     );
     assert!(
-        html.contains("writeClipboardText(selection") && html.contains("runtime.terminal.focus()"),
+        html.contains("writeClipboardText(selection") && html.contains("focusTerminal("),
         "expected selection copy path to pass terminal focus restoration",
     );
 }
@@ -553,7 +553,7 @@ fn embedded_web_terminal_file_drop_sends_attach_files_event() {
         "browser file drops must not read every dropped file concurrently",
     );
     assert!(
-        html.contains("terminal.focus();"),
+        html.contains("focusTerminal(terminal)"),
         "expected file drop paths to restore terminal focus after sending",
     );
 }
@@ -626,7 +626,7 @@ fn embedded_web_terminal_writes_refresh_viewport_after_xterm_parse() {
         )
         .expect("valid regex");
     let streaming_write = regex::Regex::new(
-            r"(?s)const terminalOutputBatcher = createTerminalOutputBatcher\(\{[\s\S]*?write:\s*\(windowId,\s*text,\s*onWritten\)\s*=>\s*\{[\s\S]*?runtime\.outputWrites\+\+;\s*try\s*\{\s*runtime\.terminal\.write\(text,\s*\(\)\s*=>\s*\{\s*runtime\.outputWrites--;\s*onWritten\(\);\s*\}\);[\s\S]*?onFlush:\s*\(windowId\)\s*=>\s*\{[\s\S]*?scheduleTerminalViewportRefresh\(windowId\);[\s\S]*?\},[\s\S]*?\}\);",
+            r"(?s)const terminalOutputBatcher = createTerminalOutputBatcher\(\{[\s\S]*?write:\s*\(windowId,\s*text,\s*onWritten\)\s*=>\s*\{[\s\S]*?runtime\.outputWrites\+\+;\s*try\s*\{\s*writeTerminal\(runtime\.terminal, text,\s*\(\)\s*=>\s*\{\s*runtime\.outputWrites--;\s*onWritten\(\);\s*\}\);[\s\S]*?onFlush:\s*\(windowId\)\s*=>\s*\{[\s\S]*?scheduleTerminalViewportRefresh\(windowId\);[\s\S]*?\},[\s\S]*?\}\);",
         )
         .expect("valid regex");
     // SPEC-2008 Phase 26.B / FR-056: snapshot replays must force the
@@ -1471,8 +1471,8 @@ fn embedded_web_agent_color_is_bound_for_windows_and_wizard() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("if (windowData.agent_color)")
-            && html.contains("element.dataset.agentColor = windowData.agent_color"),
+        html.contains("agentColor: windowData.agent_color")
+            && include_str!("../web-react/src/hosts/window-element.js").contains("\"agentColor\""),
         "expected embedded bundle to bind workspace window colors from windowData.agent_color",
     );
     assert!(
@@ -1624,7 +1624,7 @@ fn embedded_web_window_worktree_form_module_is_registered_and_wired() {
         "worktree form adapter must translate the legacy wire fixture to semantic values"
     );
     assert!(
-        js.contains("Object.assign(element.dataset, windowWorktreeData(windowData))")
+        js.contains("...windowWorktreeData(windowData)")
             && js.contains("windowWorktreeBadgeView(windowData)"),
         "app.js must put data-worktree-form and the titlebar worktree badge on workspace windows"
     );
@@ -1667,7 +1667,7 @@ fn embedded_web_apply_status_keeps_catalog_and_badges_in_sync() {
         .next()
         .expect("applyStatus body");
     let apply_status = regex::Regex::new(
-            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?const label = windowRuntimeLabel\(runtimeState\);.*?windowHeaders\.get\(windowId\)\?\.set\("#,
+            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined\);.*?if \(!element\) \{\s*return;.*?const label = windowRuntimeLabel\(runtimeState\);.*?windowViews\.get\(windowId\)\?\.set\("#,
         )
         .expect("valid regex");
 
