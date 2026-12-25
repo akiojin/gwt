@@ -826,6 +826,7 @@ impl AppRuntime {
             BackendEvent::BoardEntries { id, .. } | BackendEvent::LogMessages { id, .. } => {
                 self.project_key_for_window(id) == Some(&context.project_key)
             }
+            BackendEvent::TaskNotesChanged {} => true,
             _ => false,
         });
         if let Some((project_root, projection)) = milestone {

@@ -350,8 +350,7 @@ test("Runtime health renderer updates severity-first compact PERF values", async
   assert.match(cell?.getAttribute("aria-label") ?? "", /Elevated.*42%.*768 MiB/);
   assert.match(cell?.getAttribute("aria-label") ?? "", runtimeCpuUnitsPattern);
 
-  cell?.dispatchEvent(new window.Event("focus", { bubbles: true }));
-  const detail = await openLoadDetail(document, window);
+  const detail = await openLoadDetail(document, window, "focusin");
   assert.equal(detail?.hidden, false, "keyboard focus must expose runtime detail");
   assert.match(detail?.textContent ?? "", runtimeCpuUnitsPattern);
 });
