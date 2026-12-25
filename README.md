@@ -1968,6 +1968,13 @@ Issue, so everyone who can read the repository can read it.
 share_progress = true
 ```
 
+Stopped work can be handed to one person. Push its branch, then offer it with
+`pm.team_work.change`
+(`{"issue":123,"action":{"kind":"hand_over","to":"<GitHub account>","branch":"<branch>"}}`).
+For 24 hours, or until that person declines, nobody else can start the Issue.
+They take it by starting the Issue the usual way. `withdraw` takes the offer
+back, and `decline` answers no.
+
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
 Task, even if the source is marked `standing`. The language

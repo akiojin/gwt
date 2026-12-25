@@ -2,11 +2,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use gwt_github::client::{OwnerMutationError, OwnerMutationResult};
 use gwt_github::issue_auto_claim::{
-    acquire_claim, acquire_claim_mutation, claim_is_active, claimed_work,
-    observe_claim_acquisition, parse_claim_comment, release_claim, release_claim_mutation,
-    render_claim_comment, renew_claim_mutation, renew_claim_with_work_mutation,
-    select_winning_claim, ClaimAcquireOutcome, ClaimComment, ClaimReleaseOutcome,
-    ClaimRenewOutcome, ClaimStatus, ClaimWork,
+    acquire_claim, acquire_claim_mutation, claim_is_active, claimed_work, decline_hand_over,
+    hand_over_offer, observe_claim_acquisition, offer_hand_over, parse_claim_comment,
+    release_claim, release_claim_mutation, render_claim_comment, renew_claim_mutation,
+    renew_claim_with_work_mutation, select_winning_claim, withdraw_hand_over, ClaimAcquireOutcome,
+    ClaimComment, ClaimReleaseOutcome, ClaimRenewOutcome, ClaimStatus, ClaimWork, HandOverOutcome,
+    NewHandOver,
 };
 use gwt_github::{
     ApiError, CommentId, CommentSnapshot, FakeIssueClient, FetchResult, IssueClient, IssueNumber,
@@ -1770,4 +1771,160 @@ fn progress_nobody_can_read_never_hides_the_claim() {
             "{work}"
         );
     }
+}
+
+/// Mio's desk offers Issue 42; `as_login` is who acts next.
+fn offered(as_login: &str) -> FakeIssueClient {
+    let client = FakeIssueClient::new();
+    client.seed(snapshot(Vec::new()));
+    client.sign_in("mio");
+    let outcome = offer_hand_over(
+        &client,
+        IssueNumber(42),
+        &NewHandOver {
+            id: "o1",
+            owner: "mio-mac:mio:1",
+            to: "Sota",
+            branch: Some("work/issue-42"),
+            expires_at: "2026-06-24T10:00:00Z",
+        },
+        "2026-06-23T10:00:00Z",
+    );
+    assert_eq!(outcome.unwrap(), HandOverOutcome::Done);
+    client.sign_in(as_login);
+    client
+}
+
+fn start(client: &FakeIssueClient, owner: &str) -> ClaimAcquireOutcome {
+    let now = "2026-06-23T10:10:00Z";
+    let mut own = claim(
+        &format!("claim-{owner}"),
+        owner,
+        now,
+        "2026-06-23T10:40:00Z",
+    );
+    own.comment_id = None;
+    let outcome = acquire_claim_mutation(client, IssueNumber(42), own.clone(), now).unwrap();
+    // A replay after a restart finds the same answer.
+    if matches!(outcome, ClaimAcquireOutcome::Acquired(_)) {
+        assert!(matches!(
+            observe_claim_acquisition(client, IssueNumber(42), &own, now),
+            Ok(ClaimAcquireOutcome::Acquired(_))
+        ));
+    }
+    outcome
+}
+
+fn may_start(client: &FakeIssueClient, owner: &str) -> bool {
+    match start(client, owner) {
+        ClaimAcquireOutcome::Acquired(_) => true,
+        ClaimAcquireOutcome::Blocked(_) => false,
+        lost => panic!("{lost:?}"),
+    }
+}
+
+#[test]
+fn an_offered_issue_waits_for_the_person_it_is_offered_to() {
+    let now = "2026-06-23T10:10:00Z";
+    let client = offered("rin");
+    let offer = hand_over_offer(&client.comments(IssueNumber(42)), now).unwrap();
+    assert_eq!(offer.to, "Sota");
+    assert_eq!(offer.from.as_deref(), Some("mio"));
+    assert_eq!(offer.branch.as_deref(), Some("work/issue-42"));
+    assert!(!offer.declined);
+
+    assert!(!may_start(&client, "rin-note:rin:1"));
+    client.sign_in("sota");
+    assert!(may_start(&client, "sota-desk:sota:1"));
+    // Whoever offered it does not take it back from under the other's hands.
+    client.sign_in("mio");
+    assert!(!may_start(&client, "mio-mac:mio:2"));
+
+    // An offer nobody took does not hold the Issue for ever.
+    let client = offered("rin");
+    let late = "2026-06-24T10:00:01Z";
+    assert_eq!(
+        hand_over_offer(&client.comments(IssueNumber(42)), late),
+        None
+    );
+}
+
+#[test]
+fn an_offer_ends_when_it_is_declined_or_withdrawn() {
+    let now = "2026-06-23T10:10:00Z";
+    let issue = IssueNumber(42);
+    let refused = |outcome| matches!(outcome, Ok(HandOverOutcome::Refused(_)));
+    let done = |outcome| matches!(outcome, Ok(HandOverOutcome::Done));
+    let client = offered("rin");
+    assert!(refused(decline_hand_over(
+        &client,
+        issue,
+        "rin-note:rin:1",
+        now
+    )));
+    assert!(refused(withdraw_hand_over(
+        &client,
+        issue,
+        "rin-note:rin:1",
+        now
+    )));
+    client.sign_in("sota");
+    assert!(done(decline_hand_over(
+        &client,
+        issue,
+        "sota-desk:sota:1",
+        now
+    )));
+    assert!(
+        hand_over_offer(&client.comments(issue), now)
+            .unwrap()
+            .declined
+    );
+    client.sign_in("rin");
+    assert!(may_start(&client, "rin-note:rin:1"));
+
+    // The same person on the same machine, after gwt started again.
+    let client = offered("mio");
+    assert!(done(withdraw_hand_over(
+        &client,
+        issue,
+        "mio-mac:mio:9",
+        now
+    )));
+    assert_eq!(hand_over_offer(&client.comments(issue), now), None);
+    client.sign_in("rin");
+    assert!(may_start(&client, "rin-note:rin:1"));
+}
+
+#[test]
+fn work_that_runs_or_is_offered_already_is_not_offered() {
+    let offer = |client: &FakeIssueClient, to: &str| {
+        offer_hand_over(
+            client,
+            IssueNumber(42),
+            &NewHandOver {
+                id: "o2",
+                owner: "mio-mac:mio:1",
+                to,
+                branch: None,
+                expires_at: "2026-06-24T10:10:00Z",
+            },
+            "2026-06-23T10:10:00Z",
+        )
+        .unwrap()
+    };
+    let refused = |outcome| matches!(outcome, HandOverOutcome::Refused(_));
+    assert!(refused(offer(&offered("mio"), "rin")));
+
+    let running = FakeIssueClient::new();
+    running.seed(snapshot(vec![comment(100, &renewal_own_claim())]));
+    assert!(refused(offer(&running, "sota")));
+
+    let free = FakeIssueClient::new();
+    free.seed(snapshot(Vec::new()));
+    for to in ["", "so ta", "sota:x", "sota\n"] {
+        assert!(refused(offer(&free, to)), "{to:?}");
+    }
+    assert!(free.comments(IssueNumber(42)).is_empty());
+    assert_eq!(offer(&free, "sota-gwt[bot]"), HandOverOutcome::Done);
 }

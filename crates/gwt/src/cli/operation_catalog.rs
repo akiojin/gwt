@@ -900,6 +900,10 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "pm.team_work.change",
+        aliases: &[],
+    },
+    Operation {
         name: "pm.branch_freshness.refresh",
         aliases: &[],
     },
