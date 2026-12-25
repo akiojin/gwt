@@ -255,6 +255,20 @@ fn resolve_claude_creds_in(home: &Path, config_dir: Option<&Path>) -> Option<Cla
 /// the value while a sign-in as another account changes it. `None` means the
 /// identity cannot be confirmed.
 pub fn read_profile_account_identity(home: &Path) -> Option<String> {
+    stable_account_identity(&read_profile(home)?)
+}
+
+/// The email address of the account signed in to `home`, to show the person
+/// which one it is. Read from the same metadata; tokens are never read.
+pub fn read_profile_account_email(home: &Path) -> Option<String> {
+    read_profile(home)?["oauthAccount"]["emailAddress"]
+        .as_str()
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+        .map(str::to_owned)
+}
+
+fn read_profile(home: &Path) -> Option<Value> {
     // Claude stores account metadata separately from refreshed OAuth tokens.
     let profile = if home.file_name().is_some_and(|name| name == ".claude") {
         home.with_extension("json")
@@ -263,8 +277,7 @@ pub fn read_profile_account_identity(home: &Path) -> Option<String> {
     };
     fs::read_to_string(profile)
         .ok()
-        .and_then(|body| serde_json::from_str::<Value>(&body).ok())
-        .and_then(|profile| stable_account_identity(&profile))
+        .and_then(|body| serde_json::from_str(&body).ok())
 }
 
 /// Resolve only local credentials/metadata, exposing an opaque fingerprint.

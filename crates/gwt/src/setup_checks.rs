@@ -21,12 +21,21 @@ use gwt_core::process_console::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::account_homes::AccountLogin;
+use crate::{
+    account_homes::{self, AccountLogin, SignIn},
+    agent_maintenance::{install_plan, InstallPlan},
+};
 
 /// Time limit shared by all commands of one check.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(12);
-/// The tools the setup offers to install and sign in to.
-pub const SETUP_TOOLS: [&str; 2] = ["claude", "codex"];
+/// The tools the setup offers to install and sign in to: every supported one.
+pub fn setup_tools() -> Vec<&'static str> {
+    gwt_agent::builtin_agent_descriptors()
+        .iter()
+        .map(|descriptor| descriptor.command)
+        .collect()
+}
+
 /// Token scopes gwt needs on GitHub: the repositories themselves, and changes
 /// that touch their workflow files.
 const REQUIRED_GITHUB_SCOPES: [&str; 2] = ["repo", "workflow"];
@@ -55,11 +64,78 @@ pub enum CheckReason {
     TimedOut,
     /// The command ran and gave no usable answer.
     CheckFailed,
+    /// The tool is installed and has no way to say whether it is signed in.
+    NoAnswer,
+}
+
+/// How a person signs in to a tool from the setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInWay {
+    /// gwt opens the tool's sign-in in a terminal.
+    Terminal,
+    /// gwt opens the tool itself, which asks on its first start.
+    InTool,
+    /// Not from gwt.
+    Elsewhere,
+}
+
+/// What "add an account" does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddAccount {
+    /// Makes a new account of the tool.
+    New,
+    /// Goes on with the account of this id, added before and never signed in.
+    Unfinished(String),
+}
+
+/// What the setup says about one tool beside its state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SetupTool {
+    pub name: String,
+    pub sign_in: SignInWay,
+    /// Whether gwt starts Issue work and the Project Manager with it.
+    pub runs_work: bool,
+    /// Every account signed in to the tool, the one the tool itself uses
+    /// first. Empty when nobody is signed in, or one account without a name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<String>,
+    /// How gwt can sign in one more account, for a tool that takes several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub add_account: Option<AddAccount>,
+    /// What installing it from gwt does, while it is not installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install: Option<InstallPlan>,
+    /// The vendor's page, for a tool gwt cannot install.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_page: Option<String>,
+}
+
+impl SetupTool {
+    fn read(tool: &str, installed: bool) -> Option<Self> {
+        let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool)?;
+        let install = install_plan(tool).filter(|_| !installed);
+        Some(Self {
+            name: descriptor.display_name.to_owned(),
+            sign_in: match tool {
+                "zcode" => SignInWay::Elsewhere,
+                "muse" | "qwen" => SignInWay::InTool,
+                _ => SignInWay::Terminal,
+            },
+            runs_work: crate::pm_registry::pm_agent_is_supported(tool),
+            accounts: Vec::new(),
+            add_account: None,
+            install_page: (tool == "zcode" && !installed)
+                .then(|| "https://zcode.z.ai/en/docs/install".to_owned()),
+            install,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SetupCheck {
-    /// `claude`, `codex`, `github` or `git`.
+    /// The command of a tool, `github` or `git`.
     pub id: String,
     pub state: CheckState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -80,6 +156,9 @@ pub struct SetupCheck {
     /// missing too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_first: Option<String>,
+    /// `None` for GitHub and Git.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<Box<SetupTool>>,
 }
 
 impl SetupCheck {
@@ -95,14 +174,7 @@ impl SetupCheck {
                 .then(|| install_command(id, std::env::consts::OS))
                 .flatten(),
             needs_first: None,
-        }
-    }
-
-    /// A tool known to be signed in.
-    pub fn signed_in(tool: &str, account: Option<String>) -> Self {
-        Self {
-            account,
-            ..Self::ready(tool)
+            tool: SetupTool::read(id, reason != Some(CheckReason::NotInstalled)).map(Box::new),
         }
     }
 
@@ -124,7 +196,7 @@ impl SetupCheck {
 }
 
 /// How a person installs `id` in a terminal. Linux distributions differ, so
-/// there only the npm tools have one command.
+/// there GitHub and Git have no one command.
 fn install_command(id: &str, os: &str) -> Option<String> {
     let command = match (id, os) {
         ("github", "macos") => "brew install gh",
@@ -132,12 +204,7 @@ fn install_command(id: &str, os: &str) -> Option<String> {
         ("git", "macos") => "xcode-select --install",
         ("git", "windows") => "winget install --id Git.Git",
         ("github" | "git", _) => return None,
-        (tool, _) => {
-            let package = gwt_agent::builtin_agent_descriptor_for_command(tool)?
-                .distribution
-                .npm_package()?;
-            return Some(format!("npm install -g {package}"));
-        }
+        (tool, _) => return install_plan(tool).map(|plan| plan.command),
     };
     Some(command.to_owned())
 }
@@ -152,7 +219,7 @@ fn node_install_command(os: &str) -> Option<&'static str> {
 }
 
 /// Whether the setup can go on to the Project Manager and the agents: GitHub,
-/// Git and at least one agent tool are ready.
+/// Git and at least one tool that can do the work are ready.
 pub fn can_continue(checks: &[SetupCheck]) -> bool {
     let ready = |id: &str| {
         checks
@@ -163,19 +230,107 @@ pub fn can_continue(checks: &[SetupCheck]) -> bool {
         && ready("git")
         && checks
             .iter()
-            .any(|check| is_tool(&check.id) && check.is_ready())
-}
-
-fn is_tool(id: &str) -> bool {
-    !matches!(id, "github" | "git")
+            .any(|check| check.is_ready() && check.tool.as_ref().is_some_and(|tool| tool.runs_work))
 }
 
 /// Runs one command for a check. Tests replace it.
 pub type Probe = dyn Fn(&str, &[&str]) -> io::Result<SpawnOutput> + Send + Sync;
 
+/// One account gwt has registered.
+#[derive(Debug, Clone, Default)]
+pub struct KnownAccount {
+    pub id: String,
+    /// The tool's own sign-in, not one added in gwt.
+    pub own: bool,
+    pub signed_in: bool,
+    /// The name the person gave it.
+    pub given_name: Option<String>,
+    pub email: Option<String>,
+    /// What gwt calls it otherwise.
+    pub name: String,
+}
+
+impl KnownAccount {
+    fn shown(&self) -> String {
+        self.given_name
+            .as_ref()
+            .or(self.email.as_ref())
+            .unwrap_or(&self.name)
+            .clone()
+    }
+}
+
+/// What gwt already knows of the tools that have no command for the question.
+/// Tests replace it.
+pub trait Known: Send + Sync {
+    /// Whether the last look for installed tools found `tool`.
+    fn installed(&self, tool: &str) -> bool;
+    /// The sign-in the tool has saved on this machine, if there is one.
+    fn sign_in(&self, tool: &str) -> Option<SignIn>;
+    /// The accounts gwt has registered for `tool`, its own sign-in included
+    /// when it is one of them.
+    fn accounts(&self, tool: &str) -> Vec<KnownAccount>;
+}
+
+/// [`Known`] of this machine.
+pub struct ThisMachine {
+    /// Ids of the tools found installed.
+    pub installed: Vec<String>,
+}
+
+impl Known for ThisMachine {
+    fn installed(&self, tool: &str) -> bool {
+        self.installed
+            .iter()
+            .any(|id| gwt_agent::resolve_agent_id(id).is_some_and(|agent| agent.command() == tool))
+    }
+
+    fn sign_in(&self, tool: &str) -> Option<SignIn> {
+        let configured = match tool {
+            "hermes" => gwt_skills::hermes_is_configured_global(),
+            "opencode" => gwt_skills::opencode_is_configured_global(),
+            _ => return account_homes::sign_in_state(tool, None),
+        };
+        configured.then_some(SignIn { identity: None })
+    }
+
+    fn accounts(&self, tool: &str) -> Vec<KnownAccount> {
+        // Definitions that cannot be read are reported where they are shown.
+        let store = crate::execution_environments::load().unwrap_or_default();
+        let mut accounts: Vec<_> = store
+            .accounts
+            .iter()
+            .filter(|account| account.tool == tool)
+            .map(|account| {
+                let home = account.credential_home.as_deref().map(Path::new);
+                let sign_in = home.and_then(|_| account_homes::pool_sign_in(account));
+                KnownAccount {
+                    id: account.id.clone(),
+                    own: home.is_none(),
+                    signed_in: sign_in.is_some(),
+                    given_name: account.has_given_name().then(|| account.name.clone()),
+                    email: sign_in
+                        .and_then(|sign_in| sign_in.identity)
+                        .or_else(|| account_homes::account_email(tool, home)),
+                    name: account.name.clone(),
+                }
+            })
+            .collect();
+        // Before anything was registered the tool can be signed in already.
+        if !accounts.iter().any(|account| account.own) {
+            accounts.push(KnownAccount {
+                own: true,
+                email: account_homes::account_email(tool, None),
+                ..KnownAccount::default()
+            });
+        }
+        accounts
+    }
+}
+
 /// Check everything at once. One check that fails or runs out of time leaves
 /// the others alone.
-pub fn run(tools: &[&str], probe: Arc<Probe>) -> Vec<SetupCheck> {
+pub fn run(tools: &[&str], probe: Arc<Probe>, known: Arc<dyn Known>) -> Vec<SetupCheck> {
     let ids: Vec<String> = tools
         .iter()
         .copied()
@@ -185,10 +340,10 @@ pub fn run(tools: &[&str], probe: Arc<Probe>) -> Vec<SetupCheck> {
     let running: Vec<_> = ids
         .iter()
         .map(|id| {
-            let (id, probe) = (id.clone(), Arc::clone(&probe));
+            let (id, probe, known) = (id.clone(), Arc::clone(&probe), Arc::clone(&known));
             std::thread::Builder::new()
                 .name(format!("setup-check-{id}"))
-                .spawn(move || check(&id, probe.as_ref()))
+                .spawn(move || check(&id, probe.as_ref(), known.as_ref()))
         })
         .collect();
     ids.iter()
@@ -202,12 +357,59 @@ pub fn run(tools: &[&str], probe: Arc<Probe>) -> Vec<SetupCheck> {
         .collect()
 }
 
-fn check(id: &str, probe: &Probe) -> SetupCheck {
+fn check(id: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
     match id {
         "github" => check_github(probe),
         "git" => check_git(probe),
-        tool => check_tool(tool, probe),
+        tool => with_accounts(check_tool(tool, probe, known), known),
     }
+}
+
+/// Adds the accounts added in gwt. One of them is enough to use the tool, also
+/// when the tool's own sign-in is missing.
+fn with_accounts(mut check: SetupCheck, known: &dyn Known) -> SetupCheck {
+    let installed = check.reason != Some(CheckReason::NotInstalled);
+    let Some(tool) = check.tool.as_mut().filter(|_| installed) else {
+        return check;
+    };
+    let (own, added): (Vec<_>, Vec<_>) = known
+        .accounts(&check.id)
+        .into_iter()
+        .partition(|account| account.own);
+    tool.accounts = added
+        .iter()
+        .filter(|added| added.signed_in)
+        .map(KnownAccount::shown)
+        .collect();
+    if check.state == CheckState::Ready {
+        let own = own.into_iter().next().unwrap_or_default();
+        // The tool's own answer is newer than what its files say.
+        let own = own
+            .given_name
+            .or_else(|| check.account.clone())
+            .or(own.email);
+        // A sign-in without a name needs one only beside others.
+        let own = own.or_else(|| (!tool.accounts.is_empty()).then(|| tool.name.clone()));
+        tool.accounts.splice(0..0, own);
+    }
+    if check.reason == Some(CheckReason::NotSignedIn) && !tool.accounts.is_empty() {
+        check.state = CheckState::Ready;
+        check.reason = None;
+    }
+    // Copilot takes a token instead of a sign-in, which this screen has no
+    // field for.
+    if check.state == CheckState::Ready
+        && check.id != "gh"
+        && account_homes::pool_login_tool_refusal(&check.id).is_none()
+    {
+        tool.add_account = Some(
+            added
+                .into_iter()
+                .find(|added| !added.signed_in)
+                .map_or(AddAccount::New, |added| AddAccount::Unfinished(added.id)),
+        );
+    }
+    check
 }
 
 /// The result for a command that did not run to its end.
@@ -219,8 +421,24 @@ fn not_run(id: &str, error: &io::Error) -> SetupCheck {
     }
 }
 
-fn check_tool(tool: &str, probe: &Probe) -> SetupCheck {
-    if let Err(error) = probe(tool, &["--version"]) {
+fn check_tool(tool: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
+    let present = match tool {
+        // Its desktop app puts a command of the same name on PATH, and that
+        // one opens a window.
+        "zcode" => known
+            .installed(tool)
+            .then_some(())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)),
+        // `gh copilot` downloads the tool when it is missing, so ask the tool.
+        "gh" => match probe("copilot", &["--version"]) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && known.installed(tool) => {
+                Ok(())
+            }
+            answer => answer.map(drop),
+        },
+        _ => probe(tool, &["--version"]).map(drop),
+    };
+    if let Err(error) = present {
         let mut check = not_run(tool, &error);
         // npm comes with Node.js. Without it an npm tool cannot be installed
         // from here either (setup-prerequisites-discoverability FR-001).
@@ -260,9 +478,67 @@ fn check_tool(tool: &str, probe: &Probe) -> SetupCheck {
                 }
             }
         },
-        // No other tool answers without opening its own sign-in.
-        _ => SetupCheck::unknown(tool, CheckReason::CheckFailed),
+        // Both document what each exit code means.
+        "agy" => by_exit_code(tool, probe(tool, &["login", "--status"]), &[0]),
+        "openclaw" => by_exit_code(tool, probe(tool, &["models", "status", "--check"]), &[0, 2]),
+        // These keep a sign-in where gwt can see whether there is one.
+        "grok" | "hermes" | "opencode" => match known.sign_in(tool) {
+            Some(sign_in) => signed_in(tool, sign_in),
+            None => SetupCheck::missing(tool, CheckReason::NotSignedIn),
+        },
+        // Copilot names who is signed in, and says nothing when it cannot.
+        "gh" => known.sign_in(tool).map_or_else(
+            || SetupCheck::unknown(tool, CheckReason::CheckFailed),
+            |sign_in| signed_in(tool, sign_in),
+        ),
+        _ => SetupCheck::unknown(tool, CheckReason::NoAnswer),
     }
+}
+
+fn signed_in(tool: &str, sign_in: SignIn) -> SetupCheck {
+    SetupCheck {
+        account: sign_in.identity,
+        ..SetupCheck::ready(tool)
+    }
+}
+
+/// A status command that exits with one of `ready`, or with 1 when nobody is
+/// signed in.
+fn by_exit_code(tool: &str, answer: io::Result<SpawnOutput>, ready: &[i32]) -> SetupCheck {
+    match answer {
+        Err(error) => not_run(tool, &error),
+        Ok(output) => match output.exit_code {
+            Some(code) if ready.contains(&code) => SetupCheck::ready(tool),
+            Some(1) => SetupCheck::missing(tool, CheckReason::NotSignedIn),
+            _ => SetupCheck::unknown(tool, CheckReason::CheckFailed),
+        },
+    }
+}
+
+/// The command that opens the sign-in of `tool`, as its vendor documents it.
+/// A tool without one is started, and asks on its first start.
+pub fn tool_sign_in(tool: &str) -> Result<AccountLogin, String> {
+    let (program, args): (&str, &[&str]) = match tool {
+        "claude" | "codex" | "grok" => {
+            return account_homes::own_login_command(tool).map_err(|error| error.to_string())
+        }
+        "agy" => ("agy", &["login"]),
+        "gh" => ("copilot", &["login"]),
+        "openclaw" => ("openclaw", &["onboard"]),
+        "hermes" | "opencode" => {
+            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool)
+                .ok_or("Choose a supported tool.")?;
+            (descriptor.command, descriptor.setup_args)
+        }
+        "muse" | "qwen" => (tool, &[]),
+        _ => return Err("Sign in to this tool from its own app or command line.".into()),
+    };
+    Ok(AccountLogin {
+        program: program.to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        env: Default::default(),
+        remove_env: Vec::new(),
+    })
 }
 
 fn check_github(probe: &Probe) -> SetupCheck {
