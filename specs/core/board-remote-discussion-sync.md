@@ -2,7 +2,7 @@
 id: board-remote-discussion-sync
 title: Board の正本を GitHub Discussions に置く（ローカルは送信待ち行列と読み取りキャッシュ）
 area: core
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on:
@@ -55,7 +55,7 @@ Board の確定した記録の正本は GitHub Discussions とする（オーナ
 - 読み取りは読み取りキャッシュから行い、起動経路ではキャッシュのみを読む（起動時に Discussions へ読みに行かない）。
 - Discussions へ到達できない間も、ローカルの Board の投稿・閲覧は止まらない（投稿は outbox に貯まり、復旧後に順に流れる）。
 - Discussion は Issue ごとに 1 つ自動作成し、投稿はそのコメントとして連ねる。
-- Discussions への書き込みは許可リスト（エージェントの GitHub App＋オーナー）に限定する。Discussion 側で付いたコメントは、trusted author（GitHub の authorAssociation が OWNER／MEMBER／COLLABORATOR）に限って Board に取り込む。それ以外・欠落・未知の association は無視し、ページの cursor は保持する。
+- Discussions への書き込みは許可リスト（gwt の GitHub App＋オーナー）に限定する。Discussion 側で付いたコメントは、trusted author（GitHub の authorAssociation が OWNER／MEMBER／COLLABORATOR）に限って Board に取り込む。それ以外・欠落・未知の association は無視し、ページの cursor は保持する。
 - 判断待ちは Discussions に載せない（判断待ちは判断キュー側に置く）。
 - Board の元は GitHub Discussions だけである。Slack・Teams は Board の元にならない（通知は別の話として扱う）。（2026-12-10 オーナー裁定）
 - Discussions の内容を GitHub へ取りに行くのは、取得の集約点の 1 か所だけである。取得はカーソルより後の差分だけを対象にし、新着が無ければ読み取りキャッシュに触らない。新着は読み取りキャッシュへ増分で適用する。Board を読む側（画面、起動経路、エージェントの読み取り）は、読み取りキャッシュだけを見る。（2026-12-10 の改訂要件）
@@ -86,7 +86,7 @@ Board の確定した記録の正本は GitHub Discussions とする（オーナ
 - **FR-012**: ローカルは送信待ち行列（outbox）と読み取りキャッシュとして持ち、正本は持たない。outbox から Discussions への送信は冪等とし、再送で確定記録が二重にならないこと。送信結果が不明な投稿は、確定済みか未送信かを照合できることとし、送れていないものを成功として扱わない
 - **FR-013**: 未送信の投稿は、未送信であることが画面で分かる形で表示する
 - **FR-014**: 起動経路では読み取りキャッシュのみを読み、起動時に Discussions へ読みに行かない
-- **FR-015**: Discussions への書き込みは許可リスト（エージェントの GitHub App＋オーナー）に限定する
+- **FR-015**: Discussions への書き込みは許可リスト（gwt の GitHub App＋オーナー）に限定する
 - **FR-016**: 判断待ちは Discussions に載せない（判断待ちは判断キュー側に置く）
 
 ### Board の元の一本化と Discussions 同期の要件（2026-12-10、オーナー裁定）
@@ -99,7 +99,7 @@ Board の確定した記録の正本は GitHub Discussions とする（オーナ
 - **FR-022**: 取得した新着は、読み取りキャッシュへ増分で適用する（全体の作り直しをしない）。Board を読む側は読み取りキャッシュだけを見て、GitHub へ直接読みに行かない。（オーナーの懸念 2026-12-10、「Discussions 同期の要件」。改訂要件。FR-014 の「起動経路ではキャッシュのみ」を、すべての読み手へ広げる）
 ### 閉じた疑問の送信（2026-12-23、オーナー裁定84）
 
-- **FR-023**: 閉じた疑問は、問い、閉じ方（解決・上申・取り下げ）、根拠への参照を持つ独立した種別として送る。`decision`・`blocked`・`handoff` で代用しない。問いも回答も、それぞれの発言者が自分の身元で送り、互いの投稿を参照で結ぶ（発言者の身元は specs/core/multi-agent-discussion-mode.md の FR-050）。疑問をローカルで閉じることは、Discussions への到達を条件にしない（FR-003）。（オーナー裁定 2026-12-23、裁定84。オーナー意向 2026-12-03）
+- **FR-023**: 閉じた疑問は、問い、閉じ方（解決・上申・取り下げ）、根拠への参照を持つ独立した種別として送る。`decision`・`blocked`・`handoff` で代用しない。問いも回答も、それぞれの発言者の投稿として送り、互いの投稿を参照で結ぶ。書き込みは gwt の App で行い、発言者は本文の署名で示す（specs/core/github-identity-separation.md の FR-007・FR-023。発言者を示すことは specs/core/multi-agent-discussion-mode.md の FR-050）。疑問をローカルで閉じることは、Discussions への到達を条件にしない（FR-003）。（オーナー裁定 2026-12-23、裁定84。オーナー意向 2026-12-03）
 
 ### 実装の形（2026-12-25、#8151）
 
@@ -216,3 +216,4 @@ Board の確定した記録の正本は GitHub Discussions とする（オーナ
 - v5 r2（2026-12-24、#8149）：cache-freshness-contract の仕様ができたことに合わせ、参照の「起草中」を外した。意味は変えていない。
 - v6 r1（2026-12-25、#8151）：正本を Discussions に置く実装の形を要件にした（FR-024〜FR-032・AC-023〜AC-028 の追加）。FR-010 の話題数の上限をやめ、周回ごとの上限へ置き換えた。未決事項 1・2 を決着、4 を一部決着とし、6 に実装の前提を書いた。既存の要件の元の文は残し、変更を行末に書いた。
 - v7 r1（2026-12-25、#8151）：昔の記録は Discussions へ移さず、今の場所に残すオーナー決定（2026-12-25）を反映した（FR-017 の補足、FR-024・AC-023 の追記、未決事項 6 の決着）。
+- v8 r1（2026-12-25、#8153）：GitHub に書く身元が gwt の App 1 つになったこと（オーナー決定 2026-12-25、specs/core/github-identity-separation.md）に合わせ、FR-015 の許可リストと FR-023 の発言者の示し方を改めた。
