@@ -28,10 +28,15 @@ struct DispatchBatch {
     handlers: BTreeMap<String, Vec<(f64, Option<usize>)>>,
     window_ms: f64,
     dropped_windows: u64,
+    developer_mode: Option<super::developer::Stage>,
     ended_at: gwt_core::timestamp::UtcTimestamp,
 }
 
 impl DispatchBatch {
+    fn record(&self, event: &str) -> super::PerfRecord {
+        super::PerfRecord::dispatch(event, self.summary(event), self.developer_mode)
+    }
+
     fn summary(&self, event: &str) -> DispatchSummary {
         let samples = self
             .handlers
@@ -63,6 +68,8 @@ pub struct DispatchCollector {
     handlers: BTreeMap<String, Vec<(f64, Option<usize>)>>,
     sender: Option<SyncSender<DispatchBatch>>,
     dropped_windows: u64,
+    /// The most detail any part of this window ran under.
+    developer_mode: Option<super::developer::Stage>,
 }
 
 impl DispatchCollector {
@@ -105,12 +112,10 @@ impl DispatchCollector {
                         };
                         if batch.handlers.is_empty() {
                             // Prove the collector is alive even in a minute with no stalls.
-                            let _ =
-                                sink.append(&super::PerfRecord::dispatch("", batch.summary("")));
+                            let _ = sink.append(&batch.record(""));
                         }
                         for event in batch.handlers.keys() {
-                            let record = super::PerfRecord::dispatch(event, batch.summary(event));
-                            let _ = sink.append(&record);
+                            let _ = sink.append(&batch.record(event));
                         }
                     }
                 })
@@ -128,10 +133,12 @@ impl DispatchCollector {
             handlers: BTreeMap::new(),
             sender,
             dropped_windows: 0,
+            developer_mode: None,
         }
     }
 
     pub fn record(&mut self, event: &str, elapsed: Duration, pending: Option<usize>, now: Instant) {
+        self.developer_mode = self.developer_mode.max(super::developer::stage());
         super::developer::record_event(event, elapsed);
         let Some(sender) = self.sender.as_ref() else {
             return;
@@ -153,6 +160,7 @@ impl DispatchCollector {
             handlers: std::mem::take(&mut self.handlers),
             window_ms: window.as_secs_f64() * 1_000.0,
             dropped_windows: self.dropped_windows,
+            developer_mode: self.developer_mode.take(),
             ended_at: gwt_core::timestamp::UtcTimestamp::now(),
         };
         // Never wait for a slow filesystem/subscriber or for worker shutdown.
@@ -257,6 +265,29 @@ mod tests {
     }
 
     #[test]
+    fn a_window_keeps_the_mark_of_the_detail_it_ran_under() {
+        use super::super::developer::{discard_capture, start_capture, CaptureScope, Stage};
+        let started = Instant::now();
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut collector = DispatchCollector::with_sender(started, Some(tx));
+        start_capture(CaptureScope::EventLoop, 60).unwrap();
+        collector.record("refresh", Duration::from_millis(100), None, started);
+        discard_capture();
+        collector.record("fast", Duration::ZERO, None, started + WINDOW);
+        collector.record("fast", Duration::ZERO, None, started + WINDOW * 2);
+
+        // A later capture is no part of either window.
+        start_capture(CaptureScope::EventLoop, 60).unwrap();
+        let mark = || {
+            let record = rx.try_recv().unwrap().record("refresh");
+            serde_json::to_value(record).unwrap()["developer_mode"].clone()
+        };
+        assert_eq!(mark(), serde_json::to_value(Stage::Capture).unwrap());
+        assert_eq!(mark(), serde_json::Value::Null);
+        discard_capture();
+    }
+
+    #[test]
     fn a_blocked_writer_never_blocks_dispatch_and_reports_dropped_windows() {
         let started = Instant::now();
         let (tx, rx) = mpsc::sync_channel(1);
@@ -281,7 +312,7 @@ mod tests {
 
     #[test]
     fn minute_summary_uses_the_existing_perf_sink_and_kill_switch() {
-        use crate::perf::{PerfRecord, PerfSink};
+        use crate::perf::PerfSink;
         use gwt_config::PerfConfig;
         use gwt_core::{paths::gwt_logs_dir, test_support::ScopedGwtHome};
         let home = tempfile::tempdir().unwrap();
@@ -296,7 +327,7 @@ mod tests {
             started + WINDOW,
         );
         let batch = rx.try_recv().unwrap();
-        let record = PerfRecord::dispatch("refresh", batch.summary("refresh"));
+        let record = batch.record("refresh");
         let disabled = PerfConfig {
             enabled: false,
             ..PerfConfig::default()

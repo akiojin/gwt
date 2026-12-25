@@ -15,6 +15,8 @@
 //! Whether guidance and refusal text name operations that exist is a separate
 //! problem, owned by Issue #4396.
 
+use std::borrow::Cow;
+
 /// What running an operation does to what it reaches (Issue #9168).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -209,47 +211,6 @@ pub const OPERATIONS: &[Operation] = &[
     op("issue.edit", &[], Change, Project, &["number"]),
     op("issue.label", &[], Change, Project, &["number", "action", "labels"]),
     op("issue.linked_prs", &["issue.linked-prs"], Read, Project, &["number"]),
-    op("issue.monitor.assignment.read", &[], Read, Project, &[]),
-    op("issue.monitor.assignment.release", &[], Change, Project, &["reservation_id"]),
-    op("issue.monitor.assignment.set_scope", &[], Change, Project, &["areas", "reservation_id", "shared"]),
-    op("issue.monitor.config.set", &["issue.monitor.config-set"], Change, Project, &["allowed_labels|enabled|autonomous_mode|max_active|auto_close_merged_issues|launch_agent|update_drain"]),
-    op("issue.monitor.failover", &[], Change, Project, &["number", "reason"]),
-    op("issue.monitor.first_order.propose", &[], Change, Project, &["order"]),
-    op("issue.monitor.launch_now", &["issue.monitor.launch-now"], Change, Project, &["number"]),
-    op("issue.monitor.outside_issue.ask", &[], Change, Project, &["issue_number", "summary"]),
-    op("issue.monitor.priority.move", &["issue.monitor.priority-move"], Change, Project, &["number"]),
-    op("issue.monitor.priority.set", &["issue.monitor.priority-set"], Change, Project, &["issue_numbers"]),
-    op("issue.monitor.profiles", &[], Read, Project, &[]),
-    op("issue.monitor.profiles.set", &["issue.monitor.profiles-set"], Change, Project, &["profiles"]),
-    op("issue.monitor.question.answer", &["issue.monitor.question-answer"], Change, Project, &["answer", "handoff_id"]),
-    op("issue.monitor.questions", &[], Read, Project, &[]),
-    op("issue.monitor.queue.adopt", &[], Change, Project, &["terminal"]),
-    op("issue.monitor.queue.demote", &[], Change, Project, &["number"]),
-    op("issue.monitor.queue.list", &[], Read, Project, &[]),
-    op("issue.monitor.queue.move", &[], Change, Project, &["number", "position"]),
-    op("issue.monitor.queue.push", &[], Change, Project, &["numbers"]),
-    op("issue.monitor.queue.remove", &[], Change, Project, &["numbers"]),
-    op("issue.monitor.quota_hold.clear", &["issue.monitor.quota-hold.clear"], Change, Project, &["provider", "reason"]),
-    op("issue.monitor.quota_hold.list", &["issue.monitor.quota-hold.list"], Read, Project, &[]),
-    op("issue.monitor.reconcile", &[], Change, Project, &[]),
-    op("issue.monitor.release_idle", &["issue.monitor.release-idle"], Change, Project, &[]),
-    op("issue.monitor.requeue", &[], Change, Project, &["number", "reason"]),
-    op("issue.monitor.recovery.record", &[], Change, Project, &["body", "number", "recovered_at", "recovery_id"]),
-    op("issue.monitor.review_verdict", &["issue.monitor.review-verdict"], Change, Project, &["issue_number", "reviewed_sha", "verdict_raw"]),
-    op("issue.monitor.review_merged_evidence", &[], Change, Project, &["evidence_revision", "issue_number", "pr_number", "reviewed_sha"]),
-    op("issue.monitor.schedule.assign", &[], Change, Project, &["agent_member_id", "expected_queue_revision", "expected_roster_revision", "expected_schedule_revision", "issue_number"]),
-    op("issue.monitor.schedule.read", &[], Read, Project, &[]),
-    op("issue.monitor.schedule.reassign", &[], Change, Project, &["expected_queue_revision", "expected_roster_revision", "expected_schedule_revision", "issue_number", "source_member_id", "target_member_id"]),
-    op("issue.monitor.switch.ack", &[], Change, Project, &["board_entry_id", "head", "operation_id", "work_id"]),
-    op("issue.monitor.switch.cancel", &[], Change, Project, &["operation_id"]),
-    op("issue.monitor.switch.read", &[], Read, Project, &[]),
-    op("issue.monitor.switch.request", &[], Change, Project, &["expected_roster_revision", "member_id", "operation_id", "target_issue_number"]),
-    op("issue.monitor.start_gate.read", &[], Read, Project, &[]),
-    op("issue.monitor.status", &[], Read, Project, &[]),
-    op("issue.monitor.stop", &[], Change, Project, &["number", "reason"]),
-    op("issue.monitor.verification.declare", &[], Change, Project, &["number", "criteria"]),
-    op("issue.monitor.wait", &[], Change, Project, &["reason", "resume_condition"]),
-    op("issue.monitor.wait.invalidate", &["issue.monitor.wait-invalidate"], Change, Project, &["number", "reason"]),
     op("issue.reopen", &[], Change, Project, &["number"]),
     op("issue.settle", &[], Change, Project, &["criteria", "number"]),
     op("issue.spec.audit", &[], Read, Project, &[]),
@@ -370,6 +331,47 @@ pub const OPERATIONS: &[Operation] = &[
     op("repository.required_checks.update", &[], Change, Project, &["branch", "add|remove"]),
     op("repository.search", &[], Read, Machine, &["query"]),
     op("repository.settings.set", &[], Change, Project, &[]),
+    op("scheduler.assignment.read", &[], Read, Project, &[]),
+    op("scheduler.assignment.release", &[], Change, Project, &["reservation_id"]),
+    op("scheduler.assignment.set_scope", &[], Change, Project, &["areas", "reservation_id", "shared"]),
+    op("scheduler.config.set", &["scheduler.config-set"], Change, Project, &["allowed_labels|enabled|autonomous_mode|max_active|auto_close_merged_issues|launch_agent|update_drain"]),
+    op("scheduler.failover", &[], Change, Project, &["number", "reason"]),
+    op("scheduler.first_order.propose", &[], Change, Project, &["order"]),
+    op("scheduler.launch_now", &["scheduler.launch-now"], Change, Project, &["number"]),
+    op("scheduler.outside_issue.ask", &[], Change, Project, &["issue_number", "summary"]),
+    op("scheduler.priority.move", &["scheduler.priority-move"], Change, Project, &["number"]),
+    op("scheduler.priority.set", &["scheduler.priority-set"], Change, Project, &["issue_numbers"]),
+    op("scheduler.profiles", &[], Read, Project, &[]),
+    op("scheduler.profiles.set", &["scheduler.profiles-set"], Change, Project, &["profiles"]),
+    op("scheduler.question.answer", &["scheduler.question-answer"], Change, Project, &["answer", "handoff_id"]),
+    op("scheduler.questions", &[], Read, Project, &[]),
+    op("scheduler.queue.adopt", &[], Change, Project, &["terminal"]),
+    op("scheduler.queue.demote", &[], Change, Project, &["number"]),
+    op("scheduler.queue.list", &[], Read, Project, &[]),
+    op("scheduler.queue.move", &[], Change, Project, &["number", "position"]),
+    op("scheduler.queue.push", &[], Change, Project, &["numbers"]),
+    op("scheduler.queue.remove", &[], Change, Project, &["numbers"]),
+    op("scheduler.quota_hold.clear", &["scheduler.quota-hold.clear"], Change, Project, &["provider", "reason"]),
+    op("scheduler.quota_hold.list", &["scheduler.quota-hold.list"], Read, Project, &[]),
+    op("scheduler.reconcile", &[], Change, Project, &[]),
+    op("scheduler.release_idle", &["scheduler.release-idle"], Change, Project, &[]),
+    op("scheduler.requeue", &[], Change, Project, &["number", "reason"]),
+    op("scheduler.recovery.record", &[], Change, Project, &["body", "number", "recovered_at", "recovery_id"]),
+    op("scheduler.review_verdict", &["scheduler.review-verdict"], Change, Project, &["issue_number", "reviewed_sha", "verdict_raw"]),
+    op("scheduler.review_merged_evidence", &[], Change, Project, &["evidence_revision", "issue_number", "pr_number", "reviewed_sha"]),
+    op("scheduler.schedule.assign", &[], Change, Project, &["agent_member_id", "expected_queue_revision", "expected_roster_revision", "expected_schedule_revision", "issue_number"]),
+    op("scheduler.schedule.read", &[], Read, Project, &[]),
+    op("scheduler.schedule.reassign", &[], Change, Project, &["expected_queue_revision", "expected_roster_revision", "expected_schedule_revision", "issue_number", "source_member_id", "target_member_id"]),
+    op("scheduler.switch.ack", &[], Change, Project, &["board_entry_id", "head", "operation_id", "work_id"]),
+    op("scheduler.switch.cancel", &[], Change, Project, &["operation_id"]),
+    op("scheduler.switch.read", &[], Read, Project, &[]),
+    op("scheduler.switch.request", &[], Change, Project, &["expected_roster_revision", "member_id", "operation_id", "target_issue_number"]),
+    op("scheduler.start_gate.read", &[], Read, Project, &[]),
+    op("scheduler.status", &[], Read, Project, &[]),
+    op("scheduler.stop", &[], Change, Project, &["number", "reason"]),
+    op("scheduler.verification.declare", &[], Change, Project, &["number", "criteria"]),
+    op("scheduler.wait", &[], Change, Project, &["reason", "resume_condition"]),
+    op("scheduler.wait.invalidate", &["scheduler.wait-invalidate"], Change, Project, &["number", "reason"]),
     op("search", &[], Read, Project, &["query"]),
     op("settings.agent_resource.set", &[], Change, Machine, &["agent_resource"]),
     op("settings.autostart.read", &[], Read, Machine, &[]),
@@ -428,8 +430,23 @@ pub fn canonical_names() -> impl Iterator<Item = &'static str> {
     OPERATIONS.iter().map(|operation| operation.name)
 }
 
+/// The scheduler's operations had this prefix before. Every one of those names
+/// still resolves: a running Session, a saved prompt or another version's
+/// guidance may use it.
+const EARLIER_SCHEDULER_PREFIX: &str = "issue.monitor.";
+
+/// The present spelling of an operation that was renamed.
+pub fn present_name(name: &str) -> Cow<'_, str> {
+    match name.strip_prefix(EARLIER_SCHEDULER_PREFIX) {
+        Some(operation) => format!("scheduler.{operation}").into(),
+        None => name.into(),
+    }
+}
+
 /// The operation `name` resolves to, by any of its spellings.
 pub fn find(name: &str) -> Option<&'static Operation> {
+    let name = present_name(name);
+    let name = name.as_ref();
     OPERATIONS
         .iter()
         .find(|operation| operation.name == name || operation.aliases.contains(&name))
@@ -586,6 +603,8 @@ pub fn unknown_subcommand_message(unknown: &str) -> String {
     if !unknown.contains('.') {
         return message;
     }
+    let unknown = present_name(unknown);
+    let unknown = unknown.as_ref();
     let suggestions = suggestions(unknown);
     if !suggestions.is_empty() {
         let names: Vec<String> = suggestions.iter().map(|name| format!("`{name}`")).collect();
@@ -735,8 +754,8 @@ mod tests {
             "issue.comments",
             "issue.linked-prs",
             "issue.linked_prs",
-            "issue.monitor.profiles",
-            "issue.monitor.status",
+            "scheduler.profiles",
+            "scheduler.status",
             "issue.spec.audit",
             "issue.spec.list",
             "issue.spec.read",
@@ -776,11 +795,11 @@ mod tests {
         ];
         const MISSED: &[&str] = &[
             "errors.list",
-            "issue.monitor.assignment.read",
-            "issue.monitor.questions",
-            "issue.monitor.queue.list",
-            "issue.monitor.schedule.read",
-            "issue.monitor.switch.read",
+            "scheduler.assignment.read",
+            "scheduler.questions",
+            "scheduler.queue.list",
+            "scheduler.schedule.read",
+            "scheduler.switch.read",
             "release.status",
             "verify.lease.status",
             "verify.status",
@@ -1107,6 +1126,25 @@ mod tests {
         assert!(names().any(|name| name == "pr.update-branch"));
         assert!(!canonical_names().any(|name| name == "pr.update-branch"));
         assert!(!suggestions("pr.update-branchh").contains(&"pr.update-branch"));
+    }
+
+    /// The earlier names keep working, and are never printed as the name to use.
+    #[test]
+    fn the_scheduler_answers_to_its_earlier_name() {
+        for operation in OPERATIONS
+            .iter()
+            .filter(|operation| family_of(operation.name) == "scheduler")
+        {
+            for name in std::iter::once(&operation.name).chain(operation.aliases) {
+                let earlier = name.replacen("scheduler.", EARLIER_SCHEDULER_PREFIX, 1);
+                assert_eq!(find(&earlier), Some(operation), "{earlier}");
+                assert_eq!(present_name(&earlier), *name);
+            }
+        }
+        assert!(names().all(|name| !name.starts_with(EARLIER_SCHEDULER_PREFIX)));
+        assert_eq!(present_name("issue.view"), "issue.view");
+        let message = unknown_subcommand_message("issue.monitor.queue.pussh");
+        assert!(message.contains("scheduler.queue.push"), "{message}");
     }
 
     /// An argv flag is not an operation: it matches nothing and has no
