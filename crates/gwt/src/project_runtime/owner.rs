@@ -8705,7 +8705,6 @@ impl OwnerState {
         }
         self.refresh_registry_projection();
         if result.is_ok()
-            && named_assignment.agent_name.is_some()
             && named_assignment.linked_issue_number.is_some()
             && !named_assignment.review_dispatch
         {

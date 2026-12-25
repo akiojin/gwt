@@ -1,6 +1,5 @@
-//! Where an App's private key is kept: the credential store of the OS
-//! (FR-009). A computer without one cannot use Apps, and nothing falls back
-//! to a file. The values never appear in an error or a log.
+//! Where secrets are kept: the credential store of the OS. A computer without
+//! one cannot use Apps (FR-009), and nothing falls back to a file. The values never appear in an error or a log.
 
 /// The service name of every App key in the credential store.
 pub const SERVICE: &str = "gwt.github-app";
@@ -35,19 +34,34 @@ pub fn unavailable() -> Option<String> {
 
 /// The credential store of this computer. Tests and an overridden home never
 /// reach the person's own store.
-pub struct OsSecretStore;
+pub struct OsSecretStore {
+    service: &'static str,
+    unavailable: &'static str,
+}
 
 impl OsSecretStore {
-    fn ready(name: &str) -> Result<(), String> {
+    /// The private keys of the GitHub Apps.
+    pub const APPS: Self = Self {
+        service: SERVICE,
+        unavailable: UNAVAILABLE,
+    };
+    /// The API keys of model servers (runtime-environment-model FR-035).
+    pub const MODEL_KEYS: Self = Self {
+        service: "gwt.model-key",
+        unavailable: "This computer has no credential store that gwt can use, so an API key cannot be saved here.",
+    };
+
+    fn ready(&self, name: &str) -> Result<(), String> {
         let safe = !name.is_empty()
             && name
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
         if cfg!(any(test, feature = "test-gh-guard"))
             || gwt_config::home::gwt_home_override().is_some()
+            || !cfg!(any(target_os = "macos", windows))
             || !safe
         {
-            return Err(UNAVAILABLE.to_string());
+            return Err(self.unavailable.to_string());
         }
         Ok(())
     }
@@ -55,18 +69,18 @@ impl OsSecretStore {
 
 impl SecretStore for OsSecretStore {
     fn put(&self, name: &str, secret: &str) -> Result<(), String> {
-        Self::ready(name)?;
-        os::put(name, secret)
+        self.ready(name)?;
+        os::put(self.service, name, secret)
     }
 
     fn get(&self, name: &str) -> Result<Option<String>, String> {
-        Self::ready(name)?;
-        os::get(name)
+        self.ready(name)?;
+        os::get(self.service, name)
     }
 
     fn delete(&self, name: &str) -> Result<(), String> {
-        Self::ready(name)?;
-        os::delete(name)
+        self.ready(name)?;
+        os::delete(self.service, name)
     }
 }
 
@@ -80,13 +94,13 @@ mod os;
 mod os {
     use super::UNAVAILABLE;
 
-    pub fn put(_name: &str, _secret: &str) -> Result<(), String> {
+    pub fn put(_service: &str, _name: &str, _secret: &str) -> Result<(), String> {
         Err(UNAVAILABLE.to_string())
     }
-    pub fn get(_name: &str) -> Result<Option<String>, String> {
+    pub fn get(_service: &str, _name: &str) -> Result<Option<String>, String> {
         Err(UNAVAILABLE.to_string())
     }
-    pub fn delete(_name: &str) -> Result<(), String> {
+    pub fn delete(_service: &str, _name: &str) -> Result<(), String> {
         Err(UNAVAILABLE.to_string())
     }
 }

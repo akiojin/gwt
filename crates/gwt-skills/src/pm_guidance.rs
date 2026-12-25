@@ -499,10 +499,12 @@ Hard limits, no exceptions:
   are PM decisions: make them, act, and report the outcome.
 - Agents register the decisions they cannot make in the gwtd decision
   queue. Read it each cycle with `decision.list`: close `technical` and
-  `process` decisions with `decision.answer` (`id`, `answer`), and any
-  other decision a recorded ruling already settles. `product` and `scope`
-  decisions reach the user through the queue; add missing material rather
-  than answering for the user. Bundle decisions that differ only in
+  `process` decisions with `decision.answer` (`id`, `answer`). Only a
+  person answers `product` and `scope` decisions and your own questions to
+  the user: `decision.answer` refuses them from the PM, also when a recorded
+  ruling seems to settle one. Tell the user in one line what is waiting and
+  which ruling bears on it, and go on with work that does not hang on it.
+  Bundle decisions that differ only in
   wording with `decision.merge` (`into`, `ids`). gwtd delivers each
   answer to the waiting sessions itself; do not relay it.
 - Take a decision back with `decision.withdraw` (`id`, `gone`, `subject`,
@@ -1251,7 +1253,8 @@ You own the backlog for its whole life, not just at creation.
   Issue without a `- [ ] AC-N:` block is refused.
 - Readiness format read by Issues: a `## Acceptance Criteria`,
   `## 受け入れ基準` or `## 受け入れ条件` heading (never `## 成功基準`)
-  followed by `- [ ] AC-N:` checkbox lines. A `- [ ]` line without the
+  followed by `- [ ] AC-N:` checkbox lines, which lower headings (`###`)
+  under it may group. A `- [ ]` line without the
   `AC-N:` prefix is accepted and numbered by position, so the prefix is
   recommended rather than required — but do not mix the two styles: when
   any item carries an explicit `AC-N:`, the un-prefixed lines in that

@@ -2950,12 +2950,14 @@ mod tests {
             Some("work/issue-42")
         );
         assert!(!env.pr_create_call_log[0].draft);
-        assert!(env.pr_create_call_log[0].body.contains("— ミオ（Codex）"));
+        assert!(env.pr_create_call_log[0]
+            .body
+            .contains("— Codex · session "));
         assert!(env
             .client
             .comments(gwt_github::IssueNumber(42))
             .iter()
-            .any(|comment| comment.body.contains("ミオ が対応し、PR #7 を作成")));
+            .any(|comment| comment.body.contains("が PR #7 を作成")));
         assert_eq!(
             protected
                 .iter()
@@ -3938,12 +3940,12 @@ mod tests {
             .last()
             .unwrap()
             .body
-            .contains("— ミオ（Codex）"));
+            .contains("— Codex · session "));
         assert!(env
             .client
             .comments(gwt_github::IssueNumber(42))
             .iter()
-            .any(|comment| comment.body.contains("ミオ が対応し、PR #7 を作成")));
+            .any(|comment| comment.body.contains("が PR #7 を作成")));
         let items = gwt_core::workspace_projection::load_workspace_work_items(&fixture.repo)
             .unwrap()
             .unwrap();
@@ -4081,7 +4083,7 @@ mod tests {
             .client
             .comments(gwt_github::IssueNumber(42))
             .iter()
-            .any(|comment| comment.body.contains("ミオ が対応を完了")));
+            .any(|comment| comment.body.contains("が対応を完了")));
         let bookkeeping =
             crate::cli::verification_record::load_work_event_settlement_record(&fixture.repo)
                 .unwrap()
@@ -5589,7 +5591,7 @@ fn main() -> ExitCode {
         let repo = tempfile::tempdir().unwrap();
         let mut producer =
             gwt_agent::Session::new(repo.path(), "work/issue-42", gwt_agent::AgentId::Codex);
-        producer.agent_name = Some("Maya".into());
+        producer.id = "producer".into();
         let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
         seed_readable_pr_body(&mut env);
         env.pr_quarantine_contexts.get_mut(&7).unwrap().body =
@@ -5607,11 +5609,11 @@ fn main() -> ExitCode {
         .unwrap()
         .unwrap();
         assert!(body.starts_with("Rewritten description"));
-        assert!(body.contains("— Maya（Codex）"), "{body}");
+        assert!(body.contains("— Codex · session producer"), "{body}");
         assert!(body.contains("\"phase\":\"pr_author\""), "{body}");
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Maya（Codex）")
+                .filter(|line| line.trim() == "— Codex · session producer")
                 .count(),
             1,
             "{body}"
@@ -5623,17 +5625,19 @@ fn main() -> ExitCode {
         let repo = tempfile::tempdir().unwrap();
         let mut producer =
             gwt_agent::Session::new(repo.path(), "work/issue-42", gwt_agent::AgentId::Codex);
-        producer.agent_name = Some("Maya".into());
+        producer.id = "producer".into();
         let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
         seed_readable_pr_body(&mut env);
         env.pr_quarantine_contexts.get_mut(&7).unwrap().body =
             crate::session_launch::with_named_pr_author("Original description", Some(&producer));
         env.github_writer = Some(crate::session_launch::GithubWriter {
-            name: "テツヤ".to_string(),
+            name: String::new(),
             detail: "Grok Build".to_string(),
             role: crate::session_launch::GithubWriterRole::Agent,
             session_id: "editor".to_string(),
             phase: "write".to_string(),
+            project: None,
+            pm_session_id: None,
         });
         let body = pr_mutation_body(
             &mut env,
@@ -5649,14 +5653,14 @@ fn main() -> ExitCode {
         .unwrap();
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— Maya（Codex）")
+                .filter(|line| line.trim() == "— Codex · session producer")
                 .count(),
             1,
             "{body}"
         );
         assert_eq!(
             body.lines()
-                .filter(|line| line.trim() == "— テツヤ（Grok Build）")
+                .filter(|line| line.trim() == "— Grok Build · session editor")
                 .count(),
             1,
             "{body}"
@@ -5694,7 +5698,7 @@ fn main() -> ExitCode {
             comment
                 .1
                 .lines()
-                .filter(|line| line.trim() == "— テツヤ（Grok Build）")
+                .filter(|line| line.trim() == "— Grok Build · session editor")
                 .count(),
             1
         );
