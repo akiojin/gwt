@@ -2786,6 +2786,38 @@ body {
   text-decoration: none;
 }
 
+/* SPEC team-work-on-github: one card for each thing the team shares. */
+.team-settings-section + .team-settings-section {
+  margin-top: var(--space-6);
+}
+
+.team-settings-count {
+  font-weight: 400;
+}
+
+.team-settings-person {
+  color: var(--color-text-muted);
+  font-size: var(--type-sm);
+  overflow-wrap: anywhere;
+}
+
+/* SPEC request-task-sharing: a repository address is long, and is read whole. */
+.own-computers-connect {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.own-computers-connect .settings-input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.own-computers .settings-row-title {
+  overflow-wrap: anywhere;
+}
+
 /* SPEC developer-mode: everything a saved capture will hold. */
 .developer-mode-contents {
   max-height: 320px;

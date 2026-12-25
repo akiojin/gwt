@@ -1,0 +1,134 @@
+//! Project settings > Team: what the people of one repository see of each
+//! other through GitHub, and the switches that only the person has.
+
+use std::path::Path;
+
+use gwt_core::{coordination::PERSON_QUESTION_REPLIES, timestamp::UtcTimestamp};
+use gwt_github::{Cache, IssueClient};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    questions::{self, QuestionView},
+    team::{self, TeamView},
+};
+use crate::board_discussions;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Request {
+    /// Everything, the others' work as GitHub has it now included.
+    Status,
+    ShareProgress {
+        enabled: bool,
+    },
+    /// Stop the questions between PMs in this project, or let them go on.
+    StopQuestions {
+        stopped: bool,
+    },
+}
+
+impl Request {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::ShareProgress { .. } => "share_progress",
+            Self::StopQuestions { .. } => "stop_questions",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Reply {
+    /// Absent when the project has no GitHub repository.
+    pub repository: Option<String>,
+    /// `PUBLIC` when everybody can read what is shared.
+    pub visibility: Option<String>,
+    /// The Board is shared, which questions need.
+    pub board_shared: bool,
+    pub share_progress: bool,
+    pub questions_stopped: bool,
+    pub reply_limit: usize,
+    pub questions: Vec<QuestionView>,
+    /// Only in the answer to [`Request::Status`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Do what the screen asked and say how things stand. It asks GitHub and reads
+/// files, so callers run it off the event loop.
+pub fn answer(root: &Path, request: &Request) -> Reply {
+    let repository = gwt_core::repo_hash::repository_local_origin(root)
+        .and_then(|origin| crate::issue_monitor_worker::parse_github_remote_url(&origin));
+    let client = |(owner, repo): &(String, String)| {
+        gwt_github::client::http::HttpIssueClient::from_runtime_environment(owner, repo)
+            .map_err(|error| error.to_string())
+    };
+    answer_with(root, repository, request, client)
+}
+
+fn answer_with<C: IssueClient>(
+    root: &Path,
+    repository: Option<(String, String)>,
+    request: &Request,
+    client: impl FnOnce(&(String, String)) -> Result<C, String>,
+) -> Reply {
+    let mut errors = Vec::new();
+    match request {
+        Request::Status => {}
+        Request::ShareProgress { enabled } => {
+            if let Err(error) = write_share_progress(*enabled) {
+                errors.push(format!("The setting was not saved: {error}"));
+            }
+        }
+        Request::StopQuestions { stopped } => {
+            if let Err(error) = questions::set_stopped(root, *stopped) {
+                errors.push(format!("The setting was not saved: {error}"));
+            }
+        }
+    }
+    let mut reply = Reply {
+        repository: repository
+            .as_ref()
+            .map(|(owner, repo)| format!("{owner}/{repo}")),
+        share_progress: gwt_config::Settings::load()
+            .is_ok_and(|settings| settings.team.share_progress),
+        questions_stopped: questions::is_stopped(root),
+        reply_limit: PERSON_QUESTION_REPLIES,
+        ..Reply::default()
+    };
+    if let Some(sharing) = board_discussions::sharing(root) {
+        reply.board_shared = true;
+        reply.visibility = sharing.visibility;
+    }
+    let mut me = None;
+    if let (Request::Status, Some(repository)) = (request, &repository) {
+        match client(repository) {
+            Ok(client) => {
+                me = questions::person(&client);
+                let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(root);
+                match team::read(&Cache::new(cache), &client, UtcTimestamp::now()) {
+                    Ok(view) => reply.team = Some(view),
+                    Err(error) => errors.push(error),
+                }
+            }
+            Err(error) => errors.push(format!("GitHub cannot be asked: {error}")),
+        }
+    }
+    match questions::read(root, || me) {
+        Ok(view) => reply.questions = view.questions,
+        Err(error) => errors.push(error),
+    }
+    reply.error = (!errors.is_empty()).then(|| errors.join(" "));
+    reply
+}
+
+fn write_share_progress(enabled: bool) -> Result<(), String> {
+    let path = gwt_config::Settings::global_config_path().ok_or("the home folder is unknown")?;
+    crate::system_settings::write_share_progress(&path, enabled).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+#[path = "panel_tests.rs"]
+mod tests;
