@@ -12,7 +12,6 @@ test('views render model-typed content without selecting Markdown or injecting a
       `${file}: every body must use its model content type`);
   }
   for (const [view, model, renderer] of [
-    ['PmChat', 'message', 'PmContent'],
     ['BoardTimeline', 'entry', 'MessageBody'],
   ]) {
     const source = readFileSync(new URL('../../web-react/src/surfaces/' + view + '.jsx', import.meta.url), 'utf8');

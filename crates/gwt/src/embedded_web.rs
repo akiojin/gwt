@@ -201,7 +201,7 @@ root_js_modules! {
     // or the ES module load 404s and the splash hangs.
     "pm-settings-panel.js" => "createPmSettingsPanel",
     "control-explanations.js" => "bindControlExplanations",
-    "pm-chat.js" => "createPmChat",
+    "pm-chat.js" => "createPmWindowModel",
     // Issue #7648 (SPEC #7007 T-030) — Execution environments island host.
     // app.js and provider-usage-surface.js import this at module top level,
     // so the asset MUST be registered or the ES module load 404s and the

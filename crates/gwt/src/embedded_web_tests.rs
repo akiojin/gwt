@@ -4202,26 +4202,16 @@ fn embedded_web_pm_chat_is_bound_to_registered_pm_session() {
 #[test]
 fn embedded_web_pm_windows_mount_only_the_terminal() {
     let js = app_js();
-    assert!(!js.contains("createPmChat"));
+    assert!(!js.contains("PmChat"));
     assert!(js.contains("function openHomeDecisions("));
     assert!(js.contains("HUB_DECISIONS_URL_PATH"));
 }
 
 #[test]
-fn embedded_web_pm_tasks_uses_the_shared_model_and_operator_tokens() {
-    let pm_chat = root_js_module_source("/pm-chat.js");
-    assert!(pm_chat.contains("requestTasks"));
-    assert!(pm_chat.contains("mountIsland('pm-chat'"));
-    assert!(root_js_module_source("/react/islands.js").contains("pm-chat__tasks"));
-    assert!(pm_chat.contains("showTasks"));
-    let styles = styles_components_css();
-    let tasks = styles.split(".pm-chat__tasks").nth(1).expect("Task styles");
-    let block = tasks.split('}').next().unwrap();
-    assert!(block.contains("var(--"));
-    assert!(!block.contains('#'));
-    assert!(!block.contains("rgb("));
-    assert!(!block.contains("rgba("));
-    assert!(!block.contains("position: fixed"));
+fn embedded_web_carries_no_pm_window_view() {
+    assert!(!root_js_module_source("/pm-chat.js").contains("mountIsland"));
+    assert!(!root_js_module_source("/react/islands.js").contains("pm-chat"));
+    assert!(!styles_components_css().contains(".pm-chat"));
 }
 
 /// SPEC #6943 AC-3: the React bundle is self-contained. It must not import
