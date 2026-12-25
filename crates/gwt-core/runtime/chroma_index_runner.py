@@ -6203,6 +6203,7 @@ def _index_files_full_with_staging(
             "ok": True,
             "scope": scope,
             "yielded": True,
+            "budget_exhausted": _refresh_budget_exhausted(),
             "resumable": True,
             "indexed": staged_count,
             "total": total,
@@ -7634,6 +7635,7 @@ def _index_repo_records_v2(
                     emit_progress({"phase": "yielded", "scope": scope,
                                    "staged": done, "total": expected_count})
                     return {"ok": True, "scope": scope, "yielded": True,
+                            "budget_exhausted": _refresh_budget_exhausted(),
                             "resumable": staging is None,
                             "indexed": embedded, "total": expected_count}
             actual_count = int(collection.count())
@@ -7945,8 +7947,11 @@ def _validate_work_event_schema(event: Any, source: Path) -> bool:
     return event["kind"] in _KNOWN_WORK_EVENT_KINDS
 
 
-def _is_work_event_writer_temp_residue(path: Path) -> bool:
-    if re.fullmatch(r"\.[0-9a-f]{64}\.jsonl\.create-.+", path.name) is None:
+def _is_ignorable_work_event_store_entry(path: Path) -> bool:
+    """A writer's own temporary file or a file manager's marker."""
+    if path.name not in (".DS_Store", "Thumbs.db") and re.fullmatch(
+        r"\.[0-9a-f]{64}\.jsonl\.create-.+", path.name
+    ) is None:
         return False
     try:
         return stat.S_ISREG(path.lstat().st_mode)
@@ -8037,7 +8042,7 @@ def _enumerate_work_event_shards(shard_dir: Path) -> List[Path]:
 
     shards: List[Path] = []
     for entry in entries:
-        if _is_work_event_writer_temp_residue(entry):
+        if _is_ignorable_work_event_store_entry(entry):
             continue
         try:
             mode = entry.lstat().st_mode
@@ -8064,7 +8069,7 @@ def _enumerate_work_event_shards(shard_dir: Path) -> List[Path]:
                 f"failed to enumerate Work event shard bucket: {entry}"
             ) from error
         for shard in bucket_entries:
-            if _is_work_event_writer_temp_residue(shard):
+            if _is_ignorable_work_event_store_entry(shard):
                 continue
             try:
                 shard_mode = shard.lstat().st_mode
@@ -8764,13 +8769,13 @@ def _layered_document_count(
     return total
 
 
-def _search_complete_issue_members(
+def _search_complete_records(
     collection,
     records: Dict[str, Dict[str, Any]],
     query: str,
     query_embedding: Optional[List[float]],
 ) -> List[Dict[str, Any]]:
-    """Return every eligible member without relying on ANN graph recall."""
+    """Return every given record without relying on ANN graph recall."""
     if not records:
         return []
     query_vector = E5EmbeddingFunction._native_finite_query_vectors([
@@ -8779,21 +8784,21 @@ def _search_complete_issue_members(
     ])[0]
     query_norm = math.hypot(*query_vector)
     if not query_norm or not math.isfinite(query_norm):
-        raise ValueError("Issue query vector has invalid norm")
+        raise ValueError("query vector has invalid norm")
     items: List[Dict[str, Any]] = []
     ids = list(records)
     for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
         batch = ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
         stored = collection.get(ids=batch, include=["embeddings"])
         if set(stored["ids"]) != set(batch) or stored.get("embeddings") is None:
-            raise ValueError("missing Issue member vector")
+            raise ValueError("missing record vector")
         vectors = E5EmbeddingFunction._native_finite_query_vectors(stored["embeddings"])
         if len(vectors) != len(batch):
-            raise ValueError("missing Issue member vector")
+            raise ValueError("missing record vector")
         for record_id, vector in zip(stored["ids"], vectors):
             norm = math.hypot(*vector)
             if len(vector) != len(query_vector) or not norm or not math.isfinite(norm):
-                raise ValueError("Issue member vector has invalid dimension or norm")
+                raise ValueError("record vector has invalid dimension or norm")
             distance = 1.0 - math.fsum(
                 (left / query_norm) * (right / norm)
                 for left, right in zip(query_vector, vector)
@@ -8832,7 +8837,7 @@ def _query_active_layers(
             eligible = {record_id: record for record_id, record in verified.items()
                         if record["metadata"].get("record_kind") == kind}
             if len(eligible) <= fetch_n:
-                items = _search_complete_issue_members(collection, eligible, query, query_embedding)
+                items = _search_complete_records(collection, eligible, query, query_embedding)
             else:
                 # Issue #8112: the verified metadata already selected the
                 # kind. Chroma answers `ids` alone in milliseconds; adding
@@ -9660,6 +9665,17 @@ def _search_collection_v2(
                     "distance": float(distance) if distance is not None else None,
                 }
             )
+    if where is None and ids is None and len(items) < actual_n == count:
+        # Every record was asked for, so a missing one is not a worse match:
+        # the approximate graph lost its way to it, which an update of a small
+        # collection can do. Rank the few records exactly instead.
+        stored = collection.get(include=["metadatas", "documents"])
+        records = {
+            record_id: {"metadata": metadata or {}, "document": document or ""}
+            for record_id, metadata, document in zip(
+                stored["ids"], stored["metadatas"], stored["documents"])
+        }
+        return _search_complete_records(collection, records, query, query_embedding)
     return items
 
 

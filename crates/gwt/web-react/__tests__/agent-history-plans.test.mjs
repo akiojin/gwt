@@ -53,13 +53,17 @@ test("AC-1: every agent's sessions are listed newest first with issue, environme
     ["Agent", "Issue", "Execution environment", "Model", "Reasoning", "Result", "Started"]);
   assert.deepEqual(cells(), [
     ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 19:00"],
-    // The Project Manager's row is part of the history, and its model is the
-    // environment's own when the session recorded none.
-    ["HikariPM", "Project Manager", "Claude pool", "claude-opus", "Tool default", "Running", "2026-11-20 18:00"],
+    // The Project Manager's row is part of the history. Issue #4777 AC-HIST1:
+    // a model saved on the environment is never shown as the session's own.
+    ["HikariPM", "Project Manager", "Claude pool", "Tool default", "Tool default", "Running", "2026-11-20 18:00"],
     // Missing facts are named, never left blank.
     ["Oda", "#7047", "codex (not registered as an execution environment)", "Tool default", "Tool default", "Stopped", "2026-11-19 19:00"],
   ]);
   assert.equal(document.querySelector("tbody tr:nth-child(2)").dataset.role, "pm");
+  // Issue #4777 AC-HIST2: what was recorded, and what is only today's setting.
+  assert.equal(document.querySelector(".agent-history .roster-description").textContent.trim(),
+    "Every session in this project, newest first, with the model and reasoning recorded when it started. "
+    + "Execution environment is the one this project uses for the session's tool now.");
 });
 
 test("AC-1: a project with no recorded session says so", async () => {

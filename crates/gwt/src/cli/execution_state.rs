@@ -6995,6 +6995,10 @@ fn exact_session_runtime_fences_active_launch(
     };
     for namespace in entries {
         let namespace = namespace?;
+        let host_pid = namespace
+            .file_name()
+            .to_str()
+            .and_then(|value| value.parse::<u32>().ok());
         let sidecar = namespace
             .path()
             .join(format!("{}.json", expected.session_id));
@@ -7008,6 +7012,14 @@ fn exact_session_runtime_fences_active_launch(
                 ))
             }
         };
+        // Issue #3934: a Host that is gone runs nothing. When it stopped
+        // before it had recorded the child, no later reading can add that
+        // record, so this sidecar would refuse the Session for good.
+        let child_recorded = runtime.child_pid.is_some_and(|pid| pid > 0)
+            && runtime.child_started_at.is_some_and(|started| started > 0);
+        if !child_recorded && host_pid.is_some_and(|pid| !sidecar_host_is_alive(pid, &runtime)) {
+            continue;
+        }
         if runtime.execution_identity.as_ref() != Some(expected) {
             // Issue #4207: a sidecar written for a *different* identity is
             // either a launch that is still live under another generation —
@@ -13463,19 +13475,22 @@ fn materialize_at_launch_locked(
         },
     )
 }
-/// Best-effort owner-kind detection from the local issue cache: a
-/// SPEC-labeled owner is a SPEC owner; uncached or unreadable owners
+/// Best-effort owner-kind detection: the kind the owner's generation ledger
+/// already records, else the local issue cache. Uncached or unreadable owners
 /// default to plain Issue (the gate mechanics do not depend on the kind).
 #[must_use]
 pub fn detect_owner_kind(repo_path: &Path, number: u64) -> ExecutionOwnerKind {
     detect_owner_kind_evidence(repo_path, number).unwrap_or(ExecutionOwnerKind::Issue)
 }
 
-/// Owner-kind evidence from the local issue cache. Returns `None` when the
-/// cache entry is missing or unreadable so callers holding an already trusted
+/// Owner-kind evidence from the generation ledger, then the local issue cache.
+/// Returns `None` when neither answers so callers holding an already trusted
 /// owner kind can retain it instead of silently downgrading to Issue (#3426).
 #[must_use]
 pub fn detect_owner_kind_evidence(repo_path: &Path, number: u64) -> Option<ExecutionOwnerKind> {
+    if let Some(kind) = recorded_owner_kind(repo_path, number) {
+        return Some(kind);
+    }
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_path(repo_path)?;
     let body = fs::read_to_string(cache_root.join(number.to_string()).join("body.md")).ok()?;
     let is_spec = gwt_github::body::is_spec_body(&body);
@@ -13484,6 +13499,28 @@ pub fn detect_owner_kind_evidence(repo_path: &Path, number: u64) -> Option<Execu
     } else {
         ExecutionOwnerKind::Issue
     })
+}
+
+/// The ledger is stored by number alone and keeps the kind it was created
+/// with. A guess from a cache that was promoted to a SPEC or went missing
+/// since then would be refused by every strict read of that ledger. This only
+/// names the kind; those strict reads still judge the ledger itself.
+fn recorded_owner_kind(repo_path: &Path, number: u64) -> Option<ExecutionOwnerKind> {
+    #[derive(Deserialize)]
+    struct RecordedOwner {
+        owner: ExecutionOwnerKey,
+    }
+    let context = GenerationTransactionContext::resolve(
+        repo_path,
+        ExecutionOwnerKey {
+            kind: ExecutionOwnerKind::Issue,
+            number,
+        },
+    )
+    .ok()?;
+    let contents = read_owner_ledger_from_dir(&context.owner_dir).ok()??;
+    let recorded = serde_json::from_str::<RecordedOwner>(&contents).ok()?;
+    (recorded.owner.number == number).then_some(recorded.owner.kind)
 }
 
 /// Derive the launch entrypoint for the record: the `$gwt-*` skill token from
@@ -15049,23 +15086,20 @@ fn launched_by_issue_monitor(session: &gwt_agent::Session) -> bool {
 /// The agent's own automated `Agent Visual Check` is deliberately excluded: a
 /// headed run that found console errors is a real defect, not an absent
 /// reviewer, and refusing to record it would hide a genuine blocker.
-fn absent_human_verification_claim(text: &str) -> Option<&'static str> {
-    let lowered = text.to_ascii_lowercase();
-    if lowered.contains("agent visual check") {
-        return None;
-    }
-    [
-        "user verification",
-        "user confirmation",
-        "visual verification",
-        "視覚検証",
-        "ユーザー確認",
-        "ユーザ確認",
-    ]
-    .into_iter()
-    .find(|needle| {
-        lowered.match_indices(needle).any(|(index, _)| {
-            let suffix = &lowered[index + needle.len()..];
+///
+/// Waiting for a user's confirmation is a wide phrase: it also names a decision
+/// only the user can make. Unless the whole field declares a missing
+/// verification (`declares_verification`), it counts only in a sentence that is
+/// about a visual check, a verification or a PR.
+fn absent_human_verification_claim(
+    text: &str,
+    declares_verification: bool,
+) -> Option<&'static str> {
+    // Only the phrase itself is exempt, so it cannot carry another claim through.
+    let lowered = text.to_ascii_lowercase().replace("agent visual check", " ");
+    let claims = |text: &str, needle: &str| {
+        text.match_indices(needle).any(|(index, _)| {
+            let suffix = &text[index + needle.len()..];
             let Some(value) = suffix.strip_prefix(" result") else {
                 return true;
             };
@@ -15079,7 +15113,45 @@ fn absent_human_verification_claim(text: &str) -> Option<&'static str> {
                 })
             })
         })
+    };
+    [
+        ("user verification", false),
+        ("user confirmation", true),
+        ("visual verification", false),
+        ("視覚検証", false),
+        ("ユーザー確認", true),
+        ("ユーザ確認", true),
+    ]
+    .into_iter()
+    .find(|&(needle, wide)| {
+        if !wide || declares_verification {
+            return claims(&lowered, needle);
+        }
+        lowered
+            .split(['。', '\n', ';', '；', '!', '！', '?', '？'])
+            .flat_map(|part| part.split(". "))
+            .any(|sentence| claims(sentence, needle) && concerns_verification_or_pr(sentence))
     })
+    .map(|(needle, _)| needle)
+}
+
+/// Whether a lowercased sentence is about looking at the result, verifying it
+/// or opening the PR.
+fn concerns_verification_or_pr(sentence: &str) -> bool {
+    [
+        "見た目",
+        "目視",
+        "画面",
+        "視覚",
+        "検証",
+        "visual",
+        "verification",
+    ]
+    .iter()
+    .any(|word| sentence.contains(word))
+        || sentence
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "pr" | "ui" | "screen"))
 }
 
 /// Issue #4217 AC-6: refuse a terminal block whose only blocker is that
@@ -15099,15 +15171,16 @@ fn autonomous_verification_block_refusal(
         return None;
     }
     let (field, marker) = [
-        ("params.reason", reason),
+        ("params.reason", reason, false),
         (
             "params.missing_verification",
             missing_verification.unwrap_or_default(),
+            true,
         ),
     ]
     .into_iter()
-    .find_map(|(field, text)| {
-        absent_human_verification_claim(text).map(|marker| (field, marker))
+    .find_map(|(field, text, declares_verification)| {
+        absent_human_verification_claim(text, declares_verification).map(|marker| (field, marker))
     })?;
     Some(format!(
         "execution: blocked refused — matched `{marker}` in {field}; this is an autonomous launch \
@@ -16723,16 +16796,15 @@ fn strict_recovery_generation_binding(
     Ok(Some(execution_binding_for_generation(&ledger, current)))
 }
 
-/// Issue #4154: `true` only while the Session that settled a terminal record is
-/// still running.
+/// Issue #4154: `true` only while the Session that holds the record is still
+/// running.
 ///
-/// A Blocked generation can never produce again, so the only authority worth
-/// protecting is a holder still working through its own `verify.*` +
-/// `execution.reopen` recovery. Everything else — no durable Session, no
-/// runtime evidence, a fenced terminal proof, a dead Host, ambiguous evidence —
-/// describes the stranded worktree this transfer exists to undo, so only
-/// decisive liveness refuses it.
-fn terminal_record_holder_is_live(record: &ExecutionControlRecord) -> io::Result<bool> {
+/// A running holder keeps its authority: it is still producing, or working
+/// through its own `verify.*` + `execution.reopen` recovery. Everything else —
+/// no durable Session, no runtime evidence, a fenced terminal proof, a dead
+/// Host, ambiguous evidence — describes the stranded worktree this transfer
+/// exists to undo, so only decisive liveness refuses it.
+fn record_holder_is_live(record: &ExecutionControlRecord) -> io::Result<bool> {
     let sessions_dir = gwt_core::paths::gwt_sessions_dir();
     let holder_path = sessions_dir.join(format!("{}.toml", record.primary_session_id));
     let gwt_agent::SessionPathState::Present(holder) =
@@ -16784,7 +16856,6 @@ fn evaluate_execution_adopt_prerequisites(
     }
     let binding = strict_recovery_generation_binding(worktree, &record)?;
     match record.status {
-        ExecutionControlStatus::Active => {}
         // Issue #4154: the startup reaper settles a generation whose holder is
         // gone to Blocked, and the next launch on that worktree inherits a
         // terminal record it never owned. `execution.reopen` is same-session
@@ -16793,9 +16864,9 @@ fn evaluate_execution_adopt_prerequisites(
         // could never land its PR again. Transferring ownership without
         // touching the lifecycle reconnects the ordinary same-session recovery
         // route (`verify.*`, then `execution.reopen`).
-        ExecutionControlStatus::Blocked => {
+        ExecutionControlStatus::Active | ExecutionControlStatus::Blocked => {
             if record.primary_session_id != session_id
-                && terminal_record_holder_is_live(&record).map_err(|error| {
+                && record_holder_is_live(&record).map_err(|error| {
                     RecoveryPrerequisiteRefusal::new(
                         GovernanceCause::Integrity,
                         format!("execution_adopt_holder_runtime_unreadable: {error}"),
@@ -16804,7 +16875,10 @@ fn evaluate_execution_adopt_prerequisites(
             {
                 return Err(RecoveryPrerequisiteRefusal::new(
                     GovernanceCause::Authority,
-                    "execution_adopt_blocked_holder_is_live",
+                    match record.status {
+                        ExecutionControlStatus::Blocked => "execution_adopt_blocked_holder_is_live",
+                        _ => "execution_adopt_active_holder_is_live",
+                    },
                 ));
             }
         }
@@ -17668,6 +17742,106 @@ fn repair_corrupt_execution(
     repair_corrupt_execution_impl(worktree, session_id, None, reason, None)
 }
 
+/// The owner ledger a repair keeps: it is whole and names `session_id` as the
+/// live holder here, and only its publication to this worktree is out of date.
+/// A crash between the ledger commit and the pointer write leaves exactly this.
+/// Any other mismatch is not evidence for the ledger and gets fresh authority.
+fn unpublished_ledger_of_session(
+    context: &GenerationTransactionContext,
+    pointer: Option<&[u8]>,
+    session_id: &str,
+) -> io::Result<Option<(ExecutionGenerationLedger, String)>> {
+    let Some(ledger) = load_owner_generation_ledger_from_context(context)? else {
+        return Ok(None);
+    };
+    let earlier_publication = pointer
+        .and_then(|bytes| serde_json::from_slice::<ExecutionGenerationPointer>(bytes).ok())
+        .is_some_and(|pointer| {
+            pointer.owner == ledger.owner
+                && ledger.generations.iter().any(|generation| {
+                    generation.identity.generation_id == pointer.current_generation_id
+                })
+        });
+    let Some(current) = ledger.current_generation().filter(|current| {
+        earlier_publication
+            && current.identity.worktree_binding_hash == context.worktree_binding_hash
+            && ledger.effective_status_for(current) == ExecutionControlStatus::Active
+    }) else {
+        return Ok(None);
+    };
+    let projection = ledger.effective_projection_for(current).to_string();
+    let held_by_session = serde_json::from_str::<ExecutionControlRecord>(&projection)
+        .map(hydrate_recovery_envelopes)
+        .is_ok_and(|record| integrity_ok(&record) && record.primary_session_id == session_id);
+    Ok(held_by_session.then_some((ledger, projection)))
+}
+
+/// A new ledger whose only generation belongs to the repairing Session.
+fn fresh_repair_ledger(
+    context: &GenerationTransactionContext,
+    session_id: &str,
+) -> io::Result<(ExecutionGenerationLedger, String)> {
+    let owner = context.owner;
+    let now = UtcTimestamp::now();
+    let mut record = ExecutionControlRecord {
+        owner_kind: owner.kind,
+        owner_number: owner.number,
+        primary_session_id: session_id.to_string(),
+        entrypoint: "execution.repair".to_string(),
+        bundled_required_owners: Vec::new(),
+        status: ExecutionControlStatus::Active,
+        blocked_reason: None,
+        missing_verification: None,
+        launched_at: now,
+        settled_at: None,
+        completion_evidence: None,
+        transfers: Vec::new(),
+        recoveries: Vec::new(),
+        content_hash: String::new(),
+        // Issue #4543: `execution.repair` materializes a fresh record
+        // from a quarantined one, it does not run a launch.
+        permission_decision: None,
+    };
+    let projection = String::from_utf8(serialize_execution_control(&record)?).map_err(|error| {
+        invalid_generation_data(format!("repair projection is not UTF-8: {error}"))
+    })?;
+    record = serde_json::from_str(&projection).map_err(|error| {
+        invalid_generation_data(format!("repair projection is malformed: {error}"))
+    })?;
+    let generation_id = format!("gen-repair-{}", uuid::Uuid::new_v4().simple());
+    let mut generation = ExecutionGeneration {
+        identity: ExecutionGenerationIdentity {
+            owner,
+            generation_id: generation_id.clone(),
+            predecessor_generation_id: None,
+            predecessor_content_hash: None,
+            session_binding_id: format!("repair-{}", uuid::Uuid::new_v4().simple()),
+            initial_session_id: session_id.to_string(),
+            worktree_binding_hash: context.worktree_binding_hash.clone(),
+            entrypoint: record.entrypoint.clone(),
+            activated_at: now,
+        },
+        status: ExecutionControlStatus::Active,
+        execution_control_json: projection.clone(),
+        content_hash: String::new(),
+    };
+    generation.content_hash = compute_generation_hash(&generation);
+    let mut fresh = ExecutionGenerationLedger {
+        schema_version: GENERATION_LEDGER_SCHEMA_VERSION,
+        owner,
+        generations: vec![generation],
+        continuation_attempts: Vec::new(),
+        takeover_attempts: Vec::new(),
+        takeovers: Vec::new(),
+        lifecycle_events: Vec::new(),
+        continuation_validations: Vec::new(),
+        current_generation_id: generation_id.clone(),
+        content_hash: String::new(),
+    };
+    stamp_generation_ledger(&mut fresh);
+    Ok((fresh, projection))
+}
+
 fn repair_corrupt_execution_impl(
     worktree: &Path,
     session_id: &str,
@@ -17819,6 +17993,11 @@ fn repair_corrupt_execution_impl(
                     "execution_repair_not_corrupt: current authority does not require repair",
                 ));
             }
+            let kept_ledger = if ecr_corrupt || pointer_corrupt || ledger_corrupt {
+                None
+            } else {
+                unpublished_ledger_of_session(context, pointer.as_deref(), session_id)?
+            };
 
             let authority_snapshots = [
                 (&ecr_path, ecr.as_deref()),
@@ -17905,64 +18084,16 @@ fn repair_corrupt_execution_impl(
                 ));
             }
 
-            let now = UtcTimestamp::now();
-            let mut record = ExecutionControlRecord {
-                owner_kind: owner.kind,
-                owner_number: owner.number,
-                primary_session_id: session_id.to_string(),
-                entrypoint: "execution.repair".to_string(),
-                bundled_required_owners: Vec::new(),
-                status: ExecutionControlStatus::Active,
-                blocked_reason: None,
-                missing_verification: None,
-                launched_at: now,
-                settled_at: None,
-                completion_evidence: None,
-                transfers: Vec::new(),
-                recoveries: Vec::new(),
-                content_hash: String::new(),
-                // Issue #4543: `execution.repair` materializes a fresh record
-                // from a quarantined one, it does not run a launch.
-                permission_decision: None,
+            let (fresh, projection) = match kept_ledger {
+                Some(kept) => kept,
+                None => fresh_repair_ledger(context, session_id)?,
             };
-            let projection =
-                String::from_utf8(serialize_execution_control(&record)?).map_err(|error| {
-                    invalid_generation_data(format!("repair projection is not UTF-8: {error}"))
+            let generation_id = fresh.current_generation_id.clone();
+            let record = serde_json::from_str(&projection)
+                .map(hydrate_recovery_envelopes)
+                .map_err(|error| {
+                    invalid_generation_data(format!("repair projection is malformed: {error}"))
                 })?;
-            record = serde_json::from_str(&projection).map_err(|error| {
-                invalid_generation_data(format!("repair projection is malformed: {error}"))
-            })?;
-            let generation_id = format!("gen-repair-{}", uuid::Uuid::new_v4().simple());
-            let mut generation = ExecutionGeneration {
-                identity: ExecutionGenerationIdentity {
-                    owner,
-                    generation_id: generation_id.clone(),
-                    predecessor_generation_id: None,
-                    predecessor_content_hash: None,
-                    session_binding_id: format!("repair-{}", uuid::Uuid::new_v4().simple()),
-                    initial_session_id: session_id.to_string(),
-                    worktree_binding_hash: context.worktree_binding_hash.clone(),
-                    entrypoint: record.entrypoint.clone(),
-                    activated_at: now,
-                },
-                status: ExecutionControlStatus::Active,
-                execution_control_json: projection.clone(),
-                content_hash: String::new(),
-            };
-            generation.content_hash = compute_generation_hash(&generation);
-            let mut fresh = ExecutionGenerationLedger {
-                schema_version: GENERATION_LEDGER_SCHEMA_VERSION,
-                owner,
-                generations: vec![generation],
-                continuation_attempts: Vec::new(),
-                takeover_attempts: Vec::new(),
-                takeovers: Vec::new(),
-                lifecycle_events: Vec::new(),
-                continuation_validations: Vec::new(),
-                current_generation_id: generation_id.clone(),
-                content_hash: String::new(),
-            };
-            stamp_generation_ledger(&mut fresh);
             let repair_id = format!("repair-{}", uuid::Uuid::new_v4().simple());
             let audit_sources = quarantined
                 .iter()
@@ -18572,7 +18703,15 @@ fn pm_repair_owner_sessions(
         {
             continue;
         }
-        let session = gwt_agent::Session::load(&path)?;
+        if gwt_agent::session_ledger::is_temporary_path(&path) {
+            continue;
+        }
+        let session = match gwt_agent::Session::load(&path) {
+            Ok(session) => session,
+            // Legacy display/launch preferences share this directory.
+            Err(_) if gwt_agent::session_ledger::is_settings_file(&path) => continue,
+            Err(error) => return Err(error),
+        };
         gwt_agent::validate_session_id_path_component(&session.id).map_err(io::Error::other)?;
         if path.file_stem().and_then(|stem| stem.to_str()) != Some(session.id.as_str()) {
             return Err(generation_conflict(
@@ -22078,6 +22217,28 @@ mod tests {
             .expect("dead Host plus exact terminal runtime permits audited fence recovery");
         assert_ne!(recovered.nonce, abandoned.nonce);
         assert!(finish_active_session_launch_handshake(&sessions_dir, &recovered).unwrap());
+
+        // A Host that ended between its start and its first record of the
+        // child leaves this. Nothing will ever complete it.
+        let mut unfinished = gwt_agent::SessionRuntimeState::load(&stale_runtime_path).unwrap();
+        unfinished.child_pid = None;
+        unfinished.child_started_at = None;
+        unfinished.save(&stale_runtime_path).unwrap();
+        let started = begin_active_session_launch_handshake(&sessions_dir, &identity)
+            .unwrap()
+            .expect("a Host that is gone cannot hold the Session");
+        assert!(finish_active_session_launch_handshake(&sessions_dir, &started).unwrap());
+
+        // The same record under a Host that still runs may yet be completed.
+        unfinished.host_started_at = Some(child_started_at);
+        unfinished
+            .save(&gwt_agent::runtime_state_path(&sessions_dir, session_id))
+            .unwrap();
+        assert!(
+            begin_active_session_launch_handshake(&sessions_dir, &identity)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -31364,6 +31525,49 @@ mod tests {
         assert_eq!(detect_owner_kind_evidence(dir.path(), 78), None);
     }
 
+    // A ledger never changes kind, so a later cache answer must not fork it.
+    #[test]
+    fn detect_owner_kind_prefers_the_recorded_ledger_over_the_cache() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        // Both worktrees share the fixed origin, hence the owner ledgers.
+        let issue = tempfile::tempdir().unwrap();
+        let spec = tempfile::tempdir().unwrap();
+        for (worktree, kind, number) in [
+            (issue.path(), ExecutionOwnerKind::Issue, 81),
+            (spec.path(), ExecutionOwnerKind::Spec, 82),
+        ] {
+            crate::cli::trusted_store::init_git_repo_with_origin(worktree);
+            let session = format!("session-{number}");
+            materialize_at_launch(worktree, kind, number, &session, "$gwt-execute", false).unwrap();
+            assert!(matches!(
+                settle(worktree, &session, ExecutionSettlement::Completed).unwrap(),
+                SettleResult::Settled(_)
+            ));
+            ensure_generation_ledger(
+                worktree,
+                ExecutionOwnerKey { kind, number },
+                LegacyActiveDisposition::Unknown,
+            )
+            .unwrap();
+        }
+
+        write_issue_cache_meta(issue.path(), 81, "<!-- gwt-spec id=81 version=1 -->");
+        assert_eq!(
+            detect_owner_kind(spec.path(), 81),
+            ExecutionOwnerKind::Issue,
+            "promoting the Issue later does not change its ledger"
+        );
+        assert_eq!(
+            detect_owner_kind(issue.path(), 82),
+            ExecutionOwnerKind::Spec,
+            "a lost cache entry does not downgrade a recorded SPEC"
+        );
+    }
+
     // ------------------------------------------------------------------
     // execution.complete / execution.blocked command behavior
     // ------------------------------------------------------------------
@@ -32009,6 +32213,37 @@ exit 1
                 )
                 .unwrap_or_else(|| panic!("must refuse: {claim}"));
                 assert!(refusal.contains("params.missing_verification"), "{refusal}");
+            }
+        }
+
+        /// A decision only the user can make is a genuine blocker; wording that
+        /// names the check or the PR nobody is watching is not.
+        #[test]
+        fn autonomous_block_tells_a_user_decision_from_an_absent_reviewer() {
+            let refusal = |reason: &str| {
+                autonomous_verification_block_refusal(
+                    Some(gwt_agent::LaunchRoute::Autonomous),
+                    reason,
+                    None,
+                )
+            };
+            for decision in [
+                "本番データの削除の可否についてユーザー確認が必要",
+                "user confirmation is required before deleting production data",
+                "PR は作成済み。契約の変更についてユーザ確認が必要",
+            ] {
+                assert_eq!(refusal(decision), None, "{decision}");
+            }
+            for absent_reviewer in [
+                "見た目のユーザー確認待ち",
+                "ユーザー確認待ちで PR を作れない",
+                "waiting for user confirmation of the new screen",
+                "Agent Visual Check: pass。ユーザー確認待ちで PR を作れない",
+                "Agent Visual Check: pass; User Verification Result: pending",
+            ] {
+                let refusal =
+                    refusal(absent_reviewer).unwrap_or_else(|| panic!("{absent_reviewer}"));
+                assert!(refusal.contains("params.reason"), "{refusal}");
             }
         }
 
@@ -35054,6 +35289,23 @@ exit 1
                 authority_before
             );
             fs::remove_file(peer_runtime).unwrap();
+            // An unreadable Session record still fences the repair, while the
+            // settings and temporary files kept beside it hold no owner.
+            let incomplete = sessions.join("incomplete.toml");
+            fs::write(&incomplete, "id = 'incomplete'\n").unwrap();
+            let (code, output) = invoke();
+            assert_eq!(code, 2, "an unreadable Session must fence repair: {output}");
+            assert_eq!(
+                generation_authority_bytes(target.path(), owner),
+                authority_before
+            );
+            fs::remove_file(incomplete).unwrap();
+            fs::write(
+                sessions.join("window-state.toml"),
+                "display_mode = 'grid'\n",
+            )
+            .unwrap();
+            fs::write(sessions.join(".tmp123.toml"), "id = [").unwrap();
             // The Workspace marker is separate from Session launch markers.
             let projection =
                 gwt_core::workspace_projection::WorkspaceProjection::default_for_project(
@@ -35355,6 +35607,67 @@ exit 1
             assert!(integrity_ok(&record));
             let ledger = load_generation_ledger(dir.path(), owner).unwrap().unwrap();
             assert_eq!(ledger.current_generation_id, outcome.generation_id);
+        }
+
+        /// A start that stopped between the ledger commit and the pointer write
+        /// leaves a whole ledger with an earlier publication. Repairing it must
+        /// finish that publication, not start the owner's history over.
+        #[test]
+        fn repair_publishes_a_whole_ledger_instead_of_replacing_it() {
+            let _env_lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let _session_env = unset_live_session_env();
+            for (repairing, keeps) in [
+                ("session-operation-stopped", true),
+                ("session-other", false),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+                let owner = ExecutionOwnerKey {
+                    number: 900_205 + u64::from(keeps),
+                    ..generation_owner()
+                };
+                let mut completed = active_record("session-original");
+                completed.owner_number = owner.number;
+                completed.status = ExecutionControlStatus::Completed;
+                completed.settled_at = Some(UtcTimestamp::now());
+                save(dir.path(), &completed).unwrap();
+                ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Unknown)
+                    .unwrap();
+                let request = successor_request("operation-stopped", "principal-a", "quick-start");
+                prepare_successor(dir.path(), owner, &request).unwrap();
+                set_generation_write_failure(GenerationWriteFailurePoint::AfterLedger);
+                activate_successor(dir.path(), owner, &request).unwrap_err();
+                let committed = load_owner_generation_ledger(dir.path(), owner)
+                    .unwrap()
+                    .unwrap();
+                assert!(load_generation_ledger(dir.path(), owner).is_err());
+
+                let outcome =
+                    repair_corrupt_execution(dir.path(), repairing, "stopped start").unwrap();
+
+                let repaired = load_generation_ledger(dir.path(), owner).unwrap().unwrap();
+                assert_eq!(outcome.generation_id, repaired.current_generation_id);
+                let record = load(dir.path()).unwrap().unwrap();
+                assert_eq!(record.primary_session_id, repairing);
+                assert_eq!(record.status, ExecutionControlStatus::Active);
+                if keeps {
+                    assert_eq!(repaired, committed);
+                } else {
+                    assert_eq!(repaired.generations.len(), 1);
+                    assert_ne!(
+                        repaired.current_generation_id,
+                        committed.current_generation_id
+                    );
+                }
+                let context = GenerationTransactionContext::resolve(dir.path(), owner).unwrap();
+                let audits = load_repair_audits(&repair_audit_dir(&context).unwrap()).unwrap();
+                assert_eq!(audits.len(), 1);
+                assert_eq!(audits[0].new_generation_id, outcome.generation_id);
+            }
         }
 
         #[test]
@@ -40136,6 +40449,34 @@ exit 1
             owner
         }
 
+        /// Record this test process as the running agent of `session_id`.
+        fn keep_session_running(session_id: &str) -> PathBuf {
+            let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+            let holder =
+                gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).unwrap();
+            let identity = gwt_agent::SessionExecutionIdentity::from_session(&holder)
+                .expect("validate holder Session")
+                .expect("holder execution identity");
+            let process_started_at = crate::process::host_process_start_time(std::process::id())
+                .expect("current process start identity");
+            let path = gwt_agent::runtime_state_path(&sessions_dir, session_id);
+            gwt_agent::SessionRuntimeState::for_execution_process(
+                gwt_agent::AgentStatus::Running,
+                &identity,
+                41,
+                process_started_at,
+                std::process::id(),
+                process_started_at,
+            )
+            .save(&path)
+            .unwrap();
+            assert_eq!(
+                classify_exact_session_runtime(&sessions_dir, &identity).unwrap(),
+                ExactSessionRuntimeDisposition::Live
+            );
+            path
+        }
+
         /// Issue #4154 AC-4 / AC-5: a worktree that inherited a previous
         /// Session's terminal record must name the one recovery its caller can
         /// actually run. `verify.*` and `execution.reopen` all refuse a caller
@@ -40484,31 +40825,8 @@ exit 1
                 "sess-relaunched",
             );
 
+            keep_session_running("sess-live-holder");
             let sessions_dir = gwt_core::paths::gwt_sessions_dir();
-            let holder =
-                gwt_agent::Session::load(&sessions_dir.join("sess-live-holder.toml")).unwrap();
-            let identity = gwt_agent::SessionExecutionIdentity::from_session(&holder)
-                .expect("validate holder Session")
-                .expect("holder execution identity");
-            let process_started_at = crate::process::host_process_start_time(std::process::id())
-                .expect("current process start identity");
-            gwt_agent::SessionRuntimeState::for_execution_process(
-                gwt_agent::AgentStatus::Running,
-                &identity,
-                41,
-                process_started_at,
-                std::process::id(),
-                process_started_at,
-            )
-            .save(&gwt_agent::runtime_state_path(
-                &sessions_dir,
-                "sess-live-holder",
-            ))
-            .unwrap();
-            assert_eq!(
-                classify_exact_session_runtime(&sessions_dir, &identity).unwrap(),
-                ExactSessionRuntimeDisposition::Live
-            );
 
             let before = fs::read(state_path(dir.path())).unwrap();
             let resumed =
@@ -40552,6 +40870,56 @@ exit 1
             assert!(
                 !recoveries.contains(&"execution.adopt"),
                 "a refused transfer must not be advertised: {status:?}"
+            );
+        }
+
+        /// The same transfer is refused while an Active record's holder runs,
+        /// and works again once that holder has ended.
+        #[test]
+        fn adopt_refuses_an_active_record_while_its_holder_session_is_live() {
+            let _env_lock = crate::env_test_lock()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-new");
+            let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+            let dir = tempfile::tempdir().unwrap();
+            let owner = ExecutionOwnerKey {
+                kind: ExecutionOwnerKind::Spec,
+                number: 3248,
+            };
+            crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+            save(dir.path(), &active_record("sess-live-holder")).unwrap();
+            ensure_generation_ledger(dir.path(), owner, LegacyActiveDisposition::Live).unwrap();
+            let binding = current_execution_binding(dir.path(), owner)
+                .unwrap()
+                .unwrap();
+            persist_generation_session_binding(dir.path(), owner, "sess-live-holder", binding);
+            persist_recovery_session_snapshot(dir.path(), owner, "sess-new");
+            let runtime = keep_session_running("sess-live-holder");
+            let adopt = || {
+                run_cmd(
+                    dir.path(),
+                    ExecutionCommand::Adopt {
+                        reason: "take over the record".to_string(),
+                    },
+                )
+                .unwrap()
+            };
+
+            let before = fs::read(state_path(dir.path())).unwrap();
+            let (code, out) = adopt();
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("adopt refused"), "{out}");
+            assert_eq!(fs::read(state_path(dir.path())).unwrap(), before);
+
+            fs::remove_file(runtime).unwrap();
+            let (code, out) = adopt();
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(
+                load(dir.path()).unwrap().unwrap().primary_session_id,
+                "sess-new"
             );
         }
 

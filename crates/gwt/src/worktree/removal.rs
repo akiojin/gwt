@@ -261,7 +261,8 @@ fn classify(
         || (parts[0] == ".gwt"
             && parts
                 .get(1)
-                .is_some_and(|dir| *dir == "index" || dir.starts_with("index.crashed-")));
+                .is_some_and(|dir| *dir == "index" || dir.starts_with("index.crashed-")))
+        || (ignored && gwt_skills::git_hooks::is_generated_git_hook_file(root, &full));
     if regenerated || managed {
         return Ok(());
     }

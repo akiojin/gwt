@@ -2849,9 +2849,6 @@ pub struct AgentAssignmentHistoryView {
     /// no registered environment stays unknown.
     #[serde(default)]
     pub environment: Option<String>,
-    /// That environment's own model, shown when the Session recorded none.
-    #[serde(default)]
-    pub environment_model: Option<String>,
     pub issue_number: Option<u64>,
     pub title: Option<String>,
     pub result: Option<String>,
@@ -3032,8 +3029,6 @@ pub struct PmExecutionEnvironmentsView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionEnvironmentsView {
-    pub model_choices:
-        std::collections::BTreeMap<String, Vec<crate::launch_wizard::LaunchWizardOptionView>>,
     pub accounts: Vec<ExecutionAccountView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     pub active_sessions: Vec<PoolAccountSessionView>,

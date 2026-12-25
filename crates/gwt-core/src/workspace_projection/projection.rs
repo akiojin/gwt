@@ -792,6 +792,7 @@ impl WorkspaceProjection {
     /// SPEC-2359 Phase W-14 (US-70 / FR-375): apply the Active identity of a
     /// newly started Work (the CLI `workspace create` / `ensure` paths).
     pub fn start_work(&mut self, start: WorkspaceStartUpdate, now: UtcTimestamp) {
+        self.drop_foreign_git_details(&start.workspace_id, &[]);
         self.id = start.workspace_id;
         self.title = start.title;
         self.status_category = WorkspaceStatusCategory::Active;
@@ -807,6 +808,7 @@ impl WorkspaceProjection {
     /// SPEC-2359 Phase W-14 (US-70 / FR-375): point the projection at an
     /// existing Work item (the CLI `workspace join` / selection paths).
     pub fn apply_work_item(&mut self, item: &WorkItem, updated_at: UtcTimestamp) {
+        self.drop_foreign_git_details(&item.id, &item.execution_containers);
         self.id = item.id.clone();
         self.title = item.title.clone();
         self.status_category = item.status_category;
@@ -818,6 +820,35 @@ impl WorkspaceProjection {
         self.summary = item.summary.clone().or_else(|| item.intent.clone());
         self.owner = item.owner.clone();
         self.updated_at = updated_at;
+    }
+
+    /// The projection is shared per repository. Pointing it at another Work
+    /// must not leave the previous Work's branch and PR behind, or a merge or
+    /// cleanup of that branch closes the wrong Work.
+    fn drop_foreign_git_details(
+        &mut self,
+        next_id: &str,
+        next_containers: &[WorkspaceExecutionContainerRef],
+    ) {
+        if self.id == next_id {
+            return;
+        }
+        let describes_next = self.git_details.as_ref().is_some_and(|details| {
+            canonical_work_id(
+                &self.project_root,
+                details.branch.as_deref(),
+                details.worktree_path.as_deref(),
+            )
+            .as_deref()
+                == Some(next_id)
+                || (details.branch.is_some()
+                    && next_containers
+                        .iter()
+                        .any(|container| container.branch == details.branch))
+        });
+        if !describes_next {
+            self.git_details = None;
+        }
     }
 
     pub fn cleanup_candidate(
@@ -2435,6 +2466,75 @@ mod tests {
             "launching another Work must preserve the existing Session's authority"
         );
         assert_eq!(projection.status_text, "Codex is running");
+    }
+
+    // The branch and PR of the previous Work must not survive a switch to
+    // another Work, whichever way the switch is made.
+    #[test]
+    fn switching_work_does_not_keep_the_previous_works_git_details() {
+        let now = UtcTimestamp::from_unix_seconds(8_050).unwrap();
+        let on_work_a = || {
+            let mut projection = WorkspaceProjection::default_for_project("/repo");
+            projection.apply_launch(
+                WorkspaceLaunchUpdate {
+                    work_id: Some("work-a-11111111".to_string()),
+                    title: None,
+                    summary: None,
+                    owner: None,
+                    next_action: None,
+                    branch: "work/a".to_string(),
+                    worktree_path: PathBuf::from("/wt-a"),
+                    base_branch: None,
+                    created_by_start_work: true,
+                },
+                us70_agent(
+                    "sess-a",
+                    WorkspaceStatusCategory::Active,
+                    WorkspaceAgentAffiliationStatus::Unassigned,
+                ),
+                now,
+            );
+            projection
+        };
+        let start = |workspace_id: &str| WorkspaceStartUpdate {
+            workspace_id: workspace_id.to_string(),
+            title: "Next".to_string(),
+            status_text: None,
+            summary: None,
+            owner: None,
+            next_action: "Continue".to_string(),
+        };
+
+        let mut created = on_work_a();
+        created.start_work(start("work-b-22222222"), now);
+        assert_eq!(created.git_details, None);
+
+        let mut works = WorkItemsProjection::empty(now);
+        for (id, branch) in [
+            ("work-b-22222222", "work/b"),
+            ("work-successor-a", "work/a"),
+        ] {
+            let mut event = WorkEvent::new(WorkEventKind::Start, id, now);
+            event.execution_container = Some(WorkspaceExecutionContainerRef {
+                branch: Some(branch.to_string()),
+                worktree_path: None,
+                pr_number: None,
+                pr_url: None,
+                pr_state: None,
+            });
+            works.apply_event(event);
+        }
+        let item = |id: &str| works.work_items.iter().find(|item| item.id == id).unwrap();
+        let mut joined = on_work_a();
+        joined.apply_work_item(item("work-b-22222222"), now);
+        assert_eq!(joined.git_details, None);
+
+        let mut same_branch = on_work_a();
+        same_branch.apply_work_item(item("work-successor-a"), now);
+        assert!(same_branch.git_details.is_some());
+        let mut same_work = on_work_a();
+        same_work.start_work(start("work-a-11111111"), now);
+        assert!(same_work.git_details.is_some());
     }
 
     // #3065: resuming the SAME work item keeps the inherited identity —

@@ -599,16 +599,25 @@ fn sync_issue_cache_from_remote_with_page_cache(
                     .map_err(|error| error.to_string())?;
             }
             fetch_issue_snapshot(repo_path, listed_snapshot.number)?
-        } else if reuse_pages
-            && generation.is_some()
-            && cached.is_some_and(|entry| entry.snapshot == *listed_snapshot)
-        {
-            // The monitor may revisit the same page. An identical plain Issue
-            // needs no new generation or durable writes. The queue census and
-            // the original page freshness still apply below.
-            continue;
         } else {
-            listed_snapshot.clone()
+            // The listing carries no comments. That says nothing about them,
+            // so the ones a targeted read left here stay: a starting agent
+            // reads the history of its Issue from this cache.
+            let mut snapshot = listed_snapshot.clone();
+            snapshot.comments = cached
+                .as_ref()
+                .map(|entry| entry.snapshot.comments.clone())
+                .unwrap_or_default();
+            if reuse_pages
+                && generation.is_some()
+                && cached.is_some_and(|entry| entry.snapshot == snapshot)
+            {
+                // The monitor may revisit the same page. An identical plain
+                // Issue needs no new generation or durable writes. The queue
+                // census and the original page freshness still apply below.
+                continue;
+            }
+            snapshot
         };
         cache
             .write_snapshot_if_generation(&snapshot, generation.as_ref())
@@ -726,8 +735,6 @@ fn listed_snapshot_needs_no_write(
     }
     reuse_pages
         && meta.generation.is_some()
-        && meta.comment_ids.is_empty()
-        && listed.comments.is_empty()
         && meta.number == listed.number.0
         && meta.author_login == listed.author_login
         && meta.title == listed.title
@@ -1417,6 +1424,10 @@ pub struct MonitorWorkingSetCursor {
 /// request can change without the Issue's own revision changing.
 pub const MONITOR_WORKING_SET_EVIDENCE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 
+/// The reader renews evidence one pass before it is too old, so that a waiting
+/// Issue does not lose its permission to start between two passes.
+const MONITOR_WORKING_SET_EVIDENCE_RENEW_AGE: Duration = Duration::from_secs(4 * 60);
+
 /// One piece of evidence, bound to the Issue revision it was read for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonitorWorkingSetObserved<T> {
@@ -1429,14 +1440,19 @@ pub struct MonitorWorkingSetObserved<T> {
 impl<T> MonitorWorkingSetObserved<T> {
     /// Whether this still describes `row` as of `now`.
     pub fn is_current(&self, row_revision: &str, now: UtcTimestamp) -> bool {
+        self.is_younger_than(MONITOR_WORKING_SET_EVIDENCE_MAX_AGE, row_revision, now)
+    }
+
+    /// Whether the reader can leave this for its next pass.
+    fn keeps_until_next_pass(&self, row_revision: &str, now: UtcTimestamp) -> bool {
+        self.is_younger_than(MONITOR_WORKING_SET_EVIDENCE_RENEW_AGE, row_revision, now)
+    }
+
+    fn is_younger_than(&self, age: Duration, row_revision: &str, now: UtcTimestamp) -> bool {
         self.for_revision == row_revision
             && UtcTimestamp::parse_from_rfc3339(row_revision).is_ok()
             && UtcTimestamp::parse_from_rfc3339(&self.fetched_at).is_ok_and(|fetched| {
-                fetched <= now
-                    && now - fetched
-                        <= time::Duration::seconds(
-                            MONITOR_WORKING_SET_EVIDENCE_MAX_AGE.as_secs() as i64
-                        )
+                fetched <= now && now - fetched <= time::Duration::seconds(age.as_secs() as i64)
             })
     }
 }
@@ -1900,7 +1916,7 @@ pub(crate) fn refresh_monitor_working_set_with(
                 .evidence
                 .linked_prs
                 .as_ref()
-                .is_some_and(|observed| observed.is_current(&row.updated_at, now))
+                .is_some_and(|observed| observed.keeps_until_next_pass(&row.updated_at, now))
         })
         .map(|row| (row.scope, row.number))
         .collect::<BTreeSet<_>>();
@@ -1935,7 +1951,15 @@ pub(crate) fn refresh_monitor_working_set_with(
                             .push(format!("linked PRs #{number}: conflicting timeline"));
                         continue;
                     }
-                    row.evidence.launch = None;
+                    // The launch evidence was judged with these pull requests.
+                    if row
+                        .evidence
+                        .linked_prs
+                        .as_ref()
+                        .is_none_or(|before| before.value != prs)
+                    {
+                        row.evidence.launch = None;
+                    }
                     row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
                         value: prs,
                         fetched_at: fetched_at.clone(),
@@ -2041,7 +2065,7 @@ pub fn refresh_monitor_working_set(
             continue;
         };
         if row.evidence.launch.as_ref().is_some_and(|v| {
-            v.is_current(&row.updated_at, now)
+            v.keeps_until_next_pass(&row.updated_at, now)
                 && v.value.queue_version == queue_version
                 && v.value.authority == prefs.effect_authority_epoch
         }) {
@@ -2762,6 +2786,27 @@ mod tests {
             set.rows.insert(7, make(7));
             let ready = select(&set);
             assert_eq!(ready.confirmed.len(), 2);
+            // When a reconciliation ran out of time, the ones the last complete
+            // one applied can still start, in the order of the queue.
+            let mut monitor = crate::IssueMonitorState::with_prefs(
+                crate::IssueMonitorConfig::default(),
+                prefs.clone(),
+            );
+            let listed = |number: u64| set.rows[&number].evidence.launch.as_ref().unwrap();
+            monitor.record_candidate(listed(3).value.issue.clone());
+            assert!(
+                ready.confirmed_as_reconciled(&monitor).is_empty(),
+                "#3 waits behind #7, which nobody has reconciled"
+            );
+            monitor.record_candidate(listed(7).value.issue.clone());
+            assert_eq!(
+                ready.confirmed_as_reconciled(&monitor),
+                BTreeSet::from([3, 7])
+            );
+            let mut newer = listed(3).value.issue.clone();
+            newer.updated_at = Some("2026-12-16T09:00:00Z".into());
+            monitor.record_candidate(newer);
+            assert_eq!(ready.confirmed_as_reconciled(&monitor), BTreeSet::from([7]));
             let mut held = set.clone();
             held.rows
                 .get_mut(&7)
@@ -2933,6 +2978,78 @@ mod tests {
                 set.rows[&9].evidence.linked_prs.is_some(),
                 "a failed read keeps the last evidence; its age marks it stale"
             );
+        }
+
+        /// The reader passes once a minute. Evidence that would be too old
+        /// before the next pass is renewed in this one, and the permission to
+        /// start stays while the pull requests are the same.
+        #[test]
+        fn evidence_is_renewed_before_it_is_too_old() {
+            for (changed, kept) in [(false, true), (true, false)] {
+                let temp = tempdir().unwrap();
+                let cache_root = temp.path();
+                let mut set = held_set(cache_root);
+                let mut head = row(7, T0, MonitorWorkingSetScope::Head);
+                head.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                    value: vec![linked_pr(70, "CLOSED")],
+                    fetched_at: T0.into(),
+                    for_revision: T0.into(),
+                });
+                head.evidence.launch = Some(MonitorWorkingSetObserved {
+                    value: MonitorLaunchEvidence {
+                        issue: crate::IssueMonitorIssue {
+                            number: 7,
+                            title: head.title.clone(),
+                            body: Some(head.body.clone()),
+                            author_login: head.author_login.clone(),
+                            labels: head.labels.clone(),
+                            updated_at: Some(T0.into()),
+                            url: None,
+                            state: crate::IssueMonitorIssueState::Open,
+                            readiness: crate::IssueMonitorReadiness::NotApplicable,
+                        },
+                        delivery: None,
+                        completed: false,
+                        hold: None,
+                        urgent: None,
+                        protection: None,
+                        authority: 0,
+                        queue_version: "queue".into(),
+                    },
+                    fetched_at: T0.into(),
+                    for_revision: T0.into(),
+                });
+                set.rows.insert(7, head);
+                publish_monitor_working_set(cache_root, &mut set, at(T0)).unwrap();
+                let read = |time: &str| {
+                    let mut asked = Vec::new();
+                    refresh_monitor_working_set_with(
+                        cache_root,
+                        REPO,
+                        &held_targets(),
+                        at(time),
+                        MonitorWorkingSetReaders {
+                            page: &mut |_| Ok(page(vec![])),
+                            issue: &mut no_issue_reads,
+                            linked_prs: &mut |numbers| {
+                                asked.extend_from_slice(numbers);
+                                let state = if changed { "OPEN" } else { "CLOSED" };
+                                Ok(numbers
+                                    .iter()
+                                    .map(|number| (*number, vec![linked_pr(70, state)]))
+                                    .collect())
+                            },
+                        },
+                        &mut |_| {},
+                    )
+                    .unwrap();
+                    asked.contains(&7)
+                };
+                assert!(!read("2026-12-16T10:03:00Z"), "still good for a pass");
+                assert!(read("2026-12-16T10:04:30Z"), "too old at the next pass");
+                let row = &load_monitor_working_set(cache_root, REPO).unwrap().rows[&7];
+                assert_eq!(row.evidence.launch.is_some(), kept);
+            }
         }
 
         /// FR-8651-8: generations never go back, even after the file is lost;
@@ -4401,6 +4518,61 @@ esac
         let cached = cache.load_entry(IssueNumber(777)).unwrap();
         assert_eq!(cached.snapshot.labels, ["bug"]);
         assert_eq!(cached.snapshot.body, "Keep body");
+    }
+
+    /// The list says nothing about comments. A refresh that finds the Issue in
+    /// it must not take the history away from the next agent.
+    #[test]
+    fn full_refresh_keeps_the_comments_a_targeted_read_cached() {
+        let _guards = gh_env_locks();
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        git_init(&repo);
+        let cache_root = temp.path().join("cache");
+        let cache = Cache::new(cache_root.clone());
+        let comments = vec![gwt_github::CommentSnapshot {
+            id: gwt_github::CommentId(9),
+            body: "Use the second approach".into(),
+            updated_at: UpdatedAt::new(UPDATED_V1),
+            origin: None,
+        }];
+        cache
+            .write_snapshot(&IssueSnapshot {
+                author_login: None,
+                number: IssueNumber(778),
+                title: "Old title".into(),
+                body: "Body".into(),
+                state: IssueState::Open,
+                labels: vec!["bug".into()],
+                updated_at: UpdatedAt::new(UPDATED_V1),
+                comments: comments.clone(),
+            })
+            .unwrap();
+        let fake_gh = temp.path().join("one-issue-gh");
+        gwt_core::test_support::write_executable_script(
+            &fake_gh,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *gwt-queued*) printf 'HTTP/2.0 200 OK\\n\\r\\n[]' ;;\n  *) printf 'HTTP/2.0 200 OK\\n\\r\\n%s' '[{{\"number\":778,\"title\":\"New title\",\"body\":\"Body\",\"labels\":[{{\"name\":\"bug\"}}],\"state\":\"open\",\"html_url\":\"https://example.test/issues/778\",\"updated_at\":\"{UPDATED_V1}\"}}]' ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+
+        for _ in 0..2 {
+            sync_issue_cache_from_remote(&repo, &cache_root).unwrap();
+            let cached = cache.load_entry(IssueNumber(778)).unwrap().snapshot;
+            assert_eq!(cached.title, "New title");
+            assert_eq!(cached.comments, comments);
+        }
+
+        // The monitor's own pass over the same page writes nothing at all.
+        let generation = cache.current_generation(IssueNumber(778)).unwrap();
+        sync_issue_cache_from_remote_for_monitor(&repo, &cache_root).unwrap();
+        assert_eq!(
+            cache.current_generation(IssueNumber(778)).unwrap(),
+            generation
+        );
     }
 
     #[test]

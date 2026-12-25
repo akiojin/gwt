@@ -45,17 +45,18 @@ Issues, SPECs, search, and Board context rather than from branch management.
   An environment is an account plus the tool agents reach it through. A tool
   that signs in to its own account (Claude Code, Codex, …) gets its environment
   automatically; add one for an account reached through Hermes Agent, OpenClaw,
-  or OpenCode. Edit an environment to set its model. It applies only when Issues
-  starts an agent there, or when you assign an agent to an Issue in Launch
-  Agent; running sessions are not affected. An environment also sets whether
-  its agents run on the host or in Docker, and the Windows shell. These two
+  or OpenCode. Edit an environment to set whether its agents run on the host or
+  in Docker, and the Windows shell; running sessions are not affected. These two
   apply only when Issues starts an agent there; Launch Agent keeps its own
   choices. An agent's own Runtime overrides the environment, and a project
   without a Docker setup runs on the host. A project with a Docker setup also
   chooses a Docker service and lifecycle for each entry of its Available
   execution environments; they apply only when Issues starts an agent in
-  Docker there. Fast mode is set on each agent,
-  with Speed on the Agents screen. A new session that starts undelivered work on an Issue runs without
+  Docker there. Model and Fast mode are set on each agent,
+  with Model and Speed on the Agents screen. A model saved on an environment
+  earlier is used instead of the agent's own Model until you clear it on that
+  environment's edit screen. It applies only when Issues starts an agent there,
+  or when you assign an agent to an Issue in Launch Agent. A new session that starts undelivered work on an Issue runs without
   permission prompts. A tool that cannot skip them, such as OpenClaw or a custom
   agent without skip arguments, is refused there. It is not refused, and keeps
   its own prompts, when you yourself open a delivered Issue, resume or continue
@@ -2932,7 +2933,7 @@ an entry removes its copied policy on the next refresh.
 - **Agent roster** in the header opens the agent ledger. On each member row, **▲** / **▼** change the member's position; an idle member nearer the top is recommended to the PM first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager and a member with assigned work cannot be deleted until that role or work is moved. When a project's saved launch profile names the member, another member with the same tool takes it over. The only member a project can start work with cannot be deleted until you add another agent. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agent roster** opens the ledger on the first open project; with no project open it shows **Projects**.
 - Any idle member can be made the Project Manager: select the member and click **Select as Project Manager**. The project page's footer names the chosen member at once, and the project's Project Manager settings show it as **Project Manager for this project**. The ledger order is not used to pick the Project Manager.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
-- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
+- **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Execution environment** is the one the project uses for that tool now. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `issue.monitor.profiles.set`.
 - Use **Split view** to choose each pane independently; **Close split** keeps the active surface in one pane. Shells remain auxiliary terminals and do not count as members or live agents.
 
