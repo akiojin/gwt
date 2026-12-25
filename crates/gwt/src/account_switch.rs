@@ -10,7 +10,7 @@ use gwt_core::timestamp::UtcTimestamp;
 
 use crate::{
     account_homes::{self, VerifiedCopilot, COPILOT_TOKEN_ENV},
-    execution_environments::{self, model_servers, Account, Store},
+    execution_environments::{self, api_key_accounts, model_servers, Account, Store},
     github_apps::keys::{OsSecretStore, SecretStore},
 };
 
@@ -61,8 +61,17 @@ pub(crate) fn claude_conversation_resumable(session: &Session) -> Result<(), &'s
 pub(crate) struct PoolAccountLaunch {
     pub(crate) account: ExecutionAccount,
     pub(crate) copilot: Option<VerifiedCopilot>,
-    /// The key of a model server, for the environment of the process alone.
+    /// The key of an API key account or of a model server, for the environment
+    /// of the process alone.
     pub(crate) key: Option<LaunchSecret>,
+}
+
+/// What an account that can be used signs in with, where it is not a file of
+/// the tool.
+#[derive(Default)]
+struct Credentials {
+    copilot: Option<VerifiedCopilot>,
+    api_key: Option<String>,
 }
 
 /// Refusals observed in one pane during a switch. Existing sessions outside
@@ -111,14 +120,31 @@ pub(crate) fn pool_account_for_launch(
     project_root: Option<&Path>,
     predecessor: Option<&Session>,
     cwd: &Path,
+    report: impl FnMut(String),
+) -> Result<Option<PoolAccountLaunch>, String> {
+    account_for_launch(
+        config,
+        project_root,
+        predecessor,
+        cwd,
+        &OsSecretStore::MODEL_KEYS,
+        report,
+    )
+}
+
+fn account_for_launch(
+    config: &mut LaunchConfig,
+    project_root: Option<&Path>,
+    predecessor: Option<&Session>,
+    cwd: &Path,
+    keys: &dyn SecretStore,
     mut report: impl FnMut(String),
 ) -> Result<Option<PoolAccountLaunch>, String> {
     let switching = config.execution_account_switch_reason.is_some();
     if switching && config.execution_account_id.is_none() {
         return Err("An account switch requires an exact target account.".into());
     }
-    if let Some(launch) = model_server_for_launch(config, predecessor, &OsSecretStore::MODEL_KEYS)?
-    {
+    if let Some(launch) = model_server_for_launch(config, predecessor, keys)? {
         return Ok(Some(launch));
     }
     if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
@@ -240,6 +266,19 @@ pub(crate) fn pool_account_for_launch(
             tracing::info!(account_id = %account.id, "execution account home is unavailable");
             return None;
         }
+        if account.uses_api_key() {
+            return match api_key_accounts::key_of(keys, &account.id) {
+                Ok(Some(key)) => Some(Credentials {
+                    api_key: Some(key),
+                    ..Credentials::default()
+                }),
+                missing => {
+                    let reason = missing.err().unwrap_or_default();
+                    tracing::warn!(account_id = %account.id, reason, "the API key of an account could not be read");
+                    None
+                }
+            };
+        }
         if config.agent_id == AgentId::Copilot {
             let identity = account.sign_in_identity.as_deref()?;
             return match account_homes::verified_copilot_launch(
@@ -250,16 +289,19 @@ pub(crate) fn pool_account_for_launch(
                 &config.remove_env,
                 cwd,
             ) {
-                Ok(copilot) => Some(Some(copilot)),
+                Ok(copilot) => Some(Credentials {
+                    copilot: Some(copilot),
+                    ..Credentials::default()
+                }),
                 Err(reason) => {
                     tracing::info!(account_id = %account.id, reason, "Copilot account skipped");
                     None
                 }
             };
         }
-        account_homes::sign_in_state(tool, home).map(|_| None)
+        account_homes::sign_in_state(tool, home).map(|_| Credentials::default())
     })?;
-    let Some((account, copilot)) = selected else {
+    let Some((account, credentials)) = selected else {
         return Ok(None);
     };
     if let (AgentId::ClaudeCode, Some(home)) = (&config.agent_id, &account.credential_home) {
@@ -284,10 +326,14 @@ pub(crate) fn pool_account_for_launch(
         }
         config.env_vars.insert(key.to_owned(), value);
     }
+    let key = credentials
+        .api_key
+        .map(|key| model_connection::use_api_key(config, &key))
+        .transpose()?;
     Ok(Some(PoolAccountLaunch {
         account,
-        copilot,
-        key: None,
+        copilot: credentials.copilot,
+        key,
     }))
 }
 
@@ -471,6 +517,74 @@ pub(crate) fn record_launch_account(
 mod tests {
     use super::*;
     use crate::execution_environments::AccountOrigin;
+
+    struct Keys(Option<&'static str>);
+
+    impl SecretStore for Keys {
+        fn put(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!("a launch only reads")
+        }
+        fn get(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(self.0.map(str::to_owned))
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            unreachable!("a launch only reads")
+        }
+    }
+
+    #[test]
+    fn a_person_with_only_an_api_key_starts_work_with_it_until_a_plan_is_there() {
+        const KEY: &str = "sk-fixture-1234";
+        for (agent, sign_in, saved) in [
+            (
+                AgentId::ClaudeCode,
+                ".credentials.json",
+                r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
+            ),
+            (
+                AgentId::Codex,
+                "auth.json",
+                r#"{"tokens":{"refresh_token":"fixture"}}"#,
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let tool = agent.command();
+            let (_, key) = execution_environments::mutate(|store| {
+                // The tool is installed and nobody signed in to it.
+                store.register_account(tool);
+                let id = store.add_pool_account(tool)?.id;
+                let account = store
+                    .accounts
+                    .iter_mut()
+                    .find(|account| account.id == id)
+                    .unwrap();
+                account.api_key_end = Some("1234".into());
+                Ok(id)
+            })
+            .unwrap();
+            let launch = |keys: &Keys| {
+                let mut config = gwt_agent::AgentLaunchBuilder::new(agent.clone()).build();
+                account_for_launch(&mut config, None, None, home.path(), keys, |_| {})
+                    .map(|launch| (config, launch.unwrap()))
+            };
+            let (config, started) = launch(&Keys(Some(KEY))).unwrap();
+            assert_eq!(started.account.account_id, key);
+            let secret = started.key.unwrap();
+            assert_eq!(secret.value, KEY);
+            assert!(!serde_json::to_string(&config).unwrap().contains(KEY));
+            assert!(launch(&Keys(None)).is_err(), "the key is gone");
+
+            // A plan added later comes first.
+            let (_, plan) =
+                execution_environments::mutate(|store| store.add_pool_account(tool)).unwrap();
+            let file = Path::new(plan.credential_home.as_deref().unwrap()).join(sign_in);
+            std::fs::write(file, saved).unwrap();
+            let (_, started) = launch(&Keys(Some(KEY))).unwrap();
+            assert_eq!(started.account.account_id, plan.id);
+            assert!(started.key.is_none());
+        }
+    }
 
     struct OneKey;
 
@@ -805,6 +919,7 @@ mod tests {
                     added_at: None,
                     origin: Some(AccountOrigin::Added),
                     sign_in_identity: None,
+                    api_key_end: None,
                 });
             }
             Ok(())

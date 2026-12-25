@@ -982,6 +982,16 @@ impl AppRuntime {
                     )
                 });
             }
+            FrontendEvent::SaveApiKeyAccount { tool, key } => {
+                return self.refresh_execution_environments_after(client_id, context, move || {
+                    environments::api_key_accounts::add(
+                        &gwt::github_apps::keys::OsSecretStore::MODEL_KEYS,
+                        &tool,
+                        key.expose(),
+                    )
+                    .map(|_| ())
+                });
+            }
             FrontendEvent::PoolAccountLoginInput { login_id, data } => {
                 if let Some(login) = self
                     .pool_account_logins
@@ -1588,16 +1598,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copilot_enrollment_keeps_the_token_out_of_frontend_logs() {
-        let token = "github_pat_FIXTURE_ONLY";
-        let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-            "kind": "save_copilot_account",
-            "login": "fixture-user",
-            "token": token,
-        }))
-        .unwrap();
-        assert!(!format!("{event:?}").contains(token));
-        assert!(super::super::frontend_user_action_log(&event).is_none());
+    fn a_typed_secret_stays_out_of_frontend_logs() {
+        let secret = "FIXTURE_ONLY";
+        for event in [
+            serde_json::json!({"kind": "save_copilot_account", "login": "fixture-user", "token": secret}),
+            serde_json::json!({"kind": "save_api_key_account", "tool": "claude", "key": secret}),
+        ] {
+            let event: FrontendEvent = serde_json::from_value(event).unwrap();
+            assert!(!format!("{event:?}").contains(secret));
+            assert!(super::super::frontend_user_action_log(&event).is_none());
+        }
     }
 
     #[test]
