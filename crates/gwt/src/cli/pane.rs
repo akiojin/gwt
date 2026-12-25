@@ -5447,7 +5447,7 @@ mod tests {
                     "codex-1",
                     "one outcome body",
                     None,
-                None,
+                    None,
                 )
                 .await;
                 let operation_id = server.await.expect("PM outcome mock task");

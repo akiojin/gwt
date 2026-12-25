@@ -44,6 +44,8 @@ pub struct PmConversationMessage {
 pub enum PmConversationAuthor {
     /// The owner's words, passed on by the overall PM.
     OverallPm,
+    /// What gwt wrote to an agent to start its work.
+    Gwt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +65,10 @@ pub struct HomeConversationPage {
     #[serde(serialize_with = "serialize_messages")]
     pub older_messages: Vec<PmConversationMessage>,
     pub has_older: bool,
+    /// The folded work between the messages of both pages. Only an agent's
+    /// Session has any; a PM's conversation is words alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub work: Vec<SessionWork>,
 }
 
 impl HomeConversationPage {
@@ -102,6 +108,10 @@ fn serialize_messages<S: serde::Serializer>(
 mod claude;
 mod codex;
 pub(crate) mod recorded;
+mod session;
+pub use session::{
+    SessionStep, SessionStepKind, SessionStepName, SessionStepState, SessionWork, SessionWorkPage,
+};
 
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MESSAGES: usize = 200;
@@ -126,6 +136,8 @@ impl PmConversationSnapshot {
 #[derive(Default)]
 pub struct PmConversationReader {
     cached: Option<CachedConversation>,
+    /// Also reads the work between the words.
+    with_work: bool,
     #[cfg(test)]
     processed_bytes: u64,
 }
@@ -317,6 +329,7 @@ struct CachedConversation {
     message_indices: HashMap<String, usize>,
     identity_seen: bool,
     skipped_records: bool,
+    work: Option<session::WorkLog>,
 }
 
 /// Shown with a conversation that has a record gwt could not read, so that
@@ -350,6 +363,12 @@ impl CachedConversation {
         }
         HomeConversationPage {
             latest: snapshot,
+            work: self.work.as_ref().map_or_else(Vec::new, |work| {
+                work.entries(
+                    messages,
+                    &[start..end.unwrap_or(start), latest..messages.len()],
+                )
+            }),
             older_messages: end.map_or_else(Vec::new, |end| messages[start..end].to_vec()),
             has_older: start > 0,
         }
@@ -377,10 +396,41 @@ fn unavailable_page(latest: PmConversationSnapshot) -> HomeConversationPage {
         latest,
         older_messages: Vec::new(),
         has_older: false,
+        work: Vec::new(),
     }
 }
 
 impl PmConversationReader {
+    /// A reader for agents' Sessions: the words and the folded work.
+    pub fn for_sessions() -> Self {
+        Self {
+            with_work: true,
+            ..Self::default()
+        }
+    }
+
+    /// The steps of one folded entry. None when there is no such entry now.
+    pub fn read_work(
+        &mut self,
+        session: &Session,
+        entry: &str,
+        before: Option<&str>,
+    ) -> Option<SessionWorkPage> {
+        use std::io::{Read, Seek, SeekFrom};
+        self.read_page(session, 1, None);
+        let cached = self.cached.as_ref().filter(|cached| cached.identity_seen)?;
+        let mut file = std::fs::File::open(&cached.path).ok()?;
+        cached
+            .work
+            .as_ref()?
+            .page(&cached.key.agent, entry, before, |at| {
+                let mut record = vec![0; usize::try_from(at.len).ok()?];
+                file.seek(SeekFrom::Start(at.offset)).ok()?;
+                file.read_exact(&mut record).ok()?;
+                serde_json::from_slice(&record).ok()
+            })
+    }
+
     /// Call from a worker. Unchanged stores need only metadata; ordinary
     /// append reads begin at the last complete JSONL record, not at byte zero.
     pub fn read_for_session(&mut self, session: &Session) -> PmConversationSnapshot {
@@ -492,6 +542,8 @@ impl PmConversationReader {
             message_indices: HashMap::new(),
             identity_seen: false,
             skipped_records: false,
+            work: (self.with_work && matches!(key.agent, AgentId::ClaudeCode | AgentId::Codex))
+                .then(session::WorkLog::default),
         });
         let parsed = file
             .seek(SeekFrom::Start(cached.offset))
@@ -504,6 +556,7 @@ impl PmConversationReader {
                     &mut cached.identity_seen,
                     &mut cached.message_indices,
                     &mut cached.skipped_records,
+                    cached.work.as_mut().map(|work| (work, cached.offset)),
                 )
             });
         match parsed {
@@ -643,6 +696,7 @@ fn parse_reader(
         &mut identity_seen,
         &mut HashMap::new(),
         &mut skipped_records,
+        None,
     ) {
         Ok(_) if identity_seen => {
             snapshot.detail = skipped_records.then(|| SKIPPED_RECORDS_DETAIL.to_owned());
@@ -662,6 +716,7 @@ fn scan_records(
     identity_seen: &mut bool,
     message_indices: &mut HashMap<String, usize>,
     skipped_records: &mut bool,
+    mut work: Option<(&mut session::WorkLog, u64)>,
 ) -> Result<u64, &'static str> {
     use std::io::{BufRead, Read};
     let mut complete_bytes = 0;
@@ -710,6 +765,21 @@ fn scan_records(
             *skipped_records = true;
             continue;
         };
+        if let Some((work, start)) = work.as_mut() {
+            let len = count as u64;
+            work.take(
+                &value,
+                key,
+                session::RecordAt {
+                    offset: *start + complete_bytes - len,
+                    len,
+                },
+                identity_seen,
+                &mut snapshot.messages,
+                message_indices,
+            );
+            continue;
+        }
         let message = match key.agent {
             AgentId::ClaudeCode => {
                 let message = claude::message(&value, &key.id, &key.cwd)?;
@@ -869,5 +939,7 @@ fn single_internal_prompt(text: &str) -> bool {
     false
 }
 
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod tests;

@@ -263,7 +263,7 @@ impl AppRuntime {
             return board_error(client_id, id, "Project tab not found");
         };
         let started = self.blocking_tasks.try_spawn(move || {
-            // Only gwtd can write as the agents' own Apps.
+            // Only gwtd can write with the App.
             if gwt::github_apps::identity::writer_for(&project_root, true)
                 .map_or(true, |writer| writer.is_some())
             {

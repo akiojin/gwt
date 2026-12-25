@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     account_homes::{self, AccountLogin, SignIn},
     agent_maintenance::{install_plan, InstallPlan},
+    execution_environments::api_key_accounts,
 };
 
 /// Time limit shared by all commands of one check.
@@ -90,6 +91,16 @@ pub enum AddAccount {
     Unfinished(String),
 }
 
+/// Paying by use with an API key instead of signing in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApiKeyWay {
+    /// The company that gives out the keys and bills their use.
+    pub service: String,
+    /// Why no key can be added on this computer, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
 /// What the setup says about one tool beside its state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SetupTool {
@@ -104,6 +115,9 @@ pub struct SetupTool {
     /// How gwt can sign in one more account, for a tool that takes several.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub add_account: Option<AddAccount>,
+    /// `None` for a tool that takes no API key, or is not installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<ApiKeyWay>,
     /// What installing it from gwt does, while it is not installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install: Option<InstallPlan>,
@@ -126,6 +140,12 @@ impl SetupTool {
             runs_work: crate::pm_registry::pm_agent_is_supported(tool),
             accounts: Vec::new(),
             add_account: None,
+            api_key: api_key_accounts::service_for(tool)
+                .filter(|_| installed)
+                .map(|service| ApiKeyWay {
+                    service: service.name().to_owned(),
+                    refusal: api_key_accounts::refusal(tool),
+                }),
             install_page: (tool == "zcode" && !installed)
                 .then(|| "https://zcode.z.ai/en/docs/install".to_owned()),
             install,

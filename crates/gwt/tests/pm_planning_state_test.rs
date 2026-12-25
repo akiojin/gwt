@@ -1059,7 +1059,10 @@ fn planning_delete_refuses_referenced_missing_and_stale_records_unchanged() {
             vec!["link `first`", "link `second`"],
         ),
         (plan_delete("milestone", "m", 0, "b"), vec!["link `first`"]),
-        (plan_delete("risk", "absent", 0, "c"), vec!["does not exist"]),
+        (
+            plan_delete("risk", "absent", 0, "c"),
+            vec!["does not exist"],
+        ),
         (plan_delete("link", "first", 9, "d"), vec!["stale"]),
     ] {
         let error = apply_planning_action(&path, "pm-a", &request)
@@ -1131,9 +1134,7 @@ fn planning_file_stops_growing_and_old_requests_still_replay_once() {
 
 #[test]
 fn receipts_from_before_the_history_move_out_and_survive_a_crash_midway() {
-    use gwt::pm_planning::{
-        apply_planning_action, load_planning_receipts, planning_receipts_path,
-    };
+    use gwt::pm_planning::{apply_planning_action, load_planning_receipts, planning_receipts_path};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pm-planning.json");
     let receipt = |revision: u64| {

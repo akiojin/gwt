@@ -3200,6 +3200,42 @@ fn pm_bounded_pr_review_submits_only_explicit_events_and_checks_actual_state() {
     ));
 }
 
+/// github-identity-separation AC-011: the refusal comes before any request.
+#[test]
+fn gwts_app_never_approves_a_pull_request() {
+    use gwt_core::github_identity::{with_identity, GitHubCall, GitHubCredential, GitHubIdentity};
+    struct App;
+    impl GitHubIdentity for App {
+        fn account(&self) -> Option<String> {
+            Some("app-77".into())
+        }
+        fn credential(&self, _: &GitHubCall) -> Result<Option<GitHubCredential>, String> {
+            Ok(None)
+        }
+    }
+    let before =
+        serde_json::json!({"repository":"octo/gwt","number":7,"state":"open","merged":false});
+    let submit = |params: serde_json::Value, answer: Option<&str>| {
+        let transport = FakeTransport::new();
+        if let Some(body) = answer {
+            transport.enqueue(created(body));
+        }
+        with_identity(std::sync::Arc::new(App), || {
+            client_with(transport).pm_settings_mutate("pr.review.submit", &params, &before)
+        })
+    };
+    let refusal = submit(serde_json::json!({"number":7,"event":"APPROVE"}), None).unwrap_err();
+    assert!(
+        refusal.to_string().contains("does not approve"),
+        "{refusal}"
+    );
+    submit(
+        serde_json::json!({"number":7,"event":"REQUEST_CHANGES","body":"no"}),
+        Some(r#"{"id":19,"pull_request_url":"https://api.github.com/repos/octo/gwt/pulls/7","state":"CHANGES_REQUESTED","body":"no"}"#),
+    )
+    .unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // Issue #7643: themes (Issues that have sub-issues)
 // ---------------------------------------------------------------------------

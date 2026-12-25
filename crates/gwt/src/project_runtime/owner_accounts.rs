@@ -899,6 +899,7 @@ mod tests {
             added_at: None,
             origin: None,
             sign_in_identity: None,
+            api_key_end: None,
         });
         let candidates = |accounts: &[super::Account], current: &str, reason| {
             super::switch_candidates(

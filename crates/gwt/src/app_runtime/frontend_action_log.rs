@@ -979,6 +979,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadHomeConversation { .. }
         | FrontendEvent::LoadHomeSessions { .. }
         | FrontendEvent::LoadSessionHistory { .. }
+        | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadThemes { .. }
         | FrontendEvent::Repository { .. }
@@ -991,6 +992,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::AddPoolAccount { .. }
         | FrontendEvent::SignInPoolAccount { .. }
         | FrontendEvent::SaveCopilotAccount { .. }
+        | FrontendEvent::SaveApiKeyAccount { .. }
         | FrontendEvent::MovePoolAccount { .. }
         | FrontendEvent::UsePoolAccount { .. }
         | FrontendEvent::SetAccountOrder { .. }
