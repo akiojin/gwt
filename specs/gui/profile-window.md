@@ -2,8 +2,8 @@
 id: profile-window
 title: Profile ウィンドウ — プロファイル管理と環境変数グリッド
 area: gui
-version: 1
-revision: 3
+version: 2
+revision: 1
 status: current
 depends_on:
   - settings-and-profiles
@@ -80,12 +80,12 @@ supersedes_issues:
 - **FR-005**: Profile ウィンドウは selected profile の `env_vars` key/value add/update/delete と `disabled_env` add/update/delete を提供する。
 - **FR-006**: Profile 操作は backend の `gwt-config::Settings` / `ProfilesConfig` を正本として読み書きし、各操作ごとに `config.toml` へ immediate persist する。
 - **FR-007**: Profile 操作成功後、backend は最新の profile snapshot を返し、複数 Profile window の表示が同じ snapshot に揃う。
-- **FR-008**: Profile ウィンドウは OS 環境変数、Profile override、disabled 設定、Profile 追加変数を単一の Environment Variables グリッドとして表示する。
-- **FR-009**: 各環境変数行は Use OS / Override / Disabled の mode を持ち、Result 列で最終値または Disabled を表示する。
-- **FR-010**: Profile value 入力は当該行を Override に自動切替し、空文字 Override を有効な値として保存する。
-- **FR-011**: + Add variable はグリッド最下行に表示し、追加変数を同じ一覧へ埋め込む。
+- **FR-008**: （FR-026 で置き換え）Profile ウィンドウは OS 環境変数、Profile override、disabled 設定、Profile 追加変数を単一の Environment Variables グリッドとして表示する。
+- **FR-009**: （FR-026 で置き換え）各環境変数行は Use OS / Override / Disabled の mode を持ち、Result 列で最終値または Disabled を表示する。
+- **FR-010**: （FR-028 で置き換え）Profile value 入力は当該行を Override に自動切替し、空文字 Override を有効な値として保存する。
+- **FR-011**: （FR-026 で置き換え。Variables の最後に置く）+ Add variable はグリッド最下行に表示し、追加変数を同じ一覧へ埋め込む。
 - **FR-012**: Save Now ボタンは表示せず、環境変数グリッドの変更はリアルタイム保存する。
-- **FR-013**: UI 上の環境変数値は平文表示するが、ログや coordination artifacts へ値を出力しない。
+- **FR-013**: （FR-027 で置き換え。値は最初は隠す）UI 上の環境変数値は平文表示するが、ログや coordination artifacts へ値を出力しない。
 - **FR-014**: 不正な操作を試みたとき、Profile window 内に error を表示し、永続化しない。
 - **FR-015**: Profile window の user-facing copy は英語のみとする。
 
@@ -102,13 +102,24 @@ supersedes_issues:
 - **FR-022**: 端末の既定セットは、環境変数画面で他の束と並べて置き、削除不可の印つきとする（編集は可）（#7007 項目153・166）
 - **FR-023**: PM は常に端末の既定セットを使う。プロジェクトの文脈で話しているときでも、PM 自身のセッションに効く環境変数は端末の既定であり、プロジェクト側の指定はそのプロジェクトで働くエージェントにだけ効く（#7007 項目166）
 
+### 全体のモックに合わせた形（2026-12-25）
+
+オーナーが 2026-12-25 に「この形で作る」とした全体のモックに、環境変数の画面を合わせる。US-2 と FR-008〜FR-013 の、1つの5列のグリッドと平文の表示を、ここで置き換える。保存の形（`env_vars` と `disabled_env`）、即時の保存、下書きを守る動き（保存の返事が遅れても、入力中の欄と未送信の内容を失わない）は変えない。
+
+- **FR-024**: 環境変数の画面は、アプリ設定の Environment variables タブに置く。前からある独立したウィンドウも、同じ中身のまま開ける。設定では、このタブを初めて開くまで、環境変数を読み込まない。
+- **FR-025**: 上に束の一覧を1行ずつ出す。行には、名前、端末の既定（Device default）と削除できない束（Built-in）の印、変数の数、渡さない変数の数、割り当て先のプロジェクトの数を出し、「Use as device default」と「Delete」を置く。行を押すと、その束を編集できる。新しい束は、一覧の下の欄に名前を入れて足す（ブラウザの入力の窓は使わない）。
+- **FR-026**: 選んだ束の変数は、3つに分けて出す。(1) Variables：この束が決める値。(2) Not passed：この端末の環境変数のうち、渡さないもの。(3) From this computer：そのまま渡すこの端末の環境変数。(3) は件数だけを出して閉じておく。それぞれの行の操作で、値を決める、渡さない、元に戻す、を選ぶ。
+- **FR-027**: 環境変数の値は、どの欄でも最初は隠す。行ごとの Show を押した時だけ、その行の値を出し、Hide でまた隠す。束を替える、画面を開き直す、のどちらでも隠した状態に戻る。自分が今足している行だけは、入力が見えるままにする。値を title 属性、読み上げの名前、ログ、テストの記録に入れない。
+- **FR-028**: この端末の環境変数に値を決める操作は、値を1文字でも入れるまで保存しない。押しただけで、空の値に置き換わることは無い。入れた後に消して空にした時は、空の値として保存する。
+- **FR-029**: 渡さない変数は、この端末に今は無い名前も足せる。同じ名前が既にある時は、足さずに理由を出す。
+
 ## 受け入れ基準
 
 - **AC-001**: Profile ウィンドウでプロファイル一覧表示、active 切替、profile CRUD、env_vars CRUD、disabled_env CRUD、Result 表示ができる（原典 SC-001）。
 - **AC-002**: Profile 変更が `config.toml` に即時反映され、複数 Profile window に同じ最新 snapshot が表示される（原典 SC-002）。
 - **AC-003**: `default` profile 制約、重複 key、存在しない profile などの invalid 操作が backend contract で拒否される（原典 SC-003）。
 - **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。
-- **AC-005**: Profile Metadata より下に旧 Profile variables / Disabled OS variables / Merged preview / Save Now が残らず、単一グリッドとして操作できる（原典 SC-005）。
+- **AC-005**: （AC-009、AC-010 で置き換え）Profile Metadata より下に旧 Profile variables / Disabled OS variables / Merged preview / Save Now が残らず、単一グリッドとして操作できる（原典 SC-005）。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B14）
 
@@ -116,11 +127,18 @@ supersedes_issues:
 - **AC-007**: 環境変数の管理画面の一覧に割り当て先のプロジェクトが表示され、束を削除すると割り当てていたプロジェクトが未設定（環境変数なし）になる。管理画面・割り当ての表示・説明文で環境変数を指す用語が「環境変数」に統一されている。（検証方法：画面表示と文言の確認）（#7007 項目103）
 - **AC-008**: 環境変数画面で端末の既定セットが他の束と並んで削除不可の印つきで表示され、プロジェクトに属さないセッションと PM のセッションに既定セットが適用される。（検証方法：環境変数画面の表示確認とセッション起動時の環境確認）（#7007 項目153・166）
 
+### 全体のモックに合わせた形（2026-12-25）
+
+- **AC-009**: 画面を開いた直後に、値がどこにも平文で出ていない。Show を押した行だけに値が出て、束を替えると隠れる。（検証方法：frontend のテストとブラウザのテスト）
+- **AC-010**: この端末の変数で「Set a value」を押して、何も入れずに離れても、保存する内容に入らない。値を入れると保存される。（検証方法：frontend のテスト）
+- **AC-011**: 設定の Environment variables タブを開くまで、環境変数の読み込みが送られない。開いた後は、独立したウィンドウと同じ束と変数を編集でき、どちらで変えてももう一方に出る。（検証方法：frontend と Rust のテスト）
+- **AC-012**: 幅 1440、1024、390、360 で横にあふれず、狭い幅では操作が 44px 以上になる。（検証方法：ブラウザのテストと画像）
+
 ## 非機能要件
 
 - **NF-001**: Profile window の user-facing copy は英語のみとする（原典 NFR-001）。
 - **NF-002**: Profile window は mock 固定値を表示せず、backend snapshot から描画する（原典 NFR-002）。
-- **NF-003**: Environment Variables グリッドは Profile window 内でスクロール可能で、画面外へ操作不能な領域を作らない（原典 NFR-003）。
+- **NF-003**: （AC-012 で置き換え）Environment Variables グリッドは Profile window 内でスクロール可能で、画面外へ操作不能な領域を作らない（原典 NFR-003）。
 
 ## 依存仕様
 
@@ -128,6 +146,7 @@ supersedes_issues:
 
 ## 変更履歴
 
+- v2 r1（2026-12-25、#7007、全体のモックの反映）：環境変数の画面をアプリ設定のタブに置き、値を最初は隠し、束の一覧と3つの分け方に変えた（FR-024〜FR-029、AC-009〜AC-012）。平文の表示と5列のグリッド（FR-008〜FR-011、FR-013 の一部、AC-005、NF-003）を置き換えた。
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B14 として、項目102・103・153・166 を統合し、FR-016〜FR-023・AC-006〜AC-008 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1（2026-12-04、#8148）：Issue #2015 から転記。本体＋2026-05-28 follow-up（環境変数グリッド統合）を含む。SPEC-1921 Phase 52 の委譲（T231）が未取り込みであることを転記注記に記録した。
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2010（GUI SPEC: Knowledge Workspace Windows）を本仕様と memo-window（#2016）・knowledge-bridge-window（#2017）へ束ねた。根拠は #2010 本文自身の SUPERSEDED 宣言（#2015・#2016・#2017 への分割）とクローズコメント（issuecomment-4249404025）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2010 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Settings & Profile ウィンドウ分（ドメイン所有 #1933）は本仕様が引き継ぎ、ドメイン所有の対応は本仕様の depends_on（settings-and-profiles）に残る。

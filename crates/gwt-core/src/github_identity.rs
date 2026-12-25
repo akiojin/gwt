@@ -327,8 +327,10 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     struct Agent(Result<&'static str, &'static str>);
 
+    #[cfg(unix)]
     impl GitHubIdentity for Agent {
         fn account(&self) -> Option<String> {
             Some("app-7".into())

@@ -267,225 +267,30 @@ export function createBoardLogsSurface({
           boardModel.update(() => ({ windowId, entries: ensureBoardState(windowId).entries }));
         }
       });
-      let activeDestinationPopover = null;
 
-      function boardDestinationLabel(config) {
-        if (!config || !config.resolvedProvider) return "Board: …";
-        if (config.resolvedProvider === "local") return "Board: Local";
-        const name =
-          config.resolvedProvider === "slack"
-            ? "Slack"
-            : config.resolvedProvider === "teams"
-              ? "Teams"
-              : config.resolvedProvider;
-        const channel = config.resolvedChannel ? ` ${config.resolvedChannel}` : "";
-        const warn = config.signedIn ? "" : " ⚠";
-        return `Board: ${name}${channel}${warn}`;
+      // Slack and Teams are no longer offered. A project that is still kept in
+      // one of them names it, so that it can be brought back to this computer.
+      const RETIRED_BOARD_PLACES = { slack: "Slack", teams: "Teams" };
+
+      function boardDestination(config) {
+        const provider = config?.resolvedProvider || "";
+        const retired = RETIRED_BOARD_PLACES[provider] || "";
+        const channel = retired && config.resolvedChannel ? ` ${config.resolvedChannel}` : "";
+        return {
+          text: !provider ? "Not set" : provider === "local" ? "Local"
+            : `${retired || provider}${channel}${config.signedIn ? "" : " ⚠"}`,
+          provider,
+          retired,
+          message: config?.message || "",
+          signedIn: config && provider !== "local" ? String(!!config.signedIn) : "",
+          discussion: config?.discussion || null,
+        };
       }
 
-      // Short destination text for the chip (no "Board:" prefix; the gear icon
-      // already signals this is the Board destination control).
-      function boardDestinationText(config) {
-        if (!config || !config.resolvedProvider) return "Not set";
-        if (config.resolvedProvider === "local") return "Local";
-        const name =
-          config.resolvedProvider === "slack"
-            ? "Slack"
-            : config.resolvedProvider === "teams"
-              ? "Teams"
-              : config.resolvedProvider;
-        const channel = config.resolvedChannel ? ` ${config.resolvedChannel}` : "";
-        const warn = config.signedIn ? "" : " ⚠";
-        return `${name}${channel}${warn}`;
-      }
-
-      function boardDestinationTitle(config) {
-        const base = "Click to configure this project's Board destination.";
-        if (!config || !config.resolvedProvider) return base;
-        const source =
-          config.resolvedSource === "project"
-            ? "from this project's board.toml"
-            : "inherited from global settings";
-        const signedIn =
-          config.resolvedProvider !== "local"
-            ? config.signedIn
-              ? " · signed in"
-              : " · not signed in"
-            : "";
-        return `${boardDestinationLabel(config)} (${source})${signedIn}\n${base}`;
-      }
-
-      function closeBoardDestinationPopover() {
-        if (activeDestinationPopover) {
-          document.removeEventListener(
-            "mousedown",
-            activeDestinationPopover._onOutside,
-            true,
-          );
-          document.removeEventListener(
-            "keydown",
-            activeDestinationPopover._onEsc,
-            true,
-          );
-          activeDestinationPopover.remove();
-          activeDestinationPopover = null;
-        }
-      }
-
-      function openBoardDestinationPopover(anchorButton) {
-        closeBoardDestinationPopover();
+      // The saved channel and tenant are left out, so they stay as they are.
+      function keepBoardOnThisComputer() {
         const projectRoot = activeProjectTab()?.project_root || "";
-        if (!projectRoot) return;
-        const config = boardConfigModel.read()[projectRoot] || {};
-
-        const pop = createNode("div", "board-destination-popover");
-
-        const header = createNode("div", "board-destination-popover-header");
-        const heads = createNode("div", "board-destination-popover-heads");
-        heads.appendChild(
-          createNode("div", "board-destination-popover-title", "Board destination"),
-        );
-        heads.appendChild(
-          createNode(
-            "div",
-            "board-destination-popover-sub",
-            "Where this project's Board posts go",
-          ),
-        );
-        header.appendChild(heads);
-        const closeBtn = createNode("button", "board-destination-popover-close", "✕");
-        closeBtn.type = "button";
-        closeBtn.setAttribute("aria-label", "Close");
-        closeBtn.addEventListener("click", () => closeBoardDestinationPopover());
-        header.appendChild(closeBtn);
-        pop.appendChild(header);
-
-        const labelWrap = (text, control, hint) => {
-          const field = createNode("div", "board-destination-field");
-          field.appendChild(createNode("label", "settings-label", text));
-          field.appendChild(control);
-          if (hint) field.appendChild(createNode("div", "settings-help", hint));
-          pop.appendChild(field);
-          return field;
-        };
-
-        const provSelect = document.createElement("select");
-        provSelect.className = "settings-select";
-        for (const [value, text] of [
-          ["", "Inherit global"],
-          ["local", "Local (offline)"],
-          ["slack", "Slack"],
-          ["teams", "Teams"],
-        ]) {
-          const option = document.createElement("option");
-          option.value = value;
-          option.textContent = text;
-          provSelect.appendChild(option);
-        }
-        provSelect.value = config.provider || "";
-        labelWrap(
-          "Provider",
-          provSelect,
-          "Local keeps the Board offline. Slack and Teams share it with your team.",
-        );
-
-        const channelInput = document.createElement("input");
-        channelInput.className = "settings-input";
-        channelInput.type = "text";
-        channelInput.value = config.channel || "";
-        channelInput.placeholder = "Slack C0123… / Teams team_id/channel_id";
-        const channelField = labelWrap("Channel", channelInput);
-
-        const tenantInput = document.createElement("input");
-        tenantInput.className = "settings-input";
-        tenantInput.type = "text";
-        tenantInput.value = config.tenant || "";
-        tenantInput.placeholder = "team_id / tenant_id (optional)";
-        const tenantField = labelWrap("Tenant", tenantInput);
-
-        // SPEC-2963 FR-030: Channel / Tenant only apply to a remote provider.
-        // Switching to Local hides them (and they are cleared on Save), so the
-        // form reflects the selected provider.
-        const syncProviderFields = () => {
-          const remote = provSelect.value !== "local";
-          channelField.style.display = remote ? "" : "none";
-          tenantField.style.display = remote ? "" : "none";
-        };
-        provSelect.addEventListener("change", syncProviderFields);
-        syncProviderFields();
-
-        if (config.resolvedProvider) {
-          const sourceText =
-            config.resolvedSource === "project"
-              ? "set for this project"
-              : "from the global default";
-          pop.appendChild(
-            createNode(
-              "div",
-              "board-destination-popover-status",
-              `Currently: ${boardDestinationText(config)} (${sourceText})`,
-            ),
-          );
-        }
-        if (config.message) {
-          pop.appendChild(
-            createNode("div", "board-destination-popover-hint", config.message),
-          );
-        }
-
-        const actions = createNode("div", "board-destination-popover-actions");
-        const cancelBtn = createNode("button", "text-button", "Cancel");
-        cancelBtn.type = "button";
-        cancelBtn.addEventListener("click", () => closeBoardDestinationPopover());
-        const saveBtn = createNode("button", "wizard-button primary", "Save");
-        saveBtn.type = "button";
-        saveBtn.addEventListener("click", () => {
-          // Local has no channel/tenant — clear them so they don't persist.
-          const isLocal = provSelect.value === "local";
-          send({
-            kind: "update_project_board_config",
-            project_root: projectRoot,
-            provider: provSelect.value,
-            channel: isLocal ? "" : channelInput.value.trim(),
-            tenant: isLocal ? "" : tenantInput.value.trim(),
-          });
-          closeBoardDestinationPopover();
-        });
-        actions.appendChild(cancelBtn);
-        actions.appendChild(saveBtn);
-        pop.appendChild(actions);
-        pop.appendChild(
-          createNode(
-            "div",
-            "board-destination-popover-foot",
-            "Saved to this repo's .gwt/work/board.toml — shared with your team.",
-          ),
-        );
-
-        const rect = anchorButton.getBoundingClientRect();
-        pop.style.position = "fixed";
-        pop.style.top = `${Math.round(rect.bottom + 4)}px`;
-        pop.style.left = `${Math.round(rect.left)}px`;
-        pop.addEventListener("mousedown", (event) => event.stopPropagation());
-
-        pop._onOutside = (event) => {
-          if (!pop.contains(event.target) && event.target !== anchorButton) {
-            closeBoardDestinationPopover();
-          }
-        };
-        pop._onEsc = (event) => {
-          if (event.key === "Escape") closeBoardDestinationPopover();
-        };
-        document.body.appendChild(pop);
-        // The chip can sit at the right edge or low in the column: keep the popover inside the page.
-        pop.style.top = `${Math.max(8, Math.round(Math.min(rect.bottom + 4, window.innerHeight - pop.offsetHeight - 8)))}px`;
-        pop.style.left = "0";
-        pop.style.left = `${Math.max(8, Math.round(Math.min(rect.left, window.innerWidth - pop.offsetWidth - 8)))}px`;
-        activeDestinationPopover = pop;
-        setTimeout(() => {
-          document.addEventListener("mousedown", pop._onOutside, true);
-          document.addEventListener("keydown", pop._onEsc, true);
-        }, 0);
+        if (projectRoot) send({ kind: "update_project_board_config", project_root: projectRoot, provider: "local" });
       }
 
       // SPEC-2963 FR-030: apply a `project_board_config` backend event to the
@@ -1226,14 +1031,8 @@ export function createBoardLogsSurface({
           selected: state.laneKey || (state.audienceFilter === "workspace" ? "active"
             : state.audienceFilter === "selected_work" ? "selected_work" : "all"),
           selectedTitle: state.boardWork?.title || "This work",
-          destination: {
-            text: boardDestinationText(config),
-            title: boardDestinationTitle(config),
-            provider: config?.resolvedProvider || "",
-            signedIn: config && config.resolvedProvider !== "local" ? String(!!config.signedIn) : "",
-            discussion: config?.discussion || null,
-          },
-          onDestination: openBoardDestinationPopover,
+          destination: boardDestination(config),
+          onKeepHere: keepBoardOnThisComputer,
           onSelect(key) {
             if (key === "active") setBoardView(windowId, { audienceFilter: "workspace" });
             else if (key === "selected_work") setBoardView(windowId, { audienceFilter: "selected_work" });

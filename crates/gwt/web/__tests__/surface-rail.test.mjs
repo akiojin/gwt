@@ -83,7 +83,7 @@ test("Issue #8708 separates project navigation from application tools", () => {
   const tools = document.getElementById("app-tools");
   assert.deepEqual(Array.from(tools.querySelectorAll("button"), item =>
     item.dataset.surface || item.dataset.cmd || item.id),
-    ["settings", "open-logs", "open-profile"]);
+    ["settings", "branches", "open-logs", "open-profile"]);
   assert.equal(document.querySelector('#op-pm-entry, #op-pm-settings-button, [data-surface="pm"]'), null);
   const items = Array.from(surfacesGroup.querySelectorAll("[data-surface]"));
   assert.deepEqual(

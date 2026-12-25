@@ -1096,6 +1096,14 @@ pub const OPERATIONS: &[Operation] = &[
         aliases: &[],
     },
     Operation {
+        name: "settings.machine.read",
+        aliases: &[],
+    },
+    Operation {
+        name: "settings.machine.set",
+        aliases: &[],
+    },
+    Operation {
         name: "settings.notifications.read",
         aliases: &[],
     },

@@ -2,7 +2,7 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -135,8 +135,8 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-018**: Mission Briefing intro は起動セッションごとに 1 回だけ表示され、OPERATOR ONLINE 表示後 canvas に fade-in する。
 - **FR-019**: bracket ornament (⌜⌟) / scan-grid 背景 / 補助 grain overlay を Operator chrome の補助意匠として整備する。
 - **FR-020**: Sidebar Layers (agents / git / hooks 等) の表示状態を切替・永続化できる。
-- **FR-021**: Sidebar (`op-sidebar`) は既定で auto-hide とし、画面左端の 4〜8px peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として 240px 展開する (canvas は reflow しない)。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない。Hotkey overlay の "Toggle sidebar / ⌘\" 行は削除する。
-- **FR-022**: Bottom Window controls (Tile / Stack / Windows / Add window) は既定で auto-hide とし、canvas 内 bottom-right の peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として展開する。Tile / Stack / Windows / Add window は一つの連続した hover 維持対象として配置し、peek 帯から Add window へ移動する途中で Palette / Zoom controls や空白を横断する必要がないようにする。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` 永続化機構は提供しない。Palette と Zoom controls は対象外として元位置で常時表示する。
+- **FR-021**: Sidebar (`op-sidebar`) は既定で auto-hide とし、画面左端の 4〜8px peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として 240px 展開する (canvas は reflow しない)。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない。Hotkey overlay の "Toggle sidebar / ⌘\" 行は削除する。（置き換え、2026-12-25 に明記：Sidebar を自動で隠し、端に触れて出す形は使わない。画面の移動は、全ページ共通の左の案内（オーナー決定 2026-12-25「この形で作る」）で行う。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
+- **FR-022**: Bottom Window controls (Tile / Stack / Windows / Add window) は既定で auto-hide とし、canvas 内 bottom-right の peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として展開する。Tile / Stack / Windows / Add window は一つの連続した hover 維持対象として配置し、peek 帯から Add window へ移動する途中で Palette / Zoom controls や空白を横断する必要がないようにする。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` 永続化機構は提供しない。Palette と Zoom controls は対象外として元位置で常時表示する。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。Tile、Stack、Windows、Add window の操作が無い。削除せず明記して残す）
 - **FR-023**: Sidebar は `Layers → Quick → Active Work` の順で表示し、伸縮する Active Work agent list が Quick 操作導線を画面外へ押し下げない。
 - **FR-024**: テーマ切替 UI は AUTO / DARK / LIGHT を並列表示する 3 択 segmented control とする。サイクル方式は採用しない。各ボタンは `aria-pressed` を排他的に持ち、現在の preference を視覚的に明示する。`role="group"` でラップし、左右矢印キーで focus 移動、Enter/Space で確定する。AUTO 選択時は副次インジケータ（`▮` / `▯`）で effective theme を読み取れる。
 - **FR-025**: 全ペイント可能領域（Project Bar / Sidebar Layers / Quick / Active Work / Branches / Agent window chrome / Floating actions / Board / Dialog / Modal / Drawer / Toast / Hotkey overlay）は `var(--color-*)` トークン経由でのみ前景・背景を指定する。インラインや hex/rgb のハードコードは禁止し、harness の `REQUIRED_PAIRS` は当該コンポーネントが実際に使う前景・背景ペアを網羅する。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -151,7 +151,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 ### Text-First Addendum
 
 - **FR-033**: Text-bearing app surfaces must use opaque backgrounds. `backdrop-filter`, transparent backgrounds, or `color-mix(... transparent)` are not allowed on readable window bodies, terminal roots, message containers, metadata rows, code/pre blocks, release notes, workspace details, board/log rows, modals, drawers, or toasts.
-- **FR-034**: Canvas floating windows must share a single opaque window grammar: solid outer shell, solid titlebar, solid body, stable border, consistent role badge/status chip density, and consistent tab strip separation.
+- **FR-034**: Canvas floating windows must share a single opaque window grammar: solid outer shell, solid titlebar, solid body, stable border, consistent role badge/status chip density, and consistent tab strip separation.（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。キャンバスに浮く窓が無い。削除せず明記して残す）
 - **FR-035**: Terminal and agent transcript surfaces must keep `.window-body`, `.terminal-root`, xterm root, viewport, screen, helper textarea, and overlay surfaces visually continuous with the Dark Operator terminal body in both themes.
 - **FR-036**: Shared text content primitives must exist for message/content blocks, metadata rows, code/pre blocks, state rows, and scroll panes. They must use body or mono typography only; display/condensed typography is reserved for chrome labels and compact headings.
 - **FR-037**: Loading, empty, error, blocked, running, selected, and action states must use one shared visual grammar based on tokens, not one-off translucent chips or decorative glows.
@@ -159,13 +159,13 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 
 ### 2026-06-20 Addendum: Operator 安心
 
-- **FR-039**: `WaitingInput` を独立 telemetry 状態 `needs_input`（専用色＋pulse）として surface する。`window-runtime-state.js::mapAgentTelemetryState` の `waiting`→`idle` 潰しをやめる。status strip に WAITING セルを追加（`recomputeOperatorTelemetry`）、Fleet Minimap セルを loud pulse。
+- **FR-039**: `WaitingInput` を独立 telemetry 状態 `needs_input`（専用色＋pulse）として surface する。`window-runtime-state.js::mapAgentTelemetryState` の `waiting`→`idle` 潰しをやめる。status strip に WAITING セルを追加（`recomputeOperatorTelemetry`）、Fleet Minimap セルを loud pulse。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap のセルは当てはまらない。入力待ちを idle と分けて示すことは有効。削除せず明記して残す）
 - **FR-040**: in-app attention トーストを needs_input/blocked/error/done で（在席中でも）出し、click で当該エージェントへ frame 移動。既存 desktop 通知ロジック（離席＋5 分）は維持。
 - **FR-041**: `stop_window`（新 protocol）— PTY を kill するが window/出力を保持。停止後は `stopped` 状態、再実行可能。window chrome に close（×）とは別の停止コントロールを追加。
 - **FR-042**: 到達可能な「全停止」（command rail / palette / status strip）を確認付きで提供し `stop_all_runtimes` に接続。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-043**: `pane_send_input` を UI 配線し、focused/選択エージェントへ 1 行注入できる送信 affordance。
 - **FR-044**: error/stopped エージェントを同 preset/config で relaunch する「再実行」を window から提供（出力保持オプション）。
-- **FR-045**: 各 agent window の last activity（最終出力行/直近アクション）を軽量に projection し、Fleet Minimap tooltip / switcher 行 /（任意で）status strip に `dynamic_title`＋最終行を surface。
+- **FR-045**: 各 agent window の last activity（最終出力行/直近アクション）を軽量に projection し、Fleet Minimap tooltip / switcher 行 /（任意で）status strip に `dynamic_title`＋最終行を surface。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap の tooltip と window switcher の行は当てはまらない。端末を開かずに担当の最後の活動が分かることは有効。削除せず明記して残す）
 - **FR-046**: Agent Kanban のレーンを状態駆動にする（`data-agent-state`→レーン自動移動、手動 drag は override）。needs_input/blocked は注意レーンへ自動。※ 2026-06-21 Phase 2 で drop（差異注記参照）。（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-047**: mission 収束インジケータ（done/total・in-flight 時間）を status strip か Kanban ヘッダに表示。（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
@@ -174,7 +174,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-048**: `mapAgentTelemetryState` emits `running`, `idle`, `waiting`, `error`, or `done` for agent telemetry. Runtime `starting` aggregates into `running`; `stopped` and legacy `exited` aggregate into `done`.
 - **FR-049**: Status Strip displays `RUNNING`, `IDLE`, `WAITING`, and `ERROR` cells with matching IDs / CSS modifiers (`op-strip-running`, `op-strip-idle`, `op-strip-waiting`, `op-strip-error`).
 - **FR-050**: Status Strip `ERROR` counts only live window runtime `error` telemetry. Workspace-level `active_work_projection.blocked_agents` or `status_category=blocked` must not be projected into the `ERROR` cell.
-- **FR-051**: Fleet Minimap and agent window telemetry data attributes use the same aligned keys: `running`, `idle`, `waiting`, `error`, and `done`.
+- **FR-051**: Fleet Minimap and agent window telemetry data attributes use the same aligned keys: `running`, `idle`, `waiting`, `error`, and `done`.（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap と agent window の属性は当てはまらない。状態の呼び名をそろえることは有効。ただし `done` は specs/core/agent-interruption-lifecycle.md FR-014 により使わない。削除せず明記して残す）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B15）
 
@@ -232,15 +232,15 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **AC-014**: Light テーマで Project Bar / Sidebar / floating windows / dialogs を描画し、canvas / surface / surface-elevated / border / active tint が隣接するとき、白背景同士が平板に溶けず、surface 階層・chrome 境界・active/hover 状態が unit test で固定された視覚分離を満たす（原典 US-3 シナリオ 8）。
 - **AC-015**: Light テーマで `.surface-terminal` ウィンドウを描画し、xterm を内包する `.window-body` 領域を観察すると、`--color-canvas` 由来の light background は出ず、xterm の Dark Operator background と連続する Dark 背景として描画され、xterm の周辺に light gray の「外枠」が見えない（原典 US-3 シナリオ 9）。
 - **AC-016**: Given tabbed window で `.surface-terminal` 以外のサーフェス（Board / Logs / File Tree など）が選択されている, when そのサーフェスを描画する, then `.window-body` は通常のテーマ色（`--color-surface`）を保ち、terminal 専用の Dark 固定挙動は適用されない（原典 US-3 シナリオ 10）。
-- **AC-017**: gwt の起動中に ⌘P を押すと、プロジェクト切替 Command Palette が overlay として開く（原典 US-4 シナリオ 1）。
+- **AC-017**: gwt の起動中に ⌘P を押すと、プロジェクト切替 Command Palette が overlay として開く（原典 US-4 シナリオ 1）。（廃止済み、2026-12-25 に明記：コマンドパレットの画面と導線（⌘K を含む）は作らない（#7007 項目36）。削除せず明記して残す）
 - **AC-018**: gwt の起動中に ⌘B を押すと、Board サーフェスがフォーカスされる（原典 US-4 シナリオ 2）。
 - **AC-019**: gwt の起動中に ⌘G を押すと、Git ビューがフォーカスされる（原典 US-4 シナリオ 3）。
 - **AC-020**: gwt の起動中に ⌘L を押すと、Logs ビューがフォーカスされる（原典 US-4 シナリオ 4）。
 - **AC-021**: Branch Cleanup / Migration の従来モーダルは、起動条件を満たすと Drawer pattern (slide-over) として描画される（原典 US-4 シナリオ 5）。
 - **AC-022**: gwt の起動中に ⌘? を押すと、Hotkey overlay が表示される（原典 US-4 シナリオ 6）。
 - **AC-023**: Sidebar Layers で agents / git / hooks の各レイヤーをトグルすると、該当レイヤーの表示が切り替わる（原典 US-4 シナリオ 7）。
-- **AC-024**: Given Sidebar peek 帯（画面左端 4〜8px の細い帯）, when user が pointer hover / keyboard focus / pointer tap のいずれかを行う, then `op-sidebar` が canvas の上に overlay として 240px 展開し、canvas は reflow しない。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に sidebar は収納される。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない（原典 US-4 シナリオ 8）。
-- **AC-025**: Given Bottom Window controls peek 帯（canvas 内 bottom-right の細い帯）, when user が pointer hover / keyboard focus / pointer tap のいずれかを行う, then Tile / Stack / Windows / Add window が canvas の上に overlay として展開し、Tile / Stack / Windows / Add window は連続した hover 維持対象として扱われる。Palette と Zoom controls は元位置で常時表示されるが、その間を通らないと Add window に到達できない配置にはしない。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納される。クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` の永続化機構は提供しない（原典 US-4 シナリオ 9）。
+- **AC-024**: Given Sidebar peek 帯（画面左端 4〜8px の細い帯）, when user が pointer hover / keyboard focus / pointer tap のいずれかを行う, then `op-sidebar` が canvas の上に overlay として 240px 展開し、canvas は reflow しない。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に sidebar は収納される。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない（原典 US-4 シナリオ 8）。（置き換え、2026-12-25 に明記：FR-021 の注記と同じ。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
+- **AC-025**: Given Bottom Window controls peek 帯（canvas 内 bottom-right の細い帯）, when user が pointer hover / keyboard focus / pointer tap のいずれかを行う, then Tile / Stack / Windows / Add window が canvas の上に overlay として展開し、Tile / Stack / Windows / Add window は連続した hover 維持対象として扱われる。Palette と Zoom controls は元位置で常時表示されるが、その間を通らないと Add window に到達できない配置にはしない。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納される。クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` の永続化機構は提供しない（原典 US-4 シナリオ 9）。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。FR-022 の注記と同じ。削除せず明記して残す）
 - **AC-026**: Sidebar Layers で Active Work に複数 agent cards が表示されるとき、Quick セクションは Active Work より前に表示され、Start Work / Board / Git / Logs の導線が agent 一覧に押し下げられない（原典 US-4 シナリオ 10）。
 - **AC-027**: Sidebar Layers の各操作ボタン (`.op-layer`) を WebView2 / Chromium / WebKit のいずれかで描画しても、UA `<button>` の border / background chrome は出現せず、状態（hover / aria-pressed=true / focus-visible）は indicator dot と label 色および token 駆動の focus ring のみで表現される（原典 US-4 シナリオ 11）。
 - **AC-028**: Sidebar / Window controls の peek 帯を keyboard の Tab focus または touch tap、`@media (hover: none)` 環境で操作すると、hover と同等の reveal 動作が走り、focus を外すか tap-away または focus-out で 200〜400ms 後に収納される。これはクリック型 chip と hotkey に依存しない代替トリガとして必ず提供される（原典 US-4 シナリオ 12）。
@@ -276,7 +276,7 @@ Quiet Work UI Addendum の成功基準 4 項目を、原典（Issue #2356 のコ
 - **AC-056**: Dark and Light theme contrast checks include Workspace list/detail and Release Notes global window foreground/background pairs（原典 Quiet Work UI Addendum 成功基準 4）。
 US-8（Text-First）の受け入れシナリオ 1〜5を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-057〜AC-061）。
 
-- **AC-057**: Given a Canvas floating window contains terminal, agent, board, logs, file tree, branches, profile, knowledge/index, workspace, console, or mock content, when it is rendered in Light or Dark theme, then the window chrome and body use opaque surfaces and do not rely on translucent overlays, decorative blur, or Canvas grid visibility behind text（原典 US-8 シナリオ 1）。
+- **AC-057**: Given a Canvas floating window contains terminal, agent, board, logs, file tree, branches, profile, knowledge/index, workspace, console, or mock content, when it is rendered in Light or Dark theme, then the window chrome and body use opaque surfaces and do not rely on translucent overlays, decorative blur, or Canvas grid visibility behind text（原典 US-8 シナリオ 1）。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。FR-034 の注記と同じ。削除せず明記して残す）
 - **AC-058**: Given an agent terminal window is active, when xterm.js renders its viewport, screen, and padding area, then the terminal body is continuous with the Dark Operator terminal background in both themes and no Canvas or sibling window content is visible through the transcript area（原典 US-8 シナリオ 2）。
 - **AC-059**: Given a text-bearing work surface renders prose, metadata, code, logs, empty/loading/error states, or action rows, when the layout is inspected, then it uses shared body/mono typography, readable line height, stable scroll ownership, consistent metadata hierarchy, and copyable code/pre formatting（原典 US-8 シナリオ 3）。
 - **AC-060**: Given the user switches between Light and Dark themes, when the same work surface is shown, then contrast and surface separation remain sufficient without reducing text opacity or relying on a theme-specific workaround（原典 US-8 シナリオ 4）。
@@ -287,30 +287,30 @@ US-8（Text-First）の受け入れシナリオ 1〜5を、原典（Issue #2356 
 - **AC-065**: Browser verification provides Light and Dark evidence for the Canvas terminal/readable-window path before PR work is considered ready（原典 SC-016）。
 US-9〜US-12 の受け入れシナリオ（US-9: 2 件、US-10: 4 件、US-11: 1 件、US-12: 2 件）を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-066〜AC-074）。
 
-- **AC-066**: 稼働中エージェントが入力待ち（WaitingInput）に遷移すると、telemetry が idle と区別される loud な独立表示（色＋pulse）になり、status strip の WAITING 件数が増え、Fleet Minimap セルが loud pulse する（原典 US-9 シナリオ 1）。
+- **AC-066**: 稼働中エージェントが入力待ち（WaitingInput）に遷移すると、telemetry が idle と区別される loud な独立表示（色＋pulse）になり、status strip の WAITING 件数が増え、Fleet Minimap セルが loud pulse する（原典 US-9 シナリオ 1）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap のセルは当てはまらない。入力待ちを目立つ独立の表示にすることは有効。削除せず明記して残す）
 - **AC-067**: 入力待ち/blocked/error/done への遷移では、在席中でも控えめな in-app トースト「<agent> が入力待ち」が出て、クリックすると当該エージェントへ frame で移動する（原典 US-9 シナリオ 2）。
 - **AC-068**: 稼働中エージェントで「停止（閉じない）」を実行すると、PTY は停止するが window と出力は残り、状態は stopped、再実行可能（原典 US-10 シナリオ 1）。
 - **AC-069**: 複数エージェントで「全停止」を実行すると、全エージェントが 1 つの到達可能なコントロールから停止する（確認付き）（原典 US-10 シナリオ 2）。
 - **AC-070**: 選択中エージェントへ 1 行メッセージを送信すると、`pane_send_input` 経由で stdin に注入される（原典 US-10 シナリオ 3）。
 - **AC-071**: error 状態の window で「再実行」すると、同 preset/config で relaunch される（出力保持オプション）（原典 US-10 シナリオ 4）。
-- **AC-072**: 稼働中の複数エージェントについて Fleet Minimap セル hover / switcher 行を見ると、`dynamic_title` と最終活動（last line）が表示され、開かずに「誰が何をしているか」を走査できる（原典 US-11 シナリオ 1）。
+- **AC-072**: 稼働中の複数エージェントについて Fleet Minimap セル hover / switcher 行を見ると、`dynamic_title` と最終活動（last line）が表示され、開かずに「誰が何をしているか」を走査できる（原典 US-11 シナリオ 1）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap と switcher は当てはまらない。端末を開かずに、だれが何をしているか分かることは有効。削除せず明記して残す）
 - **AC-073**: 複数エージェントがある状態で Agent Kanban を見ると、カードが `data-agent-state` で自動的にレーン（Plan/Active/Blocked/Done）へ移動し（手動 drag は override 可）、blocked/needs_input は注意レーンに自動で上がる（原典 US-12 シナリオ 1）。※ 対象の FR-046 は 2026-06-21 の Phase 2 で drop された（差異注記参照）。
 - **AC-074**: 進行中のミッションで status strip / Kanban ヘッダを見ると、done/total と in-flight 時間の収束インジケータが見える（原典 US-12 シナリオ 2）。
 Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示と気づき、全停止、1 行指示、Kanban 自動配置、last activity 表示等）を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-075〜AC-080）。
 
-- **AC-075**: 入力待ちエージェントは idle と区別される loud 表示になり、WAITING 件数・minimap pulse・in-app トースト（click-to-frame）で必ず気づける（原典 Operator 安心 Addendum 成功基準 1）。
+- **AC-075**: 入力待ちエージェントは idle と区別される loud 表示になり、WAITING 件数・minimap pulse・in-app トースト（click-to-frame）で必ず気づける（原典 Operator 安心 Addendum 成功基準 1）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。minimap pulse は当てはまらない。入力待ちに必ず気づけることは有効。削除せず明記して残す）
 - **AC-076**: 稼働中エージェントを出力を失わず停止でき、window は stopped を示し再実行を提供する（原典 Operator 安心 Addendum 成功基準 2）。
 - **AC-077**: 「全停止」が 1 つの到達可能コントロールから全エージェントを止める（原典 Operator 安心 Addendum 成功基準 3）。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-078**: 選択エージェントへ UI から 1 行の指示を送れる（原典 Operator 安心 Addendum 成功基準 4）。
 - **AC-079**: Agent Kanban は blocked エージェントを手動 drag なしで Blocked レーンへ自動配置する（原典 Operator 安心 Addendum 成功基準 5）。※ 対象の FR-046 は 2026-06-21 の Phase 2 で drop された（差異注記参照）。
-- **AC-080**: Fleet Minimap/switcher が各エージェントの last activity を開かずに表示する（原典 Operator 安心 Addendum 成功基準 6）。
-- **AC-081**: エージェントの最新 activity（dynamic_title_detail）が Fleet Minimap hover と Window Switcher 行でターミナルを開かずに読める（Phase 2 受け入れ、FR-045）。
-- **AC-082**: Status Strip の MISSION セルが done/total を表示し、全 stopped で complete 状態になる（Phase 2 受け入れ、FR-047）。
+- **AC-080**: Fleet Minimap/switcher が各エージェントの last activity を開かずに表示する（原典 Operator 安心 Addendum 成功基準 6）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。AC-072 の注記のとおりに読む。削除せず明記して残す）
+- **AC-081**: エージェントの最新 activity（dynamic_title_detail）が Fleet Minimap hover と Window Switcher 行でターミナルを開かずに読める（Phase 2 受け入れ、FR-045）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。AC-072 の注記のとおりに読む。削除せず明記して残す）
+- **AC-082**: Status Strip の MISSION セルが done/total を表示し、全 stopped で complete 状態になる（Phase 2 受け入れ、FR-047）。（廃止済み、2026-12-25 に明記：MISSION セルは specs/core/agent-interruption-lifecycle.md FR-015 で外した。削除せず明記して残す）
 2026-06-25 Follow-up の受け入れシナリオ 1〜5（語彙整合）を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-083〜AC-087）。
 
 - **AC-083**: Given an agent runtime is running or starting, when Status Strip telemetry is recomputed, then the RUNNING cell increments and no ACTIVE label is shown（原典 2026-06-25 Follow-up シナリオ 1）。
-- **AC-084**: Given an agent runtime is waiting for input, when the UI renders, then the WAITING cell increments and the window/minimap telemetry key is `waiting`, not `needs_input`（原典 2026-06-25 Follow-up シナリオ 2）。
-- **AC-085**: Given an agent runtime is error, when the UI renders, then the ERROR cell increments and the window/minimap telemetry key is `error`, not `blocked`（原典 2026-06-25 Follow-up シナリオ 3）。
+- **AC-084**: Given an agent runtime is waiting for input, when the UI renders, then the WAITING cell increments and the window/minimap telemetry key is `waiting`, not `needs_input`（原典 2026-06-25 Follow-up シナリオ 2）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。window と minimap の属性は当てはまらない。WAITING の件数と、`waiting` の呼び名は有効。削除せず明記して残す）
+- **AC-085**: Given an agent runtime is error, when the UI renders, then the ERROR cell increments and the window/minimap telemetry key is `error`, not `blocked`（原典 2026-06-25 Follow-up シナリオ 3）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。window と minimap の属性は当てはまらない。ERROR の件数と、`error` の呼び名は有効。削除せず明記して残す）
 - **AC-086**: Given a Workspace projection reports `blocked_agents`, when there is no window runtime error, then the Status Strip ERROR cell does not increment（原典 2026-06-25 Follow-up シナリオ 4）。
 - **AC-087**: Given notification logic emits the legacy `needs_input` flavor, when the Status Strip renders, then user-facing labels remain RUNNING / IDLE / WAITING / ERROR（原典 2026-06-25 Follow-up シナリオ 5）。
 - **AC-088**: 選べない操作が無効な状態で理由つきで表示され、アカウント追加ウィザードのステップ1では未インストールのツールだけが無効表示（未インストールの明示とツール管理への案内つき）になる。（検証方法：各画面の表示確認）（#7007 項目80）
@@ -345,8 +345,8 @@ Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示�
 
 ### 2026-06-21 Phase 2 実装サマリ（FR-045 / FR-047 の出荷分）
 
-- **FR-045**: 各エージェントの `dynamic_title_detail`（今何してるか）を glanceable に出す。Fleet Minimap セルの tooltip を `title · detail` に拡張（`cellTooltip`）、Window Switcher 行に `window-list-activity` 行を追加。既存 projection のデータを surface するだけで backend 変更なし。
-- **FR-047**: Status Strip に MISSION セル（`done/total agents`）を追加。全エージェントが done に収束したら complete 状態（subtle positive tint、loud pulse なし）。カウントは既存 `recomputeOperatorTelemetry`（done + agents）を流用。`done` は telemetry `stopped`（プロセス終了）のみカウントする現状維持仕様（ユーザー確認済み: 長命 idle エージェントは done に数えない）。
+- **FR-045**: 各エージェントの `dynamic_title_detail`（今何してるか）を glanceable に出す。Fleet Minimap セルの tooltip を `title · detail` に拡張（`cellTooltip`）、Window Switcher 行に `window-list-activity` 行を追加。既存 projection のデータを surface するだけで backend 変更なし。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap の tooltip と window switcher の行は当てはまらない。端末を開かずに担当の最後の活動が分かることは有効。削除せず明記して残す）
+- **FR-047**: Status Strip に MISSION セル（`done/total agents`）を追加。全エージェントが done に収束したら complete 状態（subtle positive tint、loud pulse なし）。カウントは既存 `recomputeOperatorTelemetry`（done + agents）を流用。`done` は telemetry `stopped`（プロセス終了）のみカウントする現状維持仕様（ユーザー確認済み: 長命 idle エージェントは done に数えない）。（廃止済み、2026-12-25 に明記：MISSION セルは specs/core/agent-interruption-lifecycle.md FR-015 で外した。削除せず明記して残す）
 - 検証：`node --test`（fleet-minimap cellTooltip、MISSION セル、Window Switcher activity 行）、playwright `anshin-phase2.spec.ts`、embedded_web english-only contract、browser-check による実機確認。
 
 ### Cross-reference: SPEC-1933 の Settings タブ構造（2026-05-07 コメント）
@@ -362,3 +362,4 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v2 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 8 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-042、AC-075〜AC-080、FR-010、FR-011、FR-025、FR-032、FR-046、FR-047。文面は変えていない。
 - v3 r1（2026-12-10、#8149）：原典（Issue #2356 の spec コメント 4385995267）と箇条単位で照合した。受け入れ基準 13 件（AC-001、AC-006、AC-016、AC-024、AC-025、AC-032〜AC-034、AC-038、AC-040、AC-049、AC-051、AC-052）と設計節の Phase 2 実装サマリ 2 行（FR-045、FR-047）を原典の全文に差し替え、ID なしの Quiet Work UI Addendum の規則・First Wave 16 項目を FR-057〜FR-072 として原文で追加し、振る舞いに Edge Cases 13 項目と User-Facing Vocabulary 3 項目を原文で追記した。（差し替え 15 件、追加 16 件） あわせて、v2 r1 が AC-075〜AC-080 のまとめ書きの行に付けた「廃止済み」の明記は、書き出した後の AC-077（全停止）の行へ付け直した（文面は同じ）。
 - v4 r1（2026-12-24、#7007、モック v4 の反映）：FR-054 の配色・見出しの太さ・角丸をモック v4 に合わせ、操作の色（アクセント）と状態の色を分けた。余白と文字の段は変えていない。
+- v5 r1（2026-12-25、#7007、#3340）：意味変更。キャンバスの窓、窓の操作、Fleet Minimap、Sidebar の自動の収納、MISSION セル、コマンドパレットを指す行に、廃止された部分と後継を明記した。元の文面は変えていない。

@@ -97,7 +97,7 @@ async function toggleMonitor(page: Page, enabled: boolean): Promise<void> {
 }
 
 async function setAutoApplyUpdates(page: Page, enabled: boolean): Promise<void> {
-  const control = panel(page, "system").getByLabel("Auto-apply updates", { exact: true });
+  const control = panel(page, "general").getByLabel("Auto-apply updates", { exact: true });
   const before = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
   // Status broadcasts may restore the old authoritative value between the
   // native click and the save acknowledgement. Wait for that new response.
@@ -137,38 +137,29 @@ async function screenshot(page: Page, section: string, info: TestInfo): Promise<
 }
 
 async function assertIssuesLayout(page: Page): Promise<void> {
-  const narrow = page.viewportSize()!.width <= 400;
   const controls = panel(page, "issues").locator("[data-settings-issues-controls]");
   await controls.scrollIntoViewIfNeeded();
-  await expect(controls.locator("legend")).toHaveText(["Launch control", "Target"]);
-  await expect(controls.locator(":scope > :first-child")).toContainText("Project settings");
-  const rows = controls.locator(".settings-field");
-  await expect(rows).toHaveCount(2);
-  const bounds = await rows.evaluateAll(elements => elements.map(element => {
+  await expect(controls.locator(".settings-row-title"))
+    .toHaveText(["Project", "Autonomous", "At the same time", "Labels"]);
+  const bounds = await controls.locator(".settings-row").evaluateAll(elements => elements.map(element => {
     const row = element.getBoundingClientRect();
-    const label = element.firstElementChild!.getBoundingClientRect();
-    const value = element.lastElementChild!.getBoundingClientRect();
-    return { top: row.top, bottom: row.bottom, label: label.width, value: value.left, right: row.right };
+    const control = element.querySelector(".settings-row-control")!.getBoundingClientRect();
+    return { top: row.top, bottom: row.bottom, right: row.right, control: control.right };
   }));
   const visible = await controls.boundingBox();
   expect(visible).not.toBeNull();
-  expect(new Set(bounds.map(row => Math.round(row.label))).size).toBe(1);
-  expect(new Set(bounds.map(row => Math.round(row.value))).size).toBe(1);
   for (const row of bounds) {
-    if (!narrow) {
-      expect(row.top).toBeGreaterThanOrEqual(0);
-      expect(row.bottom).toBeLessThanOrEqual(page.viewportSize()!.height);
-    }
     expect(row.right).toBeLessThanOrEqual(page.viewportSize()!.width);
+    expect(row.control).toBeLessThanOrEqual(row.right);
     expect(row.top).toBeGreaterThanOrEqual(visible!.y);
     expect(row.bottom).toBeLessThanOrEqual(visible!.y + visible!.height);
   }
   for (const name of ["Autonomous", "Allowed labels"]) {
-    if (narrow) await controls.getByLabel(name, { exact: true }).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+    await controls.getByLabel(name, { exact: true }).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
     await expect(controls.getByLabel(name, { exact: true })).toBeInViewport({ ratio: 1 });
   }
   const project = controls.locator('[data-settings-launch-action="project-autonomy"]');
-  if (narrow) await project.evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+  await project.evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
   await expect(project).toBeInViewport({ ratio: 1 });
 }
 
@@ -249,10 +240,10 @@ test.describe("Issue #5322 Settings", () => {
           .getByRole("checkbox", { name: "project-b", exact: true })).toBeChecked();
 
         // AC-1/2: opening an existing Settings window selects, focuses and
-        // reveals Issues execution settings. The Issues gear uses the same route.
+        // reveals This project. The Issues gear uses the same route.
         const originalWindow = await settings(page).getAttribute("data-id");
         expect(originalWindow).toBeTruthy();
-        await openSettings(page, "system");
+        await openSettings(page, "general");
         await page.locator('button[data-surface="issues"]').click();
         const issueWindow = page.locator('.workspace-window[data-preset="issue"]');
         await expect(issueWindow).toHaveCount(1);
@@ -320,10 +311,10 @@ test.describe("Issue #5322 Settings", () => {
 
         // PM ruling: the single global update toggle lives in System and
         // refreshes the other project without changing its project settings.
-        await openSettings(page, "system");
-        await openSettings(pageB, "system");
-        const updates = panel(page, "system").getByLabel("Auto-apply updates", { exact: true });
-        const updatesB = panel(pageB, "system").getByLabel("Auto-apply updates", { exact: true });
+        await openSettings(page, "general");
+        await openSettings(pageB, "general");
+        const updates = panel(page, "general").getByLabel("Auto-apply updates", { exact: true });
+        const updatesB = panel(pageB, "general").getByLabel("Auto-apply updates", { exact: true });
         await expect(settings(page).getByLabel("Auto-apply updates", { exact: true })).toHaveCount(1);
         await expect(issues.getByLabel("Auto-apply updates", { exact: true })).toHaveCount(0);
         await expect(updates).toBeEnabled();
@@ -331,10 +322,10 @@ test.describe("Issue #5322 Settings", () => {
         await setAutoApplyUpdates(page, true);
         await expect(updatesB).toBeChecked();
         await expect(updates.locator("..")).toContainText("Auto-apply updates");
-        await expect(panel(page, "system")).toContainText(/at least one open project.*Autonomous/);
+        await expect(panel(page, "general")).toContainText(/at least one open project.*Autonomous/);
 
-        await expect(panel(page, "system")).toContainText("Saved: On · Effective: On");
-        await expect(panel(page, "system")).toContainText("No update pending");
+        await expect(panel(page, "general")).toContainText("Saved: On · Effective: On");
+        await expect(panel(page, "general")).toContainText("No update pending");
         // Update policy is GUI-only; the PM has a dedicated read-only view.
         const cliEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
           !/^(GWT_|CODEX_|CLAUDE_|GIT_)/i.test(key)
@@ -369,7 +360,7 @@ test.describe("Issue #5322 Settings", () => {
         await setAutoApplyUpdates(page, false);
         await expect(updates).not.toBeChecked();
         await expect(updatesB).not.toBeChecked();
-        await expect(panel(page, "system")).toContainText("Saved: Off · Effective: Off");
+        await expect(panel(page, "general")).toContainText("Saved: Off · Effective: Off");
         // A pending update targets a future version; applied-version holds
         // are deliberately reconciled away by the existing runtime policy.
         const drain = runCli("issue.monitor.config.set", {
@@ -377,10 +368,10 @@ test.describe("Issue #5322 Settings", () => {
         });
         expect(drain.status, drain.stderr).toBe(0);
         await sendLiveGwtEvent(page, { kind: "get_update_settings" });
-        await expect(panel(page, "system")).toContainText(/Update .* pending/);
+        await expect(panel(page, "general")).toContainText(/Update .* pending/);
         expect(runCli("issue.monitor.config.set", { update_drain: false }).status).toBe(0);
         await sendLiveGwtEvent(page, { kind: "get_update_settings" });
-        await expect(panel(page, "system")).toContainText("No update pending");
+        await expect(panel(page, "general")).toContainText("No update pending");
         await setAutoApplyUpdates(page, true);
         await expect(updatesB).toBeChecked();
 
@@ -391,8 +382,8 @@ test.describe("Issue #5322 Settings", () => {
           await current.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
             .some(({ payload }: any) => payload.kind === "workspace_state"));
           await expect(settings(current)).toHaveCount(1);
-          await openSettings(current, "system");
-          await expect(panel(current, "system").getByLabel("Auto-apply updates", { exact: true })).toBeChecked();
+          await openSettings(current, "general");
+          await expect(panel(current, "general").getByLabel("Auto-apply updates", { exact: true })).toBeChecked();
           await expect(current.locator("html")).toHaveAttribute("data-theme", themeFor(info));
         }
         await openSettings(page, "issues");
@@ -418,7 +409,7 @@ test.describe("Issue #5322 Settings", () => {
         expect(finalA.enabled).toBe(false);
         expect(finalB.enabled).toBe(false);
         expect(await readFile(machineFile, "utf8")).toBe(machineBefore);
-        for (const section of ["issues", "system"]) await screenshot(page, section, info);
+        for (const section of ["issues", "general"]) await screenshot(page, section, info);
         // The retained roster operation remains available outside Project settings.
         await chooseInNavigation(page, '[data-destination=agents]');
         const roster = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])

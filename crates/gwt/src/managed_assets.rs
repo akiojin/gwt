@@ -1877,6 +1877,12 @@ fn regenerate_managed_hook_configs_for_targets(
     Ok(Some(hook_bin))
 }
 
+/// Whether gwt's checks on commands, and its reports of what an agent is
+/// doing, reach this tool. The others run without any of gwt's hooks.
+pub fn has_managed_hooks(agent_id: &AgentId) -> bool {
+    managed_targets_for_agent(agent_id).is_some()
+}
+
 /// A launch does not run the hooks of another tool, so their broken settings
 /// file is reported and left as it is instead of stopping the launch.
 fn settle_hook_config(
