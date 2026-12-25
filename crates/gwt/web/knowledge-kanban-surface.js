@@ -1104,7 +1104,7 @@ export function createKnowledgeKanbanSurface({
 
       function issueQueueSourceExplanation(entry) {
         switch (entry.queued_by) {
-          case "auto-refill": return "Auto-refill added this issue to the launch queue automatically.";
+          case "auto-refill": return "An earlier version of gwt added this issue to the launch queue by itself.";
           case "urgent": return "The urgent label added this issue to the launch queue.";
           case "operator": return "An operator added this issue to the launch queue.";
           default: return entry.queued_by ? `Reported queue source: ${entry.queued_by}.` : "The queue source has not been reported.";
@@ -1697,21 +1697,15 @@ export function createKnowledgeKanbanSurface({
         // Issue #7988: before the first status arrives the Off/0 shown here are
         // placeholders, so the switches stay disabled and send nothing.
         const statusObserved = issueMonitorModel.read().statusObserved;
-        for (const [action, setting] of [["monitor-autonomous", "autonomous_mode"],
-          ["monitor-auto-refill", "terminal_queue_auto_refill"]]) {
-          const toggle = element.querySelector(`[data-action="${action}"]`);
-          if (!toggle) continue;
-          const enabled = Boolean(issueMonitorModel.read().status[setting]);
+        const toggle = element.querySelector('[data-action="monitor-autonomous"]');
+        if (toggle) {
+          const enabled = Boolean(issueMonitorModel.read().status.autonomous_mode);
           toggle.setAttribute("aria-checked", enabled ? "true" : "false");
           toggle.dataset.enabled = enabled ? "true" : "false";
           toggle.setAttribute("aria-disabled", statusObserved ? "false" : "true");
           const stateWord = toggle.querySelector(".knowledge-monitor-switch__state");
           if (stateWord) stateWord.textContent = enabled ? "On" : "Off";
         }
-        const refillGuidance = element.querySelector('[data-role="monitor-refill-guidance"]');
-        if (refillGuidance) refillGuidance.hidden = !issueMonitorModel.read().status.terminal_queue_auto_refill
-          || Boolean(issueMonitorModel.read().status.enabled);
-
       }
 
       // SPEC #5016 AC-HS1/HS2: the one place that combines the components.
@@ -2039,17 +2033,6 @@ export function createKnowledgeKanbanSurface({
             openSurfaceNotice(key);
           }
         });
-        bar
-          .querySelector('[data-action="monitor-auto-refill"]')
-          ?.addEventListener("click", () => {
-            const { status, statusObserved } = issueMonitorModel.read();
-            if (!statusObserved) return;
-            send({
-              kind: "set_issue_monitor_auto_refill",
-              enabled: !Boolean(status.terminal_queue_auto_refill),
-              limit: status.terminal_queue_auto_refill_limit ?? 0,
-            });
-          });
         bar
           .querySelector('[data-action="monitor-autonomous"]')
           ?.addEventListener("click", () => {
@@ -3932,8 +3915,7 @@ export function createKnowledgeKanbanSurface({
             },
             render: entry => {
               const row = renderIssueRow(windowId, state, entry);
-              row.dataset.queueSource = entry.queued_by === "auto-refill" ? "auto"
-                : entry.queued_by === "operator" ? "manual" : "other";
+              row.dataset.queueSource = entry.queued_by === "operator" ? "manual" : "other";
               if (issueHasLocalAgent(entry)) {
                 const work = issueWorkRowForEntry(getActiveWorkProjection?.(), entry);
                 const updated = work?.updated_at || entry.updated_at;
@@ -3993,19 +3975,8 @@ export function createKnowledgeKanbanSurface({
               empty = createNode("div", "knowledge-empty");
               column.appendChild(empty);
             }
-            const monitorStatus = issueMonitorModel.read().status;
-            const refill = monitorStatus.terminal_queue_auto_refill;
-            const stopped = !monitorStatus.enabled;
-            // Issue #7813 AC-2: name the gate instead of promising a scan.
-            const hold = monitorStatus.terminal_queue_refill_hold;
             empty.textContent = phase === "backlog" ? "Every open issue is in the queue or already started."
-              : refill && stopped ? "Start the project to begin Auto-refill."
-                : refill && hold === "limit_reached"
-                  ? `Auto-refill is at its refill limit (${monitorStatus.terminal_queue_auto_refill_limit ?? 0}). Raise the limit in Issues settings to queue more.`
-                : refill && hold === "no_candidates"
-                  ? "The last Issues scan found no eligible issue to add. Auto-refill skips held, label-excluded, and removed issues."
-                : refill ? "Auto-refill adds eligible issues on the next Issues scan."
-                  : "Nothing will launch until an issue is queued. Select issues below and add them to the queue, or turn on Auto-refill above.";
+              : "Nothing will launch until an issue is queued. Select issues below and add them to the queue.";
           } else empty?.remove();
           if (column.parentNode) continue;
           const refuses = phase !== "queued" && phase !== "backlog";
@@ -5315,7 +5286,7 @@ export function createKnowledgeKanbanSurface({
         const tiers = renderIssueTierControls(number);
         if (tiers) header.appendChild(tiers);
         if (entry.queued_by) {
-          const source = entry.queued_by === "auto-refill" ? "Auto-refill"
+          const source = entry.queued_by === "auto-refill" ? "Earlier version"
             : entry.queued_by === "urgent" ? "Urgent label" : "Operator";
           header.appendChild(createNode("div", "issue-detail-provenance", `Queued by: ${source}`));
           explainIssueControl(header.lastElementChild, issueQueueSourceExplanation(entry), `provenance-${number}`);
@@ -6003,7 +5974,7 @@ export function createKnowledgeKanbanSurface({
         const labels = renderIssueLabels(entry);
         if (Number.isFinite(entry.queue_position) && entry.queued_by) {
           const source = createNode("span", "issue-card-provenance",
-            entry.queued_by === "operator" ? "You" : entry.queued_by === "auto-refill" ? "Auto" : entry.queued_by);
+            entry.queued_by === "operator" ? "You" : entry.queued_by === "auto-refill" ? "Earlier version" : entry.queued_by);
           source.title = issueQueueSourceExplanation(entry);
           labels.appendChild(source);
         }
@@ -6349,11 +6320,6 @@ export function createKnowledgeKanbanSurface({
                     <div class="issue-monitor-stat"><span class="issue-monitor-stat-label">Last scan</span><span class="knowledge-monitor-metric" data-metric="last-scan">Not yet</span></div>
                   </div>
                   <div class="knowledge-monitor-controls" role="group" aria-label="Issues controls">
-                    <button type="button" class="knowledge-monitor-switch" role="switch" aria-checked="false" aria-label="Auto-refill" data-action="monitor-auto-refill" data-enabled="false">
-                      <span class="knowledge-monitor-switch__label">Auto-refill</span>
-                      <span class="knowledge-monitor-switch__track" aria-hidden="true"><span class="knowledge-monitor-switch__knob"></span></span>
-                      <span class="knowledge-monitor-switch__state">Off</span>
-                    </button>
                     <button type="button" class="knowledge-monitor-switch" role="switch" aria-checked="false" aria-label="Autonomous mode" data-action="monitor-autonomous" data-enabled="false">
                       <span class="knowledge-monitor-switch__label">Autonomous</span>
                       <span class="knowledge-monitor-switch__track" aria-hidden="true"><span class="knowledge-monitor-switch__knob"></span></span>
@@ -6365,7 +6331,6 @@ export function createKnowledgeKanbanSurface({
                     <button type="button" class="wizard-button is-compact" data-action="monitor-diagnostics" aria-haspopup="dialog" hidden>Issues details</button>
                     <button type="button" class="knowledge-row-badge knowledge-notification-badge knowledge-monitor-capacity-badge" aria-haspopup="dialog" hidden></button>
                   </div>
-                  <p class="issue-queue-rule" data-role="monitor-refill-guidance" role="status" hidden>Start the project to begin Auto-refill.</p>
                 </section>
                 <div class="workspace-toolbar kanban-toolbar is-stacked">
                   <div class="workspace-toolbar-main">
@@ -6453,7 +6418,6 @@ export function createKnowledgeKanbanSurface({
           if (knowledgeKind === "issue") {
             bindIssueControlExplanations(windowData.id, body.querySelector(".issue-bridge-root"));
             for (const [selector, text] of [
-              ['[data-action="monitor-auto-refill"]', "Automatically add eligible issues to the queue up to the refill limit. Change the limit in Issues settings; turning on with 0 uses 3. Start the project to begin Auto-refill."],
               ['[data-action="monitor-autonomous"]', `Allow eligible issues to run without waiting for human approval. ${AUTOMATIC_REPORTS_NOTE}`],
               ['[data-role="monitor-state"]', "Whether Issues assigns queued issues. Stop or start the project in Settings > Issues or the project list."],
               ['[data-issue-view="list"]', "Show issues in one list, grouped by what they wait for."],

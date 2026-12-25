@@ -1520,7 +1520,7 @@ pub enum FrontendEvent {
         issue_numbers: Vec<u64>,
     },
     /// SPEC #3165 TQ-9: put Issues into this terminal's explicit queue. This is
-    /// the user's own act — the Monitor's auto-refill is a separate path — so
+    /// the user's own act, so
     /// the entries are attributed to the operator.
     IssueMonitorQueuePush {
         issue_numbers: Vec<u64>,
@@ -1533,10 +1533,6 @@ pub enum FrontendEvent {
     IssueMonitorQueueMove {
         issue_number: u64,
         position: usize,
-    },
-    SetIssueMonitorAutoRefill {
-        enabled: bool,
-        limit: usize,
     },
     SetIssueMonitorTier {
         issue_number: u64,

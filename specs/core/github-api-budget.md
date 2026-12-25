@@ -2,7 +2,7 @@
 id: github-api-budget
 title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
 area: core
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -78,7 +78,7 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **FR-6877-5**: （#6877）A periodic scan awaiting a corrected review head must reuse head.sha from the existing bounded open-pulls REST cache instead of spawning per-PR headRefOid reads. Explicit scans and actual review dispatch keep fresh head evidence; missing or malformed discovery evidence cannot authorize dispatch. Preserve review ladder, slot admission and dispatch authority checks. Acceptance remains owner AC-2; deployed gh and CPU thresholds are separate measured criteria.
 - **FR-6877-6**: （#6877）While Reviewing has no reviewed SHA or no independent review verdict, skip the GitHub branch-protection/CI/head/mergeability gate readback whose inputs cannot yet be assembled. Some(false) is a completed rejecting verdict, not pending. Once both local fields exist, retain the current fresh gate reads, CI hold, acceptance/head comparison, permission checks and prepared effects. This preserves the existing autonomous_gate_inputs readiness contract without a new cache, TTL, deadline or state schema. Acceptance remains owner AC-2; deployed gh and CPU thresholds remain separate measured criteria.
 - **FR-6877-7**: （#6877）再開可能な linked-PR timeline reader は、各ページを alias 上限まで同じ種別の queued Issue で埋め、深い timeline の継続が 1 回の GraphQL 呼び出しを共有する。継続は first page と同じページを共有しない（失敗した深い履歴が first page を飢えさせないという #6954 の規則を保持）。complete-history の公開、cursor 検証、retry 意味論は変更しない。
-- **FR-6877-8**: （#6877、2026-11-13）Restrict optional open-PR association discovery to open Issues that can enter this terminal: stored local queue members, urgent labels or saved present urgent grants, saved merged settlements that may restore retired membership, and all open candidates while terminal auto-refill is enabled. A global gwt-queued label alone grants no local admission and must not trigger timeline/lifecycle reads. Keep a safe superset before urgent/refill reconciliation; retain existing complete-history publication, unknown/prior hold preservation, periodic freshness, explicit scans, live prelaunch confirmation and all authority checks. This addresses owner AC-2 without changing its measured thresholds. AC-4/5 still require matching six-agent and five-minute/sixty-minute runtime evidence.
+- **FR-6877-8**: （#6877、2026-11-13）Restrict optional open-PR association discovery to open Issues that can enter this terminal: stored local queue members, urgent labels or saved present urgent grants, saved merged settlements that may restore retired membership, and all open candidates while terminal auto-refill is enabled. A global gwt-queued label alone grants no local admission and must not trigger timeline/lifecycle reads. Keep a safe superset before urgent/refill reconciliation; retain existing complete-history publication, unknown/prior hold preservation, periodic freshness, explicit scans, live prelaunch confirmation and all authority checks. This addresses owner AC-2 without changing its measured thresholds. AC-4/5 still require matching six-agent and five-minute/sixty-minute runtime evidence.（v7 で一部を置き換え、2026-12-25：読む対象は、この端末の投入待ちの課題と、所属を戻し得る精算の記録がある課題だけとする。urgent の印と自動補充は投入待ちに課題を入れなくなったので、対象から外れた。後継は specs/gui/issue-kanban-queue-surface.md FR-018 と specs/monitor/urgent-self-improvement-fast-lane.md FR-009）
 
 ## 受け入れ基準
 
@@ -143,3 +143,4 @@ Issue #6877 の契約（原典「Issue #6877: automatic scan retries retain boun
 - v5 r1（2026-12-25、#8149）：意味変更。裁定30（2026-12-13、設計者議論の結論の採用）の、予算の単位、台帳の置き場、Discussions の同期の主体を FR-009〜FR-011・AC-020・AC-021 として足した。
 - v5 r2（2026-12-25）：FR-003 の条件付きリクエストの控えの置き場と、使う一覧を書いた。
 - v6 r1（2026-12-25、#4308）：意味変更。FR-4308-2 に、明示した取り直しでは失敗と読んだ CI も読み直すことを足した。
+- v7 r1（2026-12-25、#8526）：意味変更。FR-6877-8 の読む対象から、urgent の印と自動補充を外した。

@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 15
+version: 16
 revision: 1
 status: current
 depends_on: []
@@ -384,7 +384,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-4158-5: issue.monitor.config.set と GUI から allowed_labels を追加/削除/空配列へ更新できる。GUI 専用の ON 制限は許可ラベルには適用しない。daemon/GUI の disk rebase で設定を保全する。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4158-6: GUI/agent status に allowed_labels、label_excluded_count、label_excluded_issues を同じ観測から返す。除外番号は open Issue のラベル不一致を表し、実行中 Issue の将来の再 admission 除外も含む。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - FR-4158-7: 通常 scan の live listing がラベル追加/削除を反映する。手動 issue.view refresh は不要
-- FR-8169-1（#8169 実装に入れない親）: open の sub-issue を持ち、機械が読める受け入れ基準の無い open Issue は、自動補充で端末の待ち行列に入れない。自動補充がすでに入れた行は、起動が始まっていなければ外す。利用者や PM が明示して積んだ行は、そのままにする。親子の関係は scan が読んだ一覧から取り、GitHub の読み取りを増やさない。本文を読めていない Issue は、基準が無いとはみなさない。除外した番号と理由は status の `terminal_queue_refill.excluded` に出す。積む指示そのものを断る規則は specs/core/scheduler.md の FR-040 が定める（自動補充は PM の割り当てに置き換わるまでの当面の方式）。
+- FR-8169-1（#8169 実装に入れない親）: open の sub-issue を持ち、機械が読める受け入れ基準の無い open Issue は、自動補充で端末の待ち行列に入れない。自動補充がすでに入れた行は、起動が始まっていなければ外す。利用者や PM が明示して積んだ行は、そのままにする。親子の関係は scan が読んだ一覧から取り、GitHub の読み取りを増やさない。本文を読めていない Issue は、基準が無いとはみなさない。除外した番号と理由は status の `terminal_queue_refill.excluded` に出す。積む指示そのものを断る規則は specs/core/scheduler.md の FR-040 が定める（自動補充は PM の割り当てに置き換わるまでの当面の方式）。（v16 で廃止、2026-12-25：自動補充を実装からも外した。根拠はオーナーの決定（2026-12-25）。後継は specs/gui/issue-kanban-queue-surface.md FR-018。削除せず明記して残す）
 - FR-8169-2（#8169 配送の状態が分からないときの起動文）: 作業ブランチと配信先の比較に失敗したときの起動文は、配信先より進んでいるとも、未配送のソースがあるとも書かない。先に取得して `git log origin/<base>..HEAD` で確かめることと、ソースのコミットがあれば verify.run、PR、マージで届けることを書き、分からない間は Issue を閉じないと書く。未配送と書くのは、比較に成功して差分があったときだけとする。（specs/monitor/issue-monitor-autonomous-mode.md FR-119 の「unknown delivery」の扱いを、起動文について具体にしたもの）
 - FR-5080-1（#5080 queue-label inbox completeness）: REST `state=open&labels=gwt-queued` の HTTP continuation を終端まで読む。一般 Issue 一覧の10ページ予算は維持し、queue label の完全集合だけを合成する。一般一覧が capped の場合は全open集合の LiveIncomplete provenance を維持する。途中失敗は部分集合をcompleteにせず、full refreshのfreshnessを進めない。
 - FR-5080-2: scan は queue-labelled open Issue を membership の有無にかかわらず state row として観測する。未admitted行は既存 Skipped と exclusion_reason で説明し、launch queue/claim/needs_human を増やさない。hold/readiness/実行中binding/terminal state と既存 claim owner/expiry/reason を保持する。
@@ -624,9 +624,9 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - AC-4158-1: allowed_labels の project-local 永続化/any-of/空設定の互換性を確認する。
 - AC-4158-2: quiet exclusion、hold 優先、live closure 母集団の保持を確認する。
 - AC-4158-3: status の設定/除外件数/番号と GUI/JSON 設定更新を確認する。
-- AC-4158-4: 次スキャンの除外/復帰、実行中 binding/slot 保護、自動補充/urgent を確認する。
+- AC-4158-4: 次スキャンの除外/復帰、実行中 binding/slot 保護、自動補充/urgent を確認する。（v16 で一部を置き換え、2026-12-25：自動補充と urgent による投入は無くなった。後継は specs/gui/issue-kanban-queue-surface.md FR-018 と specs/monitor/urgent-self-improvement-fast-lane.md FR-009）
 - AC-4158-5: focused Rust/JS tests、fmt/Clippy と isolated checkout headed Chromium の dark/light、console/page error ゼロを確認する。
-- AC-8169-1: 受け入れ基準の無い親は、sub-issue があると分かった次の scan で自動補充の行から外れ、sub-issue と、受け入れ基準のある親は残る。保存済みの待ち行列を読み直しても戻らない。status に番号と理由が出る。明示して積むと残る。（検証方法：`issue_8169_auto_refill_skips_a_parent_without_acceptance_criteria`）
+- AC-8169-1: 受け入れ基準の無い親は、sub-issue があると分かった次の scan で自動補充の行から外れ、sub-issue と、受け入れ基準のある親は残る。保存済みの待ち行列を読み直しても戻らない。status に番号と理由が出る。明示して積むと残る。（検証方法：`issue_8169_auto_refill_skips_a_parent_without_acceptance_criteria`）（v16 で廃止、2026-12-25：自動補充を実装からも外した。根拠はオーナーの決定（2026-12-25）。後継は specs/gui/issue-kanban-queue-surface.md FR-018。削除せず明記して残す）
 - AC-8169-2: 配信先と同じ作業ブランチの起動文は、未配送のソースを主張しない。比較できないときの起動文は、進んでいると書かず、確かめる手順を書き、閉じる指示を含まない。（検証方法：`relaunch_prompt_delivers_an_ahead_owner_branch_and_closes_an_equal_one`）
 - AC-5140-1: Windowless launches release their slot after the deadline, including after scan commit and restart; claim release addresses the latest expired claim.
 - AC-5140-2: Scanning and admission continue while another windowless delivery is pending and capacity remains.
@@ -897,7 +897,7 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 - AS-D0910-121: キュー順がそのまま起動順になる／terminal queue 内で順序を入れ替えると、次のスキャンの起動順が同じ順序に従う。
 - AS-D0910-122: 他端末の queued 保持が投入時に見える／他端末が queued claim を保持している Issue を積もうとすると、保持者が提示され確認を求められる。／`force` で上書きでき、上書きは失敗しない。
 - AS-D0910-123: 期限切れの queued は起動を妨げない／expire した queued claim が残っていても、active claim の取得と起動は妨げられない。
-- AS-D0910-124: 空キューの既定は停止／terminal queue が空で自動補充が OFF のとき、空きスロットがあっても起動しない。／ON のときだけ条件に合う上位 N 件が積まれる。
+- AS-D0910-124: 空キューの既定は停止／terminal queue が空で自動補充が OFF のとき、空きスロットがあっても起動しない。／ON のときだけ条件に合う上位 N 件が積まれる。（v16 で廃止、2026-12-25：自動補充を実装からも外した。根拠はオーナーの決定（2026-12-25）。後継は specs/gui/issue-kanban-queue-surface.md FR-018。削除せず明記して残す）
 - AS-D0910-125: エントリの無い repository は従来どおり動く／自 hostname の entries が 1 件も無い repository では、従来どおり全件 derive でキューが構成される。
 - AS-D0910-126: 孤児化したキューを引き取れる／hostname が変わって参照されなくなった terminal queue を検出し、現在の端末へ引き取れる。
 
@@ -1049,6 +1049,7 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
+- v16 r1（2026-12-25、#8526）：意味変更。自動補充を実装から外したのに合わせ、FR-8169-1、AC-8169-1、AC-4158-4、AS-D0910-124 に廃止・置き換えを明記した。
 - v15 r1（2026-12-25、#8526）：意味変更。後の裁定と食い違っていた 2 点を合わせ、2 点を足した。PM が同居として頼んだ担当を重複に数えない（FR-197）。担当が Blocked を宣言して終えた課題を、黙って外したり数えずに起動し直したりせず、PM の割当を待たせる（FR-4446-1・FR-214・AC-8121）。途中で切れた担当の切り替えは、終わったと証明できる時だけ取り消せる（FR-8006-R2）。自動更新の設定の移行は、読めないプロジェクトを警告を残して飛ばす（FR-4271-2、#4271）。
 - v14 r1（2026-12-25、#8526）：意味変更。v12 で変えた `urgent` の扱いと合わない FR-232・FR-233 の部分に、置き換えと後継を明記した。文面は変えていない。
 - v13 r1（2026-12-25、#8526）：意味変更。関係する課題をまとめて1人に任せる FR-089・FR-091・FR-092 を実装に合わせて具体化した。claim は Primary だけに書き、member は読むだけにした（全員に書く形を置き換え）。束ね方の決まり、画面の文、続きから始める時の引き継ぎを足した。

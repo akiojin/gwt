@@ -3205,6 +3205,9 @@ body {
 
 .window-body > .profile-root {
   flex: 1;
+  /* The cards keep their full height and this scrolls; their clipped corners
+     would otherwise let the grid squeeze them into the window. */
+  grid-auto-rows: max-content;
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-4);
@@ -3981,6 +3984,11 @@ summary.profile-group-title:focus-visible {
 @media (max-width: 860px) {
   .operator-notice-stack {
     bottom: calc(57px + var(--space-4) + env(safe-area-inset-bottom));
+  }
+
+  /* More's list covers the page, so the cards wait behind it until it closes. */
+  #app:has(.app-tabs [aria-expanded="true"]) ~ .operator-notice-stack {
+    visibility: hidden;
   }
 }
 
@@ -7441,7 +7449,6 @@ a.gwt-hub__project:hover,
 .issue-card-labels { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
 .issue-card-label, .issue-card-provenance { padding: 0 var(--space-1); border: 1px solid var(--color-border); color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .knowledge-row[data-queue-source="manual"] .issue-card-provenance { color: var(--color-state-needs-input); }
-.knowledge-row[data-queue-source="auto"] .issue-card-provenance { color: var(--color-accent); }
 .issue-card-updated { color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .issue-backlog-more { width: 100%; }
 .issue-queue-column > .knowledge-empty { margin: var(--space-2) var(--space-3); padding: var(--space-3); border: 1px dashed var(--color-border-strong); }

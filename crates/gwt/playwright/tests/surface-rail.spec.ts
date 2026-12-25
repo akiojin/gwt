@@ -647,7 +647,7 @@ test.describe("Surface rail", () => {
     await page.evaluate(() => {
       (window as any).__surfaceRailSocket().emit({ kind: "issue_monitor_status", status: {
         enabled: true, state: "active", active_count: 1, max_active_agents: 2, max_active_agents_override: 2,
-        max_active_agents_mode: "manual", terminal_queue_auto_refill: true, terminal_queue_auto_refill_limit: 3,
+        max_active_agents_mode: "manual", 
         allowed_labels: ["bug"], terminal_queue: [], queue_len: 0,
       } });
       (window as any).__surfaceRailSocket().emit({ kind: "pm_status", project_key: location.pathname.split("/").filter(Boolean).at(-1), available: true, paused: false,
@@ -710,7 +710,7 @@ test.describe("Surface rail", () => {
     };
     for (const [name, pattern] of [
       ["Autonomous", /human approval/i],
-      ["Auto-refill", /queue/i], ["Refill limit", /on with 0.*default limit of 3/i], ["Allowed labels", /matching issues/i],
+      ["Allowed labels", /matching issues/i],
     ] as const) await explain(issues.locator("[data-settings-issues-controls]").getByLabel(name, { exact: true }), pattern);
     await chooseInNavigation(page, "[data-destination=agents]");
     await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agents");
@@ -980,6 +980,7 @@ test.describe("Surface rail", () => {
       await expect(rail.locator(`[data-cmd="open-${preset}"]`)).toBeInViewport({ ratio: 1 });
     }
 
+    await expect(page.locator(".toast-alerts__item:visible"), "no card covers the list").toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("sidebar-400.png") });
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
@@ -1189,12 +1190,12 @@ test.describe("Surface rail", () => {
         kind: "issue_monitor_toast", level: "warn", issue_number: issue,
         notification_transition: "needs_human", notice_category: "decision", message: `Issue #${issue} needs an answer.`,
       }), width);
-      // A phone shows the two newest cards; the lower one is the older.
-      const card = page.locator(".toast-alerts__item:visible").last();
-      await expect(card).toBeVisible();
-      const composer = (await board.locator(".board-composer-bar").boundingBox())!;
-      await expect.poll(async () => { const box = (await card.boundingBox())!; return box.y + box.height; },
-        { message: `the notice card leaves the composer free at ${width}px` }).toBeLessThanOrEqual(composer.y);
+      await expect(page.locator(".toast-alerts__item", { hasText: `#${width}` })).toBeVisible();
+      // Older cards leave while this runs, so every measure reads the page once.
+      await expect.poll(() => page.evaluate(() => {
+        const cards = [...document.querySelectorAll(".toast-alerts__item")].map(card => card.getBoundingClientRect().bottom);
+        return Math.max(...cards) - document.querySelector(".split-pane:not([hidden]) .board-composer-bar")!.getBoundingClientRect().top;
+      }), { message: `the notice cards leave the composer free at ${width}px` }).toBeLessThanOrEqual(0);
       await page.screenshot({ path: info.outputPath(`board-controls-${width}.png`) });
     }
     expect(errors, "zero console/page errors").toEqual([]);

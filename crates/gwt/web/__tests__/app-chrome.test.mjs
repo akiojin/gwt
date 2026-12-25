@@ -55,6 +55,20 @@ test("AC-1: the header lists its destinations in one fixed order and opens each 
   assert.deepEqual(calls.slice(7), ["pm", "decisions", "pm", "decisions", "issues", "works"], "a second entry opens the same screen");
 });
 
+test("a phone marks the tab of the screen, or More for a screen without a tab", async () => {
+  const { chrome, item } = projectPage();
+  const marked = async surface => {
+    chrome.setActiveSurface(surface);
+    await new Promise(resolve => setImmediate(resolve));
+    return ["tab-home", "tab-decisions", "tab-issues", "tab-works", "tab-more"].filter(id => item(id).getAttribute("aria-current") === "page");
+  };
+  assert.deepEqual(await marked("issues"), ["tab-issues"]);
+  assert.deepEqual(await marked("index"), ["tab-more"], "Search has no tab of its own");
+  assert.deepEqual(await marked("project-agents"), ["tab-more"]);
+  assert.deepEqual(await marked("pm"), []);
+  assert.deepEqual(await marked(null), []);
+});
+
 test("a phone's More opens the whole list, and choosing a screen or Escape closes it", async () => {
   const { document, calls, item } = projectPage();
   const side = document.getElementById("workspace-tools");

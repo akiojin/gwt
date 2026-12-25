@@ -123,10 +123,9 @@ Registration records verifiable criteria. The local launch queue controls unatte
     Fix it with `issue.edit` / `issue.spec.edit`. Check `issue.monitor.status`
     after the next enabled scan. Use `issue.monitor.requeue` only for an
     actual hold. A new Issue without a hold returns `not_held`.
-- Leave the Issue unqueued on registration. With autonomous mode ON,
-  only the owner can manually add it to the host's launch queue in the GUI.
-  Registered PMs can push when the mode is OFF. Project settings govern
-  automatic refill.
+- Leave the Issue unqueued on registration. The PM decides who takes it and in
+  what order and adds it to the host's launch queue; a person can also add it in
+  the GUI. Nothing else adds Issues to the queue.
 - Do not add an `auto-merge` label. The repository's CI controls PR merging.
 
 ## Suggested Plain Issue Body Structure

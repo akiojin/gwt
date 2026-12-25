@@ -76,6 +76,16 @@ fn main() -> ExitCode {
     if argv.get(1).map(String::as_str) == Some(gwt::seat_host::SEAT_HOST_ARG) {
         return run_seat_host();
     }
+    // Issue #9051: this process serves the whole terminal, not one project.
+    if argv.get(1).map(String::as_str) == Some(gwt::terminal_gwtd::TERMINAL_GWTD_ARG) {
+        return match gwt::terminal_gwtd::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("terminal gwtd failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     gwt::seat_host::follow_moved_runtime_state();
     match argv.get(1).map(String::as_str) {
         Some("-V" | "--version" | "version") => {

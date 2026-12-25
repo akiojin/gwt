@@ -5871,7 +5871,7 @@ impl AppRuntime {
         let response_id = request_id.clone();
         let proxy = self.proxy.for_project(context.clone());
         match self.blocking_tasks.try_spawn(move || {
-            let measurement = crate::usage_poller::landed_metric_for_project(&root);
+            let measurement = gwt::usage_collection::landed_metric_for_project(&root);
             let event = BackendEvent::LandedMetric {
                 project_key: response_key.to_string(),
                 request_id: response_id,

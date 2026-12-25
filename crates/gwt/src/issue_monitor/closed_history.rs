@@ -955,17 +955,17 @@ mod tests {
                 .set_modified(long_ago)
                 .unwrap();
         }
-        let save_a_setting = |urgent_limit| {
+        let save_a_setting = |label: &str| {
             try_mutate_issue_monitor_prefs(&path, |prefs| {
-                prefs.urgent_queue.limit = urgent_limit;
+                prefs.allowed_labels = vec![label.to_string()];
                 Ok(())
             })
             .unwrap();
         };
-        save_a_setting(7);
+        save_a_setting("one");
         assert_eq!(histories(&path).len(), 3, "it looked a moment ago");
         COLLECTED.lock().unwrap().clear();
-        save_a_setting(8);
+        save_a_setting("two");
         assert_eq!(histories(&path).len(), 1);
         assert!(path.with_file_name(DIRECTORY).join(BEFORE_SPLIT).is_file());
         assert_eq!(

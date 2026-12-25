@@ -47,7 +47,7 @@ test.afterEach(async ({ page }, info) => {
 const column = (page: Page, phase: string) => page.locator(`[data-queue-column="${phase}"]`);
 const row = (page: Page, number: number) => page.locator(`.knowledge-row[data-issue-number="${number}"]`);
 const messages = (page: Page) => page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
-  ["issue_monitor_queue_push", "issue_monitor_queue_remove", "issue_monitor_queue_move", "set_issue_monitor_auto_refill"].includes(message.kind)));
+  ["issue_monitor_queue_push", "issue_monitor_queue_remove", "issue_monitor_queue_move"].includes(message.kind)));
 
 test.describe("Issues touch navigation", () => {
   test.use({ hasTouch: true });
@@ -127,9 +127,9 @@ test.describe("Issues touch navigation", () => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const measured = await sizes();
-      expect(measured.map(control => control.label)).toEqual(expect.arrayContaining(["Auto-refill", "Autonomous mode", "Issues settings", "Refresh cached work items"]));
+      expect(measured.map(control => control.label)).toEqual(expect.arrayContaining(["Autonomous mode", "Issues settings", "Refresh cached work items"]));
       // Issue #7728: the Start/Stop button left with the project stop/start.
-      expect(measured).toHaveLength(6);
+      expect(measured).toHaveLength(5);
       for (const control of measured) {
         expect(control.width, `${control.label} width at ${width}px`).toBeGreaterThanOrEqual(44);
         expect(control.height, `${control.label} height at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -138,10 +138,11 @@ test.describe("Issues touch navigation", () => {
         "the page does not scroll sideways").toBe(true);
       await page.screenshot({ path: info.outputPath(`issues-controls-${width}.png`) });
     }
-    const toggle = root.getByRole("switch", { name: "Auto-refill", exact: true });
+    const toggle = root.getByRole("switch", { name: "Autonomous mode", exact: true });
     await toggle.scrollIntoViewIfNeeded();
     await toggle.tap();
-    await expect.poll(() => messages(page)).toEqual([expect.objectContaining({ kind: "set_issue_monitor_auto_refill", enabled: true })]);
+    await expect.poll(() => page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
+      message.kind === "set_issue_monitor_autonomous_mode"))).toEqual([expect.objectContaining({ enabled: true })]);
   });
 
   // SPEC #6476 T-005ic: card controls measured 13-36px on a phone (selection
@@ -1218,7 +1219,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
     (window as any).__queueSetEntries([
       ...Array.from({length:7},(_,index)=>({number:index+100,title:`Backlog issue ${index+1}`,state:"open",labels:["bug"]})),
       {number:3,title:"Operator queued issue",state:"open",labels:["design"]},
-      {number:4,title:"Auto-refilled issue",state:"open",labels:["bug"]},
+      {number:4,title:"Issue queued by an earlier version",state:"open",labels:["bug"]},
       {number:5,title:"Running issue",state:"open",labels:[]},
       {number:6,title:"Completed issue",state:"closed",labels:[]},
     ]);
@@ -1244,7 +1245,7 @@ test("AC-M1/M2: approved status, action, filter rows and card anatomy", async ({
   await expect(column(page,"backlog").locator(".knowledge-row")).toHaveCount(5);
   await expect(column(page,"backlog").locator(".issue-queue-rule")).toHaveText("Will not launch until added to the queue");
   await expect(column(page,"queued").locator(".issue-queue-rule")).toHaveText("The project is stopped. Start it, and the queue goes on from the top.");
-  for(const [number,source,label] of [[3,"manual","You"],[4,"auto","Auto"]] as const) {
+  for(const [number,source,label] of [[3,"manual","You"],[4,"other","Earlier version"]] as const) {
     await expect(row(page,number)).toHaveAttribute("data-queue-source",source);
     await expect(row(page,number).locator(".issue-card-provenance")).toHaveText(label);
     expect(await row(page,number).locator(".knowledge-row-number").evaluate(node=>node.nextElementSibling?.className)).toBe("knowledge-row-title");
@@ -1276,7 +1277,7 @@ test("the list headings preserve labelled controls, provenance, empty guidance a
   await expect(row(page,1)).toBeVisible();
   await page.screenshot({path:test.info().outputPath("queue-observations.png")});
   await expect(column(page,"queued")).toContainText("operator");
-  await expect(column(page,"queued")).toContainText("auto-refill");
+  await expect(column(page,"queued")).toContainText("Earlier version");
   await expect(column(page,"active")).toContainText("Running issue");
   await page.locator('[data-issue-list-filter="done"]').click();
   await expect(column(page,"done")).toContainText("Completed issue");
@@ -1290,10 +1291,7 @@ test("the list headings preserve labelled controls, provenance, empty guidance a
   await expect(page.locator('[data-action="monitor-settings"]')).toHaveAttribute("aria-label", "Issues settings");
   const controls = page.getByRole("group", {name:"Issues controls",exact:true});
   await expect(controls.locator('[data-action="monitor-settings"]')).toHaveText("⚙ Issues settings");
-  await expect(controls.getByRole("switch", {name:"Auto-refill",exact:true})).toBeVisible();
-  const refillBox = await controls.locator('[data-action="monitor-auto-refill"]').boundingBox();
-  const autonomousBox = await controls.locator('[data-action="monitor-autonomous"]').boundingBox();
-  expect(Math.abs(refillBox!.y-autonomousBox!.y), "refill and autonomous share the same controls row").toBeLessThan(2);
+  await expect(controls.getByRole("switch"), "nothing here fills the queue by itself").toHaveCount(1);
   for (const button of await controls.getByRole("button").all()) {
     expect(await button.innerText(), "every Issues action has visible words").toMatch(/[A-Za-z]/);
   }
@@ -1334,12 +1332,6 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   await expect(popup).toBeVisible();
   await expect(popup).toHaveText("Host verification capacity is unavailable.");
   await expect(verification).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
-  await page.keyboard.press("Tab");
-  const refill = page.getByRole("switch", { name: "Auto-refill", exact: true });
-  await expect(refill).toBeFocused();
-  await expect(popup).toBeVisible();
-  await expect(popup).toContainText("Automatically add eligible issues to the queue");
-  await expect(refill).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
   await page.keyboard.press("Tab");
   const autonomous = page.getByRole("switch", { name: "Autonomous mode" });
   await expect(autonomous).toBeFocused();
@@ -1422,7 +1414,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   const select = row(page, 4).locator(".knowledge-row-select");
   await expect(page.locator('.knowledge-monitor-pill')).toHaveCSS("cursor", "default");
   await select.focus();
-  await expect(popup).toContainText("Auto-refill added this issue");
+  await expect(popup).toContainText("An earlier version of gwt added this issue");
   expect(await controlMessages()).toEqual(before);
   await page.keyboard.press("Enter");
   // Wait for the fixture's authoritative detail, not the immediate local
@@ -1433,7 +1425,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   await expect(source).toBeFocused();
   await expect(popup).toBeVisible();
   await expect(source).toHaveAttribute("aria-describedby", await popup.getAttribute("id") as string);
-  await expect(popup).toContainText("Auto-refill added this issue");
+  await expect(popup).toContainText("An earlier version of gwt added this issue");
   await page.keyboard.press("Escape");
   await expect(popup).not.toBeVisible();
   await page.evaluate(() => (window as any).__queueRefreshDetail());
@@ -1441,7 +1433,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   await expect(page.locator(".issue-detail-title")).toBeVisible();
   await expect(source).toBeFocused();
   await expect(popup).not.toBeVisible();
-  await expect(popup).toContainText("Auto-refill added this issue");
+  await expect(popup).toContainText("An earlier version of gwt added this issue");
   await page.locator(".knowledge-search").focus();
   await row(page, 4).locator(".knowledge-row-badge").hover();
   await expect(popup).toBeVisible();
@@ -1454,7 +1446,7 @@ test("T-7a: current labels explain themselves with keyboard focus and hover", as
   // Whatever lies under the popup would explain itself once the popup moves.
   await page.mouse.move(1590, 1090);
   await source.focus();
-  await expect(popup).toContainText("Auto-refill added this issue");
+  await expect(popup).toContainText("An earlier version of gwt added this issue");
   await expect(popup).toBeVisible();
   await row(page, 5).locator(".knowledge-row-select").focus();
   await expect(popup).toHaveText("The agent is working on this issue.");
@@ -1836,7 +1828,7 @@ test("selected issues are moved from the bar without dragging", async ({ page })
 
 test("card selection keeps issue body, acceptance and provenance beside switchable output", async ({page}) => {
   const detail=page.locator(".knowledge-detail-pane");
-  for (const [number,source] of [[3,"Operator"],[4,"Auto-refill"]] as const) {
+  for (const [number,source] of [[3,"Operator"],[4,"Earlier version"]] as const) {
     await row(page,number).locator(".knowledge-row-select").click();
     await expect(page.getByRole("button",{name:"Issue",exact:true})).toHaveAttribute("aria-pressed","true");
     await expect(detail.getByText(`Description for #${number}`, {exact:true})).toBeVisible();
@@ -2087,61 +2079,18 @@ test("Issue #4499 a card missing at drop time explains why it cannot move", asyn
   await transfer.dispose();
 });
 
-test("auto-refill starts off and toggle and limit use server-confirmed values", async ({ page }) => {
-  const controls = page.getByRole("group", {name:"Issues controls",exact:true});
-  const toggle=controls.getByRole("switch",{name:"Auto-refill",exact:true});
-  await confirm(page,[3,4],{terminal_queue_auto_refill:false,terminal_queue_auto_refill_limit:3});
-  await expect(toggle).toHaveAttribute("aria-disabled","false");
-  await expect(toggle).toHaveAttribute("aria-checked","false");
-  await expect(toggle).toContainText("Off");
-  await toggle.click();
-  await expect.poll(()=>messages(page)).toEqual([{kind:"set_issue_monitor_auto_refill",enabled:true,limit:3}]);
-  await expect(toggle).toHaveAttribute("aria-checked","false");
-  await confirm(page,[3,4],{terminal_queue_auto_refill:true});
-  await expect(toggle).toHaveAttribute("aria-checked","true");
-  await expect(toggle).toContainText("On");
-  await page.getByRole("button", {name:"Issues settings",exact:true}).click();
-  const issues = page.locator('[data-settings-panel="issues"]');
-  await expect(issues).toBeVisible();
-  await expect(issues.locator(".issue-bridge-root")).toHaveCount(0);
-  await expect(issues.getByRole("switch",{name:"Auto-refill",exact:true})).toBeChecked();
-  await issues.getByLabel("Refill limit",{exact:true}).fill("5");
-  await issues.getByLabel("Refill limit",{exact:true}).press("Tab");
-  await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"set_issue_monitor_auto_refill",enabled:true,limit:5});
-  await confirm(page,[3,4],{terminal_queue_auto_refill_limit:5});
-  await expect(issues.getByLabel("Refill limit",{exact:true})).toHaveValue("5");
-});
-
 test("Issue #7988: Issues switches send nothing until the first status confirms their values", async ({ page }) => {
   const controls = page.getByRole("group", {name:"Issues controls",exact:true});
-  const refill = controls.getByRole("switch",{name:"Auto-refill",exact:true});
   const autonomous = controls.getByRole("switch",{name:"Autonomous mode",exact:true});
   const sent = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
-    ["set_issue_monitor_auto_refill", "set_issue_monitor_autonomous_mode"].includes(message.kind)));
-  await expect(refill).toHaveAttribute("aria-disabled","true");
+    message.kind === "set_issue_monitor_autonomous_mode"));
   await expect(autonomous).toHaveAttribute("aria-disabled","true");
-  await refill.dispatchEvent("click");
   await autonomous.dispatchEvent("click");
   expect(await sent()).toEqual([]);
-  await page.evaluate(() => (window as any).__queueStatus({terminal_queue_auto_refill:false,terminal_queue_auto_refill_limit:0}));
-  await expect(refill).toHaveAttribute("aria-disabled","false");
-  await refill.click();
-  await expect.poll(sent).toEqual([{kind:"set_issue_monitor_auto_refill",enabled:true,limit:0}]);
-});
-
-test("Issue #7813: empty Queued column names the Auto-refill hold", async ({ page }) => {
-  const queued = column(page,"queued");
-  await confirm(page,[],{enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4});
-  await expect(queued.locator(".knowledge-row")).toHaveCount(0);
-  await expect(queued).toContainText("Auto-refill adds eligible issues on the next Issues scan.");
-  await confirm(page,[],{enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4,
-    terminal_queue_refill_hold:"limit_reached"});
-  await expect(queued).toContainText("Auto-refill is at its refill limit (4).");
-  await expect(queued).not.toContainText("next Issues scan");
-  await confirm(page,[],{enabled:true,terminal_queue_auto_refill:true,terminal_queue_auto_refill_limit:4,
-    terminal_queue_refill_hold:"no_candidates"});
-  await expect(queued).toContainText("The last Issues scan found no eligible issue to add.");
-  await expect(queued).not.toContainText("next Issues scan");
+  await page.evaluate(() => (window as any).__queueStatus({autonomous_mode:false}));
+  await expect(autonomous).toHaveAttribute("aria-disabled","false");
+  await autonomous.click();
+  await expect.poll(sent).toEqual([{kind:"set_issue_monitor_autonomous_mode",enabled:true}]);
 });
 
 test("live launched state survives stale cache and retains full queue positions", async ({ page }) => {
@@ -2198,8 +2147,8 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
     fixture.__queueMessages=[];
     const status:any={enabled:false,state:"disabled",active_count:1,max_active_agents:1,
       max_active_agents_mode:"auto",max_active_agents_override:null,
-      launch_profile_source:"saved",launch_profile_summary:"Fixture agent",terminal_queue_auto_refill:false,
-      terminal_queue_auto_refill_limit:3,terminal_queue:[{number:3,queued_by:"operator"},{number:4,queued_by:"auto-refill"}],queue_len:2};
+      launch_profile_source:"saved",launch_profile_summary:"Fixture agent",
+      terminal_queue:[{number:3,queued_by:"operator"},{number:4,queued_by:"auto-refill"}],queue_len:2};
     let activityRevision = 0;
     let liveAgents = [{ window_id: "tab-queue::agent-5", session_id: "agent-5-session",
       runtime_incarnation: 1, issue_number: 5, is_pm: false }];
@@ -2209,7 +2158,7 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
       {number:1,title:"First backlog issue",...(observeSkipped ? {labels:["gwt-queued"],monitor_state:"skipped",
         exclusion_reason:"not selected in this terminal queue"} : {})},{number:2,title:"Second backlog issue"},
       {number:3,title:"Operator queued issue",monitor_state:"queued",queue_position:1,queued_by:"operator"},
-      {number:4,title:"Auto-refilled issue",monitor_state:"queued",queue_position:2,queued_by:"auto-refill"},
+      {number:4,title:"Issue queued by an earlier version",monitor_state:"queued",queue_position:2,queued_by:"auto-refill"},
       {number:5,title:"Running issue",monitor_state:"launched"},{number:6,title:"Completed issue",state:"closed"},
     ].map(entry=>({state:"open",labels:[],is_spec:false,linked_branch_count:0,related_work_refs:[],...entry}));
     if (inboxFirst) Object.assign(status, {state:"error",last_error:"stale unbound Issues pane"});

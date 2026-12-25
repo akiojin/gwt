@@ -81,7 +81,7 @@ fn desktop_silence(
 /// Minute of the day in this computer's time zone. Unknown when the zone
 /// cannot be read, which never hides a notice.
 fn local_minute() -> Option<u32> {
-    let zone = crate::usage_poller::landed_host_timezone().filter(|zone| !zone.is_unknown())?;
+    let zone = gwt::usage_collection::landed_host_timezone().filter(|zone| !zone.is_unknown())?;
     let now = jiff::Timestamp::now().to_zoned_datetime(zone);
     Some(u32::try_from(now.hour()).ok()? * 60 + u32::try_from(now.minute()).ok()?)
 }

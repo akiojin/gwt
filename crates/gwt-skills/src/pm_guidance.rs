@@ -795,8 +795,8 @@ Use this wire through the existing operation; do not attach legacy `body`,
   under each theme. Fix one Issue at a time; do not regroup the backlog
   unasked.
 - Only an open theme takes Issues, and a theme never sits under another one.
-  A theme is never launched. A priority given to a theme applies to the
-  Issues under it that have none of their own.
+  A theme is never launched, and a priority given to it orders nothing: queue
+  the Issues under it one by one.
 - A wrongly recorded theme is corrected only by deleting it on the Themes
   screen. Themes are never merged.
 - The Stop gate reminds you once per turn when the decision is missing.
@@ -1327,8 +1327,7 @@ body cannot hold `plan` / `tasks` sections.
 - Use `issue.monitor.priority.move` to set an Issue's order, including before it
   has an inbox row. Read fresh status, pass `expected_priority_order` and a
   reason, then read back the applied order. Priority grants no readiness or claim
-  authority. With automatic refill ON, Issues also adds ready Issues to the
-  queue by that order; they arrive unassigned.
+  authority, and it queues nothing.
 - While autonomous mode is ON, `issue.monitor.queue.push` with `force:true` is
   refused for you: taking over another owner's claim stays an owner GUI control.
   `issue.monitor.queue.remove` needs `expected_queue_order`, and `all_terminals`
@@ -1383,23 +1382,6 @@ body cannot hold `plan` / `tasks` sections.
   Omitting the guard retains legacy behavior; an explicit `[]` matches only an
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
-- For `issue.monitor.queue.auto_refill`, use the same fresh status
-  `config_token` as `expected_config_token`. The saved configuration includes
-  `terminal_queue_auto_refill` and `terminal_queue_auto_refill_limit`.
-  Comparison and update share the prefs lock. On conflict, re-read status and
-  reconsider the change; read back a successful update from its `saved_config`
-  and `config_token`. Omitting the guard retains legacy behavior; `null`, empty
-  strings and other types are invalid. This value comparison does not detect ABA
-  history or protect other control operations.
-- For `issue.monitor.queue.urgent_limit`, use the same fresh status
-  `config_token` as `expected_config_token`. In `saved_config`,
-  `urgent_queue_limit` is a value kept from earlier versions; it no longer
-  moves any Issue. Comparison and update share the prefs lock. On conflict,
-  re-read status and reconsider the change. Read back the reply's queue fields,
-  `saved_config` and `config_token`, all from the same saved snapshot.
-  Omitting the guard retains legacy behavior; `null`, empty strings and other
-  types are invalid. This value comparison does not detect ABA history or
-  protect urgent membership, demotions or other control operations.
 - The `urgent` label is a request to you, not an order: it neither queues an
   Issue nor moves it. `issue.monitor.queue.list` and `issue.monitor.status` give
   the labelled Issues you have not queued in `urgent_waiting_for_pm`, and mark
@@ -1409,7 +1391,7 @@ body cannot hold `plan` / `tasks` sections.
   keeps its place and leaves both lists of urgent work.
 - For `issue.monitor.queue.demote`, re-read `issue.monitor.queue.list` and pass
   its `urgent_queue_token` as `expected_urgent_queue_token`. The token covers the
-  saved urgent limit, grants and demotions, independently of normal queue order
+  saved grants and demotions, independently of normal queue order
   and runtime observations. Comparison and demotion share the prefs lock. On
   conflict, re-read the list and reconsider the demotion; read back the reply's
   queue fields and token from the same saved snapshot after success. Omitting
@@ -5556,12 +5538,9 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "`issue.monitor.tiers` also returns `saved_config` and `config_token`",
             "For `issue.monitor.queue.demote`, re-read `issue.monitor.queue.list`",
             "`urgent_queue_token` as `expected_urgent_queue_token`",
-            "saved urgent limit, grants and demotions",
-            "For `issue.monitor.queue.urgent_limit`, use the same fresh status",
+            "saved grants and demotions",
             "The `urgent` label is a request to you, not an order",
             "`urgent_waiting_for_pm`",
-            "For `issue.monitor.queue.auto_refill`, use the same fresh status",
-            "`terminal_queue_auto_refill` and `terminal_queue_auto_refill_limit`",
             "`config_token` as `expected_config_token`",
             "Config conflicts leave preferences unchanged",
             "For `issue.monitor.config.set`, read a fresh status",
