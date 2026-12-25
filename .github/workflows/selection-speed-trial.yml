@@ -18,23 +18,22 @@ jobs:
           set -euo pipefail
           image="mcr.microsoft.com/playwright:v$(tr -d '[:space:]' < scripts/playwright-version.txt)-noble"
           docker pull --quiet "$image"
-          for c in before:26b9003fcf at9075:86f9df0e88 at9079:b666157928 at9111:cdfc4d050c at9144:1c6f982519 at9225:7c399fe617 now:eb9fb0cca nohas:eb9fb0cca; do
+          for c in before:26b9003fcf at9075:86f9df0e88 at9079:b666157928 at9111:cdfc4d050c now:eb9fb0cca; do
             git worktree add -q --detach "/tmp/w-${c%%:*}" "${c#*:}"
             python3 scripts/selection_trial_patch.py "/tmp/w-${c%%:*}"
           done
-          python3 scripts/selection_trial_nohas.py /tmp/w-nohas
           for round in 1 2; do
-            for name in before at9075 at9079 at9111 at9144 at9225 now nohas; do
+            for name in before at9075 at9079 at9111 now; do
               for theme in dark light; do
                 docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" --env HOME=/tmp \
                   --mount "type=bind,source=/tmp/w-$name,target=/workspace" --workdir /workspace --env CI=true "$image" \
                   xvfb-run -a bash scripts/run-visual-tests.sh kanban.spec.ts --project="chromium-$theme" \
-                  --workers=1 --retries=0 --headed --repeat-each=8 --reporter=line -g "reversed detail completion" \
+                  --workers=1 --retries=0 --headed --repeat-each=4 --reporter=line -g "reversed detail completion" \
                   > "/tmp/out-$theme.txt" 2>&1 &
               done
               wait
               for theme in dark light; do
-                sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "/tmp/out-$theme.txt" | grep -oE 'SEL \[.*\]' | sed "s/^/$name $theme $round /" || tail -40 "/tmp/out-$theme.txt"
+                sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "/tmp/out-$theme.txt" | grep -oE '(SEL|TRC) .*' | sed "s/^/$name $theme $round /" || tail -40 "/tmp/out-$theme.txt"
               done
             done
           done
