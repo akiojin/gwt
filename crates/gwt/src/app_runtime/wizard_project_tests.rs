@@ -68,10 +68,10 @@ fn project_wizards_keep_independent_open_sessions() {
         .is_none());
 }
 
-/// Issue #7771: a new launch on an Issue offers the project's registered
-/// agents with their traits, and reserves the one chosen in its first stage.
+/// Issue #7771 and work-slots FR-002: a new launch on an Issue offers gwt's
+/// own choice and the project's tools, and takes a free place by itself.
 #[test]
-fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent() {
+fn an_issue_launch_offers_the_tools_and_takes_a_free_place() {
     let temp = tempfile::tempdir().unwrap();
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -83,35 +83,24 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
         Some("tab-1"),
     );
     let sessions = runtime.sessions_dir.clone();
-    // Reading the roster registers the project's first agent.
-    gwt::agent_names::read_project_roster(&repo, &sessions).unwrap();
-    let members = gwt::agent_names::mutate_project_roster(
-        &repo,
-        &sessions,
-        gwt::agent_names::AgentRosterAction::Add {
-            model: None,
-            reasoning: None,
-            pm_eligible: false,
-            name: None,
-            agent_id: Some("claude".into()),
-        },
-        None,
-    )
-    .unwrap()
-    .members;
-    assert_eq!(members.len(), 2);
+    // Reading the places makes the project's first one.
+    let place = gwt::agent_names::read_project_roster(&repo, &sessions)
+        .unwrap()
+        .members[0]
+        .agent_member_id
+        .clone();
     // The fixture machine has Codex only.
-    configure_owner_fixture_tools(&repo, &["claude", "codex"]);
+    configure_owner_fixture_tools(&repo, &["codex"]);
     gwt::try_mutate_issue_monitor_prefs(
         &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
         |prefs| {
-            let roster = prefs.agent_roster.as_mut().expect("fixture roster");
-            roster.members[1].traits = gwt::agent_names::AgentTraits {
-                reasoning_level: Some(gwt::agent_names::TraitReasoningLevel::High),
-                speed: Some(gwt::agent_names::TraitSpeed::Fast),
-                personality: Some("Implementation first.".into()),
-                ..Default::default()
-            };
+            prefs.execution_environments = ["claude", "codex"]
+                .map(|tool| gwt::ProjectExecutionEnvironment {
+                    environment_id: tool.into(),
+                    tool: tool.into(),
+                    ..Default::default()
+                })
+                .into();
             Ok(())
         },
     )
@@ -137,22 +126,19 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
     assert_eq!(plan.issue_number, 42);
     assert_eq!(plan.stage, None, "the start method is chosen first");
     assert_eq!(
-        plan.assignees
+        plan.tools
             .iter()
-            .map(|agent| (agent.name.as_str(), agent.available, agent.selected))
+            .map(|tool| (tool.tool.as_deref(), tool.available, tool.selected))
             .collect::<Vec<_>>(),
         vec![
-            (members[0].name.as_str(), false, false),
-            (members[1].name.as_str(), true, true),
+            (None, true, true),
+            (Some("claude"), false, false),
+            (Some("codex"), true, false),
         ]
     );
     assert_eq!(
-        plan.assignees[0].status,
-        "Claude Code is not installed on this machine."
-    );
-    assert_eq!(
-        plan.assignees[1].personality.as_deref(),
-        Some("Implementation first.")
+        plan.tools[1].status,
+        "Claude Code is not installed on this computer."
     );
 
     runtime.handle_launch_wizard_action(
@@ -164,35 +150,34 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
     let planned = view(&runtime);
     assert_eq!(
         planned.issue_plan.and_then(|plan| plan.stage).as_deref(),
-        Some("assignee")
+        Some("tool")
     );
     // The Issue decides the reasoning, whatever is saved with the agent
     // (Issue #9052).
     assert_eq!(planned.selected_agent_id, "codex");
     assert_eq!(planned.selected_reasoning, "medium");
-    assert_eq!(planned.codex_speed, gwt_agent::CodexSpeed::Fast);
-    let assignee = |runtime: &AppRuntime| {
+    let taken = |runtime: &AppRuntime| {
         runtime
             .launch_wizard_for(&context)
             .unwrap()
             .wizard
-            .issue_plan_assignee_id()
+            .issue_plan_place()
             .map(str::to_string)
     };
-    assert_eq!(assignee(&runtime), Some(members[1].agent_member_id.clone()));
+    assert_eq!(taken(&runtime), Some(place.clone()));
 
-    // An agent that cannot take the launch is refused with its reason.
+    // A tool that cannot start is refused with its reason.
     runtime.handle_launch_wizard_action(
         &context,
-        gwt::LaunchWizardAction::SetAgentMember {
-            agent_member_id: members[0].agent_member_id.clone(),
+        gwt::LaunchWizardAction::SetIssueTool {
+            tool: Some("claude".into()),
         },
     );
     assert_eq!(
         view(&runtime).error.as_deref(),
-        Some("Claude Code is not installed on this machine.")
+        Some("Claude Code is not installed on this computer.")
     );
-    assert_eq!(assignee(&runtime), Some(members[1].agent_member_id.clone()));
+    assert_eq!(taken(&runtime), Some(place.clone()));
 
     // Stage 1 → 2 finds where the session can run, then 2 → 3 confirms.
     let AppEventProxy::Stub(recorded) = &runtime.proxy else {
@@ -215,9 +200,9 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
             .iter()
             .map(|item| item.label.as_str())
             .collect::<Vec<_>>(),
-        ["Issue", "Assignee"]
+        ["Issue", "Branch"]
     );
-    assert_eq!(assignee(&runtime), Some(members[1].agent_member_id.clone()));
+    assert_eq!(taken(&runtime), Some(place.clone()));
 }
 
 /// Issue #4777 AC-PERM6, runtime-environment-model FR-019: what an execution

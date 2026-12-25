@@ -350,24 +350,29 @@ test("a search whose answer was lost with the connection is made once more", asy
   assert.equal(page.searches.length, 2);
 });
 
-test("a launch on an Issue is planned in stages: who, then what", async () => {
+test("a launch on an Issue is planned in stages: the tool, then the plan", async () => {
   const page = await launchWizardHarness();
-  const plan = { stage: "assignee", issue_number: 42, branch: "work/issue-42", branch_detail: "New branch", permissions: "Without confirmations",
-    assignees: [{ agent_member_id: "m1", name: "Mika", personality: "Calm", status: "Free", available: true, selected: true }, { agent_member_id: "m2", name: "Ren", available: true }, { agent_member_id: "m3", name: "Sora", available: false, status: "Busy" }] };
+  const plan = { stage: "tool", issue_number: 42, branch: "work/issue-42", branch_detail: "New branch", permissions: "Without confirmations",
+    tools: [{ tool: null, name: "Let gwt choose", status: "Now Codex · high", available: true, selected: true }, { tool: "claude", name: "Claude Code", available: true }, { tool: "grok", name: "Grok Build", available: false, status: "At its limit" }] };
   page.show(settings({ issue_plan: plan }));
-  assert.deepEqual(page.texts(".launch-section-title"), ["Issue", "Assignee candidates"], "the settings are not shown");
-  assert.match(page.find(".assignee-option").textContent, /MikaAssigneeFreePersonality Calm/);
-  page.click('[data-agent-member-id="m1"]');
-  page.click('[data-agent-member-id="m3"]');
+  assert.deepEqual(page.texts(".launch-section-title"), ["Issue", "Tool"], "the settings are not shown");
+  assert.match(page.find(".issue-tool-option").textContent, /Let gwt chooseNow Codex · high/);
+  assert.doesNotMatch(page.body(), /assignee|personality|registered/i, "nobody is registered, so nobody is chosen");
+  page.click('[data-issue-tool=""]');
+  page.click('[data-issue-tool="grok"]');
   assert.deepEqual(page.sent, []);
-  page.click('[data-agent-member-id="m2"]');
-  assert.deepEqual(page.last(), { kind: "set_agent_member", agent_member_id: "m2" });
+  page.click('[data-issue-tool="claude"]');
+  assert.deepEqual(page.last(), { kind: "set_issue_tool", tool: "claude" });
+  const chosen = { ...plan, tools: plan.tools.map(tool => ({ ...tool, selected: tool.tool === "claude" })) };
+  page.show(settings({ issue_plan: chosen }));
+  page.click('[data-issue-tool=""]');
+  assert.deepEqual(page.last(), { kind: "set_issue_tool", tool: null });
   page.show(settings({ issue_plan: { ...plan, stage: "plan" }, show_branch_controls: false, execution_environment: { name: "Claude 2", priority: 2, note: "Second", skipped: [{ priority: 1, name: "Claude 1", reason: "Limit reached" }] } }));
-  assert.deepEqual(page.texts(".launch-section-title"), ["Assignee", "Execution environment", "Plan"]);
-  assert.match(page.body(), /Execution environment · Claude 2Second1\. Claude 1 — Limit reached/);
+  assert.deepEqual(page.texts(".launch-section-title"), ["Tool", "Account", "Plan"]);
+  assert.match(page.body(), /Account · Claude 2Second1\. Claude 1 — Limit reached/);
   assert.match(page.body(), /work\/issue-42New branch.*Without confirmations/);
   assert.equal(page.find(".launch-intake-input"), null, "it already has its Issue");
-  page.click(".issue-plan-change-assignee");
+  page.click(".issue-plan-change-tool");
   assert.deepEqual(page.last(), { kind: "goto_step", phase: "settings" });
 });
 
@@ -388,19 +393,17 @@ test("notes beside the settings come from gwt, and none is shown without one", a
 
 test("the scheduler's settings are one set for each candidate, edited one at a time", async () => {
   const page = await launchWizardHarness();
-  const pool = { active_index: 1, sets: [{ agent_id: "codex", agent_member_id: "m1", summary: [{ label: "Agent", value: "Mika" }] }, { agent_id: "claude", agent_member_id: "m2" }],
+  const pool = { active_index: 1, sets: [{ agent_id: "codex", agent_member_id: "m1", summary: [{ label: "Agent", value: "Codex" }] }, { agent_id: "claude", agent_member_id: "m2" }],
     add_disabled_reason: "Every member is in the list.", resulting_summary: "Mika, Ren" };
-  page.show(settings({ issue_monitor_pool: pool, agent_member_options: [{ value: "m2", label: "Ren", description: "Claude 1" }], selected_agent_member_id: "m2" }));
+  page.show(settings({ issue_monitor_pool: pool }));
   const sets = [...page.document.querySelectorAll(".launch-agent-set")];
-  assert.deepEqual(sets.map(set => [set.dataset.agentMemberId, set.classList.contains("is-open"), Boolean(set.querySelector('[aria-label="Agent"]'))]), [["m1", false, false], ["m2", true, true]]);
-  assert.match(sets[0].textContent, /Launches first.*AgentMika/);
+  assert.deepEqual(sets.map(set => [set.dataset.agentMemberId, set.classList.contains("is-open"), set.textContent.includes("Claude Code")]), [["m1", false, false], ["m2", true, true]]);
+  assert.match(sets[0].textContent, /Launches first.*AgentCodex/);
   for (const label of ["Edit Agent Settings 1", "Move Agent Settings 2 up", "Remove Agent Settings 1", "Move Agent Settings 1 up", "Add Agent Settings"]) page.click(`[aria-label="${label}"]`);
   assert.deepEqual(page.sent, [{ kind: "select_agent_settings_set", index: 0 }, { kind: "move_agent_settings_set", index: 1, to: 0 }, { kind: "remove_agent_settings_set", index: 0 }]);
   assert.equal(page.find('[aria-label="Add Agent Settings"]').title, "Every member is in the list.");
   assert.match(page.find(".launch-agent-sets__order").textContent, /After saving: Mika, Ren/);
   assert.equal(page.find(".launch-override-note"), null, "saved settings are no override");
-  page.show(settings({ issue_monitor_pool: pool, agent_member_options: [], selected_agent_member_id: "gone" }));
-  assert.match(page.find('select[aria-label="Agent"]').textContent, /gone · Unavailable member/);
 });
 
 test("Hermes offers what its own settings hold, and anything else can be written", async () => {

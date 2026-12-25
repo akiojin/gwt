@@ -960,11 +960,14 @@ fn app_runtime_issue_monitor_agent_settings_sets_are_added_reordered_and_saved_i
         open_agent_settings_sets(temp.path(), &repo, vec![codex, claude.clone()]);
 
     let view = agent_settings_view(&events);
-    assert!(
-        view.agent_options.is_empty(),
-        "Settings offers registered people, not direct tools"
+    assert_eq!(
+        view.agent_options
+            .iter()
+            .map(|option| option.value.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from(["claude", "codex", "grok"]),
+        "the form offers the tools and no registered agent"
     );
-    assert_eq!(view.agent_member_options.len(), 3);
     let selected_member = view.selected_agent_member_id.as_ref().unwrap();
     assert_eq!(
         view.issue_monitor_pool.as_ref().unwrap().sets[0]

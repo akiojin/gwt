@@ -143,6 +143,7 @@ impl AppRuntime {
             gwt::LaunchWizardAction::SetLaunchTarget { .. } => "set_launch_target",
             gwt::LaunchWizardAction::SetAgent { .. } => "set_agent",
             gwt::LaunchWizardAction::SetAgentMember { .. } => "set_agent_member",
+            gwt::LaunchWizardAction::SetIssueTool { .. } => "set_issue_tool",
             gwt::LaunchWizardAction::SetModel { .. } => "set_model",
             gwt::LaunchWizardAction::SetReasoning { .. } => "set_reasoning",
             gwt::LaunchWizardAction::SetRuntimeTarget { .. } => "set_runtime_target",
