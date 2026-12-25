@@ -1,0 +1,46 @@
+{
+  "denied": {
+    "ENV": [
+      "cat .env",
+      "cat ./.env",
+      "cat sub/.env",
+      "cat .env.local",
+      "cat sub/.env.production",
+      "cat 'sub/.env'",
+      "cat \"folder name/.env\""
+    ],
+    "RESET": [
+      "git reset --hard",
+      "git reset --hard HEAD"
+    ],
+    "STASH": [
+      "git stash drop",
+      "git stash drop stash@{0}",
+      "git stash drop 'stash@{0}'"
+    ],
+    "CLEAN": [
+      "git clean -f",
+      "git clean -f -- trash",
+      "git clean -df",
+      "git clean -df -- trash",
+      "git clean -fd",
+      "git clean -fd -- trash"
+    ]
+  },
+  "allowed": [
+    "cat .env.example",
+    "cat sub/not.env",
+    "cat .env other",
+    "git reset",
+    "git reset --hardly",
+    "git status",
+    "git stash list",
+    "git clean -n",
+    "echo git reset --hard",
+    "git clean -f trash",
+    "git clean -f --dry-run",
+    "git clean -f -n",
+    "git clean -df -n",
+    "git clean -fd -n"
+  ]
+}

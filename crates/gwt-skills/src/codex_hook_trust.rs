@@ -1637,6 +1637,7 @@ fn references_gwt_hook_binary(token: &str) -> bool {
     let token = token.trim_matches(|character| matches!(character, '\'' | '"' | '&'));
     token.ends_with("gwtd")
         || token.ends_with("gwtd.exe")
+        || token.ends_with("gwtctl")
         || token.ends_with("$gwt_bin")
         || token.ends_with("$gwtBin")
 }

@@ -27,6 +27,7 @@ pub(crate) mod branch_freshness;
 mod context;
 pub mod coordination_event;
 pub mod diagnostics;
+mod direct_bans;
 pub mod effect_classifier;
 pub mod envelope;
 pub mod event_dispatcher;

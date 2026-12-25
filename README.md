@@ -716,6 +716,7 @@ exits instead of starting a second server.
 This section and its [Japanese counterpart](README.ja.md#gwtd-operations-and-daemon)
 are the canonical user reference for operations, daemon usage and compatibility.
 `gwtd` operations run through stdin JSON envelopes without opening the main gwt window.
+Agents and shells that gwt starts can also call the same command as `gwtctl`.
 Operations requiring consent can show a native OS dialog:
 
 ```bash
@@ -1639,13 +1640,16 @@ reset and hold release, the result remains successful with an `audit_warning`.
 No credits are purchased, and no paid-usage fallback
 exists. See `gwtd --help provider` for parameters.
 
-### Autonomous mode (opt-in)
+### Autonomous mode
 
 Autonomous mode runs the whole loop unattended: eligible issue → auto-launch →
 implementation → independent review → strong automated gate → auto-merge. It
-is **off by default** and requires a **two-stage opt-in**:
+takes two steps:
 
-1. Enable the `Autonomous` toggle in the Issue surface toolbar (per project).
+1. Press **Start** on the project. The first time, gwt tells you that this also
+   turns `Autonomous` on, and starts nothing if you cancel. Once the mode was
+   set in a project, Start leaves it as it is. Change it with the `Autonomous`
+   toggle in Project Settings.
 2. Include each issue you want handled autonomously: open the issue's detail
    and choose `Include` under Operations → Autonomous target. This adds the
    `auto-merge` label, which you can also add yourself.
@@ -1936,6 +1940,24 @@ digest causes no capture and remains degraded. Capture does not reset an
 unreadable Task store, create a Task or grant instruction or execution authority.
 The PM reads pending sources before using existing `decompose` or
 `classify_non_task`; questions are not execution Tasks.
+
+Request Tasks can be shared between your own machines. It is off by default.
+Create an empty private repository (any git remote only you can read works) and
+write the same address on every machine in `~/.gwt/config.toml`:
+
+```toml
+[task_sharing]
+remote = "https://github.com/<you>/<private-repository>.git"
+```
+
+Each machine then sends the title, purpose, completion conditions, state,
+assignee and Issue numbers of its Request Tasks, at most once a minute and only
+after a change. What you originally wrote and the change history stay on the
+machine. A GitHub repository is used only while GitHub confirms that it is
+private. The PM reads the others with `selector:{kind:"shared"}` and asks for a
+change with `pm.request_tasks.request_change`; the machine that holds the Task
+applies it once, or refuses it if the Task has changed since it was read.
+`pm.request_tasks.sync` exchanges immediately.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a

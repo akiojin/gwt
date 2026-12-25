@@ -1297,7 +1297,8 @@ fn issue_monitor_prefs_snapshot_is_readable_while_its_writer_lock_is_held() {
                 .send(gwt::load_issue_monitor_prefs(&prefs_path))
                 .expect("report snapshot read");
         });
-        let result = read_rx.recv_timeout(Duration::from_secs(1));
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a read that waits for the held writer lock.
+        let result = read_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
         FileExt::unlock(&writer_lock).expect("release writer lock");
         result
     });
@@ -1339,7 +1340,7 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
         release_rx
             .lock()
             .unwrap()
-            .recv_timeout(Duration::from_secs(30))
+            .recv()
             .expect("release recovery");
     });
     let (completed_tx, completed_rx) = mpsc::channel();
@@ -1360,10 +1361,9 @@ fn scheduled_scan_returns_while_generation_recovery_is_running() {
             );
             completed_tx.send(outcome).expect("report scan completed");
         });
-        started_rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("recovery started");
-        let result = completed_rx.recv_timeout(Duration::from_secs(1));
+        started_rx.recv().expect("recovery started");
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a scan that waits for the held recovery.
+        let result = completed_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
         // Release before asserting so the synchronous regression fails cleanly.
         release_tx.send(()).expect("release recovery");
         result

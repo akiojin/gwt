@@ -1189,7 +1189,8 @@ test.describe("Surface rail", () => {
         kind: "issue_monitor_toast", level: "warn", issue_number: issue,
         notification_transition: "needs_human", notice_category: "decision", message: `Issue #${issue} needs an answer.`,
       }), width);
-      const card = page.locator(".toast-alerts__item").last();
+      // A phone shows the two newest cards; the lower one is the older.
+      const card = page.locator(".toast-alerts__item:visible").last();
       await expect(card).toBeVisible();
       const composer = (await board.locator(".board-composer-bar").boundingBox())!;
       await expect.poll(async () => { const box = (await card.boundingBox())!; return box.y + box.height; },

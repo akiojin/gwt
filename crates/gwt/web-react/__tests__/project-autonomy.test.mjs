@@ -21,7 +21,7 @@ function mount(autonomy) {
   const sent = [];
   const root = createRoot(document.getElementById("root"));
   const render = next => act(() => root.render(React.createElement(ProjectAutonomy, {
-    autonomy: next, projectTitle: "gwt", onSetRunning: (running, force) => sent.push(force ?? running),
+    autonomy: next, projectTitle: "gwt", onSetRunning: (running, force, automatic) => sent.push(force ?? (automatic ? "start with automatic work" : running)),
   })));
   render(autonomy);
   const state = () => document.querySelector("[data-project-autonomy-state]");
@@ -65,6 +65,32 @@ test("Stop pending is one-way, and a stopped project starts without a dialog", (
   page.click(page.action());
   assert.deepEqual(page.sent, [true]);
   assert.equal(page.document.querySelector("[data-project-stop-dialog]"), null);
+});
+
+test("the Start that turns automatic work on says so first", () => {
+  const stopped = { monitor_enabled: false, pm_paused: true, active_agents: 0 };
+  const page = mount({ ...stopped, start_notice: true });
+  const dialog = () => page.document.querySelector("[data-project-start-dialog] [role=dialog]");
+  page.click(page.action());
+  assert.match(dialog().textContent, /Start automatic work\?/);
+  assert.match(dialog().textContent, /without asking you first/);
+  assert.match(dialog().textContent, /public GitHub repository/);
+  assert.match(dialog().textContent, /turn this off with Autonomous in Settings/);
+  assert.deepEqual(page.sent, [], "nothing starts before the user goes on");
+
+  page.click(page.document.querySelector("[data-project-stop-cancel]"));
+  assert.equal(dialog(), null);
+  assert.deepEqual(page.sent, []);
+
+  page.click(page.action());
+  page.click(page.document.querySelector("[data-project-start-confirm]"));
+  assert.deepEqual(page.sent, ["start with automatic work"]);
+  assert.equal(dialog(), null);
+
+  page.render(stopped);
+  page.click(page.action());
+  assert.equal(dialog(), null, "told once");
+  assert.deepEqual(page.sent.at(-1), true);
 });
 
 test("only one half running is Partly running with Start and Stop; missing inputs show Unknown", () => {

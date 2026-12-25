@@ -85,6 +85,8 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
   await screen.getByRole("button", { name: "Show details" }).first().click();
   await screen.getByRole("button", { name: "Choose what notifies you" }).click();
   await expect(screen.getByRole("switch")).toHaveCount(5);
+  // Opening the details read the only failure; a new one marks the bell again.
+  await toast(page, { issue_number: 8301, level: "error", message: "Issues scan failed at candidate-load stage: GitHub connection failed" });
   for (const width of [1440, 1024, 390, 360, 320]) {
     await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
     await screen.evaluate(node => { node.scrollTop = 0; });
