@@ -1,4 +1,4 @@
-//! App keys in the Windows Credential Manager.
+//! Secrets in the Windows Credential Manager.
 
 use windows::{
     core::{PCWSTR, PWSTR},
@@ -11,10 +11,8 @@ use windows::{
     },
 };
 
-use super::SERVICE;
-
-fn target(name: &str) -> Vec<u16> {
-    format!("{SERVICE}/{name}")
+fn target(service: &str, name: &str) -> Vec<u16> {
+    format!("{service}/{name}")
         .encode_utf16()
         .chain([0])
         .collect()
@@ -26,13 +24,13 @@ fn not_found(error: &windows::core::Error) -> bool {
 
 fn failed(action: &str, error: &windows::core::Error) -> String {
     format!(
-        "Windows Credential Manager could not {action} the App's key ({:#010x}).",
+        "Windows Credential Manager could not {action} the key ({:#010x}).",
         error.code().0
     )
 }
 
-pub fn put(name: &str, secret: &str) -> Result<(), String> {
-    let mut target = target(name);
+pub fn put(service: &str, name: &str, secret: &str) -> Result<(), String> {
+    let mut target = target(service, name);
     let mut blob = secret.as_bytes().to_vec();
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
@@ -46,8 +44,8 @@ pub fn put(name: &str, secret: &str) -> Result<(), String> {
     unsafe { CredWriteW(&credential, 0) }.map_err(|error| failed("save", &error))
 }
 
-pub fn get(name: &str) -> Result<Option<String>, String> {
-    let target = target(name);
+pub fn get(service: &str, name: &str) -> Result<Option<String>, String> {
+    let target = target(service, name);
     let mut found: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: `target` ends with NUL and `found` is a valid out pointer.
     match unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut found) } {
@@ -76,8 +74,8 @@ pub fn get(name: &str) -> Result<Option<String>, String> {
         .map_err(|_| "Windows Credential Manager returned no readable key.".to_string())
 }
 
-pub fn delete(name: &str) -> Result<(), String> {
-    let target = target(name);
+pub fn delete(service: &str, name: &str) -> Result<(), String> {
+    let target = target(service, name);
     // SAFETY: `target` ends with NUL.
     match unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) } {
         Ok(()) => Ok(()),

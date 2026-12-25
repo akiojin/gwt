@@ -164,7 +164,7 @@ pub fn answer(input: &str) -> Answer {
     run(
         &Engine {
             ledger_path: path_or_default(None),
-            keys: &OsSecretStore,
+            keys: &OsSecretStore::APPS,
             github,
             usable: seat::usable_here,
             login: || gwt_github::client::http::gh_auth_token().ok(),

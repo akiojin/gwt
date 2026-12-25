@@ -630,10 +630,20 @@ fn a_release_candidate_waits_for_the_checks_pull_requests_skip() {
     let mut groups = Vec::new();
     for (id, file, blocks) in CANDIDATE_CHECKS {
         let check = job(&release, id);
-        assert_eq!(
-            condition(check),
-            "needs.create-tag.outputs.prerelease == 'true'"
-        );
+        if *blocks {
+            assert_eq!(
+                condition(check),
+                "needs.create-tag.outputs.prerelease == 'true'"
+            );
+        } else {
+            // It runs after the build checks, so that it takes no macOS runner
+            // from them, and also when they failed.
+            assert_eq!(
+                condition(check),
+                "${{ !cancelled() && needs.create-tag.outputs.prerelease == 'true' }}"
+            );
+            assert!(needs(check).iter().any(|need| need == "verify-build"));
+        }
         assert!(needs(check).iter().any(|need| need == "create-tag"));
         assert!(check.get("continue-on-error").is_none());
         assert_eq!(

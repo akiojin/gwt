@@ -211,7 +211,7 @@ fn account_name(app_id: u64) -> String {
 pub fn token(writer: &Writer, use_: TokenUse) -> Result<String, String> {
     Engine {
         ledger_path: path_or_default(None),
-        keys: &OsSecretStore,
+        keys: &OsSecretStore::APPS,
         github: GitHubApps::new(GITHUB_API)?,
         usable: seat::usable_here,
         login: || None,
