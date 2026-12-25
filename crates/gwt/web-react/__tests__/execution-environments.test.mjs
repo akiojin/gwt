@@ -171,7 +171,7 @@ const submit = async document => act(async () => {
 test("Issue #8713 puts the accounts first and has no section for distribution", async () => {
   const { document } = await mount({ accounts: [] });
   const sections = [...document.querySelectorAll("[data-tool-section]")];
-  assert.deepEqual(sections.map(item => item.textContent), ["Accounts", "Tools", "Agents", "Hooks"]);
+  assert.deepEqual(sections.map(item => item.textContent), ["Accounts", "Tools", "Hooks"]);
   assert.equal(sections[0].getAttribute("aria-current"), "page");
 });
 

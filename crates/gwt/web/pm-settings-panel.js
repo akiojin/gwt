@@ -9,7 +9,6 @@ import { projectOperationStatus } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
 import { formatObservedTime, shortIdentifier } from "./time-format.js";
-import { agentAvatar } from "./agent-avatar.js";
 
 const DEFAULT_LOOP_INTERVAL_SECS = 60;
 const MIN_LOOP_INTERVAL_SECS = 10;
@@ -18,11 +17,11 @@ const MAX_U64 = 18446744073709551615n;
 const PATROL_HELP =
   "The Project Manager patrol follows the project stop/start in Settings > Issues and the project list. The conversation stays available while the project is stopped.";
 const AUTO_START_HELP =
-  "Start the Project Manager automatically when a project opens. This setting applies to all projects.";
+  "Start the Project Manager automatically when a project opens. This applies to all projects.";
 const LOOP_INTERVAL_HELP =
-  "Default: 60 seconds. Minimum: 10 seconds. Changes apply to all projects on the next cycle without restarting the Project Manager.";
-const PROFILE_HELP =
-  "Agent, model, and effort changes apply after restart for all projects. Changing agents requires a new conversation.";
+  "How often it looks for tasks that stopped or finished, while a project is not stopped. Minimum: 10 seconds. Default: 60 seconds.";
+const RUNNING_HELP = "The tool, model and effort of the conversation that runs now.";
+const PENDING_HELP = "This conversation keeps the tool, model and effort it started with. If the tool changed, start over with a new conversation.";
 // Issue #8639: the reason every PM operation is disabled before the first pm_status.
 const LOADING_REASON = "Available after the Project Manager status loads.";
 const RESTART_CONFIRM =
@@ -141,7 +140,7 @@ export function projectManagerState(status, monitor, execution) {
   return projectState(own ? normalizeStatus(status) : { available: false }, monitor, execution);
 }
 
-export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, createProjectAutonomyControl, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onNavigateProject = () => {} } = {}) {
+export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, createProjectAutonomyControl, projectName = () => "", onOpenSettings = () => {}, onOpenAccounts = () => {}, onOpenTerminal = () => {}, onNavigateProject = () => {} } = {}) {
   if (!document) throw new TypeError("createPmSettingsPanel requires a document");
   const dispatch = typeof send === "function" ? send : () => {};
   const ask = typeof confirm === "function"
@@ -149,14 +148,13 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     : (message) => Boolean(document.defaultView?.confirm?.(message));
 
   const model = createUiStateStore(emptyStatus(), { scheduleFrame });
-  // Issue #7646 AC-6 (A-26): the PM the ledger designates for this project,
-  // the same one the footer names.
-  const pmMember = createUiStateStore({ name: "", avatar: null, known: false }, { scheduleFrame });
   const canEdit = () => { const state = model.read(); return state.available && !!projectKey && state.projectKey === projectKey; };
   const mounts = new Map();
   const boundDocuments = new Set();
   let nextErrorId = 0;
   let monitorStatus = null, executionStatus = null;
+  // The Project Manager's terminal, and what it waits for there.
+  let terminal = { windowId: "", waiting: "" };
   // Publish one immutable snapshot, even before a settings view is mounted.
   const projection = createUiStateStore(projectState(model.read(), null, null), { scheduleFrame });
   function publishStatus() {
@@ -183,7 +181,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
   }
 
   // Show the same overdue targets and confirmation as Settings, without
-  // introducing another general Stop / Start switch on Agents.
+  // introducing another general Stop / Start switch here.
   function renderDrain(view) {
     const status = monitorStatus;
     if (!createProjectAutonomyControl || !canEdit() || !model.read().paused
@@ -296,7 +294,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       view.props.repair = null;
     }
     Object.assign(view.props, {
-      state, pmState, repairEnabled, editable: canEdit(), error: "",
+      state, pmState, repairEnabled, terminal, editable: canEdit(), error: "",
       heading: `Project Manager · ${projectName() || projectKey || "Unknown project"}`,
       running: pmState.kind === "running" && name ? `Running as: ${profile.join(" · ")}` : pmState.text,
     });
@@ -318,11 +316,11 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     }
     const interval = BigInt(decimal);
     if (interval < BigInt(MIN_LOOP_INTERVAL_SECS)) {
-      setIntervalError(view, "Loop interval must be at least 10 seconds.");
+      setIntervalError(view, "Enter 10 seconds or more.");
       return;
     }
     if (interval > MAX_U64) {
-      setIntervalError(view, "Loop interval exceeds the supported range.");
+      setIntervalError(view, "This number is too large.");
       return;
     }
     setIntervalError(view, "");
@@ -336,16 +334,15 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
 
   function build(container) {
     const errorId = `pm-loop-interval-error-${++nextErrorId}`;
-    const member = pmMember.read();
     const view = {
       container,
       explanations: bindControlExplanations({ document, root: container, id: `pm-control-explanation-${errorId}` }),
       receipt: 0,
       props: {
-        errorId, member, avatar: agentAvatar(member),
+        errorId,
         help: {
           patrol: PATROL_HELP, autoStart: AUTO_START_HELP, interval: LOOP_INTERVAL_HELP,
-          minimum: MIN_LOOP_INTERVAL_SECS, profile: PROFILE_HELP, loading: LOADING_REASON,
+          minimum: MIN_LOOP_INTERVAL_SECS, running: RUNNING_HELP, pending: PENDING_HELP, loading: LOADING_REASON,
           restart: RESTART_CONFIRM, restartNew: RESTART_NEW_CONFIRM,
         },
         onRestart: restartPm,
@@ -353,10 +350,9 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
         onAutoStart(enabled) {
           if (canEdit()) dispatch({ kind: "set_pm_auto_start", enabled });
         },
-        onOpenMember() {
-          if (canEdit() && model.read().memberId) onOpenMember(model.read().memberId);
-        },
         onNavigate: onNavigateProject,
+        onOpenTerminal: () => { if (terminal.windowId) onOpenTerminal(terminal.windowId); },
+        onOpenAccounts,
         onRepair() {
           if (!projectKey || model.read().repairProjectKey !== projectKey) return;
           closeRepair();
@@ -386,10 +382,6 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     return view;
   }
 
-  function openSettings() {
-    onOpenAgents(model.read().memberId);
-  }
-
   function applyPmSettingsReceiveEvent(status) {
     const interval = status?.loop_interval_secs_decimal ?? status?.loop_interval_secs;
     const decimal = String(interval ?? "").trim();
@@ -407,7 +399,6 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
 
   return {
     subscribeProjectStatus: listener => projection.subscribe(state => state, listener),
-    openAgents: openSettings,
     mount(container) {
       if (!container) {
         throw new TypeError("pmSettingsPanel.mount requires a container");
@@ -416,14 +407,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       releaseMount(container);
       const view = build(container);
       mounts.set(container, view);
-      const subscriptions = [model.subscribeFrame(state => state, state => renderView(view, state)),
-        pmMember.subscribeFrame(state => state, member => {
-          if (view.props.member === member) return;
-          view.props.member = member;
-          view.props.avatar = agentAvatar(member);
-          paint(view);
-        })];
-      view.unsubscribe = () => subscriptions.forEach(unsubscribe => unsubscribe());
+      view.unsubscribe = model.subscribeFrame(state => state, state => renderView(view, state));
       return this;
     },
     unmount(container) {
@@ -439,14 +423,14 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       monitorStatus = status;
       updatePatrol();
     },
+    applyTerminal(next) {
+      if (next.windowId === terminal.windowId && next.waiting === terminal.waiting) return;
+      terminal = next;
+      for (const view of mounts.values()) { view.props.terminal = terminal; paint(view); }
+    },
     applyExecutionStatus(status) {
       executionStatus = status;
       updatePatrol();
-    },
-    // Issue #8639 AC-2: `known` says the roster has arrived, so an empty name
-    // means "no PM" rather than "not loaded yet".
-    setPmMember({ name = "", avatar = null, known = false } = {}) {
-      pmMember.update(() => ({ name: String(name || "").trim(), avatar: avatar || null, known: Boolean(known) }));
     },
     bindEntryPoints({ document: entryDocument = document } = {}) {
       if (!entryDocument || boundDocuments.has(entryDocument)) return this;
@@ -454,7 +438,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
 
       entryDocument.addEventListener("op:command", (event) => {
         if (event.detail?.id !== "pm-settings") return;
-        openSettings(entryDocument);
+        onOpenSettings();
       });
       return this;
     },

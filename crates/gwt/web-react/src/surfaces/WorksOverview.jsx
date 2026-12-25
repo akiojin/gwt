@@ -68,7 +68,7 @@ function WorkName({ name, memberId, identity, memberLink, pm, onSelect }) {
   return (
     <>
       {onSelect ? (
-        <button key={identity || memberId} {...props} type="button" aria-label={`View ${name} in Agents`}
+        <button key={identity || memberId} {...props} type="button" aria-label={pm ? `Open ${name}` : `View ${name} in Agent history`}
           onClick={event => { event.stopPropagation(); onSelect(); }}>{name}</button>
       ) : <span {...props}>{name}</span>}
       {pm && <span className="window-role-badge">PM</span>}

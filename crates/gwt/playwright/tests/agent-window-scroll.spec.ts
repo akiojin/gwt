@@ -288,7 +288,7 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       await more.tap();
       const items = page.locator(".workspace-tools .app-head__item:visible");
       const actions = await items.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-destination")));
-      expect(actions).toEqual(["home", "projects", "open", "environments", "agents", "settings", "updates", "pm", "bug"]);
+      expect(actions).toEqual(["home", "projects", "open", "environments", "settings", "updates", "pm", "bug"]);
       expect(await sheet.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
       for (const item of await items.all()) {
         await item.scrollIntoViewIfNeeded();
@@ -305,7 +305,7 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
       await more.tap();
     }
     await more.tap();
-    await sheet.locator('[data-destination="agents"]').tap();
+    await sheet.locator('[data-destination="environments"]').tap();
     await expect(sheet, "choosing a screen closes the sheet").toBeHidden();
     await openWorks(page);
     await expect(agentTile(page, "agent-1")).toBeVisible();

@@ -40,13 +40,10 @@ test.describe("Accounts", () => {
     const nav = page.getByRole("navigation", { name: "Tool sections" });
     const current = async (label: string) => {
       await expect(nav).toHaveCount(1);
-      await expect(nav.locator("button")).toHaveText(["Accounts", "Tools", "Agents", "Hooks"]);
+      await expect(nav.locator("button")).toHaveText(["Accounts", "Tools", "Hooks"]);
       await expect(nav.locator('[aria-current="page"]')).toHaveText(label);
     };
     await current("Accounts");
-    await nav.getByText("Agents").click();
-    await current("Agents");
-    await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
     await nav.getByText("Tools", { exact: true }).click();
     await current("Tools");
     await expect(surface(page).getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();
@@ -59,7 +56,7 @@ test.describe("Accounts", () => {
     await nav.getByText("Accounts").click();
     await current("Accounts");
     await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-    await expect(page.locator('.agents-surface[data-view="project"]')).toBeVisible();
+    await expect(page.locator('.agents-surface')).toBeVisible();
     await expect(nav).toHaveCount(0);
     expect(errors).toEqual([]);
   });
@@ -485,47 +482,13 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("the application settings keep the Project Manager's own list, and its last entry stays (Issue #7732 AC-2)", async ({ page }, info) => {
-    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+  test("the Project Manager's settings lead to the accounts, which say what it uses", async ({ page }) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", info.project.name.includes("light") ? "light" : "dark");
     await page.locator('[data-settings-tab="pm"]').click();
-    const list = page.locator("[data-settings-pm-environments]");
-    await expect(list.getByRole("group", { name: "Project Manager execution environments" })).toBeVisible();
-    const names = list.locator(".project-environments__name");
-    await expect(names).toHaveText(["1. Claude Code 1", "2. Codex 1"]);
-    await expect(list).toContainText("made from the accounts registered on this machine");
-    await expect(list).toContainText("separate from each project's list");
-    await list.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: info.outputPath("pm-environments.png"), fullPage: true });
-
-    await list.getByRole("button", { name: "Move down Claude Code 1" }).click();
-    await expect(names).toHaveText(["1. Codex 1", "2. Claude Code 1"]);
-    await expect(list).not.toContainText("made from the accounts");
-
-    await list.getByRole("button", { name: "Remove Claude Code 1" }).click();
-    await expect(names).toHaveText(["1. Codex 1"]);
-    // The last one cannot be removed, and the row says why.
-    const removeLast = list.getByRole("button", { name: "Remove Codex 1" });
-    await expect(removeLast).toBeDisabled();
-    await expect(list).toContainText("Keep at least one. The Project Manager cannot start a session");
-    await page.screenshot({ path: info.outputPath("pm-environments-last.png"), fullPage: true });
-
-    await list.getByRole("button", { name: "Add to the end" }).click();
-    await expect(names).toHaveText(["1. Codex 1", "2. Claude Code 1"]);
-    expect(await sent(page, "set_pm_execution_environments")).toEqual([
-      { kind: "set_pm_execution_environments", environment_ids: ["codex", "claude"] },
-      { kind: "set_pm_execution_environments", environment_ids: ["codex"] },
-      { kind: "set_pm_execution_environments", environment_ids: ["codex", "claude"] },
-    ]);
-    // The project's own list is a different list and did not move.
-    await page.locator('[data-settings-tab="issues"]').click();
-    await expect(page.locator("[data-settings-environments] .project-environments__name"))
-      .toHaveText(["Codex 1", "Claude Code 1"]);
-    await expect(page.locator("[data-settings-environments]").getByRole("switch", { checked: true })).toHaveCount(2);
-    expect(await sent(page, "set_project_execution_environments")).toEqual([]);
-    expect(errors, "zero console/page errors").toEqual([]);
+    await page.locator('[data-settings-panel="pm"]').getByRole("button", { name: "Open accounts", exact: true }).click();
+    await expect(surface(page).getByRole("heading", { level: 1, name: "Accounts", exact: true })).toBeVisible();
+    expect(errors).toEqual([]);
   });
 });
 

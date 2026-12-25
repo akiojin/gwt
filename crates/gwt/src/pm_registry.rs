@@ -574,8 +574,8 @@ impl PmLaunchProfile {
 
     /// The profile the Project Manager starts with on `tool` (Issue #9052,
     /// launch-resolver FR-022): its Level 3 model and the reasoning of design
-    /// work, both chosen by gwt, and the speed of the agent serving as Project
-    /// Manager. A saved model or reasoning stays saved and is not read.
+    /// work, both chosen by gwt, and the speed of this computer, or of the agent
+    /// serving as Project Manager where none was chosen. A saved model or reasoning stays saved and is not read.
     pub fn for_project_manager(
         mut self,
         tool: &str,
@@ -605,13 +605,12 @@ impl PmLaunchProfile {
             crate::agent_names::TraitReasoningLevel::High,
         );
         self.reasoning = candidate.reasoning.take();
-        if let Some(traits) = traits.filter(|traits| traits.speed.is_some()) {
-            crate::launch_wizard::apply_agent_speed(&mut candidate, traits);
+        let store = crate::execution_environments::load().unwrap_or_default();
+        if let Some(speed) = store.speed.or(traits.and_then(|traits| traits.speed)) {
+            crate::launch_wizard::apply_agent_speed(&mut candidate, speed);
             self.codex_speed = Some(candidate.codex_speed);
         }
-        let allowed =
-            crate::execution_environments::load().is_ok_and(|store| store.paid_speed_allowed);
-        crate::execution_environments::hold_paid_speed(&mut candidate, allowed);
+        crate::execution_environments::hold_paid_speed(&mut candidate, store.paid_speed_allowed);
         self.fast_mode = self
             .fast_mode
             .map(|_| candidate.fast_mode)
@@ -751,7 +750,7 @@ impl PmStartBlockKind {
                 "Finish the project migration for this tab, then reopen the project."
             }
             Self::RegistrationReview => {
-                "Repair the registration in Agents or choose Restart with New Conversation. The original Session is kept."
+                "Repair the registration in Settings, under PM, or choose Restart with New Conversation. The original Session is kept."
             }
             Self::PrefsUnreadable => {
                 "Repair the project store's agents.json, then reopen the project."
@@ -761,8 +760,8 @@ impl PmStartBlockKind {
                  passing the session id listed in `repository_registrations`."
             }
             Self::LaunchFailed => {
-                "Use Restart Project Manager in Agents to retry. If the saved conversation \
-                 cannot be resumed, choose Restart with New Conversation in Agents."
+                "Use Restart Project Manager in Settings, under PM, to retry. If the saved conversation \
+                 cannot be resumed, choose Restart with New Conversation there."
             }
         }
     }
@@ -6105,7 +6104,7 @@ pub fn try_register_pm(
         let mut prefs = load_pm_prefs_unlocked(path)?;
         if let Some(review) = pending_pm_review(path)? {
             return Err(io::Error::other(format!(
-                "Review the PM registration in Agents: {}",
+                "Review the PM registration in Settings, under PM: {}",
                 review.reason
             )));
         }

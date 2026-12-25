@@ -49,15 +49,14 @@ test.describe("Issues Agent Settings sets", () => {
       expect(seeded.profiles.every((profile: any) => profile.agent_id === "codex")).toBe(true);
 
       // A fresh browser-check project can have only one enabled member.
-      // Produce the migrated roster, then register two more people through
-      // the UI without expanding the already-bound one-candidate pool.
+      // Produce the migrated roster, then add two more people
+      // without expanding the already-bound one-candidate pool.
       const sequence = () => page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence);
       const freshRoster = async (cursor: number, revision = -1) => page.waitForFunction(({ cursor, revision }) =>
         ((window as any).__gwtPlaywrightMessages ?? []).find(({ sequence, payload }: any) =>
           sequence > cursor && payload.kind === "agent_roster" && payload.roster.revision > revision)?.payload.roster,
       { cursor, revision }).then(handle => handle.jsonValue());
       const rosterCursor = await sequence();
-      await page.locator('[data-destination=agents]').click();
       await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" }, expected_revision: null });
       let roster = await freshRoster(rosterCursor);
       const registeredIds = new Set(roster.members.map((member: any) => member.agent_member_id));
@@ -79,9 +78,8 @@ test.describe("Issues Agent Settings sets", () => {
       const newMembers: string[] = [];
       for (let index = 0; index < 2; index += 1) {
         const cursor = await sequence();
-        await page.getByLabel("Name for new member", { exact: true }).fill(`Settings member ${roster.revision}`);
-        await expect(page.locator('.roster-capacity [data-action="add"]')).toBeEnabled();
-        await page.locator('.roster-capacity [data-action="add"]').click();
+        await sendLiveGwtEvent(page, { kind: "agent_roster", expected_revision: roster.revision,
+          action: { kind: "add", agent_id: "codex", name: `Settings member ${roster.revision}` } });
         const next = await freshRoster(cursor, roster.revision);
         const addedMembers = next.members.filter((member: any) => !registeredIds.has(member.agent_member_id));
         expect(addedMembers).toHaveLength(1);

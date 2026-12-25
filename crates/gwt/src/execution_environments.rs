@@ -156,6 +156,15 @@ pub struct Store {
     /// launch-resolver FR-023). Nothing else ever turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paid_speed_allowed: bool,
+    /// The one speed of the Project Manager and of all work here (work-slots
+    /// FR-016). Unset where nobody ever chose one: the environments then keep
+    /// what was saved with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<crate::agent_names::TraitSpeed>,
+    /// Whether this computer still has to say, once, that agents are no longer
+    /// registered (work-slots FR-025). Unset until gwt has looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_notice: Option<bool>,
     /// Kept for the user, never read by a launch: an agent has no tools of
     /// its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -178,6 +187,8 @@ impl Default for Store {
             account_order: Vec::new(),
             accounts_off: BTreeSet::new(),
             paid_speed_allowed: false,
+            speed: None,
+            registration_notice: None,
             agent_priorities: BTreeMap::new(),
             deleted_environment_ids: BTreeSet::new(),
         }
@@ -1450,17 +1461,19 @@ pub fn candidate_as_started(
     if is_agent || work.reasoning_decided || work.kind.is_some() {
         crate::launch_wizard::apply_reasoning(&mut profile, work.reasoning);
     }
-    crate::agent_names::apply_member_speed(prefs, &mut profile);
+    crate::agent_names::apply_speed(prefs, store.as_ref().ok(), &mut profile);
     let member_id = profile.agent_member_id.as_deref();
     let own_runtime = member_id
         .and_then(|id| prefs.agent_registry_profiles.get(id))
         .and_then(|core| core.runtime_target);
-    let own_speed = prefs.agent_roster.iter().any(|roster| {
-        roster.members.iter().any(|member| {
-            Some(member.agent_member_id.as_str()) == member_id
-                && prefs.project_crew.traits(member).speed.is_some()
-        })
-    });
+    let computer_speed = store.as_ref().is_ok_and(|store| store.speed.is_some());
+    let own_speed = computer_speed
+        || prefs.agent_roster.iter().any(|roster| {
+            roster.members.iter().any(|member| {
+                Some(member.agent_member_id.as_str()) == member_id
+                    && prefs.project_crew.traits(member).speed.is_some()
+            })
+        });
     let paid_speed_allowed = store.as_ref().is_ok_and(|store| store.paid_speed_allowed);
     match store {
         Ok(store) => {

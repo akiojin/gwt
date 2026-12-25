@@ -1,5 +1,4 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { plainAgent } from "./agent-editor-model.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 
 // The first setup on one screen in two parts (first-run-setup FR-036 to
@@ -230,6 +229,14 @@ const EMPTY = Object.freeze({
   crew: null, created: false, starting: false, error: "",
 });
 
+// The fields that are saved, without the ones that were left empty.
+const plainAgent = agent => ({
+  name: agent.name.trim(),
+  ...(agent.avatar && { avatar: agent.avatar }),
+  ...(agent.speed && { speed: agent.speed }),
+  ...(agent.personality?.trim() && { personality: agent.personality.trim() }),
+});
+
 export function createInitialSetup({ document, send, events, onHome, openLoginTerminal, projectsFolder, githubApps, copyText = text => document.defaultView.navigator.clipboard?.writeText(text) }) {
   const state = createUiStateStore(EMPTY);
   const model = createUiStateStore(setupView(EMPTY));
@@ -241,10 +248,6 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
   const check = () => {
     if (state.read().checking) return;
     if (send({ kind: "get_setup_checks" }) !== "unavailable") set({ checking: true, error: "" });
-  };
-  const load = () => {
-    check();
-    send({ kind: "get_machine_settings" });
   };
   const closeLogin = () => {
     if (!login) return;
@@ -350,7 +353,7 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
     const first = !state.read().active;
     const started = state.read().starting && created;
     set({ active: true, created, starting: false, crew: { pm: plainAgent(pm), agents: agents.map(plainAgent) } });
-    if (first) load();
+    if (first) check();
     if (started) onHome();
     return true;
   }
@@ -423,7 +426,7 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
 
   function connected() {
     set({ connected: true });
-    if (state.read().active) load();
+    if (state.read().active) check();
   }
 
   return {

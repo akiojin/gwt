@@ -1,4 +1,3 @@
-import { ultrafastUnavailableReason } from "../launch-controls.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -11,7 +10,6 @@ import * as uiContent from "../ui-content.js";
 import { renderHookCenterPanel, hookRepairUnavailableReason } from "../hook-center-panel.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "../first-run-setup.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "../supported-agents.js";
-import { shortIdentifier } from "../time-format.js";
 
 const source = readFileSync(new URL("../settings-surface.js", import.meta.url), "utf8");
 const toolChoices = {
@@ -44,7 +42,7 @@ function selectValue(control, value) {
 function load(name, bindings = {}) {
   if (name === "renderIssuesSettingsPanel") bindings = { ...bindings,
     settingsRow: load("settingsRow"), settingsSwitch: load("settingsSwitch"), projectCapacityNote: load("projectCapacityNote") };
-  bindings = { AUTOMATIC_REPORTS_NOTE, setControlExplanation, shortIdentifier, ultrafastUnavailableReason, ...bindings };
+  bindings = { AUTOMATIC_REPORTS_NOTE, setControlExplanation, ...bindings };
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing ${name}`);
   const open = source.indexOf("{", source.indexOf(")", start));
@@ -57,33 +55,29 @@ function load(name, bindings = {}) {
   return Function(...Object.keys(bindings), `return (${source.slice(start, end)})`)(...Object.values(bindings));
 }
 
-test("Settings entry points reuse only the requested surface owner", () => {
-  const { document, CustomEvent } = parseHTML('<html><body><div id="normal"></div><div id="pm"></div></body></html>');
-  const normal = document.getElementById("normal"), pm = document.getElementById("pm");
-  for (const body of [normal, pm]) {
-    body.dataset.settingsProjectRoot = "/A";
-    body.hidden = true;
-  }
-  pm.dataset.surfaceOwner = "pm";
+test("Settings entry points reuse the open settings, or remember the section for the one that opens", () => {
+  const { document, CustomEvent } = parseHTML('<html><body><div id="normal"></div></body></html>');
+  const normal = document.getElementById("normal");
+  normal.dataset.settingsProjectRoot = "/A";
+  normal.hidden = true;
   const selected = [], focused = [], pending = [];
   load("installSettingsOpenHandler", { switchSettingsTab: (body, target) => {
     assert.equal(body.hidden, false, "reveal the surface before focusing its section");
     selected.push([body.id, target]);
   } })({
-    document, onOpenAgents: () => focused.push(["agents"]), settingsWindowBodies: new Set([normal, pm]), activeProjectTab: () => ({ project_root: "/A" }),
-    focusOrSpawnPreset: (...args) => {
-      focused.push(args);
-      (args[1].surfaceOwner === "pm" ? pm : normal).hidden = false;
-    }, setPendingTarget: (...args) => pending.push(args),
+    document, settingsWindowBodies: new Set([normal]), activeProjectTab: () => ({ project_root: "/A" }),
+    focusOrSpawnPreset: (...args) => { focused.push(args); normal.hidden = false; },
+    setPendingTarget: (...args) => pending.push(args),
   });
-  document.dispatchEvent(new CustomEvent("settings:open", { detail: { target: "project-manager", surface_owner: "pm" } }));
-  document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "issues" } }));
-  assert.deepEqual(selected, [["normal", "issues"]]);
-  assert.deepEqual(focused, [["agents"], ["settings", { surfaceOwner: null }]]);
-  pm.remove();
-  document.dispatchEvent(new CustomEvent("settings:open", { detail: { target: "project-manager", surface_owner: "pm" } }));
+  const open = detail => document.dispatchEvent(new CustomEvent("settings:open", { detail }));
+  open({ target: "pm" });
+  open({ section: "issues" });
+  assert.deepEqual(selected, [["normal", "pm"], ["normal", "issues"]]);
   assert.deepEqual(pending, []);
-  assert.deepEqual(focused.at(-1), ["agents"]);
+  normal.remove();
+  open({ target: "pm" });
+  assert.deepEqual(pending, [["pm", null]]);
+  assert.deepEqual(focused.at(-1), ["settings", { surfaceOwner: null }]);
 });
 
 test("Reopening an existing Settings window on General reloads CLI update preferences", () => {
@@ -398,160 +392,4 @@ test("failed update preference save restores the last authoritative toggle value
   assert.equal(toggle.checked, true, "failed OFF must not look saved");
   assert.equal(state.auto_apply_updates, true);
   assert.match(readFileSync(new URL("../app.js", import.meta.url), "utf8"), /case "system_settings_error":\s*applyGlobalUpdateSettings\(event\)/);
-});
-
-
-test("shared member tuning preserves custom values and target revision without candidate writes", () => {
-  const { document, Event } = parseHTML('<section></section>');
-  const panel = document.querySelector('section'), edits = [];
-  const target = { canonical: { role: 'implementation', member_id: 'm', agent_id: 'claude', revision: 'exact-token' }, draft: { agent_id: 'claude', model: 'opusplan', reasoning: 'custom-effort' }, status: 'saved' };
-  load('renderMemberTuningControls')(panel, { target, choices: toolChoices.agents, onEdit: (...args) => edits.push(args) });
-  const model = panel.querySelector('[data-member-tuning-field="model"]');
-  assert.equal(model.value, 'opusplan');
-  assert.ok(model.parentElement.querySelector('datalist option[value=haiku]'), 'roster tuning choices use the shared list projection');
-  assert.equal(model.parentElement.querySelector('datalist option[value=haiku]').label, 'Haiku');
-  assert.equal(panel.querySelector('[data-member-tuning-field="reasoning"]').value, 'custom-effort');
-  assert.equal(panel.querySelector('[data-member-tuning-field="agent_id"]').disabled, false);
-  model.value = 'unlisted'; model.dispatchEvent(new Event('input'));
-  assert.deepEqual(edits[0], [{ model: 'unlisted' }, { composing: false }]);
-  assert.equal(panel.querySelector('[data-profile-field]'), null);
-  // Issue #8515: the revision is shortened; the exact token stays on hover.
-  assert.equal(panel.querySelector('[data-member-tuning-revision]').title, 'exact-token');
-  assert.doesNotMatch(panel.textContent, /exact-token/);
-});
-
-test("implementation execution controls preserve inheritance and offer no Permissions choice", () => {
-  const { document, Event } = parseHTML('<section></section>');
-  const panel = document.querySelector('section'), edits = [], navigations = [], commands = [];
-  document.addEventListener('settings:open', event => navigations.push(event.detail));
-  document.addEventListener('op:command', event => commands.push(event.detail));
-  const target = { canonical: { role: 'implementation', member_id: 'm', revision: 'r1' },
-    draft: { agent_id: 'codex', model: null, reasoning: null, runtime_target: null }, status: 'saved' };
-  const render = () => load('renderMemberTuningControls')(panel, { target, choices: toolChoices, onEdit: patch => edits.push(patch) });
-  render();
-  const tool = panel.querySelector('[data-member-tuning-field="agent_id"]');
-  const runtime = panel.querySelector('[data-member-tuning-field="runtime_target"]');
-  const support = panel.querySelector('[data-permissions-support]');
-  assert.equal(tool.tagName, 'SELECT'); assert.equal(tool.disabled, false);
-  assert.deepEqual([...tool.options].map(option => option.value), toolChoices.agents.map(agent => agent.id));
-  assert.equal(runtime.value, '');
-  // #4777: no launch reads an agent's own Permissions, so none is offered.
-  assert.equal(panel.querySelectorAll('[data-member-tuning-field="skip_permissions"]').length, 0);
-  assert.doesNotMatch(panel.textContent, /Permissions/);
-  assert.equal(support.hidden, true);
-  selectValue(runtime, 'Docker'); runtime.dispatchEvent(new Event('change'));
-  selectValue(tool, 'claude'); tool.dispatchEvent(new Event('change'));
-  assert.deepEqual(edits, [{ runtime_target: 'Docker' }, { agent_id: 'claude' }]);
-  target.draft = { ...target.draft, agent_id: 'custom', runtime_target: 'Docker' }; render();
-  assert.equal(panel.querySelector('[data-member-tuning-field="runtime_target"]'), runtime);
-  // A tool that cannot skip prompts is refused for new, undelivered Issue work.
-  assert.equal(support.hidden, false);
-  assert.equal(support.textContent,
-    'This tool does not support skipping permission prompts, so a new session cannot start undelivered work on an Issue with it.');
-  assert.doesNotMatch(panel.textContent, /prompt-free/);
-  const model = panel.querySelector('[data-member-tuning-field="model"]');
-  model.dispatchEvent(new Event('compositionstart')); edits.length = 0;
-  selectValue(tool, 'claude'); tool.dispatchEvent(new Event('change'));
-  model.dispatchEvent(new Event('compositionend'));
-  assert.deepEqual(edits, [{ agent_id: 'claude' }], 'a provider change retires the previous model composition');
-  panel.querySelector('[data-action="manage-tools"]').click();
-  assert.deepEqual(navigations, [{ target: 'supported-agents' }]);
-  const signIn = panel.querySelector('[data-action="sign-in-shell"]');
-  assert.ok(signIn, 'member settings provide the existing shell route for native sign-in');
-  signIn.click();
-  assert.deepEqual(commands, [{ id: 'spawn-shell' }]);
-  assert.deepEqual(edits, [{ agent_id: 'claude' }], 'navigation never changes settings or sends a command');
-  panel.remove(); signIn.click();
-  assert.equal(commands.length, 1, 'a detached editor cannot open a shell');
-});
-
-test("Codex shared tuning keeps catalog order without treating unlisted models as unsupported", () => {
-  const { document, Event } = parseHTML('<section></section>');
-  const panel = document.querySelector('section'), edits = [];
-  const target = { canonical: { role: 'implementation', member_id: 'm-codex', agent_id: 'codex', revision: 'core-token' },
-    draft: { agent_id: 'codex', model: 'retired-model', reasoning: 'high' }, status: 'saved' };
-  const render = () => load('renderMemberTuningControls')(panel, { target, choices: toolChoices.agents,
-    onEdit: (...args) => edits.push(args) });
-  render();
-  const model = panel.querySelector('[data-member-tuning-field="model"]');
-  assert.deepEqual([...model.parentElement.querySelectorAll('datalist option')].map(option => ({ value: option.value, label: option.label })),
-    toolChoices.agents[0].models.map(({ value, label }) => ({ value, label })));
-  assert.equal(model.value, 'retired-model');
-  const notice = panel.querySelector('[data-model-unavailable]');
-  assert.equal(notice.hidden, false);
-  assert.equal(notice.textContent,
-    'Model retired-model is not listed in the current Codex catalog. Your value is kept and not replaced; an unlisted model may still be supported.');
-  assert.deepEqual(edits, [], 'catalog refresh must not replace a saved model');
-  model.value = 'gpt-6-luna'; model.dispatchEvent(new Event('input'));
-  assert.deepEqual(edits, [[{ model: 'gpt-6-luna' }, { composing: false }]], 'edits keep the model id, not its display label');
-  target.draft.model = 'gpt-6-luna'; render();
-  assert.equal(notice.hidden, true, 'choosing a listed model clears the notice');
-});
-
-test("Codex shared tuning warns about a saved model even when the public catalog is empty", () => {
-  const { document } = parseHTML('<section></section>');
-  const choices = structuredClone(toolChoices);
-  choices.agents.find(agent => agent.id === 'codex').models = [];
-  const panel = document.querySelector('section');
-  const target = { canonical: { role: 'implementation', member_id: 'm-codex', agent_id: 'codex', revision: 'core-token' },
-    draft: { agent_id: 'codex', model: 'retired-model', reasoning: 'high' }, status: 'saved' };
-  load('renderMemberTuningControls')(panel, { target, choices, onEdit: () => assert.fail('render must not write tuning') });
-  assert.equal(panel.querySelector('[data-member-tuning-field="model"]').value, 'retired-model');
-  assert.equal(panel.querySelector('[data-model-unavailable]').hidden, false);
-  assert.match(panel.querySelector('[data-model-unavailable]').textContent, /retired-model/);
-  assert.match(panel.querySelector('[data-model-unavailable]').textContent, /an unlisted model may still be supported/);
-});
-
-test("shared tuning reports catalog failure and retries without changing either role's draft", () => {
-  for (const role of ['implementation', 'pm']) {
-    const { document, Event } = parseHTML('<section></section>'), host = document.querySelector('section');
-    const choices = structuredClone(toolChoices), edits = [];
-    choices.agents[0].model_catalog_warning = 'The live Codex model catalog is unavailable. Saved values are kept.';
-    const target = { canonical: { role, member_id: 'member', revision: 'r1' },
-      draft: { agent_id: 'codex', model: 'private-draft', reasoning: 'high' }, status: 'editing' };
-    let retries = 0;
-    const options = { target, choices, onEdit: patch => edits.push(patch), onReloadCatalog: () => retries++ };
-    const render = load('renderMemberTuningControls'); render(host, options);
-    const input = host.querySelector('[data-member-tuning-field="model"]');
-    input.dispatchEvent(new Event('compositionstart')); edits.length = 0;
-    const status = host.querySelector('[data-model-catalog-status]');
-    assert.equal(status?.getAttribute('role'), 'status');
-    assert.match(status.textContent, /live Codex model catalog is unavailable/);
-    const retry = host.querySelector('[data-action="retry-model-catalog"]');
-    assert.equal(retry.classList.contains('wizard-button'), true);
-    retry.click(); assert.equal(retries, 1); assert.deepEqual(edits, []);
-    delete choices.agents[0].model_catalog_warning; render(host, options);
-    assert.equal(host.querySelector('[data-member-tuning-field="model"]'), input);
-    assert.equal(input.value, 'private-draft'); assert.equal(input.memberComposing, true);
-    assert.equal(status.hidden, true); assert.equal(retry.hidden, true); assert.deepEqual(edits, []);
-  }
-});
-
-test("retired shared tuning inputs cannot finish another member's composition", async () => {
-  const { createMemberTuningModel } = await import('../agent-activity-model.js');
-  const { document, Event } = parseHTML('<section></section>'), host = document.querySelector('section'), sent = [];
-  const c = createMemberTuningModel('project', { onSave: request => sent.push(request) });
-  for (const member_id of ['a', 'b']) c.applyTuningSnapshot({ project_key: 'project', role: 'implementation', member_id, agent_id: 'codex', revision: member_id, model: member_id });
-  const render = memberId => load('renderMemberTuningControls')(host, { target: c.model.read().targets[`implementation:${memberId}`], onEdit: (patch, options) => c.editTuning('implementation', memberId, patch, options) });
-  render('a'); const old = host.querySelector('[data-member-tuning-field="model"]');
-  old.dispatchEvent(new Event('compositionstart')); old.value = 'unfinished a'; old.dispatchEvent(new Event('input'));
-  render('b'); old.dispatchEvent(new Event('compositionend')); old.dispatchEvent(new Event('input'));
-  assert.equal(sent.length, 0, 'retired composition must save neither member');
-  assert.equal(c.model.read().targets['implementation:a'].draft.model, 'unfinished a');
-  assert.equal(c.model.read().targets['implementation:b'].draft.model, 'b');
-  const current = host.querySelector('[data-member-tuning-field="model"]'); current.value = 'proper b'; current.dispatchEvent(new Event('input'));
-  assert.equal(sent[0].action.member_id, 'b'); assert.equal(sent[0].action.model, 'proper b');
-  render('a'); const restored = host.querySelector('[data-member-tuning-field="model"]');
-  assert.equal(restored.value, 'unfinished a'); restored.value = 'proper a'; restored.dispatchEvent(new Event('input'));
-  assert.equal(sent[1].action.member_id, 'a'); assert.equal(sent[1].action.model, 'proper a');
-});
-
-test("legacy PM Settings target opens Agents and never creates a PM tab", () => {
-  const { document, CustomEvent } = parseHTML('<div></div>'); const opened = [];
-  load("installSettingsOpenHandler", { switchSettingsTab: () => assert.fail("no PM tab") })({
-    document, settingsWindowBodies: new Set(), activeProjectTab: () => null,
-    focusOrSpawnPreset: preset => opened.push(preset), setPendingTarget: () => assert.fail("no pending PM tab") });
-  document.dispatchEvent(new CustomEvent("settings:open", { detail: { target: "project-manager" } }));
-  assert.deepEqual(opened, ["agents"]);
-  assert.doesNotMatch(source, /buildSettingsTab\(\s*"project-manager"/);
 });

@@ -100,7 +100,7 @@ export function IssuePanels({ failures = [], ended = [], idle = [], next = [], w
         <section className="monitor-panel" aria-label="Free agents">
           <h3>Free agents<span>{idle.length}</span></h3>
           <div className="monitor-idle">{idle.map(agent => (
-            <button key={agent.id} type="button" data-member-id={agent.id} title={`View ${agent.name} in Agents`}
+            <button key={agent.id} type="button" data-member-id={agent.id} title={`View ${agent.name} in Agent history`}
               onClick={() => onSelectMember(agent.id)}><AgentAvatar {...agent.avatar} />{agent.name}</button>
           ))}</div>
         </section>
