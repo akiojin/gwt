@@ -23,7 +23,7 @@ use std::{
 };
 
 use fs2::FileExt;
-use gwt_config::{BoardProviderKind, ProjectBoardConfig, Settings};
+use gwt_config::Settings;
 use gwt_core::{
     coordination::{self, BoardEntry},
     timestamp::UtcTimestamp,
@@ -75,8 +75,6 @@ pub enum Reason {
     CategoryMissing,
     /// The project has no GitHub repository, so its Board stays local.
     NoRepository,
-    /// The Board is still served by Slack or Teams.
-    OtherProvider,
     /// GitHub answered something unexpected; retried by itself.
     RemoteError,
     /// This machine could not store the Board.
@@ -93,7 +91,6 @@ impl Reason {
             Self::DiscussionsDisabled => "discussions_disabled",
             Self::CategoryMissing => "category_missing",
             Self::NoRepository => "no_repository",
-            Self::OtherProvider => "other_provider",
             Self::RemoteError => "remote_error",
             Self::LocalError => "local_error",
         }
@@ -220,11 +217,6 @@ fn target(root: &Path) -> Option<Result<Target, Reason>> {
     let settings = Settings::load().ok()?;
     if !settings.board.discussions.enabled {
         return None;
-    }
-    let project =
-        ProjectBoardConfig::load_from_work_dir(&gwt_core::paths::gwt_repo_local_work_dir(root));
-    if project.provider.unwrap_or(settings.board.provider) != BoardProviderKind::Local {
-        return Some(Err(Reason::OtherProvider));
     }
     let repository = gwt_core::repo_hash::repository_local_origin(root)
         .and_then(|origin| crate::issue_monitor_worker::parse_github_remote_url(&origin));
