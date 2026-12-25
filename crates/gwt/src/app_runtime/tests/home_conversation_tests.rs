@@ -282,7 +282,7 @@ fn a_read_that_names_a_project_returns_that_project_alone() {
             .collect()
     };
     assert_eq!(read(None).len(), 2);
-    assert_eq!(read(Some(&two)), [two.clone()]);
+    assert_eq!(read(Some(&two)), std::slice::from_ref(&two));
     assert!(read(Some("ffffffffffffffff")).is_empty());
 }
 
