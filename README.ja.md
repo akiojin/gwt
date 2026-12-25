@@ -1755,6 +1755,22 @@ Task を作成したり、指示権限・実行権限を付与したりする操
 PM は pending source を読んでから既存の `decompose` / `classify_non_task` を使い、
 質問を実行 Task にしません。
 
+Request Task は、自分の複数のマシンで共有できます。既定は無効です。空の非公開
+リポジトリ（自分だけが読める git リモートなら何でも可）を用意し、すべてのマシンの
+`~/.gwt/config.toml` に同じアドレスを書きます。
+
+```toml
+[task_sharing]
+remote = "https://github.com/<you>/<private-repository>.git"
+```
+
+各マシンは、Request Task の題名、目的、完了条件、状態、担当、Issue 番号を、変わった時だけ
+1 分に 1 回まで送ります。元の発言と変更の履歴はマシンの外へ出ません。GitHub のリポジトリは、
+非公開であると GitHub で確認できる間だけ使います。PM は `selector:{kind:"shared"}` で
+ほかのマシンの Task を読み、`pm.request_tasks.request_change` で変更を頼みます。Task を持つ
+マシンが 1 回だけ適用し、読んだ後に変わっていた時は断ります。
+`pm.request_tasks.sync` はすぐに共有します。
+
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
 `decompose` で Task にします。今後の回答言語は常設指示の規則に従って扱い、
