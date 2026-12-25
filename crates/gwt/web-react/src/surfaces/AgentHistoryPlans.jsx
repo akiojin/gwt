@@ -42,8 +42,8 @@ function issueLabel(item) {
 }
 
 // One row per recorded session, newest first. A fact the session did not
-// record is named instead of left blank: the model falls back to the
-// execution environment's own, then to the tool's default.
+// record is named instead of left blank. A launch records the model it chose,
+// so a session without one started on the tool's default (Issue #4777).
 export function historyRows(members = []) {
   return members.flatMap(member => (member.history || []).map(item => ({
     key: item.session_id,
@@ -53,7 +53,7 @@ export function historyRows(members = []) {
     issueNumber: item.issue_number || null,
     environment: item.environment
       || (item.provider ? `${item.provider} (not registered as an execution environment)` : "Unknown"),
-    model: item.model || item.environment_model || TOOL_DEFAULT,
+    model: item.model || TOOL_DEFAULT,
     reasoning: item.reasoning || TOOL_DEFAULT,
     result: RESULT_LABELS[item.result] || item.result || "Unknown",
     startedAt: item.started_at,
@@ -138,7 +138,8 @@ function HistoryPlans({ store, onAssign, onOpenIssue }) {
       <section className="agent-history">
         <h3>Agent history</h3>
         <p className="roster-description">
-          Every session in this project, newest first, with the execution environment, model and reasoning it started with.
+          Every session in this project, newest first, with the model and reasoning recorded when it started.
+          {" "}Execution environment is the one this project uses for the session's tool now.
         </p>
         {history.length === 0 ? (
           <p className="agent-history__empty">No sessions are recorded for this project yet.</p>

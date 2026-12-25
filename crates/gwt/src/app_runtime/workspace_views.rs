@@ -4988,8 +4988,6 @@ fn agent_roster_view_from_snapshot(
             model: session.model.clone(),
             reasoning: session.reasoning_level.clone(),
             environment: environment.map(|environment| environment.name.clone()),
-            environment_model: environment
-                .and_then(|environment| environment.runtime.model.clone()),
             issue_number: session.linked_issue_number,
             title,
             result: Some(format!("{:?}", session.status)),
@@ -8048,16 +8046,14 @@ mod bounded_cache_merge_tests {
         let recorded = history(codex);
         assert_eq!(recorded["reasoning"], "high");
         assert_eq!(recorded["environment"], "Codex pool");
-        assert_eq!(recorded["environment_model"], "environment-model");
         assert!(
-            recorded["model"].is_null(),
-            "the environment's model never rewrites the session's recorded model"
+            recorded["model"].is_null() && !recorded.to_string().contains("environment-model"),
+            "Issue #4777 AC-HIST1: a model saved on the environment is not the session's own"
         );
         // A tool with no registered environment stays unknown.
         let unknown = history(unregistered);
         assert!(unknown["reasoning"].is_null());
         assert!(unknown["environment"].is_null());
-        assert!(unknown["environment_model"].is_null());
     }
 
     #[test]

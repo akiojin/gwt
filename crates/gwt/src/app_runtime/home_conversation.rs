@@ -457,6 +457,46 @@ pub(super) fn store_home_attachments(
 mod tests {
     use super::*;
 
+    /// The PM works in `pm/runtime`, so what it is told must open from there.
+    #[test]
+    fn home_attachments_reach_a_pm_that_works_beside_its_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&temp.path().join("repo"));
+        std::fs::create_dir_all(&worktree).unwrap();
+        let runtime = gwt::pm_registry::ensure_pm_runtime_dir_for_pm_worktree(&worktree).unwrap();
+        let uploads = crate::attachment_upload::AttachmentUploadStore::new(temp.path().into());
+        let (upload_id, path) = uploads.allocate_path();
+        std::fs::write(&path, b"PM evidence").unwrap();
+        uploads
+            .insert(
+                upload_id.clone(),
+                crate::attachment_upload::UploadedAttachment {
+                    path,
+                    filename: "evidence.txt".into(),
+                    mime_type: None,
+                    size: 11,
+                },
+            )
+            .unwrap();
+        let file = gwt::FileAttachment::Uploaded {
+            upload_id,
+            filename: "evidence.txt".into(),
+            mime_type: None,
+            size: 11,
+        };
+        let stored = store_home_attachments(&worktree, &uploads, &[file]).unwrap();
+        let [(Some(storage_path), agent_path)] = stored.as_slice() else {
+            panic!("one stored attachment: {stored:?}");
+        };
+        assert!(storage_path.starts_with(worktree.join(".gwt/drop-files")));
+        assert!(Path::new(agent_path).is_absolute(), "{agent_path}");
+        assert_eq!(
+            std::fs::read(runtime.join(agent_path)).unwrap(),
+            b"PM evidence"
+        );
+    }
+
     #[test]
     fn home_attachments_stage_uploaded_bytes_in_the_pm_worktree() {
         let temp = tempfile::tempdir().unwrap();

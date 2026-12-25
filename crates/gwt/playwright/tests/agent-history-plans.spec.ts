@@ -12,6 +12,9 @@ import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embe
 const errors = new WeakMap<Page, string[]>();
 
 test.describe("Agent history and planned assignments", () => {
+  // Times follow the reader's own clock, so the reader's timezone is fixed here.
+  test.use({ timezoneId: "UTC" });
+
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 900 } });
   test.beforeEach(async ({ page }, info) => {
     const captured: string[] = [];
@@ -52,10 +55,11 @@ test.describe("Agent history and planned assignments", () => {
     // Newest first, across members.
     await expect(rows.nth(0).locator("td")).toHaveText(
       ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 10:00"]);
-    // The Project Manager's row is listed and its model is never a dash.
+    // The Project Manager's row is listed. A model saved on its environment is
+    // not the session's own (Issue #4777 AC-HIST1), and it is never a dash.
     await expect(rows.nth(1)).toHaveAttribute("data-role", "pm");
     await expect(rows.nth(1).locator("td")).toHaveText(
-      ["HikariPM", "Project Manager", "Claude pool", "claude-opus", "Tool default", "Running", "2026-11-20 09:00"]);
+      ["HikariPM", "Project Manager", "Claude pool", "Tool default", "Tool default", "Running", "2026-11-20 09:00"]);
     await expect(rows.nth(2).locator("td")).toHaveText(
       ["Oda", "#7047", "codex (not registered as an execution environment)", "Tool default", "Tool default", "Stopped", "2026-11-19 10:00"]);
     await expect(history).toBeVisible();

@@ -482,6 +482,26 @@ fn consecutive_refusals_back_off_exponentially_up_to_the_cap() {
 }
 
 #[test]
+fn an_unmeasured_refusal_waits_for_the_later_reset_it_named() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ledger = BudgetLedger::at(dir.path());
+    let named = |reset_at| RateLimitBlock {
+        reset_at,
+        ..secondary_refusal(at(0))
+    };
+    let effective = ledger.record_block(&named(at(1800)), at(0));
+    assert_eq!(effective.retry_after_secs(at(0)), 1800);
+
+    ledger.clear_block(GitHubQuota::GraphQl);
+    let effective = ledger.record_block(&named(at(17)), at(0));
+    assert_eq!(
+        effective.retry_after_secs(at(0)),
+        60,
+        "a short hint never shortens the schedule"
+    );
+}
+
+#[test]
 fn a_measured_primary_exhaustion_keeps_its_probed_reset() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ledger = BudgetLedger::at(dir.path());

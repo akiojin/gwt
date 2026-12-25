@@ -35,7 +35,7 @@ const ICONS = {
 
 function Entry({ entry, onActivate }) {
   const expanded = entry.expanded;
-  const icon = entry.avatar || entry.place === "head" ? null : ICONS[entry.icon];
+  const icon = entry.avatar ? null : ICONS[entry.icon];
   return (
     <button
       type="button"

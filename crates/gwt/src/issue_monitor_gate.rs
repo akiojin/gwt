@@ -608,17 +608,11 @@ pub fn closed_gate_inputs(
             };
             let unpassed: Vec<String> = required_checks
                 .iter()
-                .filter_map(|required| {
-                    let state = items
-                        .iter()
-                        .find(|item| ci_item_name(item) == Some(required.as_str()))
-                        .map(ci_item_state);
-                    match state {
-                        Some(CiItemState::Success) => None,
-                        Some(CiItemState::Failed) => Some(format!("{required} (failed)")),
-                        Some(CiItemState::Pending) => Some(format!("{required} (pending)")),
-                        None => Some(format!("{required} (not reported)")),
-                    }
+                .filter_map(|required| match required_check_state(&items, required) {
+                    Some(CiItemState::Success) => None,
+                    Some(CiItemState::Failed) => Some(format!("{required} (failed)")),
+                    Some(CiItemState::Pending) => Some(format!("{required} (pending)")),
+                    None => Some(format!("{required} (not reported)")),
                 })
                 .collect();
             if !unpassed.is_empty() {
@@ -668,6 +662,7 @@ pub fn unmergeable_reason(
 /// `required_checks` into a [`CiOutcome`] (SPEC #3200 T-073/FR-009). Fail-closed:
 ///
 /// - empty `required_checks` ⇒ `Vacuous` (nothing actually gates),
+/// - several items for one required check ⇒ the worst of them counts,
 /// - any required check absent or not COMPLETED ⇒ `Pending`,
 /// - any required check COMPLETED with a non-success conclusion ⇒ `Failed`,
 /// - an unparseable rollup ⇒ `Pending` (never a pass),
@@ -683,17 +678,11 @@ pub fn classify_ci_rollup(rollup_json: &str, required_checks: &[String]) -> CiOu
 
     let mut passed = Vec::new();
     for required in required_checks {
-        let Some(item) = items
-            .iter()
-            .find(|item| ci_item_name(item) == Some(required.as_str()))
-        else {
-            // Required check has not been reported yet ⇒ still pending.
-            return CiOutcome::Pending;
-        };
-        match ci_item_state(item) {
-            CiItemState::Success => passed.push(required.clone()),
-            CiItemState::Failed => return CiOutcome::Failed,
-            CiItemState::Pending => return CiOutcome::Pending,
+        match required_check_state(&items, required) {
+            Some(CiItemState::Success) => passed.push(required.clone()),
+            Some(CiItemState::Failed) => return CiOutcome::Failed,
+            // Not reported yet ⇒ still pending.
+            Some(CiItemState::Pending) | None => return CiOutcome::Pending,
         }
     }
     CiOutcome::Success {
@@ -705,6 +694,27 @@ enum CiItemState {
     Success,
     Failed,
     Pending,
+}
+
+/// The state of one required check across every rollup item with its name.
+/// GitHub can report several runs of one check for a head, in any order, so a
+/// single failed or unfinished run keeps the check from passing. `None` when
+/// the check has not been reported.
+fn required_check_state(items: &[serde_json::Value], required: &str) -> Option<CiItemState> {
+    let mut state = None;
+    for item in items
+        .iter()
+        .filter(|item| ci_item_name(item) == Some(required))
+    {
+        match ci_item_state(item) {
+            CiItemState::Failed => return Some(CiItemState::Failed),
+            CiItemState::Pending => state = Some(CiItemState::Pending),
+            CiItemState::Success => {
+                state.get_or_insert(CiItemState::Success);
+            }
+        }
+    }
+    state
 }
 
 /// The check name for a rollup item: `name` for a CheckRun, `context` for a
@@ -1300,6 +1310,56 @@ mod tests {
             assert_eq!(
                 classify_ci_rollup(rollup, &req(&["build"])),
                 CiOutcome::Failed
+            );
+        }
+
+        /// GitHub returns concurrent runs of one check in no fixed order.
+        #[test]
+        fn a_required_check_reported_twice_passes_only_when_every_run_passed() {
+            let run = |status: &str, conclusion: &str| {
+                serde_json::json!({"__typename": "CheckRun", "name": "build",
+                    "status": status, "conclusion": conclusion})
+            };
+            let passed = run("COMPLETED", "SUCCESS");
+            for (other, outcome, closed) in [
+                (
+                    run("COMPLETED", "FAILURE"),
+                    CiOutcome::Failed,
+                    "build (failed)",
+                ),
+                (
+                    run("IN_PROGRESS", ""),
+                    CiOutcome::Pending,
+                    "build (pending)",
+                ),
+            ] {
+                for rollup in [
+                    serde_json::json!([passed, other]),
+                    serde_json::json!([other, passed]),
+                ] {
+                    let rollup = rollup.to_string();
+                    assert_eq!(classify_ci_rollup(&rollup, &req(&["build"])), outcome);
+                    let inputs = AutonomousGateInputs {
+                        branch_protection: BranchProtectionStatus::Verified {
+                            required_checks: req(&["build"]),
+                        },
+                        ..all_pass_inputs()
+                    };
+                    let reasons = closed_gate_inputs(&inputs, &rollup, "develop");
+                    assert!(
+                        reasons.iter().any(|reason| reason.contains(closed)),
+                        "{reasons:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                classify_ci_rollup(
+                    &serde_json::json!([passed, passed]).to_string(),
+                    &req(&["build"])
+                ),
+                CiOutcome::Success {
+                    passed_checks: req(&["build"])
+                }
             );
         }
 

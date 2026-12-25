@@ -95,6 +95,8 @@ test.describe("Environment variable sets", () => {
   });
 
   test("the whole screen scrolls as one and never sideways", async ({ page }) => {
+    // Lower than the content, whatever the number of variables.
+    await page.setViewportSize({ width: 1440, height: 480 });
     await installEmbeddedRoutes(page);
     await installProfileBackend(page);
     await page.goto(APP_URL);

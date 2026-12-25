@@ -4109,6 +4109,16 @@ summary.profile-group-title:focus-visible {
   }
 }
 
+/* The cards rest above the footer, and above the composer of a screen that has
+   one: they never cover what sends a message. */
+@supports (anchor-name: --notice-foot) {
+  .app-foot { anchor-name: --notice-foot; }
+  :is(.board-composer-bar, .pm-chat__composer, .gwt-home__composer) { anchor-name: --notice-composer; }
+  .operator-notice-stack {
+    bottom: calc(anchor(--notice-composer top, anchor(--notice-foot top, 0px)) + var(--space-4));
+  }
+}
+
 /* SPEC #3206 — the transient cards of the bottom-right stack
    (notification-toast-center FR-027). The whole card is clickable for the
    jump-to action; data-level carries the severity. */
@@ -4987,8 +4997,9 @@ summary.profile-group-title:focus-visible {
   .logs-scope { flex: 1 0 100%; }
   .logs-level { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; }
   .logs-level button { flex: none; }
-  .logs-process-kind-select { flex: 1 1 0; }
-  .logs-search-input { flex: 1 1 0; max-width: none; }
+  /* The search has a row of its own, so neither it nor the process cuts its text. */
+  .logs-process-kind-select { flex: 1 1 auto; }
+  .logs-search-input { order: 1; flex: 1 1 100%; max-width: none; }
   .logs-entry-main { grid-template-columns: auto auto minmax(0, 1fr); padding-inline: var(--space-3); }
   .logs-entry-source { text-align: right; }
   .logs-entry-text { grid-column: 1 / -1; }
