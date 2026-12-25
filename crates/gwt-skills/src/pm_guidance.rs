@@ -1193,7 +1193,13 @@ You own the backlog for its whole life, not just at creation.
 - Update a plain Issue with `issue.edit`: `params.number` plus any of
   `params.title`, `params.body`, `params.labels` — only the fields you
   pass are updated. `params.body` replaces the whole body, so read it
-  with `issue.view` first and write it back in full. `issue.edit`
+  with `issue.view` first and write it back in full. To change one place,
+  pass `params.body_replace` `{"old": "...", "new": "..."}` instead: the
+  passage must stand in the body exactly once. With either one, always pass
+  the `body_version` that `issue.view` showed as
+  `params.expected_body_version`. When somebody changed the body since, the
+  answer is `conflict` and nothing is written: read it again and redo your
+  change on that text. `issue.edit`
   refuses a body update on a SPEC Issue and points you at
   `issue.spec.edit`; title and labels stay editable either way. The
   `auto-merge` acceptance-block guard of `issue.create` applies to the
