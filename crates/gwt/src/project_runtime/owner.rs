@@ -987,6 +987,8 @@ pub(crate) enum OwnerMessage {
         result: Result<(), String>,
     },
     Pane(PaneRuntimeEvent),
+    /// Counted until the owner has handled it, so that its reader can wait.
+    PaneOutput(PaneRuntimeEvent, pane_runtime::WaitingOutput),
     Transport(TransportEvent),
     MonitorWindowSnapshot(mpsc::Sender<Option<crate::IssueMonitorWindowSnapshot>>),
     GuiAttached {
@@ -1810,6 +1812,7 @@ impl OwnerState {
             if !matches!(
                 &message,
                 OwnerMessage::Pane(PaneRuntimeEvent::Output { .. })
+                    | OwnerMessage::PaneOutput(PaneRuntimeEvent::Output { .. }, _)
             ) {
                 next_project_policy_check = std::time::Instant::now();
             }
@@ -2796,6 +2799,7 @@ impl OwnerState {
                     }
                 }
                 OwnerMessage::Pane(event) => self.pane_event(event),
+                OwnerMessage::PaneOutput(event, _waiting) => self.pane_event(event),
                 OwnerMessage::Transport(event) => self.handle_transport_event(event),
                 OwnerMessage::MonitorWindowSnapshot(reply) => {
                     let _ = reply
@@ -3260,13 +3264,16 @@ impl OwnerState {
         let pty = pane.shared_pty();
         let pane = Arc::new(Mutex::new(pane));
         let send = self.sender.clone();
+        let waiting = pane_runtime::OutputWaiting::default();
+        let live = current.clone();
         let output_thread = pane_runtime::spawn_output_thread(
             id.clone(),
             incarnation,
             pane.clone(),
             current.clone(),
             move |event| {
-                let _ = send.send(OwnerMessage::Pane(event));
+                let held = waiting.hold(&event, &live);
+                let _ = send.send(OwnerMessage::PaneOutput(event, held));
             },
         );
         let send = self.sender.clone();
