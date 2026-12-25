@@ -50,7 +50,9 @@ fn forms() -> &'static Mutex<HashMap<String, Opened>> {
 pub fn open(form: RegistrationForm) -> Result<String, String> {
     let ticket = random_value()?;
     let now = unix_now();
-    let mut forms = forms().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut forms = forms()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     forms.retain(|_, opened| {
         now.saturating_sub(opened.opened_at) < REGISTRATION_LIFETIME_SECS
             && opened.form.record_id != form.record_id
@@ -84,10 +86,13 @@ pub fn new_app(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> Re
     let Some(base) = return_base(peer, host) else {
         return page("GitHub App setup", NOT_THIS_COMPUTER);
     };
-    let forms = forms().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(opened) = ticket.and_then(|ticket| forms.get(ticket)).filter(|opened| {
-        unix_now().saturating_sub(opened.opened_at) < REGISTRATION_LIFETIME_SECS
-    }) else {
+    let forms = forms()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(opened) = ticket
+        .and_then(|ticket| forms.get(ticket))
+        .filter(|opened| unix_now().saturating_sub(opened.opened_at) < REGISTRATION_LIFETIME_SECS)
+    else {
         return page(
             "GitHub App setup",
             "This page is no longer valid. Start the setup again from gwt.",

@@ -66,9 +66,10 @@ pub fn get(name: &str) -> Result<Option<String>, String> {
     }
     let unreadable = || "macOS Keychain returned no readable key.".to_string();
     // SAFETY: A successful CopyMatching returns an owned CF reference.
-    let data = unsafe { CFRetained::from_raw(NonNull::new(result.cast_mut()).ok_or_else(unreadable)?) }
-        .downcast::<CFData>()
-        .map_err(|_| unreadable())?;
+    let data =
+        unsafe { CFRetained::from_raw(NonNull::new(result.cast_mut()).ok_or_else(unreadable)?) }
+            .downcast::<CFData>()
+            .map_err(|_| unreadable())?;
     String::from_utf8(data.to_vec())
         .map(Some)
         .map_err(|_| unreadable())

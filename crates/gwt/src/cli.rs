@@ -183,6 +183,8 @@ pub enum CliCommand {
     Pm(pm::PmCommand),
     /// SPEC #2920 FR-006: `gwt open` reads tray lock + opens browser.
     Open(open::OpenArgs),
+    /// `gwtd __internal github-app` — one App setup request on stdin.
+    GithubApp,
     ProjectControl(open::ProjectControlCommand),
     /// SPEC-1942 US-15: `search` JSON operation.
     Search(SearchCommand),
@@ -742,6 +744,13 @@ pub(crate) fn run_collect<E: CliEnv>(
         CliCommand::Perf(inner) => perf::run(env, inner, &mut out)?,
         CliCommand::Pm(inner) => pm::run(env, inner, &mut out)?,
         CliCommand::Open(args) => open::run(env, args, &mut out)?,
+        CliCommand::GithubApp => {
+            let answer =
+                crate::github_apps::worker::answer(&env.read_stdin().map_err(io_as_api_error)?);
+            out.push_str(&serde_json::to_string(&answer).map_err(serde_as_api_error)?);
+            out.push('\n');
+            0
+        }
         CliCommand::ProjectControl(command) => open::run_control(env, command, &mut out)?,
         CliCommand::Search(inner) => search::run(env, inner, &mut out)?,
     };

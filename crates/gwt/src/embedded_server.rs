@@ -33,7 +33,9 @@ use crate::app_runtime::ClientScope;
 #[cfg(test)]
 use crate::DispatchTarget;
 use axum::{
-    extract::{ws::WebSocketUpgrade, DefaultBodyLimit, FromRequest, Query, Request, State},
+    extract::{
+        ws::WebSocketUpgrade, ConnectInfo, DefaultBodyLimit, FromRequest, Query, Request, State,
+    },
     http::{
         header::{AUTHORIZATION, HOST, ORIGIN},
         HeaderMap, StatusCode,
@@ -352,6 +354,17 @@ impl EmbeddedServer {
             // SPEC-2963 Phase 5: OAuth redirect target for remote Board provider
             // sign-in. Completes the flow against the process-global session store.
             .route("/oauth/callback", get(oauth_callback_handler))
+            // github-identity-separation FR-033/FR-035: the setup of an
+            // agent's GitHub App leaves for GitHub here and returns here.
+            .route(gwt::github_apps::web::NEW_PATH, get(github_app_new_handler))
+            .route(
+                gwt::github_apps::web::CREATED_PATH,
+                get(github_app_created_handler),
+            )
+            .route(
+                gwt::github_apps::web::INSTALLED_PATH,
+                get(github_app_installed_handler),
+            )
             .route(
                 "/internal/attachment-upload-token",
                 get(attachment_upload_token_handler),
@@ -649,6 +662,99 @@ async fn oauth_callback_handler(
         Ok(Err(reason)) => oauth_result_page("Sign-in failed", &reason),
         Err(_) => oauth_result_page("Sign-in failed", "Internal error completing sign-in."),
     }
+}
+
+#[derive(Deserialize)]
+struct GithubAppQuery {
+    #[serde(default)]
+    ticket: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    app: Option<String>,
+}
+
+fn host_header(headers: &HeaderMap) -> Option<String> {
+    headers.get(HOST)?.to_str().ok().map(str::to_string)
+}
+
+/// The addresses of these pages hold one-time values, so no page they lead to
+/// learns them and no cache keeps them.
+fn github_app_response(reply: gwt::github_apps::web::Reply) -> Response {
+    use gwt::github_apps::web::Reply;
+    let mut response = match reply {
+        Reply::Page {
+            html,
+            content_security_policy,
+        } => (
+            [("content-security-policy", content_security_policy)],
+            Html(html),
+        )
+            .into_response(),
+        Reply::Redirect(url) => axum::response::Redirect::to(&url).into_response(),
+    };
+    for (name, value) in [
+        ("referrer-policy", "no-referrer"),
+        ("cache-control", "no-store"),
+    ] {
+        response.headers_mut().insert(
+            axum::http::HeaderName::from_static(name),
+            axum::http::HeaderValue::from_static(value),
+        );
+    }
+    response
+}
+
+async fn github_app_new_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<GithubAppQuery>,
+) -> Response {
+    github_app_response(gwt::github_apps::web::new_app(
+        peer,
+        host_header(&headers).as_deref(),
+        query.ticket.as_deref(),
+    ))
+}
+
+/// Runs a page that asks `gwtd` something off the async worker.
+async fn github_app_blocking(
+    page: impl FnOnce() -> gwt::github_apps::web::Reply + Send + 'static,
+) -> Response {
+    match tokio::task::spawn_blocking(page).await {
+        Ok(reply) => github_app_response(reply),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn github_app_created_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<GithubAppQuery>,
+) -> Response {
+    let host = host_header(&headers);
+    github_app_blocking(move || {
+        gwt::github_apps::web::created(peer, host.as_deref(), query.state, query.code, |request| {
+            gwt::github_apps::worker::call(&request)
+        })
+    })
+    .await
+}
+
+async fn github_app_installed_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<GithubAppQuery>,
+) -> Response {
+    let host = host_header(&headers);
+    github_app_blocking(move || {
+        gwt::github_apps::web::installed(peer, host.as_deref(), query.app, |request| {
+            gwt::github_apps::worker::call(&request)
+        })
+    })
+    .await
 }
 
 #[derive(Debug, Serialize)]

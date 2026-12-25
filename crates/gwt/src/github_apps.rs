@@ -321,6 +321,75 @@ fn save(path: &Path, ledger: &AppLedger) -> io::Result<()> {
     gwt_config::atomic::write_atomic(path, &text).map_err(io::Error::other)
 }
 
+/// What the settings screen asks for. Only the person may ask: the PM and the
+/// agents are never offered it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GithubAppsAction {
+    Read,
+    /// Start or continue the setup. The answer names the page to open.
+    SetUp {
+        holder: AppHolder,
+    },
+    /// Ask GitHub again whether the App is ready.
+    Check {
+        holder: AppHolder,
+    },
+    RetryRemoval {
+        record_id: String,
+    },
+    /// The person deleted the registration on GitHub.
+    ConfirmDeleted {
+        record_id: String,
+    },
+    /// The person keeps the registration, which can no longer write.
+    KeepRegistration {
+        record_id: String,
+    },
+}
+
+/// Everyone on this computer who writes to GitHub, with the name shown.
+pub fn known_holders() -> Result<Vec<(AppHolder, String)>, String> {
+    let snapshot =
+        crate::agent_registry::SessionMemberSnapshot::load().map_err(|error| error.to_string())?;
+    let pm = snapshot
+        .dedicated_pm()
+        .map(|member| member.agent_member_id.clone());
+    Ok([
+        (AppHolder::Pm, "pm".to_string()),
+        (AppHolder::Gwtd, "gwtd".to_string()),
+    ]
+    .into_iter()
+    .chain(
+        snapshot
+            .registered_members()
+            .into_iter()
+            .filter(|(member_id, _)| pm.as_ref() != Some(member_id))
+            .map(|(member_id, name)| (AppHolder::Member { member_id }, name)),
+    )
+    .collect())
+}
+
+/// Clear away the Apps of agents that were deleted. Called after a deletion
+/// and when gwt starts; it does nothing on a computer without Apps.
+pub fn follow_deleted_agents() {
+    if !ledger_path().exists() {
+        return;
+    }
+    match crate::agent_registry::SessionMemberSnapshot::load() {
+        Ok(snapshot) => worker::follow_members(
+            snapshot
+                .registered_members()
+                .into_iter()
+                .map(|(member_id, _)| member_id)
+                .collect(),
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "the agents are not known; no GitHub App is removed");
+        }
+    }
+}
+
 /// One holder as the settings screen reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppHolderView {

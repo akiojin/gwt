@@ -34,18 +34,29 @@ pub enum Request {
         repository: String,
     },
     /// GitHub came back from the registration page.
-    Complete { state: String, code: String },
+    Complete {
+        state: String,
+        code: String,
+    },
     Check {
         record_id: String,
         #[serde(default)]
         repository: Option<String>,
     },
     /// Clear away the Apps of agents that are not in `members`.
-    RemoveAbsent { members: BTreeSet<String> },
+    RemoveAbsent {
+        members: BTreeSet<String>,
+    },
     AdvanceDue,
-    Advance { record_id: String },
-    ConfirmDeleted { record_id: String },
-    KeepRegistration { record_id: String },
+    Advance {
+        record_id: String,
+    },
+    ConfirmDeleted {
+        record_id: String,
+    },
+    KeepRegistration {
+        record_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,9 +101,7 @@ pub fn run(engine: &Engine<'_>, request: Request) -> Answer {
         }),
         Request::AdvanceDue => engine.advance_due().map(|()| None),
         Request::Advance { record_id } => engine.advance(&record_id).map(|()| None),
-        Request::ConfirmDeleted { record_id } => {
-            engine.confirm_deleted(&record_id).map(|()| None)
-        }
+        Request::ConfirmDeleted { record_id } => engine.confirm_deleted(&record_id).map(|()| None),
         Request::KeepRegistration { record_id } => {
             engine.keep_registration(&record_id).map(|()| None)
         }

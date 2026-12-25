@@ -252,9 +252,9 @@ impl GitHubApps {
             &format!("/repos/{repository}/installation"),
             Some(&self.jwt(credentials)?),
         ) {
-            Ok(answer) => Installation::read(&answer).map(Some).ok_or_else(|| {
-                GitHubError::new(Some(200), "the installation could not be read")
-            }),
+            Ok(answer) => Installation::read(&answer)
+                .map(Some)
+                .ok_or_else(|| GitHubError::new(Some(200), "the installation could not be read")),
             Err(error) if error.status == Some(404) => Ok(None),
             Err(error) => Err(error),
         }
@@ -299,7 +299,10 @@ impl GitHubApps {
                 &format!("/installation/repositories?per_page={PAGE}&page={page}"),
                 Some(token),
             )?;
-            let rows = answer["repositories"].as_array().cloned().unwrap_or_default();
+            let rows = answer["repositories"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             found.extend(
                 rows.iter()
                     .filter_map(|row| row["full_name"].as_str().map(str::to_string)),

@@ -1293,6 +1293,14 @@ pub enum FrontendEvent {
         #[serde(default)]
         add_permission: bool,
     },
+    /// The agents' own GitHub Apps (github-identity-separation FR-032).
+    /// Response is [`BackendEvent::GithubApps`]. A Hub connection names an
+    /// open project; a project's connection uses its own.
+    GithubApps {
+        action: crate::github_apps::GithubAppsAction,
+        #[serde(default)]
+        project_key: Option<String>,
+    },
     /// Issue #7741: read the execution environments, their accounts, and the
     /// current project's priority list. Response is
     /// [`BackendEvent::ExecutionEnvironments`].
@@ -3433,6 +3441,18 @@ pub enum BackendEvent {
         checks: Vec<crate::setup_checks::SetupCheck>,
         can_continue: bool,
     },
+    /// The agents' GitHub Apps after a request. `open` is the page the browser
+    /// opens next: a path of gwt itself or a GitHub address.
+    GithubApps {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<Box<crate::github_apps::GithubAppsView>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        open: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// A first-run setup request was refused. `message` says why and what to
     /// do instead.
     FirstRunSetupError {
@@ -4286,6 +4306,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "github_apps",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "first_run_setup_error",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -5029,6 +5054,7 @@ impl BackendEvent {
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::SetupChecks { .. } => "setup_checks",
+            BackendEvent::GithubApps { .. } => "github_apps",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
             BackendEvent::ExecutionEnvironments { .. } => "execution_environments",
             BackendEvent::PoolAccountLoginStarted { .. } => "pool_account_login_started",

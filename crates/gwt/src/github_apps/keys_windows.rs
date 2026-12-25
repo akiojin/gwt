@@ -50,14 +50,7 @@ pub fn get(name: &str) -> Result<Option<String>, String> {
     let target = target(name);
     let mut found: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: `target` ends with NUL and `found` is a valid out pointer.
-    match unsafe {
-        CredReadW(
-            PCWSTR(target.as_ptr()),
-            CRED_TYPE_GENERIC,
-            None,
-            &mut found,
-        )
-    } {
+    match unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut found) } {
         Ok(()) => {}
         Err(error) if not_found(&error) => return Ok(None),
         Err(error) => return Err(failed("read", &error)),

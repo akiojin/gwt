@@ -512,6 +512,7 @@ pub fn dispatch<E: CliEnv>(env: &mut E, args: &[String]) -> i32 {
                 }
                 _ => unreachable!("parse_hook_args must return CliCommand::Hook(Run {{..}})"),
             }),
+            Some(crate::github_apps::worker::COMMAND) => Ok(super::CliCommand::GithubApp),
             other => Err(CliParseError::UnknownSubcommand(format!(
                 "__internal {}",
                 other.unwrap_or("")
