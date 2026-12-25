@@ -635,6 +635,27 @@ impl AppRuntime {
         )]
     }
 
+    /// Read off the event loop: the shell list touches the disk, and a
+    /// shortened retention removes old measurement files.
+    pub(super) fn machine_settings_events(
+        &self,
+        client_id: ClientId,
+        change: Option<gwt::machine_settings::MachineSettingsChange>,
+    ) -> Vec<OutboundEvent> {
+        let path = gwt_core::paths::gwt_config_path();
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn(move || {
+            let event = match change {
+                Some(change) => gwt::machine_settings::update_event(&path, &change),
+                None => gwt::machine_settings::get_event(&path),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client_id, event,
+            )]));
+        });
+        Vec::new()
+    }
+
     pub(super) fn autostart_status_events(&self, client_id: ClientId) -> Vec<OutboundEvent> {
         let proxy = self.proxy.clone();
         self.blocking_tasks.spawn(move || {

@@ -143,6 +143,56 @@ fn repository_name(project_root: &Path) -> Option<String> {
     Some(format!("{owner}/{repository}"))
 }
 
+/// What the Branches screen shows and changes of `[worktree_cleanup]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoCleanup {
+    /// The mode of this computer, which a project without its own follows.
+    pub device: WorktreeCleanupMode,
+    /// The mode chosen for this project.
+    pub project: Option<WorktreeCleanupMode>,
+    /// Whether this project can have its own: it is keyed by its repository.
+    pub repository_known: bool,
+    /// The latest results, oldest first.
+    pub recent: Vec<CleanupEntry>,
+}
+
+pub fn auto_cleanup(project_root: &Path) -> AutoCleanup {
+    let config = super::current_settings().worktree_cleanup;
+    let repository = repository_name(project_root);
+    AutoCleanup {
+        device: config.mode,
+        project: repository.as_deref().and_then(|repository| {
+            config
+                .projects
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(repository))
+                .map(|(_, mode)| *mode)
+        }),
+        repository_known: repository.is_some(),
+        recent: recent_entries(project_root),
+    }
+}
+
+/// Choose the mode of this project, or let it follow the computer (`None`).
+/// The next Issues scan reads it.
+pub fn set_project_mode(
+    project_root: &Path,
+    mode: Option<WorktreeCleanupMode>,
+) -> Result<(), String> {
+    let repository = repository_name(project_root).ok_or(
+        "This project has no repository on origin, so it cannot have a setting of its own.",
+    )?;
+    gwt_config::Settings::update_at_path(&gwt_core::paths::gwt_config_path(), |settings| {
+        let projects = &mut settings.worktree_cleanup.projects;
+        projects.retain(|name, _| !name.eq_ignore_ascii_case(&repository));
+        if let Some(mode) = mode {
+            projects.insert(repository.clone(), mode);
+        }
+        Ok(())
+    })
+    .map_err(|error| format!("The setting could not be saved: {error}"))
+}
+
 /// Called by the Issues scan on every pass. Costs one comparison while the
 /// cleanup is off and one small file read while it is on, unless a task
 /// completed.

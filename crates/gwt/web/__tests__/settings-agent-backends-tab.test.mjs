@@ -27,7 +27,7 @@ test("renderSettingsWindow declares an Agent Backends tab next to Custom Agents"
   // matching panel.
   assert.match(
     settingsSource,
-    /buildSettingsTab\("agent-backends",\s*"Agent Backends"/,
+    /\["custom-agents", "Custom Agents"\],\s*\["agent-backends", "Agent Backends"\]/,
     "Agent Backends tab declaration missing from renderSettingsWindow",
   );
 });

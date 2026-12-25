@@ -2,8 +2,8 @@
 id: always-on-performance-measurement
 title: 常時パフォーマンス計測基盤 — UI 応答・operation 実行時間・メモリの永続計測とパフォーマンスバジェット
 area: core
-version: 2
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on:
   - runtime-health-status-strip
@@ -79,6 +79,7 @@ Primary User Story（原典）: gwt の開発者・ユーザーは、gwt を普�
 - **FR-021**（#5230 diagnostic ledger contention、2026-10-13。転記時に付番）: The on-demand stall append must not wait indefinitely for another errors.lock holder, because watchdog shutdown joins its observer. Set a two-second lock-wait deadline with the existing ScopedOperationDeadline immediately before append. If contention outlasts that deadline, return the failure to the bounded warning worker; do not introduce another worker, retry loop, polling source, or a shared ledger policy change. Existing successful host persistence remains required. This addresses AC-1 diagnostic reliability, not proof of the original freeze cause.
 
 - **FR-022**（#8812）: Issues の起動要求ごとに既存の配信 ID を起動 ID として使い、初回送信、子プロセス起動、hook 受信、認証結果、作業開始の確定と失敗区分を時刻付きで関連付ける。保存失敗は要求と正本の取引 ID、複製段階、次回の読戻しと照合できること。認証前の観測を作業確定の根拠にしない。本文、画面、認証情報は記録しない。既存ログの保持・容量・書込み方針を維持する。
+- **FR-023**（2026-12-25、全体のモックの反映）: アプリ設定の Measurement から、計測の有効／無効（kill switch、FR-009）と保持期間（FR-004）を変えられるようにする。保持期間は 7／30／90／365 日から選ぶ。設定ファイルで別の日数や「消さない」（0）を決めている時は、その値も候補に出し、選び直すまで変えない。変更は `[perf]` に保存し、動いている gwt 本体の計測に再起動なしで効く。止めても、既にある記録は消さない。保持期間を縮めると、超えた日の記録は消える。このことを操作の前に画面に書く。
 
 ### #4292 Amendment: プロセスをまたぐ継続超過検知（実行 owner は #4292）
 
@@ -111,6 +112,7 @@ FR-006 の単発除外を維持し、プロセス寿命による検知漏れを�
 - **AC-017**（原典 #5230 Acceptance）: deterministic threshold tests と worker/host-ledger regression が、dispatch がまだ active な間の報告、fast dispatch で error が出ないこと、必須 metadata と reporter がブロックされても GUI guard が進むことを証明する。これらの nonignored tests を必須 Windows CI path で実行する。本診断 slice は #5230 AC-1 を対象とし、元の freeze 原因と原因固有の回帰（AC-2/3）は相関する production evidence が証明するまで open。AC-4 は既存の remote heartbeat/expiry 診断で充足し、claim policy は変更しない
 
 - **AC-018**（#8812）: 実行中の表示だけが続く場合に、入力待ちを示す画面、hook の未観測、認証拒否、認証後の確定待ちを区別できる。根拠が足りない場合は不明として扱う。再試行を別の起動と混同せず、正本保存前と複製中の失敗を区別し、次回観測した取引と照合できる。
+- **AC-019**（FR-023）: 画面で計測を止めると、再起動なしで新しい記録が増えなくなり、既にある記録は残る。もう一度有効にすると記録が続く。保存した値は次の起動でも同じ。（検証方法：Rust のテスト）
 
 ## 非機能要件
 
@@ -137,6 +139,7 @@ Issue #5230 slice の変更ファイル境界（原典）: `crates/gwt/src/dispa
 
 ## 変更履歴
 
+- v3 r1（2026-12-25、#7007、全体のモックの反映）計測の有効／無効と保持期間を、設定画面から再起動なしで変えられるようにした（FR-023、AC-019）。
 - v2 r2（2026-12-20、#8812）起動 ID による初動と保存失敗の診断を追加。
 
 - 2026-12-04: Issue #3700 から転記（version 1, revision 1）

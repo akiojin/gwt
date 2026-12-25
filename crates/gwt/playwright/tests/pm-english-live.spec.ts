@@ -60,8 +60,12 @@ test.describe('English application UI', () => {
       await expect(issuesSettings.getByLabel('Autonomous', { exact: true })).toBeVisible();
       await expect(issuesSettings.getByLabel('Allowed labels', { exact: true })).toBeVisible();
       expect(await issuesSettings.innerText()).not.toMatch(CJK);
-      await settings.locator('[data-settings-tab="system"]').click();
-      const system = settings.locator('[data-settings-panel="system"]');
+      for (const tab of ['work', 'board', 'metrics', 'system']) {
+        await settings.locator(`[data-settings-tab="${tab}"]`).click();
+        expect(await settings.locator(`[data-settings-panel="${tab}"]`).innerText()).not.toMatch(CJK);
+      }
+      await settings.locator('[data-settings-tab="general"]').click();
+      const system = settings.locator('[data-settings-panel="general"]');
       await expect(system).toBeVisible();
       await expect(system.getByLabel('Output Language', { exact: true })).toBeVisible();
       await expect(system.locator('option[value="ja"]')).toHaveText('日本語');

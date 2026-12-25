@@ -123,7 +123,12 @@ export function bindControlExplanations({ document, root, id, placement = "botto
       : key ? root.querySelector(`[data-issue-explanation-key="${key}"]`) : null;
     if (focused === previous) focused = node;
     if (hovered === previous) hovered = node;
+    // A redraw may move the control. While the pointer is on the explanation it
+    // stays where it is read: moved away, it would close under the reader.
+    const { left, top } = popup.style;
+    const reading = popupHovered && !popup.hidden;
     show(node);
+    if (reading && !popup.hidden) Object.assign(popup.style, { left, top });
   };
   const pointerOver = event => { touchPointer = event.pointerType === "touch"; };
   const keyboard = () => { touchPointer = false; };

@@ -2,7 +2,6 @@
 const sections = [
   ["agents", "Agents"],
   ["tools", "Tools"],
-  ["accounts", "Accounts"],
   ["envs", "Execution environments"],
   ["dist", "Distribution"],
   ["hooks", "Hooks"],
