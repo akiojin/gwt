@@ -145,7 +145,7 @@ impl BoundedDailyWriter {
     }
 }
 
-fn needs_tail_newline(file: &mut File) -> io::Result<bool> {
+pub(crate) fn needs_tail_newline(file: &mut File) -> io::Result<bool> {
     if file.metadata()?.len() == 0 {
         return Ok(false);
     }
@@ -195,7 +195,7 @@ impl Write for BoundedDailyWriter {
     }
 }
 
-fn open_log_file(path: &Path) -> io::Result<File> {
+pub(super) fn open_log_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     // LockFileEx needs read access and set_len needs write-data access on
     // Windows. Append by seeking under the shared lock rather than opening
