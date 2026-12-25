@@ -412,14 +412,36 @@ pub fn recent_rollouts(home: &Path, limit: usize) -> Vec<PathBuf> {
 
 /// Every rollout under `<home>/sessions`, newest first.
 pub(super) fn listed_rollouts(home: &Path) -> Vec<ListedFile> {
+    rollouts_listed_by(home, &mut ListedFile::of)
+}
+
+/// Every rollout as `list` answers for it, newest first.
+pub(super) fn rollouts_listed_by(
+    home: &Path,
+    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
+) -> Vec<ListedFile> {
     let mut all = Vec::new();
-    visit_rollouts(&home.join("sessions"), &mut |file| all.push(file));
+    visit_rollouts_below(
+        &home.join("sessions"),
+        &directory_identity,
+        &mut Vec::new(),
+        &mut |path, entry| all.extend(list(path, entry)),
+    );
     sort_newest_first(&mut all);
     all
 }
 
 fn visit_rollouts(dir: &Path, f: &mut impl FnMut(ListedFile)) {
-    visit_rollouts_below(dir, &directory_identity, &mut Vec::new(), f);
+    visit_rollouts_below(
+        dir,
+        &directory_identity,
+        &mut Vec::new(),
+        &mut |path, entry| {
+            if let Some(file) = ListedFile::of(path, entry) {
+                f(file);
+            }
+        },
+    );
 }
 
 #[cfg(unix)]
@@ -439,7 +461,7 @@ fn visit_rollouts_below<Id: PartialEq>(
     dir: &Path,
     identify: &impl Fn(&Path) -> std::io::Result<Id>,
     ancestors: &mut Vec<Option<Id>>,
-    f: &mut impl FnMut(ListedFile),
+    f: &mut impl FnMut(PathBuf, &fs::DirEntry),
 ) {
     let identity = identify(dir).ok();
     if identity.is_some() && ancestors.contains(&identity) {
@@ -470,10 +492,7 @@ fn visit_rollouts_below<Id: PartialEq>(
             .map(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
             .unwrap_or(false)
         {
-            let listed = entry.metadata().ok();
-            if let Some(file) = listed.and_then(|metadata| ListedFile::new(path, &metadata)) {
-                f(file);
-            }
+            f(path, &entry);
         }
     }
     ancestors.pop();
@@ -1207,7 +1226,7 @@ mod tests {
             &home.path().join("sessions"),
             &|_| Err::<PathBuf, _>(std::io::ErrorKind::Unsupported.into()),
             &mut Vec::new(),
-            &mut |file| found.push(file.path),
+            &mut |path, _| found.push(path),
         );
         assert_eq!(found, [day.join("rollout-day.jsonl")]);
     }
@@ -1235,7 +1254,7 @@ mod tests {
                         }
                     },
                     &mut Vec::new(),
-                    &mut |file| found.push(file.path),
+                    &mut |path, _| found.push(path),
                 );
                 assert_eq!(
                     found,

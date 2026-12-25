@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[cfg(test)]
@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::{
     claude, codex,
     consumption::{self, ConsumptionEvent, EventSpan, ProviderConsumption},
-    incremental::{JsonlCache, ListedFile},
+    incremental::{JsonlCache, ListedFile, ListingMemory},
     model_context, ProviderUsage, SessionUsage, UsageProvider, UsageState,
 };
 
@@ -243,23 +243,33 @@ struct TranscriptPaths {
 }
 
 impl TranscriptPaths {
-    fn list(home: &Path, provider: UsageProvider) -> Self {
-        let ordered = match provider {
-            UsageProvider::Codex => codex::listed_rollouts(home),
-            UsageProvider::ClaudeCode => claude::listed_transcripts(home),
-            _ => Vec::new(),
+    fn list(
+        home: &Path,
+        provider: UsageProvider,
+        memory: &mut ListingMemory,
+        open_conversations: &HashSet<String>,
+    ) -> Self {
+        let conversation = |path: &Path| match provider {
+            UsageProvider::Codex => codex::rollout_session_id(path).map(str::to_owned),
+            _ => path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".jsonl"))
+                .map(str::to_owned),
         };
+        // A name without an id says nothing, so it is looked at each time.
+        let may_grow =
+            |path: &Path| conversation(path).is_none_or(|id| open_conversations.contains(&id));
+        let now = (SystemTime::now(), Instant::now());
+        let ordered = memory.list(now, may_grow, |mut list| match provider {
+            UsageProvider::Codex => codex::rollouts_listed_by(home, &mut list),
+            UsageProvider::ClaudeCode => claude::transcripts_listed_by(home, &mut list),
+            _ => Vec::new(),
+        });
         let mut by_session = HashMap::new();
         for (i, ListedFile { path, .. }) in ordered.iter().enumerate() {
-            let id = match provider {
-                UsageProvider::Codex => codex::rollout_session_id(path),
-                _ => path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| name.strip_suffix(".jsonl")),
-            };
-            if let Some(id) = id {
-                by_session.entry(id.to_owned()).or_insert(i);
+            if let Some(id) = conversation(path) {
+                by_session.entry(id).or_insert(i);
             }
         }
         Self {
@@ -287,11 +297,24 @@ pub struct UsageCache {
     codex: JsonlCache<CodexTranscript>,
     claude: JsonlCache<ClaudeTranscript>,
     transcript_paths: HashMap<UsageProvider, HashMap<PathBuf, TranscriptPaths>>,
+    listings: HashMap<(UsageProvider, PathBuf), ListingMemory>,
+    open_conversations: HashSet<String>,
     active_paths: HashSet<PathBuf>,
     consumption_paths: HashMap<UsageProvider, HashSet<PathBuf>>,
 }
 
 impl UsageCache {
+    /// The provider conversations of the Sessions that are open now. Theirs are
+    /// the transcripts that may grow at any time.
+    pub fn note_open_conversations(&mut self, ids: HashSet<String>) {
+        self.open_conversations = ids;
+    }
+
+    /// Look at every transcript in the next listing.
+    pub fn look_at_every_transcript(&mut self) {
+        self.listings.clear();
+    }
+
     pub fn begin_poll(&mut self) {
         self.transcript_paths.clear();
         self.active_paths.clear();
@@ -313,7 +336,13 @@ impl UsageCache {
             .entry(provider)
             .or_default()
             .entry(home.to_owned())
-            .or_insert_with(|| TranscriptPaths::list(home, provider))
+            .or_insert_with(|| {
+                let memory = self
+                    .listings
+                    .entry((provider, home.to_owned()))
+                    .or_default();
+                TranscriptPaths::list(home, provider, memory, &self.open_conversations)
+            })
     }
 
     pub fn codex_session(&mut self, home: &Path, session_id: &str) -> Option<SessionUsage> {
@@ -713,7 +742,12 @@ mod tests {
         for prefix in ["rollout-first", "rollout-second"] {
             fs::write(sessions.join(format!("{prefix}-{id}.jsonl")), "").unwrap();
         }
-        let paths = TranscriptPaths::list(home.path(), UsageProvider::Codex);
+        let paths = TranscriptPaths::list(
+            home.path(),
+            UsageProvider::Codex,
+            &mut Default::default(),
+            &Default::default(),
+        );
         assert_eq!(paths.ordered.len(), 2);
         assert_eq!(
             paths.for_session(UsageProvider::Codex, id),

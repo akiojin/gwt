@@ -617,6 +617,14 @@ pub fn transcripts_modified_since(
 
 /// Every transcript under `~/.claude/projects/*`, newest first.
 pub(super) fn listed_transcripts(home: &Path) -> Vec<ListedFile> {
+    transcripts_listed_by(home, &mut ListedFile::of)
+}
+
+/// Every transcript as `list` answers for it, newest first.
+pub(super) fn transcripts_listed_by(
+    home: &Path,
+    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
+) -> Vec<ListedFile> {
     let projects = home.join("projects");
     let mut all = Vec::new();
     if let Ok(dirs) = fs::read_dir(&projects) {
@@ -632,8 +640,7 @@ pub(super) fn listed_transcripts(home: &Path) -> Vec<ListedFile> {
                 if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                     continue;
                 }
-                let listed = file.metadata().ok();
-                all.extend(listed.and_then(|metadata| ListedFile::new(path, &metadata)));
+                all.extend(list(path, &file));
             }
         }
     }
