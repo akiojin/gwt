@@ -2286,7 +2286,7 @@ fn spawn_work_merge_status_scan_treats_gwt_runtime_writes_as_clean() {
     assert_eq!(gwt_core::process::thread_git_spawn_count() - before, 0);
     drop(cache);
     drop(caches);
-    runtime.invalidate_project_caches(&repo);
+    runtime.forget_project_caches(&repo);
     assert!(!runtime.work_merge_status_cache.borrow().contains_key(&repo));
 
     // A project may keep production code in the same directory. Ignoring all
