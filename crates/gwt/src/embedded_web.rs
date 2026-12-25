@@ -218,6 +218,7 @@ root_js_modules! {
     "home-conversation.js" => "createHomeConversation",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
+    "needs-you.js" => "needsYou",
     "tasks-view.js" => "tasksView",
     // The issue quoted into Home's message box; app.js imports it at top level.
     "home-quote.js" => "takeHomeQuote",

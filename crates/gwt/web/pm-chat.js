@@ -27,6 +27,10 @@ export function decisionItemFromQueue(item) {
     detailText: item.detail_text ?? null,
     createdAt: item.created_at ?? null,
     deferred: item.deferred_seq != null,
+    target: item.target || '',
+    effects: item.option_effects || [],
+    // gwtd asks the user to allow one exact operation.
+    confirms: item.confirms != null,
   };
 }
 

@@ -299,6 +299,51 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
+  // SPEC pm-conversation-home FR-032 to FR-034 (AC-030 to AC-032).
+  for (const width of [1440, 390]) {
+    test(`Needs you keeps the questions, what the PM changed and what is settled on one page at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      const card = (id: string, extra: object) => ({ id, issue: 42, kind: "product", target: id, question: `Question ${id}?`, materials: `What led to ${id}.`,
+        options: ["Keep it", "Change it"], option_effects: [], recommendation: "Keep it", reason: "Nothing else has to change.",
+        impact: "Only the list changes.", status: "open", created_at: at(12), deferred_seq: null, ...extra });
+      const queue = {
+        decisions: [
+          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."] }),
+          card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:scheduler.config", question: "Keep or undo the PM's `scheduler.config` changes?",
+            materials: "Most tasks at once: 6 → 5", options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
+        ],
+        answered: [{ id: "old", issue: 7, question: "Which storage should the queue use?", answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) } }],
+        withdrawn: [card("gone", { question: "Merge the first screen as it is?", withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It was merged before you answered.", withdrawn_at: at(240) } })],
+      };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, queue);
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '[data-destination="needs"]');
+      const needs = page.locator(".needs-you");
+      await expect(needs.locator(".need-card")).toHaveCount(2);
+      await expect(needs.locator('[data-needs="changed"]')).toContainText("Most tasks at once: 6 → 5");
+      await expect(needs.locator('[data-needs="answered"]')).toContainText("Answer: Keep JSON");
+      const back = needs.locator('[data-need-taken-back="gone"]');
+      await back.getByRole("button").first().click();
+      await expect(back).toContainText("PR #9 was merged");
+      expect(await needs.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-${width}.png`) });
+      await back.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-end-${width}.png`) });
+      await needs.getByRole("button", { name: "Undo", exact: true }).click();
+      await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "home_answer_decision").map(message => message.answer))
+        .toEqual(["2. Undo — the PM rolls the change back"]);
+      await needs.locator('[data-home-topic$=":list"] [data-need-ask]').click();
+      await expect(page.locator(".gwt-home__draft")).toHaveValue("About “Where should the task list stand?” (#42): ");
+      expect(errors).toEqual([]);
+    });
+  }
+
   test("PM owns only its terminal and opens the Agent roster across reload with nearby agents and Start Work", async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
@@ -1369,6 +1414,12 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
           return;
         }
         (window as any).__surfaceRailSent.push(message);
+        // The project's decision queue, once a test has put one there.
+        const queue = (window as any).__needsYouQueue;
+        if (message.kind === "load_home_conversation" && queue) {
+          this.emit({ kind: "home_conversation", request_id: message.request_id, pm: null, projects: [{
+            project_key: message.project_key, title: "Surface Rail Fixture", pm_available: true, waiting_count: queue.decisions.length, ...queue }] });
+        }
         if (message.kind === "focus_window") {
           const target = windows.find((windowData) => windowData.id === message.id);
           if (target) {

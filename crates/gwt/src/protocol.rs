@@ -2199,6 +2199,9 @@ pub struct HomeProjectConversationView {
     /// Cards the PM took back, with when and why. Not waiting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
+    /// The latest answers. Only a project's own page reads the two lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<gwt_core::decision_queue::AnsweredDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2266,6 +2269,7 @@ impl HomeProjectConversationView {
             waiting_count: queue.waiting_count,
             decisions: queue.items,
             withdrawn: queue.withdrawn,
+            answered: queue.answered,
             conversation: None,
             error,
         }
@@ -7021,6 +7025,7 @@ mod tests {
                 waiting_count: 1,
                 items: vec![item],
                 withdrawn: Vec::new(),
+                answered: Vec::new(),
             }),
         );
         let event = BackendEvent::HomeConversation {

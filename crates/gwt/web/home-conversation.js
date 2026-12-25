@@ -2,6 +2,7 @@ import { uploadAttachmentFile } from "./attachment-upload.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { needsYouView } from "./needs-you.js";
 import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
 import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
@@ -114,6 +115,7 @@ function withDecisions(state, event, olderPage = false) {
       key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
       pmAvailable: Boolean(project.pm_available), pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
       decisions: project.decisions || [], waitingCount: project.waiting_count,
+      answered: project.answered || [], withdrawn: project.withdrawn || [],
       conversation: project.conversation,
       ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
     };
@@ -206,7 +208,8 @@ function withDecisionResult(state, event) {
   if (!pending?.decisionId || pending.requestId !== event.request_id) return state;
   const queue = event.decisions;
   const next = queue ? withProjects(state, state.projects.map(project => project.key !== pending.projectKey ? project
-    : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count })) : state;
+    : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count,
+      answered: queue.answered || [], withdrawn: queue.withdrawn || [] })) : state;
   if (!event.ok) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
       message: pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
@@ -296,7 +299,7 @@ function withUnconfirmed(state, requestId) {
 function decisionsOf(state) {
   return state.projects.flatMap(project => project.decisions.map(queued => {
     const item = decisionItemFromQueue(queued);
-    return { id: topicId(project.key, item.id), project, item };
+    return { id: topicId(project.key, item.id), project, item, queued };
   }));
 }
 
@@ -309,10 +312,10 @@ function homeConversationView(state, route) {
   const pending = state.pending;
   const waiting = decisionsOf(state)
     .filter(({ id }) => !settled.has(id) && !state.hidden.includes(id))
-    .map(({ id, project, item }) => {
+    .map(({ id, project, item, queued }) => {
       const deferred = item.deferred;
       return {
-        id, kind: "decision", projectKey: project.key, project: project.title,
+        id, item, issue: queued.issue ?? null, kind: "decision", projectKey: project.key, project: project.title,
         subject: item.question, createdAt: item.createdAt, lines: decisionMessageLines(item),
         options: item.options || [], recommended: item.options ? item.options.indexOf(item.recommendation) : -1,
         deferred,
@@ -389,7 +392,9 @@ function homeConversationView(state, route) {
       .map(entry => ({ ...entry, answeredAt: isoTime(entry.answeredAt) })),
     topics,
     hasOlder: state.projects.some(project => project.hasOlder),
+    loaded: state.loaded,
     decisionsOnly: route.decisions,
+    needs: route.decisions ? needsYouView(waiting.map(topic => ({ ...topic, project: route.only ? null : topic.project })), state.projects) : null,
     decisionsUrl: !route.decisions && count > 0 ? HUB_DECISIONS_URL_PATH : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
@@ -530,8 +535,9 @@ function placesView(state) {
 // A project's own page shows its channel, or the decisions waiting in it.
 function projectPageView(state, route) {
   const view = channelView(state) ?? homeConversationView(state, { decisions: false });
-  const decisions = homeConversationView({ ...state, projects: state.projects.filter(project => project.key === route.only) }, { decisions: true });
-  return { ...(route.decisions ? { ...decisions, pm: view.pm } : view), channel: null, decisionsUrl: null, inProject: true };
+  const shown = !route.decisions ? { ...view, quote: route.quote }
+    : homeConversationView({ ...state, projects: state.projects.filter(project => project.key === route.only) }, { decisions: true, only: route.only });
+  return { ...shown, channel: null, decisionsUrl: null, inProject: true };
 }
 
 // What Home shows: the one conversation, or the place the user is in.
@@ -548,7 +554,8 @@ function homeView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
-  onOpenProjects = () => {}, onOpenTasks = () => {}, scheduleFrame, projectKey = null,
+  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame,
+  onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
 }) {
   const query = new URL(win.location.href).searchParams;
   // `projectKey` is the project whose own page this is: it shows that project
@@ -673,6 +680,18 @@ export function createHomeConversation({
     answer(id, optionIndex) {
       const option = decision(id)?.item.options?.[optionIndex];
       if (option != null) answer(id, option, optionIndex, false);
+    },
+    answerText(id, text) {
+      const body = String(text ?? "").trim();
+      return Boolean(body) && answer(id, body, null, false);
+    },
+    openTask: onOpenTask,
+    // The PM tab opens with the question named in the draft; nothing is sent.
+    askAbout(id) {
+      const found = decision(id);
+      if (!found) return;
+      route.quote = { project: found.project.key, text: `About “${found.item.question}”${found.queued.issue ? ` (#${found.queued.issue})` : ""}: ` };
+      onAskPm();
     },
     // Deferring is not an answer: the queue moves the decision to its tail,
     // where it keeps waiting and keeps counting.

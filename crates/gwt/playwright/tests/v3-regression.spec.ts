@@ -155,7 +155,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
 
       // The Decisions view on the page at `/` holds those of every project.
       await page.goto(new URL('/?view=decisions', target.url).href);
-      await expect(page.getByRole('heading', { name: 'Decisions' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
       await expect(page.locator('[data-home-waitjump]')).toHaveText('3 decisions waiting');
       await compare(page, 'decisions', 'gwt', 'g-decide');
       for (const question of QUESTIONS) {

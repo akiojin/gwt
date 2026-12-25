@@ -2723,6 +2723,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           return "sent";
         },
         onOpenThemes: () => openSurface("issues"),
+        onOpenTask: (_key, issue) => openTask({ issue }),
+        onAskPm: () => openSurface("chat"),
         onDecisionsChange: () => requestDecisionCounts(),
       }) : null;
 

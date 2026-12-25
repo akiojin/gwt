@@ -24,7 +24,6 @@ const COPY = {
   replyWaiting: "Project Manager is replying",
   to: project => `to ${project}`,
   decisionWaiting: "Decision waiting",
-  nothingWaiting: "Nothing is waiting for you.",
   allDecisions: "View all decisions",
   waitingFor: label => `waiting since ${label}`,
   reply: "Reply to this topic",
@@ -154,9 +153,9 @@ export function HomeConversation({ store, actions, drafts }) {
   const view = useStoreSelector(store, selectView);
   const kept = drafts?.get(view.scope);
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
-  // An issue quoted on its project's page starts the message, once.
-  const quote = kept ? null : view.quote;
-  const [draft, setDraft] = useState(restored?.draft ?? quote?.text ?? "");
+  // A question or an issue quoted elsewhere starts the message, once.
+  const quote = kept?.quote === view.quote ? null : view.quote;
+  const [draft, setDraft] = useState([restored?.draft, quote?.text].filter(Boolean).join("\n\n"));
   const [attachments, setAttachments] = useState(restored?.attachments ?? []);
   const [attachmentError, setAttachmentError] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -187,7 +186,7 @@ export function HomeConversation({ store, actions, drafts }) {
   const rememberedEnd = windowEnd ? view.topics.findIndex(topic => topic.id === windowEnd) + 1 : 0;
   const end = targetIndex >= 0 ? Math.min(view.topics.length, targetIndex + 25)
     : rememberedEnd || view.topics.length;
-  const start = view.decisionsOnly ? 0 : Math.max(0, end - (wideHistory ? 100 : 50));
+  const start = Math.max(0, end - (wideHistory ? 100 : 50));
   const topics = view.topics.slice(start, end);
   const timelineKey = topics.map(topic => topic.id).join("\n");
 
@@ -205,7 +204,7 @@ export function HomeConversation({ store, actions, drafts }) {
     } else if (anchorNode) {
       if (anchor.before === undefined || anchor.before !== view.topics[0]?.id) scrollAnchor.current = null;
       restoreScrollAnchor(logRef.current, anchorNode, anchor.top);
-    } else if (!view.decisionsOnly && following.current) {
+    } else if (following.current) {
       scrollToEnd(logRef.current);
     }
   }, [timelineKey, view.initialMessage]);
@@ -222,7 +221,6 @@ export function HomeConversation({ store, actions, drafts }) {
   }
 
   function scrollTimeline(event) {
-    if (view.decisionsOnly) return;
     const log = event.currentTarget;
     const nearEnd = log.scrollHeight - log.clientHeight - log.scrollTop <= 16;
     following.current = !windowEnd && nearEnd;
@@ -253,8 +251,8 @@ export function HomeConversation({ store, actions, drafts }) {
   }, [composer.sentCount]);
 
   useEffect(() => {
-    drafts?.set(view.scope, { draft, attachments, sentCount: composer.sentCount });
-  }, [drafts, view.scope, draft, attachments, composer.sentCount]);
+    drafts?.set(view.scope, { draft, attachments, sentCount: composer.sentCount, quote: view.quote });
+  }, [drafts, view.scope, view.quote, draft, attachments, composer.sentCount]);
 
   useEffect(() => {
     if (!removing) return undefined;
@@ -280,7 +278,7 @@ export function HomeConversation({ store, actions, drafts }) {
 
   const reply = id => {
     actions.reply(id);
-    if (!view.decisionsOnly) focusElement(draftRef.current);
+    focusElement(draftRef.current);
   };
   const closeRemove = () => {
     setRemoving(null);
@@ -360,11 +358,10 @@ export function HomeConversation({ store, actions, drafts }) {
   return (
     <section className="gwt-home" data-home aria-label={COPY.conversation}>
       <header className="gwt-home__head">
-        {view.decisionsOnly && !view.inProject ? <a className="text-button" href="/">Back to Home</a> : null}
         {view.channel ? <button type="button" className="text-button" data-home-back aria-label="Back to Channels" onClick={() => actions.openPlace("channels")}>‹ Channels</button> : null}
         <PmFace avatar={view.pm.avatar} />
         <div className="gwt-home__who">
-          <h1 className="gwt-home__name">{view.decisionsOnly ? (view.inProject ? "Needs you" : "Decisions") : view.pm.name}</h1>
+          <h1 className="gwt-home__name">{view.pm.name}</h1>
           <p className="gwt-home__sub">
             {view.pm.role}
             {" · "}
@@ -388,11 +385,11 @@ export function HomeConversation({ store, actions, drafts }) {
           <a className="text-button" data-home-project-link href={view.channel.url}>Open project</a>
           <a className="text-button" data-home-settings-link href={`${view.channel.url}?view=settings`}>Settings</a>
         </> : null}
-        {!view.decisionsOnly && !view.inProject ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
+        {!view.inProject ? <button type="button" className="text-button" data-home-tasks disabled={!view.composer.projects.length} onClick={actions.openTasks}>Themes</button> : null}
       </header>
 
       <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline}>
-        {!view.decisionsOnly && view.resolved.length ? (
+        {view.resolved.length ? (
           <div className="gwt-home__resolved" data-home-resolved>
             <input
               type="search"
@@ -432,7 +429,7 @@ export function HomeConversation({ store, actions, drafts }) {
           </div>
         ) : null}
 
-        {!view.decisionsOnly ? <article className="gwt-home__msg gwt-home__msg--pm" data-home-greeting>
+        <article className="gwt-home__msg gwt-home__msg--pm" data-home-greeting>
           <p className="gwt-home__meta"><PmFace avatar={view.pm.avatar} /><span className="gwt-home__meta-name">{view.pm.name}</span></p>
           <p>{view.greeting}</p>
           {view.guide ? (
@@ -450,11 +447,9 @@ export function HomeConversation({ store, actions, drafts }) {
               <button type="button" className="wizard-button" data-home-entry="projects" onClick={actions.openProjects}>{COPY.projects}</button>
             </div>
           ) : null}
-        </article> : null}
+        </article>
 
         {view.notices.map(notice => <p className="gwt-home__note gwt-home__note--error" role="alert" key={notice}>{notice}</p>)}
-
-        {view.decisionsOnly && view.waiting === 0 ? <p className="gwt-home__note" role="status">{COPY.nothingWaiting}</p> : null}
 
         {view.pmNote ? <p className="gwt-home__note" role="status" data-home-pm-note>{view.pmNote}</p> : null}
 
@@ -528,7 +523,7 @@ export function HomeConversation({ store, actions, drafts }) {
         ))}
       </div>
 
-      <form className="gwt-home__composer" hidden={view.decisionsOnly && !composer.replyTo} aria-label={COPY.draft} onSubmit={submit}>
+      <form className="gwt-home__composer" aria-label={COPY.draft} onSubmit={submit}>
         {composer.replyTo ? (
           <div className="gwt-home__replychip" data-home-replychip>
             <button type="button" className="gwt-home__replychip-target" onClick={() => jumpTo(composer.replyTo.id)}>

@@ -25,7 +25,9 @@ use crate::{
 const SCHEMA_VERSION: u32 = 1;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// How many taken back cards a snapshot carries. `list` has them all.
-const SHOWN_WITHDRAWN: usize = 50;
+const SHOWN_WITHDRAWN: usize = 20;
+/// The latest answers a snapshot carries.
+const SHOWN_ANSWERED: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -279,6 +281,19 @@ pub struct QueueSnapshot {
     /// user can see when and why one is gone. They are not waiting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn: Vec<DecisionItem>,
+    /// The latest answers, the newest first: what was asked and what was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<AnsweredDecision>,
+}
+
+/// One answered card as the user reads it back. The waiting card's materials
+/// and options stay in the queue; a list of answers does not need them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnsweredDecision {
+    pub id: String,
+    pub issue: Option<u64>,
+    pub question: String,
+    pub answer: DecisionAnswer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1130,6 +1145,13 @@ fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
         .filter_map(|item| Some((item.withdrawal.as_ref()?.withdrawn_at, item)))
         .collect();
     withdrawn.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let mut answered: Vec<(UtcTimestamp, &DecisionItem, &DecisionAnswer)> = queue
+        .items
+        .iter()
+        .filter(|item| item.status == DecisionStatus::Answered && item.kind.reaches_user())
+        .filter_map(|item| item.answer.as_ref().map(|said| (said.answered_at, item, said)))
+        .collect();
+    answered.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
     QueueSnapshot {
         waiting_count: items.len(),
         items,
@@ -1137,6 +1159,16 @@ fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
             .into_iter()
             .take(SHOWN_WITHDRAWN)
             .map(|(_, item)| item.clone())
+            .collect(),
+        answered: answered
+            .into_iter()
+            .take(SHOWN_ANSWERED)
+            .map(|(_, item, said)| AnsweredDecision {
+                id: item.id.clone(),
+                issue: item.issue,
+                question: item.question.clone(),
+                answer: said.clone(),
+            })
             .collect(),
     }
 }
@@ -1617,6 +1649,42 @@ mod tests {
         assert!(withdraw(&repo, &gone, GonePremise::Expired, "Dec 24", "Late").is_err());
         // The same topic can be asked again.
         assert_ne!(register("format", "two"), gone);
+    }
+
+    /// What was asked and what was said stays readable, the newest first.
+    #[test]
+    fn a_snapshot_lists_the_latest_answers() {
+        let (_home, _guard, repo) = scoped();
+        let mut ids = Vec::new();
+        for target in ["storage", "format", "ordering"] {
+            let input = registration(7742, "product", target, "one");
+            ids.push(register(&repo, &input).unwrap().item.id);
+        }
+        assert!(snapshot(&repo).unwrap().answered.is_empty());
+        answer(&repo, &ids[1], "1. Keep JSON", AnsweredBy::User).unwrap();
+        answer(&repo, &ids[0], "Ask me in January", AnsweredBy::User).unwrap();
+        let queue = snapshot(&repo).unwrap();
+        assert_eq!(queue.waiting_count, 1);
+        let said: Vec<_> = queue
+            .answered
+            .iter()
+            .map(|card| (card.id.as_str(), card.answer.text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (ids[0].as_str(), "Ask me in January"),
+                (ids[1].as_str(), "1. Keep JSON")
+            ]
+        );
+        assert_eq!(queue.answered[0].issue, Some(7742));
+        // Neither a card that was taken back nor one the PM closes is an answer
+        // of the user's.
+        withdraw(&repo, &ids[2], GonePremise::Expired, "Dec 24", "Late").unwrap();
+        let technical = registration(7742, "technical", "cache", "one");
+        let technical = register(&repo, &technical).unwrap().item.id;
+        answer(&repo, &technical, "In memory", AnsweredBy::Pm).unwrap();
+        assert_eq!(snapshot(&repo).unwrap().answered.len(), 2);
     }
 
     #[test]

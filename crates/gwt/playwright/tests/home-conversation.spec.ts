@@ -416,6 +416,42 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator("[data-home-greeting]")).toBeVisible();
   });
 
+  // SPEC pm-conversation-home FR-032 (AC-030, AC-031).
+  for (const width of [1280, 390]) {
+    test(`Needs you answers every project's question in place at ${width}px`, async ({ page }, testInfo) => {
+      const errors = collectBrowserErrors(page);
+      await page.setViewportSize({ width, height: 844 });
+      const [first] = twoProjects.conversation[1].decisions as any[];
+      await openHome(page, themeOf(testInfo.project.name), { ...twoProjects, conversation: [twoProjects.conversation[0], {
+        ...twoProjects.conversation[1], decisions: [{ ...first, option_effects: ["The import goes on tonight.", "Nothing is imported until you say so."] }],
+      }] });
+      await page.goto(new URL("/?view=decisions", page.url()).href);
+      const home = page.locator("[data-home]");
+      const cards = home.locator("[data-home-topic]");
+      await expect(cards).toHaveCount(3);
+      await expect(home.getByRole("heading", { name: "Needs you", exact: true })).toBeVisible();
+      const card = cards.filter({ hasText: first.question });
+      await expect(card.locator(".need-head small")).toHaveText("Decision · Beta · #7742");
+      await expect(card.getByRole("button", { name: "Fix and continue", exact: true })).toContainText("Recommended");
+      await expect(card).toContainText("The import goes on tonight.");
+      await card.getByRole("button", { name: "Details", exact: true }).click();
+      await expect(card.locator(".need-facts")).toContainText("Only this project is affected.");
+      expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-all-${width}.png`) });
+      await card.getByRole("button", { name: "Answer in your own words", exact: true }).click();
+      const own = card.getByRole("textbox", { name: "Your answer" });
+      await expect(own).toBeFocused();
+      await own.fill("Fix it, then ask me before the import");
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-own-words-${width}.png`) });
+      await card.getByRole("button", { name: "Send answer", exact: true }).click();
+      await expect(cards).toHaveCount(2);
+      await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting");
+      expect(await page.evaluate(() => (window as any).__homeSent.map((message: any) => [message.kind, message.project_key, message.answer])))
+        .toEqual([["home_answer_decision", beta.project_key, "Fix it, then ask me before the import"]]);
+      expect(errors).toEqual([]);
+    });
+  }
+
   test("AC-1: Home is the conversation and carries no project status or count", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await openHome(page, themeOf(testInfo.project.name), twoProjects);

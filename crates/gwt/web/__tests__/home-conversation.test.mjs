@@ -138,8 +138,11 @@ test("Issue #8702 Home groups decisions across projects without marking ordinary
   grouped.load([alpha, beta], projects);
   assert.equal(grouped.home().querySelectorAll("[data-home-all-decisions]").length, 0);
   assert.doesNotMatch(grouped.home().textContent, /Hello/);
-  assert.deepEqual(grouped.topics().map(node => node.dataset.homeTopic),
-    [`${alpha.project_key}:d-old`, `${beta.project_key}:d-mid`]);
+  const cards = [...grouped.home().querySelectorAll("[data-home-topic]")];
+  assert.deepEqual(cards.map(node => node.dataset.homeTopic), [`${alpha.project_key}:d-old`, `${beta.project_key}:d-mid`]);
+  assert.deepEqual(cards.map(node => node.querySelector(".need-head small").textContent),
+    ["Decision · Alpha · #7742", "Decision · Beta · #7742"], "each question names its project");
+  assert.equal(grouped.home().querySelector("[data-need-ask]"), null, "a project's PM is asked on its own page");
 });
 
 test("AC-2: an option in the PM's message answers the decision of its own project", async () => {
@@ -489,10 +492,10 @@ test("Issue #8704 Tasks puts the existing Home action before the heading", async
   assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
 });
 
-test("Issue #8704 Decisions starts with the Home link", () => {
+test("Issue #8704 Needs you starts with the Home link", () => {
   const { home, load } = fixture("?view=decisions");
   load([alpha, beta], twoProjects);
-  const back = home().querySelector(".gwt-home__head").firstElementChild;
+  const back = home().querySelector(".needs-you__head").firstElementChild;
   assert.equal(back.getAttribute("href"), "/");
   assert.equal(back.textContent, "Back to Home");
 });
