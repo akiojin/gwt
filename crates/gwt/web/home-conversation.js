@@ -3,7 +3,7 @@ import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
-import { HUB_DECISIONS_URL_PATH, projectUrlPath } from "./frontend-route.js";
+import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
 import { takeHomeQuote } from "./home-quote.js";
 
@@ -503,14 +503,6 @@ const stateLabel = state => {
 };
 const sessionWaits = state => /^(waiting|needs_input|needs_human)$/.test(state);
 
-// Where a session opens: its window when it runs, else its Issue.
-function sessionUrl(session) {
-  const query = new URLSearchParams();
-  if (session.issue_number != null) query.set("issue", String(session.issue_number));
-  if (session.window_id) query.set("window", session.window_id);
-  return `${projectUrlPath(session.project_key)}?${query}`;
-}
-
 function placesView(state) {
   const last = project => project.history.at(-1);
   return {
@@ -525,7 +517,7 @@ function placesView(state) {
       loaded: state.sessions.loaded,
       unreadable: state.sessions.unreadable.map(item => projectDisplayName({ project_key: item.project_key, title: item.name })),
       items: state.sessions.items.map(session => ({
-        id: topicId(session.project_key, session.issue_number), url: sessionUrl(session),
+        id: topicId(session.project_key, session.issue_number), url: projectSessionUrlPath(session.project_key, { issue: session.issue_number, window: session.window_id }),
         number: session.issue_number, title: session.title, theme: session.theme || "",
         project: projectDisplayName({ project_key: session.project_key, title: session.project_name }),
         agent: session.agent?.name || "", avatar: agentAvatar(session.agent || { name: "Agent" }),
