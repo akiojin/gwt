@@ -5267,7 +5267,12 @@ mod issue_branch_link_tests {
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
             &["init", "-q"][..],
-            &["remote", "add", "origin", "https://github.com/example/links.git"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/links.git",
+            ][..],
         ] {
             assert!(gwt_core::process::hidden_command("git")
                 .args(args)
@@ -5298,8 +5303,12 @@ mod issue_branch_link_tests {
         });
         let hash = crate::index_worker::detect_repo_hash(&repo).unwrap();
         let store: IssueBranchLinkStore = serde_json::from_slice(
-            &std::fs::read(cache.join("issue-links").join(format!("{}.json", hash.as_str())))
-                .unwrap(),
+            &std::fs::read(
+                cache
+                    .join("issue-links")
+                    .join(format!("{}.json", hash.as_str())),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(store.branches.len(), 80);

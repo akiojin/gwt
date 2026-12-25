@@ -155,9 +155,11 @@ pub fn update_custom_agent(
         preserve_redacted_secret_env_values(&mut updated, &entry.agent);
         // The placeholder is what the screen shows for a secret, never a value.
         // Two secrets renamed at once leave no way to tell which is which.
-        if let Some((key, _)) = updated.env.iter().find(|(key, value)| {
-            *value == REDACTED_PLACEHOLDER && is_secret_env_key(key)
-        }) {
+        if let Some((key, _)) = updated
+            .env
+            .iter()
+            .find(|(key, value)| *value == REDACTED_PLACEHOLDER && is_secret_env_key(key))
+        {
             return Err(CustomAgentsServiceError::InvalidInput(format!(
                 "the value of {key} is unknown after the rename; enter it again, or rename one secret at a time"
             )));

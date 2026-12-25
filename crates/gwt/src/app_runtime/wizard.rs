@@ -27,8 +27,7 @@ use gwt::{
 use uuid::Uuid;
 
 /// Longest a CLI update started from the launch wizard may run.
-const WIZARD_AGENT_UPDATE_TIMEOUT: std::time::Duration =
-    gwt::agent_maintenance::INSTALL_TIMEOUT;
+const WIZARD_AGENT_UPDATE_TIMEOUT: std::time::Duration = gwt::agent_maintenance::INSTALL_TIMEOUT;
 
 /// CLI updates are maintenance commands, never launch/profile-save requests.
 /// This runs entirely on the worker, including the fresh version probe.
@@ -53,9 +52,8 @@ fn run_wizard_agent_update(
         .command_override
         .as_deref()
         .ok_or("Update command is unavailable")?;
-    let mut options =
-        gwt_core::process_console::SpawnOptions::new(format!("{agent_id} update"))
-            .forward_output(false);
+    let mut options = gwt_core::process_console::SpawnOptions::new(format!("{agent_id} update"))
+        .forward_output(false);
     for (key, value) in &env {
         options = options.env(key, value);
     }
@@ -92,9 +90,10 @@ fn run_wizard_agent_update(
         };
         return Err(format!(
             "{agent_id} updater exited with {}: {}",
-            output
-                .exit_code
-                .map_or_else(|| "no exit code".to_string(), |code| format!("exit code {code}")),
+            output.exit_code.map_or_else(
+                || "no exit code".to_string(),
+                |code| format!("exit code {code}")
+            ),
             detail.trim()
         ));
     }
@@ -7736,13 +7735,12 @@ impl AppRuntime {
                 let config_path = self.profile_config_path.clone();
                 let proxy = self.proxy.for_project(context.clone());
                 thread::spawn(move || {
-                    let result =
-                        run_wizard_agent_update(
-                            &agent_id,
-                            &config,
-                            config_path.as_deref(),
-                            WIZARD_AGENT_UPDATE_TIMEOUT,
-                        );
+                    let result = run_wizard_agent_update(
+                        &agent_id,
+                        &config,
+                        config_path.as_deref(),
+                        WIZARD_AGENT_UPDATE_TIMEOUT,
+                    );
                     proxy.send(UserEvent::LaunchWizardAgentUpdated {
                         wizard_id,
                         result: Box::new(result),

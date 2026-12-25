@@ -14639,7 +14639,7 @@ fn owner_fixture(
         agent_registry: super::agent_dispatch::load_owner_registry(root),
         shared_registry_initialization: None,
         registry_projection: crate::persistence::empty_workspace_state(),
-            registry_refresh_waiting: false,
+        registry_refresh_waiting: false,
         pty_writers: Arc::new(std::sync::RwLock::new(HashMap::new())),
         monitor_runtime_scan: Default::default(),
         agent_dispatch_jobs: 0,

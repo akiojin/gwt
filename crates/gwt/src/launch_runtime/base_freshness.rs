@@ -168,9 +168,7 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
 /// Why this checkout must stay as it is, if it must.
 fn checkout_hold(worktree: &Path) -> Result<Option<&'static str>, String> {
     if has_agent_changes(worktree)? {
-        return Ok(Some(
-            "agent_changes: 担当の未コミット変更を保全しました",
-        ));
+        return Ok(Some("agent_changes: 担当の未コミット変更を保全しました"));
     }
     Ok(
         super::live_session_holding_worktree(&gwt_core::paths::gwt_sessions_dir(), worktree)
@@ -213,7 +211,10 @@ fn merge_fast_forward(worktree: &Path, target: &str) -> Result<(), String> {
 /// A `--glob` that matches one ref alone. Git reads a pattern without a glob
 /// character as a directory, so the last character becomes a one-letter set.
 fn exact_ref_glob(full_ref: &str) -> Option<String> {
-    let last = full_ref.chars().last().filter(char::is_ascii_alphanumeric)?;
+    let last = full_ref
+        .chars()
+        .last()
+        .filter(char::is_ascii_alphanumeric)?;
     let rest = &full_ref[..full_ref.len() - 1];
     Some(format!("--glob={rest}[{last}]"))
 }
@@ -458,14 +459,24 @@ mod tests {
         let local = head(worktree);
         run_git(
             worktree,
-            &["merge", "--no-edit", "-m", "update branch", "origin/develop"],
+            &[
+                "merge",
+                "--no-edit",
+                "-m",
+                "update branch",
+                "origin/develop",
+            ],
         );
         run_git(worktree, &["push", "origin", BRANCH]);
         let pushed = head(worktree);
         run_git(worktree, &["reset", "--keep", &local]);
         run_git(
             repo,
-            &["update-ref", &format!("refs/remotes/origin/{BRANCH}"), &local],
+            &[
+                "update-ref",
+                &format!("refs/remotes/origin/{BRANCH}"),
+                &local,
+            ],
         );
         pushed
     }

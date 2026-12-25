@@ -620,7 +620,10 @@ mod profile_refresh_tests {
         cache.refresh_agent_options_for_profile(&config, temp.path());
 
         let ids = |options: &[crate::AgentOption]| {
-            options.iter().map(|agent| agent.id.clone()).collect::<Vec<_>>()
+            options
+                .iter()
+                .map(|agent| agent.id.clone())
+                .collect::<Vec<_>>()
         };
         assert_eq!(ids(&cache.agent_options()), ids(&known));
     }

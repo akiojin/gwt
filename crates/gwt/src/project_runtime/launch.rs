@@ -271,8 +271,7 @@ pub fn prepare_agent_launch(
     // their immediate-PTY behavior untouched (FR-142).
     let emit = Arc::new(emit);
     let console_scope = gwt_core::process_console::ProcessConsoleScope::unique();
-    let _console_scope =
-        gwt_core::process_console::ProcessConsoleScope::enter(Some(console_scope));
+    let _console_scope = gwt_core::process_console::ProcessConsoleScope::enter(Some(console_scope));
     let docker_output_mirror = (config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker)
         .then(|| {
             let output = Arc::clone(&emit);
