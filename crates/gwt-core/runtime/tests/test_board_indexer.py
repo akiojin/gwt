@@ -101,6 +101,17 @@ class BoardIndexerTests(unittest.TestCase):
                 self.assertFalse(runner._manifest_path(db_path, "board").exists())
                 self.assertEqual(runner._read_scope_meta(self.REPO_HASH, None, "board", db_root), {})
 
+    def test_post_title_is_searchable_and_leaves_untitled_records_as_they_were(self):
+        entry = {"id": "board-1", "kind": "status", "author": "Codex", "body": "Body text"}
+        [untitled] = runner._build_board_records([entry])
+        self.assertNotIn("title", untitled["metadata"])
+        self.assertEqual(untitled["document"], "status\nBody text\nCodex")
+
+        [titled] = runner._build_board_records([{**entry, "title": "Release notes"}])
+        self.assertIn("Release notes", titled["document"])
+        [result] = runner._format_board_results([{**titled, "distance": 0.1}])
+        self.assertEqual(result["title"], "Release notes")
+
     def _write_board_history(self, home: Path) -> None:
         coordination = home / ".gwt" / "projects" / self.REPO_HASH / "coordination"
         events = coordination / "events"

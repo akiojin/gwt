@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::item::{Actor, Answer, MachineId, Record, Version};
 use crate::timestamp::UtcTimestamp;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Documents of one purpose are never read for another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

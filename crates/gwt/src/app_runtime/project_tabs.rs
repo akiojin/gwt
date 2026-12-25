@@ -215,29 +215,27 @@ fn detect_dirty(project_root: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// `true` when any worktree under `project_root` is locked. Mirrors the more
+/// The folders of the locked worktrees of `project_root`. Mirrors the more
 /// thorough check inside `gwt_core::migration::validator::check_locked_worktrees`.
-fn detect_locked_worktrees(project_root: &Path) -> bool {
+fn detect_locked_worktrees(project_root: &Path) -> Vec<String> {
     let Ok(output) = gwt_core::process::hidden_command("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(project_root)
         .output()
     else {
-        return false;
+        return Vec::new();
     };
     if !output.status.success() {
-        return false;
+        return Vec::new();
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .any(|line| line.starts_with("locked"))
+    gwt::project_inspection::locked_worktrees(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn prepare_migration_snapshot(target: &ProjectOpenTarget) -> Option<PreparedMigrationSnapshot> {
     target.needs_migration.then(|| PreparedMigrationSnapshot {
         branch: read_head_branch(&target.project_root),
         has_dirty: detect_dirty(&target.project_root),
-        has_locked: detect_locked_worktrees(&target.project_root),
+        locked_worktrees: detect_locked_worktrees(&target.project_root),
         has_submodules: target.project_root.join(".gitmodules").is_file(),
         has_backup: target
             .project_root
@@ -994,7 +992,7 @@ impl AppRuntime {
                     project_root: prepared.target.project_root.display().to_string(),
                     branch: snapshot.branch.clone(),
                     has_dirty: snapshot.has_dirty,
-                    has_locked: snapshot.has_locked,
+                    locked_worktrees: snapshot.locked_worktrees.clone(),
                     has_submodules: snapshot.has_submodules,
                 },
             ));
@@ -1104,7 +1102,7 @@ impl AppRuntime {
             project_root: tab.project_root.display().to_string(),
             branch: read_head_branch(&tab.project_root),
             has_dirty: detect_dirty(&tab.project_root),
-            has_locked: detect_locked_worktrees(&tab.project_root),
+            locked_worktrees: detect_locked_worktrees(&tab.project_root),
             has_submodules: tab.project_root.join(".gitmodules").is_file(),
         }
     }

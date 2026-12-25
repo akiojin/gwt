@@ -74,7 +74,8 @@ impl Project {
             .args(["worktree", "add", "-q", "-b", branch])
             .arg(&path)
             .current_dir(&self.repo));
-        path
+        // Git and gwt report the long name of a short Windows temp path.
+        dunce::canonicalize(path).expect("worktree path")
     }
 
     fn items(&self) -> Vec<WorkItem> {

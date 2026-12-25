@@ -213,7 +213,7 @@ fn inspect_folder(path: &Path, probe: &Arc<Probe>) -> Result<ProjectInspection, 
 }
 
 /// The folders `git worktree list --porcelain` marks as locked.
-fn locked_worktrees(list: &str) -> Vec<String> {
+pub fn locked_worktrees(list: &str) -> Vec<String> {
     list.split("\n\n")
         .filter(|entry| {
             entry

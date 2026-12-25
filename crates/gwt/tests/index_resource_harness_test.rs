@@ -266,6 +266,7 @@ impl Drop for HarnessWorker {
                 }) {
                     break;
                 }
+                // test-hygiene: allow-wall-clock-deadline Cleanup of an owned process that was already killed.
                 if started.elapsed() >= Duration::from_secs(5) {
                     assert!(
                         std::thread::panicking(),
@@ -511,6 +512,7 @@ fn real_e5_all_scopes_build_and_search() {
             "{scope}: warm query reloaded model"
         );
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Opt-in measurement of the warm search budget.
             warm_ms <= 5_000,
             "{scope}: warm search took {warm_ms}ms > 5000ms"
         );
@@ -617,6 +619,7 @@ fn real_e5_all_scopes_build_and_search() {
             break claim;
         }
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Opt-in measurement: publication must be searchable within a minute.
             posted_at.elapsed() < Duration::from_secs(60),
             "Reports post did not become runnable"
         );
@@ -654,6 +657,7 @@ fn real_e5_all_scopes_build_and_search() {
         "{result}"
     );
     assert!(
+        // test-hygiene: allow-wall-clock-deadline Opt-in measurement: publication must be searchable within a minute.
         posted_at.elapsed() <= Duration::from_secs(60),
         "Reports post → search exceeded one minute"
     );
@@ -816,6 +820,7 @@ fn real_warm_search_finishes_during_background_build_and_build_resumes() {
                 );
                 assert_eq!(status.lease_id.as_deref(), Some(lease_id.as_str()));
                 assert!(
+                    // test-hygiene: allow-wall-clock-deadline Opt-in measurement of the real model start.
                     warming_started.elapsed() < Duration::from_secs(30),
                     "background warming exceeded 30s: {status:?}"
                 );
@@ -878,6 +883,7 @@ fn real_warm_search_finishes_during_background_build_and_build_resumes() {
         json!({"platform": std::env::consts::OS, "cold_query_ms": cold_query_ms, "background_warming_ms": background_warming_ms, "lease_wait_ms": lease_wait_ms, "warm_search_ms": warm_search_ms, "background_computed": computed, "resumed": resumed})
     );
     assert!(
+        // test-hygiene: allow-wall-clock-deadline Opt-in measurement of the real model start.
         cold_query_ms <= 30_000,
         "cold query exceeded 30s: {cold_query_ms}ms"
     );

@@ -595,7 +595,8 @@ fn question_options(value: &Value) -> Vec<AutonomousHandoffOption> {
 }
 
 /// Keyword markers per reason code, checked in declaration order so the most
-/// consequential boundary wins when a question mentions several.
+/// consequential boundary wins when a question mentions several. The markers in
+/// [`WHOLE_WORD_MARKERS`] match a word only; the rest match anywhere.
 const REASON_MARKERS: &[(AutonomousHandoffReason, &[&str])] = &[
     (
         AutonomousHandoffReason::SecurityCredential,
@@ -608,6 +609,14 @@ const REASON_MARKERS: &[(AutonomousHandoffReason, &[&str])] = &[
             "private key",
             "permission",
             "auth",
+            "oauth",
+            "authentic",
+            "authoriz",
+            "認証",
+            "権限",
+            "秘密",
+            "パスワード",
+            "トークン",
         ],
     ),
     (
@@ -615,6 +624,7 @@ const REASON_MARKERS: &[(AutonomousHandoffReason, &[&str])] = &[
         &[
             "delete",
             "drop",
+            "dropping",
             "destroy",
             "force-push",
             "force push",
@@ -623,6 +633,12 @@ const REASON_MARKERS: &[(AutonomousHandoffReason, &[&str])] = &[
             "wipe",
             "reset --hard",
             "purge",
+            "削除",
+            "消去",
+            "破棄",
+            "上書き",
+            "強制プッシュ",
+            "取り消せない",
         ],
     ),
     (
@@ -636,6 +652,10 @@ const REASON_MARKERS: &[(AutonomousHandoffReason, &[&str])] = &[
             "post to",
             "external service",
             "production",
+            "公開",
+            "配信",
+            "本番",
+            "リリース",
         ],
     ),
     (
@@ -647,6 +667,8 @@ const REASON_MARKERS: &[(AutonomousHandoffReason, &[&str])] = &[
             "spec says",
             "acceptance criteria",
             "ambiguous requirement",
+            "矛盾",
+            "食い違",
         ],
     ),
     (
@@ -659,9 +681,27 @@ const REASON_MARKERS: &[(AutonomousHandoffReason, &[&str])] = &[
             "please confirm in the gui",
             "screenshot",
             "look at the screen",
+            "目視",
+            "スクリーンショット",
         ],
     ),
 ];
+
+/// Short markers that are also part of ordinary words, like "author" and
+/// "dropdown".
+const WHOLE_WORD_MARKERS: &[&str] = &["auth", "drop"];
+
+fn mentions_marker(haystack: &str, marker: &str) -> bool {
+    if !WHOLE_WORD_MARKERS.contains(&marker) {
+        return haystack.contains(marker);
+    }
+    haystack.match_indices(marker).any(|(at, _)| {
+        let in_word = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_alphanumeric);
+        let bytes = haystack.as_bytes();
+        !in_word(at.checked_sub(1).and_then(|before| bytes.get(before)))
+            && !in_word(bytes.get(at + marker.len()))
+    })
+}
 
 /// Label the handoff for the human queue. Never gates whether the handoff
 /// happens — an unmatched question is [`AutonomousHandoffReason::Unclassified`]
@@ -678,7 +718,10 @@ pub fn classify_handoff_reason(
         haystack.push_str(&option.description.to_ascii_lowercase());
     }
     for (reason, markers) in REASON_MARKERS {
-        if markers.iter().any(|marker| haystack.contains(marker)) {
+        if markers
+            .iter()
+            .any(|marker| mentions_marker(&haystack, marker))
+        {
             return *reason;
         }
     }
