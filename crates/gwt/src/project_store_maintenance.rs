@@ -12,7 +12,7 @@ use std::{
 };
 
 /// A store unused for no longer than this is not listed
-/// (specs/core/project-data-directory.md FR-023).
+/// (the project-data-directory spec, FR-023).
 const UNUSED_STORE_DAYS: i64 = 180;
 
 type StateStamp = Option<(SystemTime, u64)>;
