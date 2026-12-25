@@ -1703,37 +1703,49 @@ fn workspace_projection_debounce_config() -> notify_debouncer_mini::Config {
 }
 
 fn workspace_projection_watch_events(project_root: &Path, paths: &[PathBuf]) -> Vec<UserEvent> {
+    // Issue #8121: working seats report their session files here all the time.
+    // Finding a project's own files reads its Git configuration, and comparing
+    // two paths asks the file system about each of their folders. Do neither
+    // unless a changed path carries the name in question.
+    let changed = |name: &str, wanted: &dyn Fn() -> PathBuf| {
+        let mut named = paths
+            .iter()
+            .filter(|path| path.file_name().is_some_and(|file| file == name))
+            .peekable();
+        named.peek().is_some() && {
+            let wanted = wanted();
+            named.any(|path| same_worktree_path(path, &wanted))
+        }
+    };
     let mut events = Vec::new();
-    let projection_path =
-        gwt_core::paths::gwt_workspace_projection_path_for_repo_path(project_root);
-    if paths
-        .iter()
-        .any(|path| same_worktree_path(path, &projection_path))
-    {
+    if changed("current.json", &|| {
+        gwt_core::paths::gwt_workspace_projection_path_for_repo_path(project_root)
+    }) {
         tracing::info!(project_root = %project_root.display(), "workspace projection watcher detected current.json change");
         events.extend(load_workspace_projection_user_event(project_root));
     }
-    let pm_status_path = gwt::pm_current::status_path(project_root);
-    if paths.iter().any(|path| {
-        path.file_name()
-            .is_some_and(|name| name == "pm-status.jsonl")
-            && same_worktree_path(path, &pm_status_path)
+    if changed("pm-status.jsonl", &|| {
+        gwt::pm_current::status_path(project_root)
     }) {
         events.push(UserEvent::PmStatusFileChanged {
             project_root: project_root.to_path_buf(),
         });
     }
-    let registry = gwt::agent_registry::path();
     let sessions = gwt_core::paths::gwt_sessions_dir();
-    if paths.iter().any(|path| {
-        same_worktree_path(path, &registry)
-            || path
-                .extension()
+    // A batch names many files of one folder: resolve the folder once.
+    let session_folders = paths
+        .iter()
+        .filter(|path| {
+            path.extension()
                 .is_some_and(|extension| extension == "toml")
-                && path
-                    .parent()
-                    .is_some_and(|parent| same_worktree_path(parent, &sessions))
-    }) {
+        })
+        .filter_map(|path| path.parent())
+        .collect::<HashSet<_>>();
+    if session_folders
+        .into_iter()
+        .any(|folder| same_worktree_path(folder, &sessions))
+        || changed("roster.json", &gwt::agent_registry::path)
+    {
         events.push(UserEvent::AgentRosterChanged {
             project_root: project_root.to_path_buf(),
         });
@@ -1793,6 +1805,10 @@ impl BoardRefreshQueue {
 /// live session. Unpaced, the rebuilds ran back to back for as long as any
 /// agent was working. A first change still refreshes at once; later ones
 /// collapse into a single refresh when the interval ends.
+///
+/// Any session file asks every open project. The later refreshes therefore run
+/// at instants that all projects share, so that one read of the session records
+/// and one look at the processes serve all of them.
 const AGENT_ROSTER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1806,7 +1822,10 @@ enum AgentRosterRefreshAdmission {
 
 #[derive(Default)]
 struct AgentRosterRefreshPacer {
-    started: HashMap<PathBuf, std::time::Instant>,
+    /// The first refresh of any project: the intervals are counted from it.
+    epoch: Option<std::time::Instant>,
+    /// The interval of each project's last refresh.
+    refreshed: HashMap<PathBuf, u128>,
     deferred: HashSet<PathBuf>,
 }
 
@@ -1816,24 +1835,21 @@ impl AgentRosterRefreshPacer {
         project_root: &Path,
         now: std::time::Instant,
     ) -> AgentRosterRefreshAdmission {
-        let waited = self
-            .started
-            .get(project_root)
-            .map(|started| now.saturating_duration_since(*started));
-        match waited {
-            Some(waited) if waited < AGENT_ROSTER_REFRESH_INTERVAL => {
-                if self.deferred.insert(project_root.to_path_buf()) {
-                    AgentRosterRefreshAdmission::Defer(AGENT_ROSTER_REFRESH_INTERVAL - waited)
-                } else {
-                    AgentRosterRefreshAdmission::Covered
-                }
+        let since_epoch = now.saturating_duration_since(*self.epoch.get_or_insert(now));
+        let interval = AGENT_ROSTER_REFRESH_INTERVAL.as_nanos();
+        let current = since_epoch.as_nanos() / interval;
+        if self.refreshed.get(project_root) == Some(&current) {
+            if !self.deferred.insert(project_root.to_path_buf()) {
+                return AgentRosterRefreshAdmission::Covered;
             }
-            _ => {
-                self.deferred.remove(project_root);
-                self.started.insert(project_root.to_path_buf(), now);
-                AgentRosterRefreshAdmission::Now
-            }
+            let passed = (since_epoch.as_nanos() % interval) as u64;
+            return AgentRosterRefreshAdmission::Defer(
+                AGENT_ROSTER_REFRESH_INTERVAL - std::time::Duration::from_nanos(passed),
+            );
         }
+        self.deferred.remove(project_root);
+        self.refreshed.insert(project_root.to_path_buf(), current);
+        AgentRosterRefreshAdmission::Now
     }
 }
 
@@ -2435,6 +2451,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
+            | FrontendEvent::SetAccountUsed { .. }
             | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }
@@ -3635,6 +3652,7 @@ mod tests {
             r#"{"kind":"close_pool_account_login","login_id":"l"}"#,
             r#"{"kind":"set_pm_execution_environments","environment_ids":["claude"]}"#,
             r#"{"kind":"set_account_order","account_ids":["claude"]}"#,
+            r#"{"kind":"set_account_used","account_id":"claude","on":false}"#,
         ] {
             let request: FrontendEvent = serde_json::from_str(request).unwrap();
             assert!(hub_frontend_event_allowed(&request), "{request:?}");
@@ -5279,7 +5297,13 @@ mod tests {
         assert_eq!(
             pacer.admit(Path::new("/other"), later),
             Now,
-            "projects pace separately"
+            "another project's first change refreshes at once"
+        );
+        let later = start + std::time::Duration::from_secs(4);
+        assert_eq!(
+            pacer.admit(Path::new("/other"), later),
+            Defer(interval - std::time::Duration::from_secs(4)),
+            "the projects' later refreshes run together and share one read"
         );
         // The deferred request arrives when the interval ends and runs.
         assert_eq!(pacer.admit(&root, start + interval), Now);

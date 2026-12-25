@@ -731,6 +731,52 @@ fn an_unrelated_change_skips_only_the_checks_it_cannot_affect() {
     assert_eq!(conditional, ["Measure headed WebView E2E"]);
 }
 
+/// The protected check is a small job after the browser run, so a review that
+/// comes late runs only that job again. It must still require the suite's
+/// success, and a review of the same run, evidence attempt and head.
+#[test]
+fn a_late_visual_review_does_not_run_the_browsers_again() {
+    let doc = workflow(TEST_WORKFLOW);
+    let suite = job(&doc, "test-frontend");
+    assert_eq!(
+        suite["outputs"]["evidence_attempt"].as_str(),
+        Some("${{ steps.retained-evidence.outputs.attempt }}")
+    );
+    assert!(!run_scripts(suite).contains("Agent Visual Check"));
+
+    let review = job(&doc, "webview-review");
+    assert_eq!(
+        review["name"].as_str(),
+        Some("Test (Frontend + WebView E2E)")
+    );
+    assert_eq!(needs(review), ["source-sync", "test-frontend"]);
+    let steps = review["steps"].as_sequence().unwrap();
+    assert_eq!(
+        steps[0]["env"]["SUITE_RESULT"].as_str(),
+        Some("${{ needs.test-frontend.result }}")
+    );
+    assert!(steps[0]["run"]
+        .as_str()
+        .unwrap()
+        .contains("test \"$SUITE_RESULT\" = success"));
+    for step in steps {
+        assert!(step.get("continue-on-error").is_none());
+    }
+    let record = &steps[1];
+    assert_eq!(
+        record["env"]["EVIDENCE_ATTEMPT"].as_str(),
+        Some("${{ needs.test-frontend.outputs.evidence_attempt }}")
+    );
+    let script = record["run"].as_str().unwrap();
+    for part in [
+        "(headed CI $GITHUB_RUN_ID/$EVIDENCE_ATTEMPT, $PR_HEAD)",
+        "test -n \"$EVIDENCE_ATTEMPT\"",
+        ".user.login == $author",
+    ] {
+        assert!(script.contains(part), "missing: {part}");
+    }
+}
+
 /// pr-ci-throughput FR-023 / AC-025: the exact jobs a develop pull request
 /// runs. Everything else skips there, under its protected name, and only
 /// there: a pull request to main and the release candidate run it.
@@ -741,7 +787,12 @@ fn a_develop_pull_request_runs_only_the_checks_that_stop_changes() {
         ("lint.yml", &["audit", "lint"]),
         (
             "test.yml",
-            &["source-sync", "test-python-runner", "test-frontend"],
+            &[
+                "source-sync",
+                "test-python-runner",
+                "test-frontend",
+                "webview-review",
+            ],
         ),
         ("coverage.yml", &["rust-coverage"]),
     ];
@@ -1202,6 +1253,7 @@ const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
             "test-windows-required",
             "test-windows-agent-launch-e2e",
             "test-frontend",
+            "webview-review",
         ],
     ),
     (
