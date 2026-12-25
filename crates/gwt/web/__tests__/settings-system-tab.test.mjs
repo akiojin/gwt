@@ -1947,3 +1947,20 @@ test("project settings run from how work runs to the environment variables, and 
   surface.disposeSettingsBody(body);
   assert.equal(released, 1);
 });
+
+test("a refused save goes back to the saved values and says why", () => {
+  const { surface, body, window, flush } = createSettingsHarness();
+  surface.renderSettingsWindow(body, { id: "settings", title: "Settings" });
+  surface.applySystemSettingsEvent({ kind: "system_settings", language: "en", works_preview_lines: 5,
+    agent_resource: { enabled: true, preset: "custom", priority: "idle", cpu_limit_percent: 35, build_jobs: 2 } });
+  flush();
+  const language = body.querySelector('[id$="-settings-system-language"]');
+  language.value = "ja";
+  language.dispatchEvent(new window.Event("change"));
+  assert.equal(surface.systemSettingsModel.read().language, "ja");
+  surface.applySystemSettingsEvent({ kind: "system_settings_error", message: "Disk full" });
+  flush();
+  assert.equal(surface.systemSettingsModel.read().language, "en");
+  assert.equal(surface.systemSettingsModel.read().agentResource.buildJobs, 2);
+  assert.equal(body.querySelector("[data-role='system-settings-status']").textContent, "Disk full");
+});
