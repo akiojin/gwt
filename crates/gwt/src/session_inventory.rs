@@ -560,7 +560,7 @@ pub(crate) fn observe_each_session(
                         system,
                     ),
                     Err(error) => MachineProcessResources {
-                        observation_error: Some(error.to_string()),
+                        observation_error: Some(error.clone()),
                         ..MachineProcessResources::default()
                     },
                 }
@@ -601,7 +601,7 @@ fn observe_live_candidates(
     inventory: &mut SessionInventory,
     measure_resources: bool,
     require_host_absence: bool,
-    snapshot: Option<Result<ProcessCensus, sysinfo::Error>>,
+    snapshot: Option<ProcessSnapshot>,
 ) -> MachineProcessResources {
     if !inventory.check_deadline(Path::new("runtime")) {
         return MachineProcessResources::default();
@@ -618,7 +618,7 @@ fn capture_process_resources(
     candidates: &[RuntimeCandidate],
     inventory: &SessionInventory,
     measure_resources: bool,
-    snapshot: Option<Result<ProcessCensus, sysinfo::Error>>,
+    snapshot: Option<ProcessSnapshot>,
 ) -> MachineProcessResources {
     if candidates.is_empty() && inventory.uncertainties.is_empty() {
         return MachineProcessResources::default();
@@ -629,7 +629,7 @@ fn capture_process_resources(
         Ok(census) => census,
         Err(error) => {
             return MachineProcessResources {
-                observation_error: Some(error.to_string()),
+                observation_error: Some(error),
                 ..MachineProcessResources::default()
             };
         }
@@ -843,10 +843,54 @@ fn observe_candidate_resources(
     );
 }
 
-fn process_snapshot() -> Result<ProcessCensus, sysinfo::Error> {
+type ProcessSnapshot = Result<Arc<ProcessCensus>, String>;
+
+/// Serves callers that ask at the same time from one census.
+///
+/// Issue #8121: when several projects refresh together, each took a census of
+/// the whole machine. A caller only needs one that began after it asked.
+struct SharedCensus<T> {
+    requested: std::sync::atomic::AtomicU64,
+    /// The last census, and how many requests were made before it began.
+    last: std::sync::Mutex<Option<(u64, T)>>,
+}
+
+impl<T: Clone> SharedCensus<T> {
+    const fn new() -> Self {
+        Self {
+            requested: std::sync::atomic::AtomicU64::new(0),
+            last: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn get(&self, take: impl FnOnce() -> T) -> T {
+        use std::sync::atomic::Ordering::SeqCst;
+        let ticket = self.requested.fetch_add(1, SeqCst);
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((requested_before, census)) = last.as_ref() {
+            if ticket < *requested_before {
+                return census.clone();
+            }
+        }
+        let requested_before = self.requested.load(SeqCst);
+        let census = take();
+        *last = Some((requested_before, census.clone()));
+        census
+    }
+}
+
+fn process_snapshot() -> ProcessSnapshot {
+    static CENSUS: SharedCensus<ProcessSnapshot> = SharedCensus::new();
     #[cfg(test)]
     PROCESS_SNAPSHOTS.with(|count| count.set(count.get() + 1));
-    ProcessCensus::take()
+    CENSUS.get(|| {
+        ProcessCensus::take()
+            .map(Arc::new)
+            .map_err(|error| error.to_string())
+    })
 }
 
 /// Which processes exist, with the parent and start time of each: all that
@@ -1178,7 +1222,7 @@ fn read_candidates_scope_with_snapshot(
     sessions_dir: &Path,
     session_id: Option<&str>,
     inventory: &mut SessionInventory,
-    snapshot: &mut Option<Result<ProcessCensus, sysinfo::Error>>,
+    snapshot: &mut Option<ProcessSnapshot>,
 ) -> Vec<RuntimeCandidate> {
     let mut process_evidence = None;
     let candidates = read_candidates_with_liveness(
@@ -1801,7 +1845,7 @@ mod tests {
             &candidates,
             &inventory,
             false,
-            Some(Err(sysinfo::Error::Unsupported)),
+            Some(Err(sysinfo::Error::Unsupported.to_string())),
         );
         observe_candidate_resources(candidates, &mut inventory, &resources, true);
         assert!(inventory.sessions.is_empty());
@@ -2109,6 +2153,37 @@ mod tests {
     /// A sidecar whose host is gone needs the process table to be told from a
     /// live one. The live rows are then measured against that same table.
     #[test]
+    fn a_census_serves_only_the_callers_that_asked_before_it_began() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let shared = std::sync::Arc::new(super::SharedCensus::new());
+        let waiting = |number: usize| {
+            let shared = std::sync::Arc::clone(&shared);
+            std::thread::spawn(move || shared.get(|| number))
+        };
+        let asked = |count| {
+            while shared.requested.load(SeqCst) < count {
+                std::thread::yield_now();
+            }
+        };
+        let mut late = Vec::new();
+        let first = shared.get(|| {
+            // These ask while the first census runs: it may have passed the
+            // process that they are about to look for.
+            late.extend((2..5).map(waiting));
+            asked(4);
+            1
+        });
+        assert_eq!(first, 1);
+        let late = late
+            .into_iter()
+            .map(|caller| caller.join().unwrap())
+            .collect::<Vec<_>>();
+        assert_ne!(late[0], 1);
+        assert!(late.iter().all(|census| *census == late[0]), "{late:?}");
+        assert_eq!(shared.get(|| 9), 9, "nothing is reused later");
+    }
+
+    #[test]
     fn one_observation_takes_one_process_snapshot() {
         let temp = tempfile::tempdir().unwrap();
         let sessions = temp.path().join("sessions");
@@ -2308,7 +2383,7 @@ mod tests {
                 &sessions,
                 None,
                 &mut inventory,
-                &mut Some(Ok(ProcessCensus { rows })),
+                &mut Some(Ok(Arc::new(ProcessCensus { rows }))),
             );
             assert_eq!(
                 inventory.uncertainties.len(),

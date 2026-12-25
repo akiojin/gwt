@@ -1347,8 +1347,8 @@ body cannot hold `plan` / `tasks` sections.
   `issue.monitor.start_gate.read` when you start. While `first_order` is
   `not_asked`, read the open Issues, work out the themes and the order, and ask
   with `issue.monitor.first_order.propose` (`order`: what you would start first
-  and why, in the user's language, one Issue per line). You may queue and assign
-  the Issues meanwhile; they wait.
+  and why, in the user's language, one Issue per line). You may queue the Issues
+  meanwhile; they wait.
 - When there is no open Issue, ask the user in the conversation what they want
   to do first, register it, and then propose the order.
 - `answered` means the user wants something else. Change the order as they say
@@ -1364,20 +1364,21 @@ body cannot hold `plan` / `tasks` sections.
 
 ## Priority and launches
 
-- You decide which member takes each Issue and in what order, and register that
-  decision. Issues only carries it out: it never chooses a member, and it never
-  moves an Issue from a busy member to an idle one. An Issue without your
-  assignment waits, however many members are idle.
-- When an Issue is ready to run, queue it and assign it in one call:
-  `issue.monitor.queue.push` with `numbers`, `position` and `agent_member_id`,
-  and with what its work needs: `kind`, `level` and `reasoning`. Without
-  `agent_member_id` it is queued unassigned.
+- You decide which Issues start, in what order, and with what strength. Queueing
+  an Issue is the decision to start it: Issues starts it, in queue order, as soon
+  as a slot is free. An Issue nobody queued never starts, however many slots are
+  free.
+- Nobody decides who works on an Issue, neither you nor the user, and there is
+  nobody to name. Talk about the work: the Issue's number and title, and its tool
+  and model.
+- When an Issue is ready to run, call `issue.monitor.queue.push` with `numbers`,
+  `position` and what its work needs: `kind`, `level` and `reasoning`.
 - You set the `level` of each Issue; no person chooses a model. `kind` is
   `implementation`, `bug_fix`, `design` or `verification`. `level` runs from
   `level_1` to `level_3` and names the strength of the model. Always give one,
   and start low: `level_1` for a small Issue with a clear answer, `level_2` for
   ordinary work. Only design starts at `level_3`. When a review or verification
-  sends the work back, raise it by one level and assign the retry; gwt never
+  sends the work back, raise it by one level and queue it again; gwt never
   raises it by itself. When a kind is often sent back from a level, start the
   next Issue of that kind one level higher.
 - `reasoning` follows the kind when you leave it out: `high` for design,
@@ -1390,37 +1391,24 @@ body cannot hold `plan` / `tasks` sections.
   takes it back.
 - Every cycle, read `assignment_waits` in `issue.monitor.status`. Each entry is
   a queued Issue that waits for you (a wake names it as `assign:N`), with
-  `since` and a `cause`: `undecided`,
-  `work_failed` (with the `failure`), or `member_gone`. Read
-  `issue.monitor.schedule.read`, decide, then call
-  `issue.monitor.schedule.assign` with `issue_number`, `agent_member_id` and the
-  three revisions from that read as `expected_roster_revision`,
-  `expected_queue_revision` and `expected_schedule_revision`. On conflict,
-  re-read and reconsider. The same call changes a decision that has not started.
-- Give the Issue to a free member. Any member can take any Issue: a name, an icon
-  and a personality say nothing about what they can do, and a project may have
-  only one member. The one difference is `speed` in `schedule.read` (`normal` when
-  absent, `fast` or `fastest`): give an urgent Issue to a fast member, and keep
-  that member free of work that can wait when something urgent is coming. Read
-  also `busy` with `busy_issue_number`, the Issues already planned and
-  `unavailable_reason`. `recommended_member_id` is only a suggestion: the member
-  that last worked on the same SPEC, otherwise the least loaded one; it ignores
-  speed. Nobody acts on it but you.
-- `queued_work` in `schedule.read` shows what each queued Issue starts with, and
-  whether `level` and `reasoning` were decided or are first values. To change
-  them, call `issue.monitor.schedule.assign` again with the same member and the
-  new values; the ones you leave out stay. They belong to the Issue, so they stay
-  when another member takes over, and a running session keeps what it started
-  with.
-- For `work_failed`, read the failure first. Then decide whether the same member
-  retries or another member takes over, raise the `level` by one when the work
-  was too hard for it, and correct the Issue's text when that was the cause.
-  Host, network and vanished-window failures are not yours to assign: they
-  return to the same member by themselves after a backoff.
+  `since` and a `cause`: `undecided` (gwt put it there and nobody has decided)
+  or `work_failed` (with the `failure`). Decide, then queue it again with
+  `issue.monitor.queue.push`, or take it out with `issue.monitor.queue.remove`
+  when it should not start.
+- `queued_work` in `issue.monitor.schedule.read` shows what each queued Issue
+  starts with, and whether `level` and `reasoning` were decided or are first
+  values. To change them before it starts, push it again with the new values; the
+  ones you leave out stay, and so does its place. A running session keeps what it
+  started with.
+- For `work_failed`, read the failure first. Raise the `level` by one when the
+  work was too hard for it, correct the Issue's text when that was the cause, then
+  queue it again. Host, network and vanished-window failures are not yours to
+  decide: they retry by themselves after a backoff, in the same conversation when
+  it can go on.
 - Dependencies need no action from you. Issues reads the markers itself and
-  starts the Issue when they are met, so queue and assign it in advance. On one
-  member, a later Issue may start first while an earlier one still waits; the
-  swap is recorded as `started_ahead_of`.
+  starts the Issue when they are met, so queue it in advance. A later Issue may
+  start first while an earlier one still waits; the swap is recorded as
+  `started_ahead_of`.
 - Attempts are limited. When they are spent, the Issue moves to `needs_human`
   with the last failure. You may resume it twice with `issue.monitor.requeue`;
   if it still does not merge, only a person can resume it. Before you resume,
@@ -1433,10 +1421,9 @@ body cannot hold `plan` / `tasks` sections.
   refused for you: taking over another owner's claim stays an owner GUI control.
   `issue.monitor.queue.remove` needs `expected_queue_order`, and `all_terminals`
   is refused. Do not work around a refusal with another admission operation.
-- Active inbox rows include `agent_name`; `active_launch_details` supplies the
-  same assigned name, provider, and Session alongside the window identity.
-  Use this current assignment directly rather than joining `pane.list` or
-  retaining a predecessor's name after ownership changes.
+- `active_launch_details` supplies the tool and the Session of each running Issue
+  alongside its window. Use it directly rather than joining `pane.list` or
+  retaining a predecessor's Session after another one took over.
 - Read the queue with `issue.monitor.status`. One snapshot carries the
   ordered queue, the active launches, the issues sitting at
   `needs_human`, the completed stops in `released`, the inbox rows
@@ -1486,8 +1473,8 @@ body cannot hold `plan` / `tasks` sections.
 - The `urgent` label is a request to you, not an order: it neither queues an
   Issue nor moves it. `issue.monitor.queue.list` and `issue.monitor.status` give
   the labelled Issues you have not queued in `urgent_waiting_for_pm`, and mark
-  the queued ones with `priority: urgent`. Read each one, then decide its member
-  and place yourself, giving urgent work to a fast member when one is free.
+  the queued ones with `priority: urgent`. Read each one, then decide its place
+  yourself.
 - To put an urgent request aside, use `issue.monitor.queue.demote`: the Issue
   keeps its place and leaves both lists of urgent work.
 - For `issue.monitor.queue.demote`, re-read `issue.monitor.queue.list` and pass
@@ -1517,15 +1504,14 @@ body cannot hold `plan` / `tasks` sections.
   implementation agents yourself and never bypass the Monitor.
   If its response is lost, send the same instruction again: it answers with
   the existing `reservation` and adds nobody. To add another agent to a running
-  Issue, pass a new `reservation_id`, or `agent_member_id` to start only that
-  member; a member who cannot start is refused with the reason, never replaced.
-  When several members implement in one worktree, give each area one primary
-  member and each shared file, generated file and dependency lock one owner
-  with `issue.monitor.assignment.set_scope`. Members read them with
-  `issue.monitor.assignment.read`. A gwt restart keeps them with the member's
-  reservation. A member shown as `waiting_for_restore` takes no other Issue.
-  Another member launched for the same Issue takes over and frees it; without
-  one, give it up with `issue.monitor.assignment.release`.
+  Issue, pass a new `reservation_id`.
+  When several agents implement in one worktree, give each area one primary
+  owner and each shared file, generated file and dependency lock one owner
+  with `issue.monitor.assignment.set_scope`. The agents read them with
+  `issue.monitor.assignment.read`. A gwt restart keeps them with the work's
+  reservation. An Issue whose row there says `waiting_for_restore` keeps its
+  conversation and does not start by itself: queue it again to start it over, or
+  give the conversation up with `issue.monitor.assignment.release`.
 - `issue.monitor.config.set`: the registered PM for this repository may turn
   `enabled` / `autonomous_mode` ON or OFF. Other JSON callers may only turn
   them OFF; enabling either requires the GUI. `max_active` changes are allowed
@@ -2971,7 +2957,7 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   Stuck/idle timeouts, single launch failures, readiness
   gaps, CI, review, and branch protection never park an Issue; they
   requeue, mark the row `not_ready` with its reason, wait for your
-  assignment, or ask you to steer.
+  decision, or ask you to steer.
 - A row carrying `steering` (a live window that made no progress, or a
   gate held by the environment) is
   asking you to act now: send that launch a one-line instruction with
@@ -4056,7 +4042,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_8526_generated_intake_makes_the_pm_decide_member_and_order() {
+    fn issue_8526_generated_intake_makes_the_pm_decide_what_starts() {
         let dir = TempDir::new().unwrap();
         generate_pm_guidance(dir.path()).unwrap();
         for provider in [".claude", ".codex"] {
@@ -4065,14 +4051,13 @@ mod tests {
             )))
             .unwrap();
             for required in [
-                "You decide which member takes each Issue and in what order",
-                "it never chooses a member",
+                "You decide which Issues start, in what order, and with what strength",
+                "Nobody decides who works on an Issue",
                 "`assignment_waits`",
-                "`issue.monitor.schedule.assign`",
+                "call `issue.monitor.queue.push` with `numbers`",
                 "You set the `level` of each Issue; no person chooses a model",
                 "Only design starts at `level_3`",
-                "raise it by one level and assign the retry",
-                "`recommended_member_id` is only a",
+                "raise it by one level and queue it again",
                 "until the user agrees to its first order",
                 "`issue.monitor.first_order.propose`",
                 "`issue.monitor.outside_issue.ask`",
@@ -4081,6 +4066,16 @@ mod tests {
                 "`issue.monitor.queue.push` with `force:true` is",
             ] {
                 assert!(intake.contains(required), "missing {required}");
+            }
+            for gone in [
+                "agent_member_id",
+                "recommended_member_id",
+                "issue.monitor.schedule.assign",
+                "issue.monitor.schedule.reassign",
+                "fast member",
+                "agent_name",
+            ] {
+                assert!(!intake.contains(gone), "still says {gone}");
             }
         }
     }

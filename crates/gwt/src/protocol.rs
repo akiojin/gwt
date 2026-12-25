@@ -1426,6 +1426,12 @@ pub enum FrontendEvent {
     SetAccountOrder {
         account_ids: Vec<String>,
     },
+    /// Use an account on this computer, or stop using it everywhere
+    /// (tools-and-accounts FR-021).
+    SetAccountUsed {
+        account_id: String,
+        on: bool,
+    },
     /// Rename one sign-in of a tool.
     RenamePoolAccount {
         account_id: String,
@@ -3192,6 +3198,8 @@ pub struct ExecutionEnvironmentsView {
     /// Every account's id in the order of use, the saved model servers among
     /// them.
     pub account_order: Vec<String>,
+    /// The ones among them that are turned off on this computer.
+    pub accounts_off: std::collections::BTreeSet<String>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,

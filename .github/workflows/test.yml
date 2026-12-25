@@ -1532,8 +1532,10 @@ jobs:
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
 
+  # The required check of this suite is `webview-review` below, so that a late
+  # visual review re-runs seconds of work and not the browsers.
   test-frontend:
-    name: Test (Frontend + WebView E2E)
+    name: Frontend tests and browser run
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-frontend
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
@@ -1542,7 +1544,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      issues: read
+    outputs:
+      # The attempt that produced the evidence. It stays the same when only the
+      # review job is run again.
+      evidence_attempt: ${{ steps.retained-evidence.outputs.attempt }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -1648,8 +1653,39 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
-      # The protected job stays pending while the producing agent inspects its
-      # own PR's artifact. Bind the acknowledgement to this attempt and head.
+      - name: Name the attempt that holds the evidence
+        id: retained-evidence
+        if: ${{ steps.headed-webview-evidence.outcome == 'success' }}
+        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  # The protected check. It passes only when the suite above passed and, where
+  # the pull request asks for it, the review of that run's images is recorded.
+  # A review that comes after the wait needs "re-run failed jobs" once: only
+  # this job runs again, and it reads the same evidence.
+  webview-review:
+    name: Test (Frontend + WebView E2E)
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-webview-review
+      cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
+    needs: [source-sync, test-frontend]
+    if: ${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}
+    # ubuntu-slim stops a job after 15 minutes, which is too short for a review.
+    runs-on: >-
+      ${{ contains(github.event.pull_request.body, 'Headed Evidence: CI') &&
+      'ubuntu-latest' || 'ubuntu-slim' }}
+    timeout-minutes: 70
+    permissions:
+      issues: read
+    steps:
+      - name: Require the frontend tests and the browser run
+        env:
+          SUITE_RESULT: ${{ needs.test-frontend.result }}
+        run: |
+          echo "Frontend tests and browser run: $SUITE_RESULT"
+          test "$SUITE_RESULT" = success
+      # The check stays pending while the producing agent inspects its own PR's
+      # artifact. The acknowledgement names the run, the attempt that produced
+      # the images, and the head.
       - name: Require delegated WebView visual review
         if: >-
           ${{ github.event_name == 'pull_request' &&
@@ -1660,24 +1696,27 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          EVIDENCE_ATTEMPT: ${{ needs.test-frontend.outputs.evidence_attempt }}
         run: |
           grep -Fxq 'Headed Evidence: CI' <<<"${PR_BODY//$'\r'/}" || exit 0
-          expected="Agent Visual Check: pass (headed CI $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT, $PR_HEAD)"
+          test -n "$EVIDENCE_ATTEMPT" || { echo "::error::The browser run left no evidence to review."; exit 1; }
+          expected="Agent Visual Check: pass (headed CI $GITHUB_RUN_ID/$EVIDENCE_ATTEMPT, $PR_HEAD)"
           echo "Review the WebView evidence artifact, then record: $expected"
-          for attempt in {1..48}; do
+          # One read a minute: the token's hourly budget is shared by every
+          # waiting pull request.
+          for check in {1..60}; do
             if gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate --slurp \
               | jq -e --arg author "$PR_AUTHOR" --arg expected "$expected" \
                 'any(.[][]; .user.login == $author and (.body | split("\n") | map(rtrimstr("\r")) | index($expected) != null))' >/dev/null; then
               exit 0
             fi
-            sleep 15
+            sleep 60
           done
-          echo "::error::No visual review found for this PR head and CI attempt."
+          echo "::error::No visual review yet. Record '$expected', then re-run the failed jobs: the browsers do not run again."
           exit 1
-        timeout-minutes: 13
 
   report-post-merge-failure:
-    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, flake-detection, test-python-runner, test-index-e2e, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend]
+    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, flake-detection, test-python-runner, test-index-e2e, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
     if: ${{ github.event_name == 'push' && failure() }}
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-report-post-merge-failure
