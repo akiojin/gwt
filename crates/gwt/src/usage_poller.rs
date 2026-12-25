@@ -5,12 +5,13 @@
 //! for a [`UsageSnapshot`] and sends it to the open windows as
 //! [`BackendEvent::ProviderUsage`].
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use gwt_core::timestamp::UtcTimestamp;
-use gwt_core::usage::{ProviderUsage, UsageSnapshot, UsageState};
+use gwt_core::usage::{ProviderUsage, SessionTelemetry, SessionUsage, UsageSnapshot, UsageState};
 use tokio::sync::Notify;
 use tokio::time::{interval, MissedTickBehavior};
 
@@ -131,7 +132,7 @@ async fn run(
 /// Address one snapshot to the windows that are open. Every window shows the
 /// accounts and the running sessions. Past sessions count only toward their own
 /// project's totals, and a long-used machine has thousands of them, so only
-/// that project's windows receive them (#8121).
+/// that project's windows receive them, added up (#8121).
 fn usage_events(
     snapshot: &UsageSnapshot,
     scopes: Vec<ClientScope>,
@@ -158,18 +159,17 @@ fn usage_events(
                 .collect::<Vec<_>>();
             let event = BackendEvent::ProviderUsage {
                 accounts: snapshot.accounts.clone(),
-                sessions: snapshot
-                    .sessions
-                    .iter()
-                    .filter(|session| {
-                        session.active
-                            || session
-                                .project_path
-                                .as_deref()
-                                .is_some_and(|path| own.contains(&path))
-                    })
-                    .cloned()
-                    .collect(),
+                sessions: {
+                    let mut rows = past_session_totals(&snapshot.sessions, &own);
+                    rows.extend(
+                        snapshot
+                            .sessions
+                            .iter()
+                            .filter(|session| session.active)
+                            .cloned(),
+                    );
+                    rows
+                },
                 consumption: snapshot.consumption.clone(),
                 providers: snapshot.providers.clone(),
             };
@@ -179,6 +179,118 @@ fn usage_events(
             }
         })
         .collect()
+}
+
+/// The past sessions of these projects, added up for each member and provider.
+/// The windows only show sums of them. A value that one session does not know
+/// is unknown for the sum too, and so is a measurement that failed.
+fn past_session_totals(sessions: &[SessionUsage], projects: &[&Path]) -> Vec<SessionUsage> {
+    if projects.is_empty() {
+        return Vec::new();
+    }
+    // A conversation counts once, and a running session comes before a past one.
+    let conversation = |session: &SessionUsage| {
+        let id = session.provider_session_id.as_ref();
+        (session.provider, id.unwrap_or(&session.session_id).clone())
+    };
+    let mut seen = sessions
+        .iter()
+        .filter(|session| session.active)
+        .map(conversation)
+        .collect::<HashSet<_>>();
+    let mut totals = BTreeMap::<_, SessionUsage>::new();
+    for session in sessions.iter().filter(|session| !session.active) {
+        let Some(project) = session.project_path.as_deref().filter(|path| {
+            projects
+                .iter()
+                .any(|project| project.as_os_str() == path.as_os_str())
+        }) else {
+            continue;
+        };
+        if !seen.insert(conversation(session)) {
+            continue;
+        }
+        let member = session.agent_member_id.as_deref();
+        let key = (project, session.provider.as_str(), member);
+        match totals.get_mut(&key) {
+            Some(total) => add_session(total, session),
+            None => {
+                let total = SessionUsage {
+                    session_id: format!("past-{}", member.unwrap_or("unassigned")),
+                    provider_session_id: None,
+                    model: None,
+                    substituted_for: None,
+                    reported_context_left_pct: None,
+                    context_used_tokens: None,
+                    context_limit_tokens: None,
+                    context_left_pct: None,
+                    ..session.clone()
+                };
+                totals.insert(key, total);
+            }
+        }
+    }
+    totals.into_values().collect()
+}
+
+fn add_session(total: &mut SessionUsage, session: &SessionUsage) {
+    fn add(total: &mut Option<u64>, tokens: Option<u64>) {
+        *total = total
+            .zip(tokens)
+            .map(|(total, tokens)| total.saturating_add(tokens));
+    }
+    total.input_tokens = total.input_tokens.saturating_add(session.input_tokens);
+    total.output_tokens = total.output_tokens.saturating_add(session.output_tokens);
+    total.total_tokens = total.total_tokens.saturating_add(session.total_tokens);
+    add(&mut total.cache_read_tokens, session.cache_read_tokens);
+    add(
+        &mut total.cache_creation_tokens,
+        session.cache_creation_tokens,
+    );
+    let severity = |state: &UsageState| match state {
+        UsageState::Ok => 0,
+        UsageState::NoData | UsageState::Unknown { .. } => 1,
+        UsageState::Unavailable { .. } | UsageState::Stale { .. } | UsageState::Disabled => 2,
+    };
+    if severity(&session.state) > severity(&total.state) {
+        total.state = session.state.clone();
+    }
+    let known = session.telemetry.as_ref();
+    if total.telemetry.is_none() {
+        total.telemetry = known.map(|known| SessionTelemetry {
+            today_tokens: None,
+            today_input_tokens: None,
+            today_cache_read_tokens: None,
+            today_cache_creation_tokens: None,
+            today_output_tokens: None,
+            ..known.clone()
+        });
+    } else if let Some(total) = &mut total.telemetry {
+        for (total, tokens) in [
+            (
+                &mut total.today_tokens,
+                known.and_then(|known| known.today_tokens),
+            ),
+            (
+                &mut total.today_input_tokens,
+                known.and_then(|known| known.today_input_tokens),
+            ),
+            (
+                &mut total.today_cache_read_tokens,
+                known.and_then(|known| known.today_cache_read_tokens),
+            ),
+            (
+                &mut total.today_cache_creation_tokens,
+                known.and_then(|known| known.today_cache_creation_tokens),
+            ),
+            (
+                &mut total.today_output_tokens,
+                known.and_then(|known| known.today_output_tokens),
+            ),
+        ] {
+            add(total, tokens);
+        }
+    }
 }
 
 /// Poll timestamps and the age of an already-stale reading do not alter quota
@@ -355,9 +467,83 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(received(&hub), ["one-live", "two-live"]);
-        assert_eq!(received(&projects[0]), ["one-past", "one-live", "two-live"]);
-        assert_eq!(received(&projects[1]), ["one-live", "two-past", "two-live"]);
+        for project in &projects {
+            assert_eq!(
+                received(project),
+                ["past-unassigned", "one-live", "two-live"]
+            );
+        }
         assert!(pane.try_recv().is_none());
+    }
+
+    #[test]
+    fn past_sessions_are_added_up_and_what_one_does_not_know_stays_unknown() {
+        let project = PathBuf::from("/project");
+        let telemetry = |input: Option<u64>| {
+            serde_json::from_value::<SessionTelemetry>(serde_json::json!({
+                "source": "codex_rollout", "quality": "measured", "observed_at": null,
+                "today_tokens": input, "today_input_tokens": input,
+                "today_cache_read_tokens": 1, "today_cache_creation_tokens": null,
+                "today_output_tokens": 2, "minute_buckets": [],
+            }))
+            .unwrap()
+        };
+        let row = |conversation: &str, member: Option<&str>, active: bool| {
+            let mut usage = codex::parse_codex_session(conversation, "");
+            usage.session_id = format!("session-{conversation}");
+            usage.provider_session_id = Some(conversation.into());
+            usage.agent_member_id = member.map(str::to_owned);
+            usage.project_path = Some(project.clone());
+            usage.active = active;
+            usage.state = UsageState::Ok;
+            usage.input_tokens = 10;
+            usage.output_tokens = 1;
+            usage.cache_read_tokens = Some(5);
+            usage.cache_creation_tokens = None;
+            usage.telemetry = Some(telemetry(Some(3)));
+            usage
+        };
+        let mut rows = vec![
+            row("live", Some("ada"), true),
+            row("a", Some("ada"), false),
+            row("b", Some("ada"), false),
+            // Counted already: the same conversation, and a running one.
+            row("b", Some("ada"), false),
+            row("live", Some("ada"), false),
+            row("c", None, false),
+        ];
+        let own = [project.as_path()];
+
+        let totals = past_session_totals(&rows, &own);
+        assert_eq!(totals.len(), 2);
+        let (other, ada) = (&totals[0], &totals[1]);
+        assert_eq!(other.input_tokens, 10);
+        assert_eq!(ada.agent_member_id.as_deref(), Some("ada"));
+        assert_eq!((ada.input_tokens, ada.output_tokens), (20, 2));
+        assert_eq!(ada.cache_read_tokens, Some(10));
+        assert_eq!(ada.cache_creation_tokens, None);
+        assert_eq!(ada.state, UsageState::Ok);
+        let today = ada.telemetry.as_ref().unwrap();
+        assert_eq!(today.today_input_tokens, Some(6));
+        assert_eq!(today.today_cache_read_tokens, Some(2));
+        assert_eq!(today.today_cache_creation_tokens, None);
+        assert_eq!(today.today_output_tokens, Some(4));
+
+        // One conversation without a reading.
+        rows[2].telemetry = None;
+        rows[2].state = UsageState::NoData;
+        let ada = past_session_totals(&rows, &own).remove(1);
+        assert_eq!(ada.state, UsageState::NoData);
+        assert_eq!(ada.telemetry.as_ref().unwrap().today_input_tokens, None);
+        rows[1].state = UsageState::Disabled;
+        rows[1].telemetry = None;
+        rows[2].telemetry = Some(telemetry(Some(3)));
+        let ada = past_session_totals(&rows, &own).remove(1);
+        assert_eq!(ada.state, UsageState::Disabled);
+        assert_eq!(ada.telemetry.as_ref().unwrap().today_input_tokens, None);
+
+        assert!(past_session_totals(&rows, &[Path::new("/other")]).is_empty());
+        assert!(past_session_totals(&rows, &[]).is_empty());
     }
 
     #[test]

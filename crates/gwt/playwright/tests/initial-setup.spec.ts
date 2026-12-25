@@ -1,4 +1,4 @@
-/* first-run-setup FR-014 to FR-031 — the first setup in two steps
+/* first-run-setup FR-024 to FR-043 — the first setup on one screen
  * and opening a project, in a real browser with a deterministic backend.
  * Each screen is pictured at the four widths the mock was agreed at. */
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
@@ -22,6 +22,14 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         source: "hermesagent.com", also_installs: "Python and Node.js", may_edit_shell_startup: true } }) },
       { id: "github", state: "ready", account: "example-dev" },
       { id: "git", state: "ready", account: "Example", email: "dev@example.com" },
+    ];
+    // A computer with nothing yet, for the pages that ask for it.
+    const bare = location.search.includes("bare=1");
+    const missing = (id: string, reason: string, more = {}) => ({ id, state: "missing", reason, ...more });
+    const found = !bare ? checks : [
+      missing("claude", "not_installed", { tool: tool("Claude Code", { install: { command: "npm install -g @anthropic-ai/claude-code", source: "npm" } }) }),
+      missing("codex", "not_signed_in", { tool: tool("Codex", { api_key: { service: "OpenAI" } }) }),
+      checks[2], missing("github", "not_signed_in"), missing("git", "identity_needed"),
     ];
     const view = (crew: any, needs_setup: boolean) => ({ kind: "first_run_setup", view: {
       tools: [{ name: "Claude Code", tool: "claude", installed: true }], members: [], pm: null, needs_setup, name_max_chars: 40, crew,
@@ -60,7 +68,13 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         if (message.kind === "get_first_run_setup") this.reply(view({ created: !needsSetup, pm: { member_id: "p", name: "Mio" },
           agents: [{ member_id: "a", name: "Ren", issues: [7] }, { member_id: "b", name: "Sora", speed: "fast" }] }, needsSetup));
         if (message.kind === "get_execution_environments") this.reply({ kind: "execution_environments", view: environments });
-        if (message.kind === "get_setup_checks") this.reply({ kind: "setup_checks", checks, can_continue: true });
+        if (message.kind === "get_setup_checks") this.reply({ kind: "setup_checks", checks: found, can_continue: !bare });
+        if (message.kind === "github_apps") this.reply({ kind: "github_apps", view: {
+          repository: "", identity: { kind: "login" }, others: [], leftovers: [],
+          mine: { repository: "", missing_permissions: [], installed_on: [], used_by: [], ...(bare ? { account: "", status: "not_created" }
+            : { account: "example-dev", status: "created", record_id: "a1", name: "gwt-example-dev", bot_login: "gwt-example-dev[bot]" }) },
+        } });
+        if (message.kind === "get_machine_settings") this.reply({ kind: "machine_settings", projects_folder: "/home/dev/Workspace" });
         if (message.kind === "start_first_run_setup") this.reply(view({ ...message.crew, created: true }, false));
         if (message.kind === "inspect_project") {
           this.reply({ kind: "project_inspected", request_id: message.request_id, clone_parent: "/home/dev/Workspace", inspection: {
@@ -87,49 +101,53 @@ async function picture(page: Page, info: TestInfo, name: string) {
   }
 }
 
-test.describe("The first setup in two steps", () => {
-  test("AC-008: a ready machine reaches Home through both steps", async ({ page }, info) => {
+test.describe("The first setup", () => {
+  test("AC-022: a ready machine reaches Home from one screen", async ({ page }, info) => {
     await openHub(page, info);
     const setup = page.locator("[data-initial-setup]");
-    await expect(setup.getByRole("heading", { level: 2, name: "Everything is ready" })).toBeVisible();
+    await expect(setup.getByRole("heading", { level: 3 })).toContainText(["Required", "Where projects go", "Tools"]);
     await expect(page.locator(".app-head")).toBeHidden();
-    await expect(setup.getByText("dev@example.com, team@example.com")).toBeVisible();
-    await expect(setup.getByRole("button", { name: "Add account: Claude Code" })).toBeVisible();
-    await picture(page, info, "setup-connect");
+    await expect(setup.getByText(/change files and run commands without asking/)).toBeVisible();
+    // github-identity-separation FR-051: the App stands third.
+    await expect(setup.locator("[data-github-app-setup=ready]")).toContainText("gwt-example-dev[bot]");
+    await picture(page, info, "setup");
+    // tools-and-accounts FR-009: a tool is its name and its accounts; the names come with a press.
+    await setup.getByRole("button", { name: "2 accounts: Claude Code" }).click();
+    await expect(setup.getByText("team@example.com")).toBeVisible();
+    // tools-and-accounts FR-023: what an API key costs stands where it is chosen.
+    await setup.getByRole("button", { name: "Add account: Codex" }).click();
+    await expect(setup.getByText(/OpenAI bills you for what gwt uses with it/)).toBeVisible();
     // tools-and-accounts FR-012: what installing does comes before it starts.
     await setup.getByRole("button", { name: "Install: Hermes Agent" }).click();
     await expect(setup.getByText(/It also installs Python and Node\.js/)).toBeVisible();
     await expect(setup.getByRole("button", { name: "Install now: Hermes Agent" })).toBeVisible();
-    await picture(page, info, "setup-install");
-    // tools-and-accounts FR-023: what an API key costs stands where it is chosen.
-    await setup.getByRole("button", { name: "Use an API key: Codex" }).click();
-    await expect(setup.getByText(/OpenAI bills you for what gwt uses with this key/)).toBeVisible();
+    await picture(page, info, "setup-tools");
+    await setup.getByRole("group", { name: "How do you use Codex?" }).getByRole("button", { name: /API key/ }).click();
     await expect(setup.getByLabel("OpenAI API key")).toHaveAttribute("type", "password");
     await picture(page, info, "setup-api-key");
+    // FR-042: a value is in force already; the form shows what is made inside.
+    await expect(setup.locator("[data-projects-folder-path]")).toHaveText("/home/dev/Workspace");
+    await setup.getByRole("button", { name: "Change: Where projects go" }).click();
+    await expect(setup.getByLabel("Folder", { exact: true })).toHaveValue("/home/dev/Workspace");
+    await picture(page, info, "setup-folder");
     const installs = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "maintain_supported_agent"));
     expect(installs).toEqual([]);
-    await setup.getByRole("button", { name: "Next" }).click();
-    await expect(setup.getByRole("heading", { level: 2 })).toBeFocused();
-    await picture(page, info, "setup-crew");
-
-    await setup.getByRole("button", { name: "Edit: Ren" }).click();
-    const editor = page.getByRole("dialog", { name: "Edit the agent" });
-    await expect(editor.getByRole("textbox", { name: "Name" })).toBeFocused();
-    await picture(page, info, "setup-agent");
-    await editor.getByRole("textbox", { name: "Personality" }).fill("Write the tests first.");
-    await editor.getByRole("radio", { name: "Fox" }).click();
-    await editor.getByRole("button", { name: "Save" }).click();
-    await expect(editor).toBeHidden();
-    await expect(setup.getByRole("button", { name: "Edit: Ren" })).toBeFocused();
 
     await setup.getByRole("button", { name: "Start" }).click();
     await expect(page.locator("[data-home]")).toBeVisible();
     await expect(page.locator(".app-head")).toBeVisible();
     const started = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "start_first_run_setup"));
-    expect(started).toEqual([{ kind: "start_first_run_setup", crew: {
-      pm: { name: "Mio" },
-      agents: [{ name: "Ren", avatar: { kind: "preset", preset_id: "fox" }, personality: "Write the tests first." }, { name: "Sora", speed: "fast" }],
-    } }]);
+    expect(started).toEqual([{ kind: "start_first_run_setup", crew: { pm: { name: "Mio" }, agents: [{ name: "Ren" }, { name: "Sora", speed: "fast" }] } }]);
+  });
+
+  test("AC-027: what is still needed stands on top, in order", async ({ page }, info) => {
+    await openHub(page, info, "?bare=1");
+    const setup = page.locator("[data-initial-setup]");
+    await expect(setup.getByText("4 left: Git, GitHub, gwt's GitHub App and a tool with an account.")).toBeVisible();
+    await expect(setup.getByRole("button", { name: "Sign in: GitHub" })).toBeDisabled();
+    await expect(setup.getByRole("button", { name: "Create: gwt's GitHub App" })).toBeDisabled();
+    await expect(setup.getByRole("button", { name: "Start" })).toBeDisabled();
+    await picture(page, info, "setup-bare");
   });
 });
 

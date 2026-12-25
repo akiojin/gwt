@@ -1340,6 +1340,20 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::perf::developer::Request,
     },
+    /// SPEC team-work-on-github: what the people of this repository see of each
+    /// other, and the person's own switches for it.
+    Team {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::request_task_sharing::panel::Request,
+    },
+    /// SPEC request-task-sharing: the address this person's machines share
+    /// through, and what each of them says there about this project.
+    OwnMachines {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::request_task_sharing::own_machines::Request,
+    },
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
         enabled: bool,
@@ -3788,8 +3802,8 @@ pub enum BackendEvent {
         inspection: Option<Box<crate::project_inspection::ProjectInspection>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-        /// Where a repository from GitHub would be put: next to the project
-        /// used last. The person can change it.
+        /// Where a repository from GitHub would be put: where this computer
+        /// puts new projects. The person can change it.
         #[serde(skip_serializing_if = "Option::is_none")]
         clone_parent: Option<String>,
         /// Something with the repository's name is already in `clone_parent`.
@@ -4419,6 +4433,18 @@ pub enum BackendEvent {
         #[serde(flatten)]
         reply: crate::cli::user_report::BugReportReply,
     },
+    /// The one answer to a [`FrontendEvent::Team`].
+    Team {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::request_task_sharing::panel::Reply>,
+    },
+    /// The one answer to a [`FrontendEvent::OwnMachines`].
+    OwnMachines {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::request_task_sharing::own_machines::Reply>,
+    },
     /// The one answer to a [`FrontendEvent::DeveloperMode`].
     DeveloperMode {
         request_id: u64,
@@ -4446,6 +4472,12 @@ pub enum BackendEvent {
     MachineSettings {
         /// Where gwt keeps its settings, with the home directory as `~`.
         settings_directory: String,
+        /// Where a new project is put now.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        projects_folder: Option<String>,
+        /// What to know about that folder, when it can cause trouble later.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        projects_folder_note: Option<String>,
         /// None is Automatic: the login shell.
         terminal_shell: Option<String>,
         terminal_shells: Vec<String>,
@@ -5626,6 +5658,8 @@ impl BackendEvent {
             BackendEvent::HookDoctor { .. } => "hook_doctor",
             BackendEvent::BugReport { .. } => "bug_report",
             BackendEvent::DeveloperMode { .. } => "developer_mode",
+            BackendEvent::Team { .. } => "team",
+            BackendEvent::OwnMachines { .. } => "own_machines",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",

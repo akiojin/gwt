@@ -496,6 +496,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     handleLaunchWizardTransportChange() {}, markRunningBranchCleanupsInterrupted() {},
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
     finishedWork: { disconnected() {} },
+    projectsFolder: { connected() {}, connectionLost() {} },
     requestDecisionCounts() {},
     executionEnvironmentsModel: {
       read: executionEnvironmentsModel.read,

@@ -506,7 +506,8 @@ test("queue output explains queued and completed issues without agents", async (
 
 test("the hidden preview gives the Issues list the full width", () => {
   const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
-  assert.match(css, /\[data-preview-hidden="true"\] \.issue-list-shell\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
+  assert.match(css, /\[data-preview-hidden="true"\]:not\(\[data-view-mode="split"\]\) \.issue-list-shell\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/,
+    "side by side keeps the detail beside the agents");
 });
 
 test("the preview takes the terminal back once the Monitor that borrowed it is closed", async t => {
