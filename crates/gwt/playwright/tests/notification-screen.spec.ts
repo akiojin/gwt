@@ -99,6 +99,11 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
     // Both marks are on the bell: a decision and a failure.
     await expect(page.locator("#op-notifications-button .app-head__count")).toBeVisible();
     await expect(page.locator("#op-notifications-button .app-head__error")).toBeVisible();
+    expect(await page.locator("#op-notifications-button").evaluate(bell => {
+      const box = (selector: string) => bell.querySelector(selector)!.getBoundingClientRect();
+      const icon = box(".app-head__icon");
+      return Math.max(...[".app-head__count", ".app-head__error"].map(mark => icon.right - box(mark).left)) / icon.width;
+    }), `the marks leave the bell in sight at ${width}px`).toBeLessThan(0.25);
     await expect(page.locator("#split-view-button")).toBeInViewport({ ratio: 1 });
     await expect(page.locator("#close-project-button")).toBeInViewport({ ratio: 1 });
     expect(await page.locator(".app-head__row").evaluate(row => row.scrollWidth - row.clientWidth), `header at ${width}px`).toBeLessThanOrEqual(0);

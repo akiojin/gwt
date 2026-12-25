@@ -3084,7 +3084,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // is the project's agents screen; only the one showing is marked.
         const ledger = surface === "agents" && agentsSurface?.view === "ledger";
         applySurfaceSelection(document, ledger ? null : surface, preset);
-        appChrome.setActiveSurface(surface === "agents" && !ledger ? null : surface);
+        // Search, Logs and Env vars are screens of their own, not the surface that hosts them.
+        appChrome.setActiveSurface(["index", "logs", "profile"].includes(preset) ? preset
+          : surface === "agents" && !ledger ? "project-agents" : surface);
       }
 
       // Issue #7649: `view` is "ledger" (members, order, Project Manager) or
