@@ -504,6 +504,11 @@ pub(super) fn run_with_data<E: CliEnv>(
             },
             out,
         )?,
+        IssueCommand::MonitorStopAfterSave {
+            project_root,
+            number,
+            reason,
+        } => run_monitor_stop_after_save(env, project_root.as_deref(), number, reason, out)?,
         IssueCommand::MonitorFailover {
             project_root,
             number,
@@ -2055,6 +2060,40 @@ fn verify_switch_ack_host_proof(
     Ok(())
 }
 
+/// Issue #9165: the stop waits for the seat's own save. The answer says that the
+/// seat was asked, not that it ended; `issue.monitor.switch.read` shows the
+/// state and, once saved, the commit.
+fn run_monitor_stop_after_save<E: CliEnv>(
+    env: &E,
+    project_root: Option<&Path>,
+    number: u64,
+    reason: String,
+    out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    let root = issue_monitor_project_root(env, project_root)?;
+    let operation_id = crate::issue_monitor::request_save_before_stop(
+        &root,
+        &gwt_core::paths::gwt_sessions_dir(),
+        number,
+        crate::issue_monitor::AgentSwitchStop {
+            reason,
+            project_deadline_ms: None,
+        },
+    )
+    .map_err(|error| io_as_api_error(io::Error::other(error)))?;
+    out.push_str(
+        &serde_json::json!({
+            "number": number,
+            "status": "save_requested",
+            "operation_id": operation_id,
+            "note": "The seat ends after its saved work was verified. Without an answer it keeps running; read issue.monitor.switch.read, then stop it with issue.monitor.stop if it must end.",
+        })
+        .to_string(),
+    );
+    out.push('\n');
+    Ok(0)
+}
+
 fn run_monitor_switch_ack<E: CliEnv>(
     env: &E,
     operation_id: &str,
@@ -2099,6 +2138,7 @@ fn run_monitor_switch_ack<E: CliEnv>(
     let resume_observations = if intent.stage
         == crate::issue_monitor::AgentSwitchStage::Checkpointing
         && intent.request.disposition == crate::issue_monitor::AgentSwitchDisposition::SaveAndReturn
+        && intent.stop.is_none()
     {
         crate::issue_monitor::refresh_agent_switch_return_dependencies(
             context.project_state_root(),
@@ -2240,6 +2280,9 @@ fn scheduling_operation(cmd: &IssueCommand) -> Option<(Option<&Path>, &'static s
             (project_root, "issue.monitor.launch_now")
         }
         IssueCommand::MonitorStop { project_root, .. } => (project_root, "issue.monitor.stop"),
+        IssueCommand::MonitorStopAfterSave { project_root, .. } => {
+            (project_root, "issue.monitor.stop with wait_for_save")
+        }
         IssueCommand::MonitorFailover { project_root, .. } => {
             (project_root, "issue.monitor.failover")
         }
@@ -14470,6 +14513,11 @@ mod tests {
                     claim_id: failover.0,
                     delivery_id: failover.1,
                     window_id: failover.2,
+                },
+                IssueCommand::MonitorStopAfterSave {
+                    project_root: None,
+                    number: 42,
+                    reason: "stop".into(),
                 },
                 IssueCommand::MonitorStop {
                     project_root: None,

@@ -43,16 +43,20 @@ impl AppRuntime {
                     }
                 }
             }
-            let pending = prefs.agent_switch_intents.values().any(|intent| {
-                matches!(
-                    intent.stage,
-                    AgentSwitchStage::Requested
-                        | AgentSwitchStage::Checkpointing
-                        | AgentSwitchStage::CheckpointVerified
-                        | AgentSwitchStage::StoppingCurrent
-                        | AgentSwitchStage::LaunchingNext
-                )
-            });
+            let unasked = !prefs
+                .seats_to_ask_before_stop(&gwt::process::current_hostname(), None)
+                .is_empty();
+            let pending = unasked
+                || prefs.agent_switch_intents.values().any(|intent| {
+                    matches!(
+                        intent.stage,
+                        AgentSwitchStage::Requested
+                            | AgentSwitchStage::Checkpointing
+                            | AgentSwitchStage::CheckpointVerified
+                            | AgentSwitchStage::StoppingCurrent
+                            | AgentSwitchStage::LaunchingNext
+                    )
+                });
             if pending {
                 events.extend(self.queue_owner_switch(&context, None, None));
             }

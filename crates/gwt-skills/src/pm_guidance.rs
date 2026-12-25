@@ -1734,6 +1734,14 @@ things:
   and holds the Issue in `needs_human`, including when its ECR is Blocked.
   It spends no retry attempt and puts nothing back in the queue.
 
+  When the work so far is worth keeping, let the seat save it first: pass
+  `params.number`, `params.reason` and `params.wait_for_save: true`, and
+  nothing else. The reply is `save_requested` with an `operation_id`. The
+  seat is asked once, when its turn ends, and ends only after its commit and
+  records were verified. Read the state and `saved_head` with
+  `issue.monitor.switch.read`. A seat that gives no answer keeps running and
+  the request ends as `failed`; then decide whether to stop it at once.
+
   Send the identity exactly as the snapshot reports it. Naming a
   different window or delivery than the one the Monitor holds — or
   omitting one it is holding — is a mismatch, not a wildcard, and a

@@ -1315,6 +1315,9 @@ Issue rows. Operators can stop a failed launch with `issue.monitor.stop`,
 `params.number`, and `params.reason`, even after its live claim/window identity
 was lost. The saved failed window is used only while it still belongs to that
 Issue; stopping records a persistent hold and returns any pane to close.
+To keep the work of a running agent, set `params.wait_for_save` to `true`: the
+agent is asked to commit and hand over first, and ends only after that was
+verified. Turning autonomous mode off asks every running agent the same, once.
 The hold appears with its reason and removes the Issue from this host's launch
 queue by default. Set `params.remove_from_queue` to `false` to keep queue
 membership while holding the Issue. Launch failures show their category and
