@@ -36861,9 +36861,10 @@ mod tests {
                 assert_eq!(kept[name], saved[name], "{name}");
             }
         }
-        let only_automatic: IssueMonitorPrefs =
-            serde_json::from_value(serde_json::json!({"enabled": true, "launch_auto": true}))
-                .unwrap();
+        let only_automatic = IssueMonitorPrefs {
+            launch_auto: Some(serde_json::json!(true)),
+            ..Default::default()
+        };
         assert!(
             !test_monitor_with_prefs(IssueMonitorConfig::default(), only_automatic)
                 .has_launch_profile()
