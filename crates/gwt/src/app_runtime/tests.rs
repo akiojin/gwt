@@ -1277,12 +1277,19 @@ fn hook_center_uses_connection_project_and_preserves_failed_repair() {
         assert_eq!(reply["request_id"], request_id);
         assert_eq!(reply["project_root"], project_b.to_string_lossy().as_ref());
         if repair {
-            assert!(reply["report"].is_null());
-            assert!(reply["error"]
+            assert!(reply["error"].is_null());
+            let failed = &reply["report"]["repair_error"];
+            assert_eq!(failed["tool"], "claude", "the row it is said on");
+            assert!(failed["message"]
                 .as_str()
-                .is_some_and(|error| !error.is_empty()));
+                .is_some_and(|message| message.contains("Claude hook settings")));
+            assert_eq!(
+                reply["report"]["configuration_audit"]["configs"][0]["state"],
+                "unreadable"
+            );
         } else {
             assert!(reply["error"].is_null());
+            assert!(reply["report"]["repair_error"].is_null());
             assert_eq!(
                 reply["report"]["configuration_audit"]["asset_root"],
                 project_b.to_string_lossy().as_ref()

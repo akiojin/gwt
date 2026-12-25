@@ -12077,14 +12077,27 @@ impl AppRuntime {
             // keeps the audit it was showing.
             let change_error = user_hook_change
                 .and_then(|change| gwt::user_hooks::apply(&worker_root, change).err());
-            let (report, error) =
-                match gwt::cli::hook::health::read_hook_doctor(&input, repair, None) {
-                    Ok(mut report) => {
-                        report["user_hooks"]["change_error"] = change_error.into();
-                        (Some(report), None)
-                    }
-                    Err(error) => (None, Some(error.to_string())),
-                };
+            let read = |repair| gwt::cli::hook::health::read_hook_doctor(&input, repair, None);
+            // What could not be repaired is part of the audit too: the screen
+            // says it on the row of the tool it is about.
+            let audit = read(repair).or_else(|error| {
+                if !repair {
+                    return Err(error);
+                }
+                let mut report = read(false)?;
+                report["repair_error"] = serde_json::json!({
+                    "tool": gwt::managed_assets::hook_config_error_tool(&error),
+                    "message": error.to_string(),
+                });
+                Ok(report)
+            });
+            let (report, error) = match audit {
+                Ok(mut report) => {
+                    report["user_hooks"]["change_error"] = change_error.into();
+                    (Some(report), None)
+                }
+                Err(error) => (None, Some(error.to_string())),
+            };
             drop(flight);
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 worker_client,

@@ -2,7 +2,7 @@
 id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
-version: 16
+version: 17
 revision: 1
 status: current
 depends_on:
@@ -228,7 +228,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **FR-105**: Existing managed targets receive the current skill bundle on their next applicable agent launch or resume, without a migration command.
 - **FR-HUX2-001**: gwt must expose a managed hook status model per agent/worktree including installed/active events, last observed event/time, runtime sidecar path health, pending discussion/goal state, effective hook binary path/version/skew, provider discovery/trust state, managed asset freshness, and self-heal actions attempted/results.
 - **FR-HUX2-002**: The Agent/Work surface must show a compact hook health strip for active agents with one of `ready`, `needs attention`, `self-healed`, `degraded`, `inactive`, or `waiting for first hook event`.
-- **FR-HUX2-003**: Hook Center/Settings must provide an audit/repair view for managed hooks: materialized Claude/Codex assets, Codex trust entries, linked-worktree discovery path, `GWT_BIN_PATH` / `GWT_HOOK_BIN` / generated command effective binaries, and opt-in timing profile path.
+- **FR-HUX2-003**: The hook doctor must audit managed hooks, and gwt must repair what it can by itself and show what it cannot repair on the tool's row (specs/core/tools-and-accounts.md FR-030; there is no screen for it, owner decision 2026-12-25). The audit covers: materialized Claude/Codex assets, Codex trust entries, linked-worktree discovery path, `GWT_BIN_PATH` / `GWT_HOOK_BIN` / generated command effective binaries, and opt-in timing profile path.
 - **FR-HUX2-004**: CLI/Board support must provide a hook status/doctor JSON operation or command that reports the same status model and can run safe repair for gwt-managed entries only.
 - **FR-HUX2-005**: Managed hook recovery must detect missing/stale managed assets, stale temporary/bunx/installed binary paths, Codex trust mismatch, missing enabled `codex_hooks`, linked-worktree discovery mismatch, and delayed or missing `SessionStart`, then either self-heal or surface a precise action.
 - **FR-HUX2-006**: Hook latency/noise budgets must be enforceable: diagnostics stay out of hook stdout, reminders are throttled or aggregated, and opt-in timing records remain in `GWT_HOOK_PROFILE_PATH`; status surfaces show slow handlers from profile data when available.
@@ -287,7 +287,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B19）
 
-- **FR-216**: フックの画面（Hook Center）は、managed hook の監査と再生成（FR-HUX2-003 の監査・修復ビュー）だけでなく、利用者のスクリプトを登録する場所を持つ。登録では、タイミングの選択とスクリプトの指定ができる（#7007 項目210）。
+- **FR-216**: 設定の「This project」に、利用者のスクリプトを登録する場所を置く。監査と修復（FR-HUX2-003）は、この場所に置かない。登録したスクリプトが無くなったか、実行できなくなった時は、その行に理由を出す。登録では、タイミングの選択とスクリプトの指定ができる（#7007 項目210）。
 - **FR-233（ほかのツールとのつなぎ）**: OpenCode、OpenClaw、Hermes Agent のつなぎは、Claude Code と Codex のフックと同じことを gwt に届ける。(1) セッションの始まり、利用者の発言の原文、ターンの終わりと最後の返事を届ける。サブエージェントのターンと、gwt が続きを頼んだ文は、利用者の発言として届けない。(2) gwt が渡す文脈は、そのツールが受け取る形と場所で渡す。セッションの始まりに文脈を受け取らないツールでは、次の発言と一緒に渡し、捨てない。(3) gwt がツールの実行を止めたときは、どのツールでも止まる。(4) gwt がターンの終わりを止めたときは、止めた理由を渡して続きを始める。シェルのフックからターンを始められない Hermes Agent では、gwt が作るプラグインが始める。利用者が止めたターンは続けない。(5) 起動した時の最初の指示は、1 回答えて終わる形ではなく、対話の最初のターンとして始める。(6) ツールの版が上がったときに形が変わる部分なので、使っている名前と形は、つなぎのコードの近くのテストで固定する
 - **FR-234（リポジトリが決める直接操作の抑止）**: gwt の PreToolUse は、リポジトリが追跡ファイル `.codex/gwt-direct-bans.json` の `bans` に挙げた直接操作を、Codex の Bash の呼び出しで拒否する。挙げられるのは `ENV`、`RESET`、`CLEAN`、`STASH` の 4 つで、対象の形は #8670 の裁定76 で導入した補助スクリプトと同じにする。(1) ファイルの無いリポジトリでは何も拒否しない。gwt がこのファイルを作ったり、ほかのプロジェクトへ配ったりしない。(2) ファイルはあるが読めないときは、4 つとも拒否する。(3) リポジトリ独自のフックを要しないので、作業場所ごとのフックの承認を待たない。gwt は、利用者の代わりにほかのフックを承認しない。(4) gwt のリポジトリの補助スクリプトと `.codex/config.toml` の登録は、この規則を持つ gwt が開発に使う端末へ入るまで残す。両方が動く間も、拒否する範囲は変わらない。
 - **FR-235（ターンの終わりの届け方）**: gwt は、本当に終わったターンだけを終わりとして扱う。(1) Stop の確認は、Board への終わりの掲示と催促より先に行う。確認が続きを求めたターンでは、どちらも行わない。(2) ツールが答えを受け取れない終わり方（OpenClaw の `agent_end` と `session_end`、Hermes Agent の `on_session_end`、利用者が中断したターン）は、確認が残っていても止めず、終わったものとして記録する。残った確認は次のターンに持ち越す。(3) Stop の記録がロック待ちの時間切れになっても、確認は行い、その後で 1 回だけ記録し直す。その間に新しいイベントが記録されていれば、書き換えない。(4) Claude Code で失敗または中断した道具の呼び出しは、その呼び出しの終わりとして記録する。Claude Code はこれを `PostToolUse` ではなく `PostToolUseFailure` で知らせるので、gwt は両方を登録する。(5) 催促の既読の位置と間隔の印は、利用者の発言の処理が時間切れに近くても保存する。
@@ -384,7 +384,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **AC-057**: Given a launched agent with current managed hooks, when Agent/Work renders, then it shows hook health `ready` with last event/time and pending discussion/goal absence or presence.（原典 SC-HUX2-001）
 - **AC-058**: Given `.codex/hooks.json` or `.claude/settings.local.json` is missing or stale for an existing managed worktree, when SessionStart/front-door refresh runs, then gwt rewrites only managed entries and the health strip records `self-healed`.（原典 SC-HUX2-002）
 - **AC-059**: Given hooks point to a stale installed or temporary `gwtd` while the current launch has `GWT_BIN_PATH` or `GWT_HOOK_BIN`, when hook doctor/audit runs, then it reports binary skew and a safe regeneration path without claiming existing sessions were already upgraded.（原典 SC-HUX2-003）
-- **AC-060**: Given Codex linked-worktree discovery or trust is mismatched, when Hook Center or hook doctor audits, then it reports effective discovery mode, expected hook path(s), trust entries, and exact missing/modified events without trusting user-modified hooks as managed state.（原典 SC-HUX2-004）
+- **AC-060**: Given Codex linked-worktree discovery or trust is mismatched, when the hook doctor audits, then it reports effective discovery mode, expected hook path(s), trust entries, and exact missing/modified events without trusting user-modified hooks as managed state.（原典 SC-HUX2-004）
 - **AC-061**: Given no owner Issue/SPEC is linked and the agent tries mutating implementation work, when `workflow-policy` evaluates the tool call, then it blocks with owner-required guidance; read-only `rg`, `git status`, `git config --list`, `git remote -v`, `issue.spec.section`, and search operations remain allowed.（原典 SC-HUX2-005）
 - **AC-062**: Given a pending gwt-discussion Goal Start exists, when the agent tries mutating work, then mutation is blocked until `discuss.goal_started`, `discuss.goal_failed`, or `discuss.goal_skipped` records the outcome, and the Agent/Work strip shows the pending goal state.（原典 SC-HUX2-006）
 - **AC-063**: Given hook timing profile is enabled and a handler exceeds budget, when status surfaces render, then they show slow handler details while hook stdout remains protocol-only and silent unless a hook decision is required.（原典 SC-HUX2-007）
@@ -435,7 +435,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B19）
 
-- **AC-108**: フックの画面で、タイミングを選んで利用者のスクリプトを登録でき、登録したスクリプトが一覧に現れる（検証方法：フック画面の操作確認）（#7007 項目210）。
+- **AC-108**: 設定の「This project」で、タイミングを選んで利用者のスクリプトを登録でき、登録したスクリプトが一覧に現れる（検証方法：画面のテスト）（#7007 項目210）。
 
 ### 2026-05-04 Update: project-local AGENTS.md and managed gwt guidance
 
@@ -655,3 +655,4 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v14 r1（2026-12-25、#8670）：意味変更。リポジトリが決めた直接操作の抑止を、gwt の PreToolUse でも行う（FR-234・AC-922）。拒否する範囲は裁定76 のまま。補助フックを gwt 本体のフックへ移すオーナーの決定（2026-12-25）による。作業場所ごとの承認待ちで担当が始まらないこと（agents-never-stop AC-1）を無くすため。
 - v15 r1（2026-12-25、#1935）：意味変更。FR-107 に、日付を渡さない `discussion.update` が続ける entry を加えた（AC-923）。日をまたいで終えた議論の前の entry が `active` のまま残り、そのセッションの終了を止め続けることがあったためである。
 - v16 r1（2026-12-25、#1935）：意味変更。ターンの終わりの届け方を FR-235・AC-924 として決めた。止めたターンの終わりを Board に掲示していたこと、答えを受け取れない終わり方や、失敗した道具の呼び出しの後に「動作中」が残っていたこと、時間切れの時に終わりの記録と催促の印が失われていたことを直すため。FR-014n に順序の補足を付けた。
+- v17 r1（2026-12-25、#7007、#8149、オーナー決定）：意味変更。フックの画面を無くした。gwt が入れた設定は gwt が自分で直し、直せない時だけツールの行に理由を出す（FR-HUX2-003、AC-060）。利用者のスクリプトの登録は、設定の「This project」に移した（FR-216、AC-108）。

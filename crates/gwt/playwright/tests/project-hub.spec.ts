@@ -785,8 +785,7 @@ test.describe("shared header and footer", () => {
     await expect(screen.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
     await expect(entry(page, "environments")).toHaveAttribute("aria-current", "page");
     const sections = screen.getByRole("navigation", { name: "Tool sections" });
-    await expect(sections.getByText("Hooks")).toBeDisabled();
-    await expect(sections.getByText("Hooks")).toHaveAttribute("title", /project/i);
+    await expect(sections.locator("button")).toHaveText(["Accounts", "Tools"]);
     const card = screen.locator('[data-account="codex"]');
     await expect(card).toContainText(/OpenAI ChatGPT.*Codex/);
     await expect(card).toContainText(/Weekly\s*42%/);

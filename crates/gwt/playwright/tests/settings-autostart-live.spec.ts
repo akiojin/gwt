@@ -693,10 +693,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await open();
       await expect(toggle).toBeDisabled();
       await expect(status).toHaveText("Checking login launch status…");
-      await settings.getByRole("tab", { name: "Supported Agents", exact: true }).click();
-      await expect(settings.locator('[data-settings-panel="supported-agents"] tbody [data-agent-id]').first())
-        .toBeVisible({ timeout: 60_000 });
-      await expect(settings.locator('[data-settings-panel="supported-agents"]')).not.toContainText("Loading agent detection…");
+      await settings.getByRole("tab", { name: "Custom Agents", exact: true }).click();
+      await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeVisible();
       await settings.getByRole("tab", { name: "System", exact: true }).click();
       await expect(status).toHaveText("Checking login launch status…");
       await expect(language).toBeEnabled();

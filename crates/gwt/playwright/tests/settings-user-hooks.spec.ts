@@ -1,14 +1,16 @@
-/* Issue #7730 (SPEC #7007 item 210) — the user's own hooks in the Hook Center.
+/* Issue #7730 (SPEC #7007 item 210) — the person's own scripts, in the settings
+ * of the project.
  *
- * AC-1: the hooks registered for the project are listed.
- * AC-2: a hook is registered from a timing and a script location, and the
- *       list is the audit's: a registered hook shows the audit's finding.
+ * AC-1: the scripts added for the project are listed, with what is wrong.
+ * AC-2: a script is added from when it runs and where it is.
+ * tools-and-accounts FR-030: what gwt could not repair is on the tool's row.
  *
  * Runs against the embedded frontend with a stub backend, in both themes,
  * with zero console / page errors.
  */
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 type Hook = { timing: string; script: string; state: string };
 
@@ -57,6 +59,10 @@ async function installHookBackend(page: Page, hooks: Hook[]) {
         const message = JSON.parse(raw);
         sent.push(message);
         if (message.kind === "frontend_ready") this.emit(workspaceState);
+        if (message.kind === "list_supported_agents") this.emit({ kind: "supported_agent_list", auto_update: false, agents: [
+          { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },
+          { id: "codex", name: "Codex", installed: true, installed_version: "0.164.0", update_available: false },
+        ] });
         if (message.kind !== "get_hook_doctor" && message.kind !== "update_user_hooks") return;
         let changeError: string | null = null;
         const change = message.change;
@@ -71,7 +77,10 @@ async function installHookBackend(page: Page, hooks: Hook[]) {
         this.emit({
           kind: "hook_doctor", project_root: "/fixture", request_id: message.request_id, error: null,
           report: {
-            health: { status: "ready", issues: [], slow_handlers: [] }, repair: null,
+            configuration_audit: { configs: [
+              { provider: "claude", path: "/fixture/.claude/settings.local.json", state: "invalid_json", error: "expected value at line 1 column 1" },
+              { provider: "codex", path: "/fixture/.codex/hooks.json", state: "present" },
+            ] },
             user_hooks: { hooks: current, error: null, change_error: changeError },
           },
         });
@@ -91,89 +100,87 @@ async function installHookBackend(page: Page, hooks: Hook[]) {
   });
 }
 
-test.describe("Hook Center — your hooks", () => {
+test.describe("The scripts of a project, and the tools gwt cannot follow", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
-
-  test("registered hooks are listed, and a hook is registered from a timing and a script location (AC-1, AC-2)", async ({ page }, info) => {
+  async function openPage(page: Page, theme: string, hooks: Hook[]) {
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(String(error)));
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-    const theme = info.project.name.includes("light") ? "light" : "dark";
     await installEmbeddedRoutes(page);
-    await installHookBackend(page, [{ timing: "session_start", script: "/gone/setup.sh", state: "missing" }]);
+    await installHookBackend(page, hooks);
     await page.goto(APP_URL);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const settings = page.locator('.workspace-window[data-preset="settings"]');
-    await expect(settings).toBeVisible();
-    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "hooks" } })));
-    const panel = settings.locator('[data-settings-panel="hooks"]');
-    await expect(panel).toHaveAttribute("data-hook-audit-status", "loaded");
-    await expect(panel.getByRole("heading", { name: "Your hooks", exact: true })).toBeVisible();
-    await expect(panel).toContainText("Registered hooks are included in this audit.");
+    await expect(page.locator('.workspace-window[data-preset="settings"]')).toBeVisible();
+    return errors;
+  }
+  const themeOf = (name: string) => name.includes("light") ? "light" : "dark";
 
-    // AC-1: what is registered is listed with what the audit found.
+  test("scripts are listed, added, refused with a reason and removed (AC-1, AC-2)", async ({ page }, info) => {
+    const theme = themeOf(info.project.name);
+    const errors = await openPage(page, theme, [{ timing: "session_start", script: "/gone/setup.sh", state: "missing" }]);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "issues" } })));
+    const panel = page.getByRole("region", { name: "Your scripts" });
     const rows = panel.locator('[data-role="user-hook"]');
     await expect(rows).toHaveCount(1);
     await expect(rows.nth(0)).toContainText("setup.sh");
-    await expect(rows.nth(0)).toContainText("Timing: Session start · Location: /gone/setup.sh");
-    await expect(rows.nth(0)).toContainText("Audit: Script missing");
+    await expect(rows.nth(0)).toContainText("The file is not there. gwt does not start it.");
 
-    // AC-2: a timing and a script location register a hook.
-    const timing = panel.getByLabel("Timing", { exact: true });
-    const script = panel.getByLabel("Script location", { exact: true });
-    await expect(timing.locator("option")).toHaveText(["Session start", "Stop"]);
-    await timing.selectOption("stop");
+    const when = panel.getByLabel("When", { exact: true });
+    const script = panel.getByLabel("Script", { exact: true });
+    const add = panel.getByRole("button", { name: "Add script", exact: true });
+    await expect(add).toBeDisabled();
+    await when.selectOption("stop");
     await script.fill(".gwt/hooks/notify.sh");
-    await panel.getByRole("button", { name: "Register", exact: true }).click();
+    await add.click();
     await expect(rows).toHaveCount(2);
-    await expect(rows.nth(1)).toContainText("notify.sh");
-    await expect(rows.nth(1)).toContainText("Timing: Stop · Location: /fixture/.gwt/hooks/notify.sh");
-    await expect(rows.nth(1)).toContainText("Audit: Registered");
+    await expect(rows.nth(1)).toContainText("When an agent stops");
     await expect(script).toHaveValue("");
-    expect(await page.evaluate(() => (window as any).__hooksSent.filter((message: any) => message.kind === "update_user_hooks")
-      .map((message: any) => message.change))).toEqual([{ action: "register", timing: "stop", script: ".gwt/hooks/notify.sh" }]);
-
-    // A refused registration says why and keeps what was typed.
     await script.fill("missing.sh");
-    await panel.getByRole("button", { name: "Register", exact: true }).click();
+    await add.click();
     await expect(panel.getByRole("alert")).toHaveText("No file exists at /fixture/missing.sh.");
     await expect(script).toHaveValue("missing.sh");
-    await expect(timing).toHaveValue("stop");
-    await expect(rows).toHaveCount(2);
-    await panel.getByRole("heading", { name: "Your hooks", exact: true }).scrollIntoViewIfNeeded();
-    const screenshot = info.outputPath(`user-hooks-${theme}.png`);
-    await page.screenshot({ path: screenshot });
-    await info.attach(`user-hooks-${theme}`, { path: screenshot, contentType: "image/png" });
+    await expect(when).toHaveValue("stop");
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await panel.scrollIntoViewIfNeeded();
+      const path = info.outputPath(`project-scripts-${width}-${theme}.png`);
+      await page.screenshot({ path });
+      await info.attach(`project-scripts-${width}`, { path, contentType: "image/png" });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
 
-    // Removing asks once, and names what stops and what stays.
-    const remove = rows.nth(0).getByRole("button", { name: "Remove /gone/setup.sh at Session start", exact: true });
+    const remove = rows.nth(0).getByRole("button", { name: "Remove /gone/setup.sh: When a session starts", exact: true });
     page.once("dialog", dialog => dialog.dismiss());
     await remove.click();
     await expect(rows).toHaveCount(2);
-    let question = "";
-    page.once("dialog", dialog => { question = dialog.message(); return dialog.accept(); });
+    page.once("dialog", dialog => dialog.accept());
     await remove.click();
     await expect(rows).toHaveCount(1);
-    await expect(rows.nth(0)).toContainText("notify.sh");
-    expect(question).toContain("The script file stays.");
     expect(errors, "zero console and page errors").toEqual([]);
   });
 
-  test("a project with no registered hooks says so and still offers registration (AC-1)", async ({ page }, info) => {
-    const errors: string[] = [];
-    page.on("pageerror", error => errors.push(String(error)));
-    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-    await installEmbeddedRoutes(page);
-    await installHookBackend(page, []);
-    await page.goto(APP_URL);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", info.project.name.includes("light") ? "light" : "dark");
-    await expect(page.locator('.workspace-window[data-preset="settings"]')).toBeVisible();
-    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "hooks" } })));
-    const panel = page.locator('[data-settings-panel="hooks"]');
-    await expect(panel).toHaveAttribute("data-hook-audit-status", "loaded");
-    await expect(panel.locator('[data-role="user-hook"]')).toHaveCount(0);
-    await expect(panel).toContainText("No hooks are registered.");
-    await expect(panel.getByRole("button", { name: "Register", exact: true })).toBeEnabled();
+  test("a project without scripts says so, and there is no hooks tab", async ({ page }, info) => {
+    const errors = await openPage(page, themeOf(info.project.name), []);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "issues" } })));
+    await expect(page.getByRole("region", { name: "Your scripts" })).toContainText("None yet.");
+    await expect(page.locator('[data-settings-tab="hooks"], [data-tool-section="hooks"]')).toHaveCount(0);
+    expect(errors, "zero console and page errors").toEqual([]);
+  });
+
+  test("a tool gwt cannot follow says why on its own row", async ({ page }, info) => {
+    const theme = themeOf(info.project.name);
+    const errors = await openPage(page, theme, []);
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    await page.getByRole("navigation", { name: "Tool sections" }).getByText("Tools", { exact: true }).click();
+    const problem = page.locator('[data-setup-check="claude"]').getByRole("alert");
+    await expect(problem).toContainText("gwt cannot follow this tool in this project. /fixture/.claude/settings.local.json is not valid JSON");
+    await expect(page.locator('[data-setup-check="codex"]').getByRole("alert")).toHaveCount(0);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const path = info.outputPath(`tool-problem-${width}-${theme}.png`);
+      await page.screenshot({ path });
+      await info.attach(`tool-problem-${width}`, { path, contentType: "image/png" });
+    }
     expect(errors, "zero console and page errors").toEqual([]);
   });
 });
