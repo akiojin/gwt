@@ -179,8 +179,7 @@ test("Issue #5287: inbox-first startup renders every column despite GUI error an
   assert.equal(body.querySelectorAll('[data-queue-column="queued"] [data-issue-number="2"]').length, 1,
     "the current open inbox wins over stale cached closure");
   surface.applyIssueMonitorInbox([]);
-  body.querySelector('[data-issue-list-filter="done"]').click();
-  assert.equal(body.querySelectorAll(".knowledge-row").length, 1, "removed inbox-only rows must not become sticky cache entries");
+  assert.equal(body.querySelectorAll(".knowledge-row").length, 0, "removed inbox-only rows must not become sticky cache entries");
 });
 
 test("Issue #5287: an initial load failure shows its cause instead of empty columns and reports a ledger diagnostic", async (t) => {
@@ -1482,10 +1481,8 @@ test("Issues is one list with state headings, labelled controls and one filter r
   const columns = [...body.querySelectorAll("[data-queue-column]")];
   assert.deepEqual(columns.map(c=>c.dataset.queueColumn),["needs","error","stopped","active","queued","backlog","done"]);
   assert.deepEqual(columns.filter(c=>!c.hidden).map(c=>[c.dataset.queueColumn,Number(c.querySelector("[data-issue-number]").dataset.issueNumber)]),
-    [["active",3],["queued",2],["backlog",1]], "empty headings and finished issues stay out of the open list");
-  body.querySelector('[data-issue-list-filter="done"]').click();
-  assert.deepEqual(columns.filter(c=>!c.hidden).map(c=>[c.dataset.queueColumn,Number(c.querySelector("[data-issue-number]").dataset.issueNumber)]),[["done",4]]);
-  body.querySelector('[data-issue-list-filter="open"]').click();
+    [["active",3],["queued",2],["backlog",1]], "empty headings and closed issues stay out of the list");
+  assert.equal(body.querySelector('[data-issue-number="4"], [data-issue-list-filter="done"]'),null);
   assert.match(columns[4].textContent,/operator/i);
   assert.equal(body.querySelector("[data-issue-filter], [data-issue-lane-filter]"),null);
   assert.equal(body.querySelector('[data-issue-view="list"]').textContent,"List");

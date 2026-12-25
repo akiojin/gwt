@@ -227,10 +227,11 @@ test("Issue #6141 Active metric follows the displayed cards and errors explain t
   fixture.surface.applyIssueMonitorInbox([{ issue: { number: 6141, state: "closed" },
     state: "agent_failed", error_message: "Agent exited with code 42" }]);
   fixture.surface.renderAllKnowledgeBridgeWindows();
-  assert.equal(fixture.body.querySelector('[data-issue-list-filter="done"]').textContent, "Done 1");
-  fixture.body.querySelector('[data-issue-list-filter="done"]').click();
-  assert.equal(fixture.body.querySelector('[data-queue-column="done"] h3').textContent, "Done · 1");
+  assert.equal(fixture.body.querySelector(".knowledge-row"), null, "a closed issue leaves the list with its last agent");
   assert.equal(metric.textContent, "Active 0 · 0 issues · PM 0");
+  fixture.surface.applyIssueMonitorInbox([{ issue: { number: 6141, state: "open" },
+    state: "agent_failed", error_message: "Agent exited with code 42" }]);
+  fixture.surface.renderAllKnowledgeBridgeWindows();
   assert.match(fixture.body.querySelector('.knowledge-row .knowledge-row-badge').dataset.issueExplanation, /Agent exited with code 42/);
 });
 
@@ -877,12 +878,9 @@ test("every rendered Issue row has one primary badge, at most two secondary item
     knowledgeEntry(51, { state: "closed" }),
   ]);
 
-  // #4499: all states are visible in the list; the finished ones behind their filter.
-  const rows = ["done", "open"].flatMap(filter => {
-    fixture.body.querySelector(`[data-issue-list-filter="${filter}"]`).click();
-    return [...fixture.body.querySelectorAll(".knowledge-row")];
-  });
-  assert.equal(rows.length, 8);
+  // #4499: every state of an open issue is visible in the list.
+  const rows = [...fixture.body.querySelectorAll(".knowledge-row")];
+  assert.equal(rows.length, 7);
   for (const row of rows) {
     const number = row.dataset.issueNumber;
     assert.equal(
@@ -972,10 +970,7 @@ test("every rendered Issue row has one primary badge, at most two secondary item
   assert.deepEqual(secondaryItems(row49), []);
   assert.deepEqual(visibleActions(row49), ["queue-push", "launch-agent"]);
 
-  const row51 = rows.find(row => row.dataset.issueNumber === "51");
-  assert.equal(row51.querySelector(".knowledge-row-badge").textContent, "Closed");
-  assert.equal(row51.querySelector(".knowledge-row-badge").dataset.tone, "done");
-  assert.deepEqual(visibleActions(row51), []);
+  assert.equal(rows.some(row => row.dataset.issueNumber === "51"), false, "a closed Issue is not in the list");
 });
 
 // The overflow menu and the visible actions dispatch the same operations as before.

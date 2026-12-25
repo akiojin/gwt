@@ -1090,20 +1090,21 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
     fixture.__queueAgentState("stopped");
     fixture.__queueInbox([{ issue: { number: 5, state: "closed" }, state: "released" }]);
   });
-  await page.locator('[data-issue-list-filter="done"]').click();
-  await expect(column(page, "done").locator('[data-issue-number="5"]')).toBeVisible();
+  // FR-035: a closed issue leaves the list with its last agent.
+  await expect(page.locator(".issue-list-empty")).toContainText("No open issues.");
+  await expect(row(page, 5)).toHaveCount(0);
   await expect(column(page, "active").locator(".knowledge-row")).toHaveCount(0);
   await expect(column(page, "active").locator("h3")).toHaveText("Running · 0");
   await expect(activeMetric).toHaveText("Active 0 · 0 issues · PM 0");
-  await expect(row(page, 5)).not.toContainText("Session cleanup pending");
 
   const cause = "Agent process exited with code 17 during session cleanup";
   await page.evaluate(cause => {
     const fixture = window as any;
     fixture.__queueAgentState("error");
-    fixture.__queueInbox([{ issue: { number: 5, state: "closed" }, state: "agent_failed", error_message: cause }]);
+    fixture.__queueSetEntries([{ number: 5, title: "Reopened issue whose agent failed", state: "open", labels: [] }]);
+    fixture.__queueInbox([{ issue: { number: 5, state: "open" }, state: "agent_failed", error_message: cause }]);
   }, cause);
-  await expect(column(page, "done").locator('[data-issue-number="5"]')).toBeVisible();
+  await expect(column(page, "error").locator('[data-issue-number="5"]')).toBeVisible();
   const badge = row(page, 5).locator(".knowledge-row-badge");
   await expect(badge).toHaveText("Agent failed");
   await badge.hover();
@@ -1114,7 +1115,7 @@ test("Issue #6141 closed issues follow live sessions and explain cleanup, counts
   await row(page, 5).locator(".knowledge-row-select").focus();
   await expect(popup).toContainText(cause);
   await page.keyboard.press("Escape");
-  await page.evaluate(() => (window as any).__queueInbox([{ issue: { number: 5, state: "closed" }, state: "agent_failed" }]));
+  await page.evaluate(() => (window as any).__queueInbox([{ issue: { number: 5, state: "open" }, state: "agent_failed" }]));
   await badge.hover();
   await expect(popup).toBeVisible();
   await expect(popup).not.toContainText(cause);
@@ -1280,9 +1281,8 @@ test("the list headings preserve labelled controls, provenance, empty guidance a
   await expect(column(page,"queued")).toContainText("operator");
   await expect(column(page,"queued")).toContainText("Earlier version");
   await expect(column(page,"active")).toContainText("Running issue");
-  await page.locator('[data-issue-list-filter="done"]').click();
-  await expect(column(page,"done")).toContainText("Completed issue");
-  await page.locator('[data-issue-list-filter="open"]').click();
+  await expect(row(page,6), "a closed issue is not in the list").toHaveCount(0);
+  await expect(page.locator('[data-issue-list-filter="done"]')).toHaveCount(0);
   await expect(page.locator('[data-issue-filter], [data-issue-lane-filter]')).toHaveCount(0);
   await expect(page.getByRole("button", {name:"List",exact:true})).toBeVisible();
   await expect(page.getByRole("button", {name:"Split",exact:true})).toBeVisible();
@@ -1747,7 +1747,7 @@ test("the list groups issues by what they wait for and fits every width", async 
   await expect(page.locator(".issue-queue-heading:visible")).toHaveText(["Needs you · 1", "Error · 1", "Stuck · 1",
     "Running · 1", "Waiting to start · 2", "Not in the queue · 1"]);
   await expect(page.locator('[data-issue-list-filter="open"]')).toHaveText("Open 7");
-  await expect(page.locator('[data-issue-list-filter="done"]')).toHaveText("Done 1");
+  await expect(page.locator("[data-issue-list-filter]")).toHaveCount(4);
   await page.mouse.move(1590, 1090);
   for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
     await page.setViewportSize({ width, height });
@@ -1858,12 +1858,6 @@ test("card selection keeps issue body, acceptance and provenance beside switchab
   }
   await page.getByRole("button",{name:"Output",exact:true}).click();
   await expect(detail.locator(".issue-preview-empty")).toHaveText("Waiting in queue. No agent has started.");
-  await page.locator('[data-issue-list-filter="done"]').click();
-  await row(page,6).locator(".knowledge-row-select").click();
-  await expect(page.getByRole("button",{name:"Output",exact:true})).toHaveAttribute("aria-pressed","true");
-  await expect(detail.locator(".issue-preview-empty")).toHaveText("This issue is completed. No agent is running.");
-  await page.getByRole("button",{name:"Issue",exact:true}).click();
-  await expect(detail).toContainText("Description for #6");
   await expect(page.locator(".issue-queue-board")).toBeVisible();
 });
 

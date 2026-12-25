@@ -230,13 +230,10 @@ test.describe("Legacy SPEC preset Work Item compatibility", () => {
       "Search by number, title or meaning",
     );
     await expect(page.locator(".surface-knowledge .kanban-board")).toHaveCount(0);
-    // SPEC #4499 AC-1 / AC-18: no open/closed filter; a closed item waits behind the Done filter.
+    // SPEC issue-window-sole-work-surface FR-035: a closed item is not in the list.
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(5);
     await expect(page.getByText("SPEC Issue Kanban View")).toBeVisible();
-    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
-    await expect(
-      page.locator(".surface-knowledge [data-queue-column='done'] .knowledge-row[data-issue-number='2470']"),
-    ).toBeVisible();
+    await expect(page.locator(".surface-knowledge .knowledge-row[data-issue-number='2470']")).toHaveCount(0);
   });
 });
 
@@ -765,11 +762,6 @@ test.describe("Issue Bridge load recovery", () => {
       "placeholder",
       "Search by number, title or meaning",
     );
-    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
-    await expect(
-      page.locator(".surface-knowledge [data-queue-column='done'] .knowledge-row[data-issue-number='3094']"),
-    ).toBeVisible();
-    await page.locator('.surface-knowledge [data-issue-list-filter="open"]').click();
     await expect(page.getByText("Design-required work item shares Issue list")).toBeVisible();
     await expect(page.getByText("(plain)")).toHaveCount(0);
     expect(await page.evaluate(() => {
@@ -810,9 +802,9 @@ test.describe("Issue Bridge load recovery", () => {
     await page.screenshot({ path: info.outputPath("knowledge-list-receipt.png") });
   });
 
-  // SPEC issue-window-sole-work-surface FR-047: the list opens on the open
-  // issues; the closed ones that are already cached show under Done.
-  test("closed issues wait behind the Done filter", async ({
+  // SPEC issue-window-sole-work-surface FR-035 / FR-047: closed issues are not
+  // in the list; they open from a theme, Search or a link.
+  test("closed issues are not in the list", async ({
     page,
   }) => {
     await installEmbeddedRoutes(page);
@@ -822,11 +814,9 @@ test.describe("Issue Bridge load recovery", () => {
 
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
     await expect(page.locator(".surface-knowledge [data-issue-filter]")).toHaveCount(0);
-    const done = page.locator(".surface-knowledge [data-queue-column='done']");
-    await expect(done).toBeHidden();
-    await page.locator('.surface-knowledge [data-issue-list-filter="done"]').click();
-    await expect(done.locator(".knowledge-row")).toHaveCount(1);
-    await expect(done).toContainText("Closed issue hidden by default");
+    await expect(page.locator(".surface-knowledge [data-queue-column='done']")).toBeHidden();
+    await expect(page.locator(".surface-knowledge [data-issue-list-filter]")).toHaveText([/^Open/, /^In progress/, /^Waiting to start/, /^Not in the queue/]);
+    await expect(page.locator(".surface-knowledge .knowledge-list")).not.toContainText("Closed issue hidden by default");
   });
 
   test("selecting an Issue row renders cached detail in the right pane", async ({

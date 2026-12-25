@@ -391,7 +391,7 @@ const ISSUE_LIST_GROUPS = Object.freeze([
   Object.freeze({ key: "backlog", label: "Not in the queue",
     help: "Open issues that are not queued and have no running agent." }),
   Object.freeze({ key: "done", label: "Done",
-    help: "Closed issues or issues the monitor reports as merged or released." }),
+    help: "Issues whose work has landed and that are still open on GitHub." }),
 ]);
 
 // FR-054: why an issue in the launch queue does not start now. The project's
@@ -425,13 +425,13 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
   return null;
 }
 
-// FR-047: which headings each filter button shows.
+// FR-047: which headings each filter button shows. Closed issues have none:
+// they open from a theme, Search or a link.
 const ISSUE_LIST_FILTERS = Object.freeze([
-  Object.freeze({ key: "open", label: "Open", groups: ["needs", "error", "stopped", "active", "queued", "backlog"] }),
+  Object.freeze({ key: "open", label: "Open", groups: ["needs", "error", "stopped", "active", "queued", "backlog", "done"] }),
   Object.freeze({ key: "active", label: "In progress", groups: ["needs", "error", "stopped", "active"] }),
   Object.freeze({ key: "waiting", label: "Waiting to start", groups: ["queued"] }),
   Object.freeze({ key: "unqueued", label: "Not in the queue", groups: ["backlog"] }),
-  Object.freeze({ key: "done", label: "Done", groups: ["done"] }),
 ]);
 
 const ISSUE_STOPPED_MONITOR_STATES = new Set([
@@ -3760,14 +3760,17 @@ export function createKnowledgeKanbanSurface({
       }
 
       // One message for a list that shows nothing, with the way out of it.
-      function renderIssueListEmpty(windowId, state, list, board, entries, visible) {
+      function renderIssueListEmpty(windowId, state, list, board, entries, visible, closed) {
         let empty = list.querySelector(".issue-list-empty");
         const query = state.query.trim();
         const kind = visible || state.loading || state.error ? ""
-          : query ? "search" : entries.length ? "filter" : "none";
+          : query ? "search" : entries.length ? "filter" : closed ? "closed" : "none";
         if (empty?.dataset.kind !== kind) { empty?.remove(); empty = null; }
         if (!kind) return;
-        const text = kind === "search" ? `No issues match “${query}” here.`
+        const text = kind === "search" ? (closed
+          ? `No open issues match “${query}”. Closed issues open from their theme, Search or a link.`
+          : `No issues match “${query}” here.`)
+          : kind === "closed" ? "No open issues. Closed issues open from their theme, Search or a link."
           : kind === "filter" ? "No issues are in this state."
             : "No issues yet. Ask the Project Manager on Home for what you want done; it sorts the work into issues that appear here.";
         if (!empty) {
@@ -3779,7 +3782,7 @@ export function createKnowledgeKanbanSurface({
           button.type = "button";
           button.dataset.action = `issue-list-${kind}`;
           button.addEventListener("click", () => {
-            if (kind === "none") { openHome(); return; }
+            if (kind === "none" || kind === "closed") { openHome(); return; }
             if (kind === "search") {
               const search = windowMap.get(windowId)?.querySelector(".knowledge-search");
               search.value = state.query = "";
@@ -3795,7 +3798,9 @@ export function createKnowledgeKanbanSurface({
         if (empty.firstElementChild.textContent !== text) empty.firstElementChild.textContent = text;
       }
 
-      function renderIssueQueueBoard(windowId, state, list, entries) {
+      function renderIssueQueueBoard(windowId, state, list, allEntries) {
+        // FR-035: a closed issue leaves the list as soon as no agent works on it.
+        const entries = allEntries.filter(entry => issueEntryStateKey(entry) !== "closed" || issueHasLocalAgent(entry));
         const feedback = list.querySelector(".issue-queue-feedback") || createNode("div", "issue-queue-feedback");
         feedback.setAttribute("role", "status");
         feedback.textContent = state.queueFeedback || "";
@@ -3814,7 +3819,8 @@ export function createKnowledgeKanbanSurface({
         renderIssueListFilters(windowId, state,
           Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, items.length])));
         renderIssueBulkBar(windowId, state, list, board, entries);
-        renderIssueListEmpty(windowId, state, list, board, entries, shown.some(key => groups[key].length > 0));
+        renderIssueListEmpty(windowId, state, list, board, entries, shown.some(key => groups[key].length > 0),
+          allEntries.length - entries.length);
         const queued = canonicalQueuedKnowledgeEntries(state);
         const focusedNumber = Number(document.activeElement?.closest?.("[data-issue-number]")?.dataset.issueNumber);
         const queuePositions = new Map(queued.map((entry, index) => [entry.number, index]));
@@ -4770,7 +4776,7 @@ export function createKnowledgeKanbanSurface({
             || windowDisplayTitle?.(target) || target.title || "The agent").join(", ")} stops working on it.`));
         }
         effects.appendChild(createNode("li", null, "The GitHub issue is closed too."));
-        effects.appendChild(createNode("li", null, "It leaves the open list and stays under Done."));
+        effects.appendChild(createNode("li", null, "It leaves this list. It still opens from its theme, Search or a link."));
         box.appendChild(effects);
         const pending = issueEditPending(state, number);
         const close = reason => () => submitIssueEdit(windowId, state, number, "close",
