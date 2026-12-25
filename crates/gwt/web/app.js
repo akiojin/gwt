@@ -6288,6 +6288,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         onSpecsHost: setSpecsHost,
         onNotificationsHost: host => notificationCenter.setHost(host),
         onTaskHost: host => taskScreen.setHost(host),
+        onKeysHost: (host, onKey) => mountIsland("terminal-keys", host, { onKey }),
+        sendKey: terminalActions.sendKey,
         onChatHost: (tab, host) => {
           projectChat?.setHost(tab, host);
           connectionOverlay.setQuiet(Boolean(projectChat?.showing()));

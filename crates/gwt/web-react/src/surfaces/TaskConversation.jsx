@@ -5,7 +5,7 @@ import { TerminalKeys } from "../components/TerminalKeys.jsx";
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
 import { TaskMark } from "../components/TaskMark.jsx";
-import { SessionFacts } from "./MonitorParts.jsx";
+import { SessionFacts } from "../components/SessionFacts.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
 // One task's screen: the conversation with its agents opens first, what they

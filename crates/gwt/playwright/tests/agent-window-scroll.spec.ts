@@ -354,6 +354,14 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     await expect(focused, "the keyboard stays up").toHaveCount(1);
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await terminalInputs(page, "agent-1")).slice(before)).toEqual(["日本", "\r"]);
+    // The keys a phone's keyboard lacks stand below the terminal and leave it focused.
+    const up = page.locator(".split-pane__keys").getByRole("button", { name: "Up", exact: true });
+    const box = (await up.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    expect(box.y + box.height).toBeLessThanOrEqual(520);
+    await up.tap();
+    await expect.poll(async () => (await terminalInputs(page, "agent-1")).slice(before)).toEqual(["日本", "\r", "\u001b[A"]);
+    await expect(focused, "the keyboard stays up").toHaveCount(1);
     await page.screenshot({ path: info.outputPath("soft-keyboard-520.png") });
     expect(errors, "zero console/page errors").toEqual([]);
   });
@@ -524,7 +532,7 @@ function agentTile(page: Page, windowId: string) {
 /// keyboard the terminal has that row.
 async function releaseTouchKeys(page: Page) {
   await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
-  await expect(page.locator(".task-talk__keys:visible")).toHaveCount(0);
+  await expect(page.locator(".split-pane__keys:visible")).toHaveCount(0);
 }
 
 async function screenHeight(page: Page, windowId: string): Promise<number> {

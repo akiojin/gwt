@@ -65,6 +65,7 @@ import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { TasksScreen } from "../surfaces/TasksScreen.jsx";
 export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
+import { TerminalKeys } from "../components/TerminalKeys.jsx";
 import { TaskConversation } from "../surfaces/TaskConversation.jsx";
 import { GithubAppDialogs, GithubAppSetup, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
@@ -137,6 +138,7 @@ const islands = Object.freeze({
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
   "task-conversation": TaskConversation,
+  "terminal-keys": TerminalKeys,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,

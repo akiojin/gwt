@@ -60,8 +60,11 @@ async function fixture() {
   const opened = [];
   const agentHosts = [];
   const agents = document.createElement("section");
+  const keys = { sent: [] };
   const controller = createSplitSurfaces({
     document,
+    onKeysHost: (host, press) => Object.assign(keys, { host, press }),
+    sendKey: (id, data) => keys.sent.push([id, data]),
     windowCatalogModel: model,
     onAgentsHost: host => {
       agentHosts.push(host);
@@ -74,7 +77,7 @@ async function fixture() {
     onLayout: () => {},
   });
   for (const element of elements.values()) controller.park(element);
-  return { controller, model, frames, flush, document, window, windows, elements, opened, agents, agentHosts };
+  return { controller, model, frames, flush, document, window, windows, elements, opened, agents, agentHosts, keys };
 }
 
 const pane = document => document.querySelector(".split-pane");
@@ -101,6 +104,19 @@ test("one pane shows one surface at a time and reset parks its live DOM", async 
   }
   assert.equal(document.getElementById("split-surfaces").hidden, false);
   assert.equal(pane(document).hidden, false);
+});
+
+test("the keys under a terminal belong to the window on screen", async () => {
+  const { controller, document, keys } = await fixture();
+  keys.press("early");
+  controller.showWindow("a");
+  assert.equal(keys.host.previousElementSibling, document.querySelector(".split-pane__body"));
+  keys.press("\u001b");
+  controller.showWindow("b");
+  keys.press("\t");
+  controller.show("agents");
+  keys.press("no terminal");
+  assert.deepEqual(keys.sent, [["a", "\u001b"], ["b", "\t"]]);
 });
 
 test("catalog bursts reconcile once, local navigation stays synchronous and disposal cancels the frame", async () => {
