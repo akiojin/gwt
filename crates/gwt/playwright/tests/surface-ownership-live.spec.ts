@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent, openTasks } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 const controlUrl = process.env.GWT_AC11_CONTROL_URL;
@@ -109,7 +109,6 @@ test.describe("AC-11 real backend surface ownership", () => {
       const terminal = main.locator(`.workspace-window[data-id='${pm.id}']`);
       await expect(terminal).toBeVisible();
       await expect(terminal.locator(".xterm")).toBeVisible();
-      await expect(main.locator(".work-row")).toHaveCount(0);
       return terminal;
     };
     const assertRegistration = async () => {
@@ -151,13 +150,8 @@ test.describe("AC-11 real backend surface ownership", () => {
     expect(await pm.locator(".xterm").evaluate(node => node === (window as any).__ac11PmTerminal)).toBe(true);
     await openPmSettings();
 
-    await openWorks(page);
-    if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-      await page.locator('.works-surface [data-action="back"]').click();
-    await expect(main).toHaveAttribute("data-surface", "works");
-    await expect(main.locator(".work-row")).toHaveCount(3);
-    const pmId = (await catalog(page)).find(data => data.is_pm)!.id;
-    await expect(main.locator(".work-row").first()).toHaveAttribute("data-window-id", pmId);
+    await openTasks(page);
+    await expect(main).toHaveAttribute("data-surface", "issues");
     // Both fixture workers are intentional members; persist their capacity via
     // the same guarded roster API the product uses before testing GUI restore.
     await expect.poll(() => page.evaluate(() => (window as any).__ac11Roster?.revision)).toBeTruthy();
@@ -169,26 +163,17 @@ test.describe("AC-11 real backend surface ownership", () => {
     }
     for (const role of ["WORKER_A", "WORKER_B"]) {
       const worker = (await catalog(page)).find(data => data.agent_name === `AC11 ${role}`)!;
-      const row = main.locator(`.work-row[data-window-id='${worker.id}']`);
-      await expect(row.locator(".terminal-text-preview")).toBeVisible();
-      await row.getByRole("button", { name: "Open terminal", exact: true }).click();
-      const terminal = main.locator(`.works-full .works-terminal[data-window-id='${worker.id}']`);
+      const terminal = await openAgent(page, worker.id);
       await expectLive(terminal, role);
       await typeInto(terminal, "worker-input-" + role);
       await expect(terminal.locator(".xterm-rows")).toContainText(`AC11 INPUT ${role} worker-input-${role}`);
-      await main.getByRole("button", { name: "← Back to Monitor", exact: true }).click();
     }
     const shellWindow = (await catalog(page)).find(data => data.preset === "shell")!;
     await showShell(page, shellWindow.id);
     const shell = main.locator(`.workspace-window[data-id='${shellWindow.id}']`);
     await typeInto(shell, "printf 'AC11_SHELL_%s\\n' INPUT_OK");
     await expect(shell.locator(".xterm-rows")).toContainText("AC11_SHELL_INPUT_OK");
-    await openWorks(page);
-    if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-      await page.locator('.works-surface [data-action="back"]').click();
-    await expect(main.locator(`.work-row[data-window-id='${shellWindow.id}']`)).toHaveCount(0);
-    await expect(main.locator(".work-row:visible")).toHaveCount(3);
-    await expect(main.locator(".work-row").first()).toHaveAttribute("data-window-id", pmId);
+    await openTasks(page);
     await page.screenshot({ path: testInfo.outputPath("live-agents-before-reload.png") });
 
     await page.reload();
@@ -226,19 +211,12 @@ test.describe("AC-11 real backend surface ownership", () => {
     await chooseInNavigation(page, ".project-screens [data-surface='settings']");
     await expect(main).toHaveAttribute("data-surface", "settings");
     await expect(main.locator(".workspace-window[data-preset='settings']")).toHaveAttribute("data-id", "ownership-live::settings-normal");
-    await openWorks(page);
-    if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-      await page.locator('.works-surface [data-action="back"]').click();
-    await expect(main.locator(".work-row")).toHaveCount(3);
-    await expect(main.locator(".work-row").first()).toHaveAttribute("data-window-id", (await catalog(page)).find(data => data.is_pm)!.id);
+    await openTasks(page);
     const worker = (await catalog(page)).find(data => data.agent_name === "AC11 WORKER_A")!;
-    await main.locator(`.work-row[data-window-id='${worker.id}']`).getByRole("button", { name: "Open terminal", exact: true }).click();
-    const terminal = main.locator(`.works-full .works-terminal[data-window-id='${worker.id}']`);
+    const terminal = await openAgent(page, worker.id);
     await expectLive(terminal, "WORKER_A");
     await typeInto(terminal, "worker-after-restart");
     await expect(terminal.locator(".xterm-rows")).toContainText("AC11 INPUT WORKER_A worker-after-restart");
-    await main.getByRole("button", { name: "← Back to Monitor", exact: true }).click();
-    await expect(main.locator(".work-row:visible")).toHaveCount(3);
     await page.screenshot({ path: testInfo.outputPath("live-agents-after-gui-restart.png") });
     expect(errors).toEqual([]);
     await testInfo.attach("real-backend-restore", { body: JSON.stringify({ initial, restored }, null, 2), contentType: "application/json" });

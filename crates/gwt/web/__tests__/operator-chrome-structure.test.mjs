@@ -4003,7 +4003,7 @@ test("SPEC #3206: the --z-* ladder keeps the transient notice stack above the ra
 test("window navigation publishes the selected pane without changing layout", () => {
   const body = extractFunctionBody(appSource, "frameWindow");
   assert.match(body, /navigation:\s*\{/);
-  assert.match(body, /windowId, notifyFocus, serial:/);
+  assert.match(body, /windowId, notifyFocus, terminal, serial:/);
   assert.doesNotMatch(body, /activate_window_tab|splitSurfaces\.close|pendingFrameWindowId/);
 });
 

@@ -1,4 +1,4 @@
-/* Issue #4777 T-19: approved Works list and reusable Agents roster.
+/* Issue #4777 T-19: the reusable Agents roster.
  * Uses the surface-rail fixture's real assets + EventTarget WebSocket boundary.
  * No process liveness is inferred from this transport fixture; live provider
  * exit and owned GUI restart are covered by the separate live acceptance suite.
@@ -6,7 +6,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { startWorksManagedSource } from "./_helpers/works-managed-source";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 const appUrl = process.env.GWT_PLAYWRIGHT_BASE_URL
@@ -14,21 +14,16 @@ const appUrl = process.env.GWT_PLAYWRIGHT_BASE_URL
   : APP_URL;
 const capturedErrors = new WeakMap<Page, string[]>();
 const main = (page: Page) => page.getByRole("region", { name: "Main pane", exact: true });
-const works = (page: Page) => main(page).locator(".works-surface");
 const roster = (page: Page) => main(page).locator(".agents-surface");
-const workRow = (page: Page, id: string) => works(page).locator(`.work-row[data-window-id="${id}"]`);
-const full = (page: Page) => works(page).locator(".works-full");
-// Issue #7880 (design item 137): Works has no rail entry.
-const openRail = (page: Page, surface: string) => surface === "works" ? openWorks(page)
-  : chooseInNavigation(page, `.project-screens [data-surface="${surface}"]`);
-const sent = (page: Page) => page.evaluate(() => [...(window as any).__worksAgentsFixture.sent]);
+const openRail = (page: Page, surface: string) => chooseInNavigation(page, `.project-screens [data-surface="${surface}"]`);
+const sent = (page: Page) => page.evaluate(() => [...(window as any).__agentsFixture.sent]);
 
 async function expectNoHorizontalOverflow(page: Page, selector: string) {
   await expect.poll(() => page.locator(selector).evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 }
 
-test.describe("Works and Agents approved baseline", () => {
+test.describe("Agents approved baseline", () => {
   // Times follow the reader's own clock, so the reader's timezone is fixed here.
   test.use({ timezoneId: "UTC" });
 
@@ -58,13 +53,11 @@ test.describe("Works and Agents approved baseline", () => {
       localStorage.setItem("gwt:ui:agent-columns", "3");
     }, info.project.name.includes("light") ? "light" : "dark");
     if (!managedSource && !process.env.GWT_PLAYWRIGHT_BASE_URL) await installEmbeddedRoutes(page);
-    await installWorksAgentsBackend(page);
+    await installAgentsBackend(page);
     await page.goto(managedSource
       ? new URL(new URL(APP_URL).pathname, managedSource.url).href
       : appUrl);
-    await openRail(page, "works");
-    await expect(main(page)).toHaveAttribute("data-surface", "works");
-    await expect(workRow(page, "agent-one")).toBeVisible();
+    await expect(page.locator('.workspace-window[data-id="agent-one"]')).toBeAttached();
   });
 
   test.afterEach(async ({ page }, info) => {
@@ -83,263 +76,7 @@ test.describe("Works and Agents approved baseline", () => {
       failures.push(error);
     }
     if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, "Works assertions and source post proof failed");
-  });
-
-  test("Landed PRs show measured zero and clear on disconnect at narrow width", async ({ page }, info) => {
-    await page.setViewportSize({ width: 400, height: 900 });
-    const landed = works(page).locator('[data-metric="today-landed"]');
-    await expect(landed).toHaveText("0");
-    await expectNoHorizontalOverflow(page, ".works-surface");
-    await page.screenshot({ path: info.outputPath("landed-prs.png") });
-    await page.evaluate(() => (window as any).__worksAgentsFixture.loseWorksProof("clear"));
-    await expect(landed).toHaveText("—");
-  });
-
-  test("a workspace snapshot cannot roll back a later runtime status in the same burst", async ({ page }) => {
-    await page.evaluate(() => {
-      const fixture = (window as any).__worksAgentsFixture;
-      fixture.workspaceStatus("starting");
-      fixture.status("agent-one", "idle");
-    });
-    await expect(workRow(page, "agent-one")).toHaveAttribute("data-state", "idle");
-    await expect(workRow(page, "agent-one").locator(".work-state")).toHaveText("Idle");
-  });
-
-  test("Issue #7519 shows one running count, a five-minute fleet rate and decisions due", async ({ page }, info) => {
-    await page.evaluate(() => {
-      const fixture = (window as any).__worksAgentsFixture;
-      fixture.status("agent-one", "idle");
-      fixture.monitorActive(3, 2);
-      fixture.usage("measured", 0, [50, 999]);
-    });
-    await expect(page).toHaveTitle(/ 2 running /);
-    await expect(page.locator("#op-strip-running")).toHaveText("2");
-    await expect(works(page).locator('[data-count="running"]')).toHaveText("2");
-    await expect(works(page).locator(".work-row")).toHaveCount(3);
-    await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("30");
-    const cards = works(page).locator(".works-counts .work-count-card");
-    await expect(cards.locator(".work-count-label")).toHaveText(["Running", "Blocked", "Idle", "Agent errors"]);
-    await expect(cards.first()).not.toHaveCSS("border-radius", "0px");
-    const needsHuman = page.locator("#op-strip-needs-human");
-    await expect(needsHuman).toBeVisible();
-    await expect(needsHuman).toHaveText("Needs attention: 2");
-    await expect(needsHuman).toHaveCSS("white-space", "nowrap");
-    await info.attach("works-status", { body: await page.screenshot(), contentType: "image/png" });
-    await page.evaluate(() => {
-      const fixture = (window as any).__worksAgentsFixture;
-      fixture.usage("unavailable");
-      fixture.monitorActive(3, 0);
-    });
-    await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("—");
-    await expect(needsHuman).toHaveText("Needs attention: 0");
-    await openRail(page, "agents");
-    // Issue #8512: the running count is not repeated on Agents.
-    await expect(roster(page).locator(".roster-active")).toHaveCount(0);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.status("agent-one", "starting"));
-    await expect(page).toHaveTitle(/ 3 running /);
-    await expect(page.locator("#op-strip-running")).toHaveText("3");
-  });
-
-  test("live Works never disappear while activity and catalogs converge", async ({ page }, info) => {
-    await page.evaluate(() => {
-      const surface = document.querySelector(".works-surface")!;
-      (window as any).__worksUnderTest = surface;
-      const list = surface.querySelector(".works-list")!;
-      (window as any).__emptyWorks = [];
-      (window as any).__worksObserver = new MutationObserver(() => {
-        if (!list.querySelector(".work-row")) (window as any).__emptyWorks.push("empty live list");
-      });
-      (window as any).__worksObserver.observe(list, { childList: true });
-    });
-    const row = workRow(page, "agent-one");
-    const activity = async (session: string, incarnation: number) => {
-      await page.evaluate(({ session, incarnation }) => (window as any).__worksAgentsFixture.activityForWorks(session, incarnation), { session, incarnation });
-      await expect(row.locator(".work-purpose")).toHaveText(`Live ${session}`);
-      await expect(works(page).locator(".work-row")).toHaveCount(1);
-    };
-    const catalog = async (session: string, placement = "active") => {
-      const version = () => page.evaluate(() => Number((window as any).__worksUnderTest.dataset.catalogVersion));
-      const previous = await version();
-      await page.evaluate(({ session, placement }) => (window as any).__worksAgentsFixture.catalogForWorks(session, placement), { session, placement });
-      await expect.poll(version).toBeGreaterThan(previous);
-      expect(await page.evaluate(() => (window as any).__worksUnderTest.querySelectorAll(".work-row").length)).toBe(1);
-      // Tab activation resets rail selection; an empty catalog shows the
-      // project picker. Inspect the retained Works view during that gap.
-      if (placement !== "empty") {
-        await openRail(page, "works");
-        if (await full(page).isVisible()) await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-        await expect(works(page).locator(".work-row")).toHaveCount(1);
-      }
-    };
-    const rendered = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
-
-    // Each half is rendered separately; coalescing two same-frame updates
-    // would hide the inconsistent membership this regression exercises.
-    await activity("s-one", 1);
-    await row.getByRole("button", { name: "Open terminal" }).click();
-    await expect(full(page)).toBeVisible();
-    const before = (await sent(page)).filter(message => message.kind === "terminal_input").length;
-    await activity("activity-first", 4);
-    await expect(full(page)).toBeHidden();
-    await expect(row.locator(".work-open")).toBeDisabled();
-    await rendered();
-    await page.keyboard.press("x");
-    expect((await sent(page)).filter(message => message.kind === "terminal_input")).toHaveLength(before);
-    await catalog("activity-first");
-    await expect(row.getByRole("button", { name: "Open terminal" })).toBeEnabled();
-    await rendered();
-
-    await catalog("catalog-first");
-    await expect(row.locator(".work-open")).toBeDisabled();
-    await rendered();
-    await activity("catalog-first", 5);
-    await expect(row.getByRole("button", { name: "Open terminal" })).toBeEnabled();
-    await catalog("catalog-first", "background");
-    await expect(row.getByRole("button", { name: "Open terminal" })).toBeEnabled();
-    await rendered();
-    await catalog("catalog-first", "empty");
-    expect(await page.evaluate(() => (window as any).__worksUnderTest.querySelector(".work-open").disabled)).toBe(true);
-    await rendered();
-    await catalog("catalog-first");
-    await expect(row.getByRole("button", { name: "Open terminal" })).toBeEnabled();
-    await rendered();
-    await expect(works(page).locator(".works-empty")).toBeHidden();
-    expect(await page.evaluate(() => (window as any).__emptyWorks)).toEqual([]);
-    await page.screenshot({ path: info.outputPath("works-converged.png") });
-    await page.evaluate(() => {
-      (window as any).__worksObserver.disconnect();
-      (window as any).__worksAgentsFixture.retire("agent-one", false);
-    });
-    await expect(works(page).locator(".work-row")).toHaveCount(0);
-    await expect(works(page).locator(".works-empty")).toContainText("No local agents are active.");
-  });
-
-  test("same-identity Works keeps real xterm scrollback and input across unavailable activity, clear and catalog gaps at 400px", async ({ page }, info) => {
-    await page.setViewportSize({ width: 400, height: 900 });
-    await workRow(page, "agent-one").getByRole("button", { name: "Open terminal" }).click();
-    await expect(full(page)).toBeVisible();
-    const root = full(page).locator('.works-terminal[data-window-id="agent-one"]');
-    const input = root.locator(".xterm-helper-textarea");
-    await root.evaluate(node => {
-      (window as any).__retainedWorks = { root: node, native: node.querySelector(".xterm"), input: node.querySelector("textarea") };
-    });
-    const metrics = () => page.evaluate(() => window.__gwtTerminalTestApi!.metrics("agent-one"));
-    const received = () => page.evaluate(() => (window as any).__worksAgentsFixture.sent
-      .filter((message: any) => message.kind === "terminal_input" && message.id === "agent-one").map((message: any) => message.data));
-    const buffer = () => page.evaluate(() => window.__gwtTerminalTestApi!.bufferText("agent-one"));
-    await page.evaluate(() => {
-      (window as any).__worksAgentsFixture.echoInputForWorks();
-      (window as any).__worksAgentsFixture.output("agent-one", Array.from({ length: 220 }, (_, index) => `retained ${String(index + 1).padStart(3, "0")}\r\n`).join(""));
-    });
-    await expect.poll(buffer).toContain("retained 220");
-    await expect.poll(metrics).toMatchObject({ hasRuntime: true, isReady: true, readOnly: false, viewportRefreshPending: false });
-    await input.focus(); await page.keyboard.type("draft-T790");
-    await expect.poll(buffer).toContain("draft-T790");
-    for (const phase of ["unknown", "clear", "catalog"] as const) {
-      // Reuse the real-buffer/real-wheel method from agent-window-scroll.spec.ts;
-      // these are xterm buffer coordinates, never synthetic DOM scroll markers.
-      await page.evaluate(() => window.__gwtTerminalTestApi!.scrollToBottom("agent-one"));
-      await expect.poll(async () => { const value = await metrics(); return value.viewportY === value.baseY; }).toBe(true);
-      const bottom = await metrics(); expect(bottom.baseY).toBeGreaterThan(0);
-      const box = await root.boundingBox(); expect(box).not.toBeNull();
-      await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-      await page.mouse.wheel(0, -900);
-      await expect.poll(async () => (await metrics()).viewportY).toBeLessThan(bottom.viewportY);
-      const before = await metrics(), text = await buffer(), inputs = await received();
-      if (phase === "catalog") await openRail(page, "agents");
-      // As in terminal-input-disconnect.spec.ts, freeze the overlay grace timer
-      // while checking real keyboard input during a disconnected transport.
-      if (phase === "clear") { await page.clock.install(); await page.clock.pauseAt(new Date(Date.now() + 1000)); }
-      await page.evaluate(phase => (window as any).__worksAgentsFixture.loseWorksProof(phase), phase);
-      if (phase === "clear") await page.clock.runFor(100);
-      await expect.poll(metrics).toMatchObject({ hasRuntime: true, readOnly: true });
-      if (phase === "catalog") await openRail(page, "works");
-      await expect(full(page)).toBeVisible();
-      await expect(full(page).locator(".works-full-meta")).toContainText("Input unavailable");
-      expect(await root.evaluate(node => {
-        const saved = (window as any).__retainedWorks;
-        return node === saved.root && node.querySelector(".xterm") === saved.native && node.querySelector("textarea") === saved.input;
-      })).toBe(true);
-      expect((await metrics()).viewportY, `${phase} preserves the actual scrolled xterm viewport`).toBe(before.viewportY);
-      expect(await buffer()).toBe(text);
-      await input.focus(); await page.keyboard.type("blocked");
-      expect(await received(), `${phase} cannot forward stale keyboard input`).toEqual(inputs);
-      if (phase === "clear") await page.clock.runFor(1000);
-      await page.evaluate(phase => (window as any).__worksAgentsFixture.restoreWorksProof(phase), phase);
-      if (phase === "clear") { await page.clock.runFor(100); await page.clock.resume(); }
-      await expect.poll(metrics).toMatchObject({ hasRuntime: true, isReady: true, readOnly: false, viewportRefreshPending: false });
-      await expect(full(page)).toBeVisible();
-      expect(await root.evaluate(node => node.querySelector(".xterm") === (window as any).__retainedWorks.native)).toBe(true);
-      expect((await metrics()).viewportY).toBe(before.viewportY);
-      expect(await buffer()).toBe(text);
-      await input.focus(); await page.keyboard.type(`fresh-${phase}`);
-      await expect.poll(async () => (await received()).join("")).toContain(`fresh-${phase}`);
-      await expect.poll(buffer).toContain(`fresh-${phase}`);
-      await page.keyboard.press("Enter");
-      await expectNoHorizontalOverflow(page, ".works-full");
-      await info.attach(`works-retained-${phase}`, { body: JSON.stringify({ before, recovered: await metrics(), inputCount: (await received()).length }), contentType: "application/json" });
-    }
-    // Enable actual xterm alternate-buffer + SGR mouse tracking with terminal
-    // output. Real wheel input must report mouse events, with no PageUp fallback.
-    await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "\u001b[?1049h\u001b[?1000h\u001b[?1006h"));
-    await expect(root.locator(".xterm")).toHaveClass(/enable-mouse-events/);
-    await expect.poll(async () => (await metrics()).baseY).toBe(0);
-    const mouseStart = (await received()).length;
-    const box = await root.boundingBox();
-    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-    await page.mouse.wheel(0, -300);
-    await expect.poll(async () => (await received()).slice(mouseStart).some((data: string) => /\u001b\[<64;\d+;\d+M/.test(data))).toBe(true);
-    expect((await received()).slice(mouseStart).some((data: string) => data.includes("\u001b[5~") || data.includes("\u001b[6~"))).toBe(false);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "\u001b[?1000l\u001b[?1006l\u001b[?1049l"));
-    await expect(root.locator(".xterm")).not.toHaveClass(/enable-mouse-events/);
-    await expect.poll(buffer).toContain("draft-T790");
-    // The buffer switches back before the terminal paints it.
-    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    await page.screenshot({ path: info.outputPath("works-retained-real-xterm-400px.png") });
-    const previousInputs = (await received()).length;
-    await page.evaluate(() => (window as any).__worksAgentsFixture.rebindForWorks());
-    await expect(full(page)).toBeHidden();
-    await expect(workRow(page, "agent-one").locator(".work-open")).toBeEnabled();
-    await workRow(page, "agent-one").locator(".work-open").click();
-    await expect(full(page)).toBeVisible();
-    expect(await full(page).locator(".xterm").evaluate(node => node !== (window as any).__retainedWorks.native)).toBe(true);
-    await expect.poll(buffer).toContain("fresh rebound snapshot");
-    expect(await buffer()).not.toContain("draft-T790");
-    await expect.poll(metrics).toMatchObject({ readOnly: false, isReady: true });
-    await full(page).locator(".xterm-helper-textarea").focus();
-    await page.keyboard.type("new-session-input");
-    await expect.poll(async () => (await received()).slice(previousInputs).join("")).toContain("new-session-input");
-    await info.attach("works-rebound-native", { body: JSON.stringify(await metrics()), contentType: "application/json" });
-
-  });
-
-  test("workspace snapshots refresh Works and Agents while preserving native controls", async ({ page }, info) => {
-    const terminal = works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm');
-    await terminal.evaluate(node => { (window as any).__workspaceTerminal = node; });
-    const rail = page.locator('.project-screens [data-surface="issues"]');
-    await rail.focus();
-    for (const title of ['First workspace snapshot', '<img src=x> latest workspace']) {
-      await page.evaluate(title => (window as any).__worksAgentsFixture.workspaceTitle(title), title);
-      await expect(workRow(page, "agent-one").locator(".work-purpose")).toHaveText(title);
-      await expect(rail).toBeFocused();
-      expect(await terminal.evaluate(node => node === (window as any).__workspaceTerminal)).toBe(true);
-    }
-    await page.screenshot({ path: info.outputPath("workspace-state-works.png") });
-    await openRail(page, "agents");
-    const current = roster(page).locator('.roster-row[data-member-id="m-one"] .roster-purpose');
-    await expect(current).toHaveText('<img src=x> latest workspace');
-    await expect(current.locator("img")).toHaveCount(0);
-    for (const title of ['Shared workspace title', 'Shared workspace title']) {
-      await page.evaluate(title => (window as any).__worksAgentsFixture.workspaceTitle(title), title);
-      await expect(current).toHaveText(title);
-    }
-    await page.screenshot({ path: info.outputPath("workspace-state-agents.png") });
-    await current.click();
-    await expect(full(page)).toBeVisible();
-    expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__workspaceTerminal)).toBe(true);
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await expect(workRow(page, "agent-one").locator(".work-purpose")).toHaveText("Shared workspace title");
+    if (failures.length > 1) throw new AggregateError(failures, "Assertions and source post proof failed");
   });
 
   test("Issue #6362 shared census preserves member, runtime and reservation counts", async ({ page }, info) => {
@@ -347,66 +84,47 @@ test.describe("Works and Agents approved baseline", () => {
     // included); census changes below never recount it.
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-waiting")).toHaveText("1");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "Waiting for background terminal\r\n"));
+    await page.evaluate(() => (window as any).__agentsFixture.output("agent-one", "Waiting for background terminal\r\n"));
     await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
     await expect(roster(page).locator('.roster-row[data-member-id="m-one"] .roster-state')).toContainText("Working");
     await page.screenshot({ path: info.outputPath("issue-6362-background-busy.png") });
-    await page.evaluate(() => (window as any).__worksAgentsFixture.census(null));
+    await page.evaluate(() => (window as any).__agentsFixture.census(null));
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy — / Team 3");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.census(["pm-window", "agent-one"]));
+    await page.evaluate(() => (window as any).__agentsFixture.census(["pm-window", "agent-one"]));
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-waiting")).toHaveText("1");
-    await openRail(page, "works");
-    await expect(works(page).locator(".work-row")).toHaveCount(2);
-    await expect(works(page).locator('[data-count="running"]')).toHaveText("3");
-    await expect(workRow(page, "agent-one")).toBeVisible();
     await page.screenshot({ path: info.outputPath("issue-6362-shared-census.png") });
 
-    // PM is live in Works and RUNNING, outside the implementation member pool.
-    await page.evaluate(() => (window as any).__worksAgentsFixture.census(["pm-window"]));
-    await expect(works(page).locator(".work-row")).toHaveCount(1);
-    await expect(workRow(page, "pm-window").locator(".window-role-badge")).toHaveText("PM");
+    // The PM is live and RUNNING, outside the implementation member pool.
+    await page.evaluate(() => (window as any).__agentsFixture.census(["pm-window"]));
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 0 / Team 3");
 
     // An assigned idle child is still Busy while its runtime is counted as IDLE.
     await page.evaluate(() => {
-      (window as any).__worksAgentsFixture.activityForWorks("s-one", 1);
-      (window as any).__worksAgentsFixture.status("agent-one", "idle");
+      (window as any).__agentsFixture.activityFor("s-one", 1);
+      (window as any).__agentsFixture.status("agent-one", "idle");
     });
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
     await expect(page.locator("#op-strip-running")).toHaveText("2");
     await expect(page.locator("#op-strip-idle")).toHaveText("1");
-    await openRail(page, "works");
-    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
-    await expect(works(page).locator(".work-row")).toHaveCount(1);
-    await expect(workRow(page, "agent-one").locator(".work-state")).toHaveText("Idle");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.workspaceStatus("waiting"));
-    await expect(workRow(page, "agent-one").locator(".work-state")).toHaveText("Waiting");
+    await page.evaluate(() => (window as any).__agentsFixture.workspaceStatus("waiting"));
     await expect(page.locator("#op-strip-waiting")).toHaveText("2");
-    await expect(works(page).locator('[data-count="block"]')).toHaveText("2");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.status("agent-one", "running"));
+    await page.evaluate(() => (window as any).__agentsFixture.status("agent-one", "running"));
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    await expect(works(page).locator('[data-count="running"]')).toHaveText("3");
-    await chooseInNavigation(page, "[data-destination=agents]");
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
 
     // A Issues reservation retains its slot without inventing a live member.
     await page.evaluate(() => {
-      (window as any).__worksAgentsFixture.census([]);
-      (window as any).__worksAgentsFixture.monitorActive(1);
+      (window as any).__agentsFixture.census([]);
+      (window as any).__agentsFixture.monitorActive(1);
     });
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 0 / Team 3");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 0 queued · 1 of 3 active");
-    await openRail(page, "works");
-    await expect(works(page).locator(".work-row")).toHaveCount(0);
-    await expect(works(page).locator(".works-empty")).toBeVisible();
-    await expect(works(page).locator(".works-empty")).toContainText("No local agents are active.");
   });
 
   test("Issue #7035 Agents lists slot-occupying review windows and counts them as busy", async ({ page }, info) => {
@@ -414,7 +132,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2 / Team 3");
     const reviews = roster(page).getByRole("list", { name: "Review windows" });
     await expect(reviews).toBeHidden();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.reviewWindow(4000));
+    await page.evaluate(() => (window as any).__agentsFixture.reviewWindow(4000));
     await expect(reviews).toBeVisible();
     const row = reviews.locator('.roster-row[data-review-session-id="s-review"]');
     await expect(row.locator("h3")).toHaveText("Uta");
@@ -423,442 +141,77 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 3 / Team 3");
     const button = await row.locator("button").elementHandle();
     await button.focus();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.updateReview(4001, 1));
+    await page.evaluate(() => (window as any).__agentsFixture.updateReview(4001, 1));
     await expect(row.locator(".roster-state")).toHaveText("Reviewing #4001");
     expect(await button.evaluate(node => document.activeElement === node)).toBe(true);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.updateReview(4000, 2));
+    await page.evaluate(() => (window as any).__agentsFixture.updateReview(4000, 2));
     await expect(row).toHaveAttribute("data-runtime-incarnation", "2");
     expect(await button.evaluate(node => node.isConnected)).toBe(false);
     await expect(row.locator("button")).not.toBeFocused();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.echoInputForWorks());
+    await page.evaluate(() => (window as any).__agentsFixture.echoTyping());
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 1000 });
       await expect(row.locator(".roster-implementers")).toHaveText("Implemented by Aster");
       const open = row.getByRole("button", { name: "Open Uta review terminal" });
       await open.focus(); await open.press("Enter");
-      await expect(main(page)).toHaveAttribute("data-surface", "works");
-      await expect(full(page).locator(".works-full-name")).toHaveText("Uta");
-      const native = full(page).locator(".xterm");
-      await expect(native).toHaveCount(1);
+      const terminal = await openAgent(page, "review-window");
+      const native = terminal.locator(".xterm");
       if (width === 1440) await native.evaluate(node => { (window as any).__reviewNative = node; });
       expect(await native.evaluate(node => node === (window as any).__reviewNative)).toBe(true);
-      await page.evaluate(() => (window as any).__worksAgentsFixture.output("review-window", "Review output\r\n"));
+      await page.evaluate(() => (window as any).__agentsFixture.output("review-window", "Review output\r\n"));
       await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi!.bufferText("review-window"))).toContain("Review output");
-      await full(page).locator(".xterm-helper-textarea").press("r");
+      await terminal.locator(".xterm-helper-textarea").press("r");
       expect((await sent(page)).some(message => message.kind === "terminal_input" && message.id === "review-window" && message.data === "r")).toBe(true);
-      const name = full(page).getByRole("button", { name: "View Uta in Agents" });
-      await name.focus(); await name.press("Space");
-      await expect(main(page)).toHaveAttribute("data-surface", "agents");
-      await expect(roster(page).getByRole("tab", { name: "Team", exact: true })).toHaveAttribute("aria-selected", "true");
-      await expect(open).toBeFocused();
+      await chooseInNavigation(page, "[data-destination=agents]");
       await expectNoHorizontalOverflow(page, ".agents-surface");
       await page.screenshot({ path: info.outputPath(`review-navigation-${width}.png`) });
     }
     await expectNoHorizontalOverflow(page, ".agents-surface");
     await page.screenshot({ path: info.outputPath("issue-7035-review-windows.png") });
-    await page.evaluate(() => (window as any).__worksAgentsFixture.bindReviewer());
+    await page.evaluate(() => (window as any).__agentsFixture.bindReviewer());
     await expect(reviews).toBeHidden();
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 3 / Team 3");
     const reviewer = roster(page).locator('.roster-row[data-member-id="m-idle"] .roster-purpose');
     await expect(reviewer).toContainText("Review · Issue #4000");
     await reviewer.click();
-    await expect(full(page).locator(".xterm")).toHaveCount(1);
-    await full(page).getByRole("button", { name: "View Cedar in Agents" }).click();
-    await expect(roster(page).locator(".roster-detail h3")).toHaveText("Cedar");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.census(["pm-window", "agent-one"]));
+    await expect(agentTerminal(page, "review-window")).toBeVisible();
+    await chooseInNavigation(page, "[data-destination=agents]");
+    await page.evaluate(() => (window as any).__agentsFixture.census(["pm-window", "agent-one"]));
     await expect(reviews).toBeHidden();
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 1 / Team 3");
   });
 
-  test("Works PM status shows the next trigger and requested action", async ({ page }, info) => {
-    const row = workRow(page, "pm-window");
-    for (const width of [1440, 400]) {
-      await page.setViewportSize({ width, height: 1000 });
-      const next = row.getByText("Next Scan queue", { exact: true });
-      const action = row.getByText("User action Confirm scope", { exact: true });
-      await action.scrollIntoViewIfNeeded();
-      await expect(next).toBeInViewport({ ratio: 1 });
-      await expect(action).toBeInViewport({ ratio: 1 });
-      await expectNoHorizontalOverflow(page, ".works-surface");
-      await page.screenshot({ path: info.outputPath(`works-pm-status-${width}.png`) });
-    }
-  });
-
-  test("Issue #4777 links the PM in Works to its own Agents row and back", async ({ page }, info) => {
-    for (const width of [1440, 400]) {
-      await page.setViewportSize({ width, height: 1000 });
-      const source = width === 1440 ? workRow(page, "pm-window") : full(page);
-      await source.getByRole("button", { name: "View Yuu in Agents" }).press("Enter");
-      const pm = roster(page).getByRole("group", { name: "Project Manager", exact: true });
-      await expect(pm.locator(".roster-pm-name")).toHaveText("Yuu");
-      const open = pm.getByRole("button", { name: "View Yuu in Monitor" });
-      await expect(open).toBeFocused();
-      await expectNoHorizontalOverflow(page, ".agents-surface");
-      await page.screenshot({ path: info.outputPath(`pm-navigation-${width}.png`) });
-      await open.press("Space");
-      await expect(main(page)).toHaveAttribute("data-surface", "works");
-      await expect(full(page).locator(".work-name")).toHaveText("Yuu");
-      await expect(full(page).locator('.works-terminal[data-window-id="pm-window"] .xterm')).toHaveCount(1);
-    }
-    await full(page).getByRole("button", { name: "View Yuu in Agents" }).click();
-    await roster(page).getByRole("button", { name: "Open PM terminal" }).click();
-    await expect(main(page)).toHaveAttribute("data-surface", "pm");
-  });
-
-  test("PM-first list opens the same native terminal, passes Esc and links exact current members", async ({ page }, info) => {
-    await expect(works(page).locator(".work-row")).toHaveCount(3);
-    expect(await works(page).locator(".work-row").evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset.windowId))).toEqual(["pm-window", "agent-one", "agent-two"]);
-    await expect(workRow(page, "pm-window").locator(".work-name")).toHaveText("Yuu");
-    await expect(workRow(page, "pm-window").locator(".window-role-badge")).toHaveText("PM");
-    await expect(workRow(page, "pm-window").locator(".work-member")).toHaveCount(0);
-    for (const [state, count] of [["running", "3"], ["block", "1"], ["idle", "0"], ["error", "0"]]) await expect(works(page).locator(`[data-count="${state}"]`)).toHaveText(count);
-    await expect(page.locator(".agents-grid, .agent-tile, .agents-tabs")).toHaveCount(0);
-    await expect(page.getByRole("spinbutton", { name: "Agent columns" })).toHaveCount(0);
-    await expect(works(page).locator('[data-metric="today-input"]')).toHaveText("—");
-    await expect(works(page).locator('[data-metric="today-cache"]')).toHaveText("—");
-    await expect(works(page).locator('[data-metric="today-output"]')).toHaveText("—");
-    await expect(works(page).locator('[data-metric="today-cost"]')).toHaveCount(0);
-    await expect(works(page).locator('[data-metric="today-landed"]')).toHaveText("0");
-    await expect(works(page).locator('[data-availability="today"]')).toContainText("No data");
-    await expect(works(page).locator('[data-availability="fleet"]')).toContainText("No data");
-    await expect(works(page).locator(".works-source-note")).toHaveCount(0);
-    await expect(works(page).locator(".works-fleet svg")).toHaveAttribute("aria-label", /5-minute average, last 25 minutes/);
-    await expect(works(page).locator(".works-fleet svg")).toHaveAttribute("data-known-count", "0");
-    await expect(workRow(page, "agent-one").locator(".work-stats")).toContainText("Context remaining");
-    await expect(workRow(page, "agent-one").locator(".work-stats")).toContainText("Verification");
-    await expect(workRow(page, "agent-one").locator(".work-stats")).toContainText("Last action");
-    await expect(works(page).locator('.work-runtime-cache[data-window-id="agent-one"]')).toHaveAttribute("inert", "");
-    await expect(works(page).locator('.work-runtime-cache[data-window-id="agent-one"]')).toHaveAttribute("aria-hidden", "true");
-    await expect(works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm')).toHaveCount(1);
-    await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm').evaluate(node => { (window as any).__worksNativeTerminal = node; });
-    await page.evaluate(() => (window as any).__worksAgentsFixture.output("agent-one", "discarded line\r\n<span>literal</span>\r\n\u001b[32mgreen line\u001b[0m\r\nfinal line\r\n"));
-    const tail = workRow(page, "agent-one").locator(".work-tail .terminal-text-preview");
-    await expect(tail).toHaveText("<span>literal</span>\ngreen line\nfinal line", { useInnerText: false });
-    await expect(tail.locator("span")).toHaveCount(0);
-    await page.evaluate(() => {
-      (window as any).__worksAgentsFixture.output("pm-window", "Project supervision\r\nReviewing current work\r\nWaiting for agent updates\r\n");
-      (window as any).__worksAgentsFixture.output("agent-two", "Reading the assigned issue\r\nChanges saved\r\nWaiting for input\r\n");
-    });
-    await expect(workRow(page, "pm-window").locator(".work-tail .terminal-text-preview")).toHaveText("Project supervision\nReviewing current work\nWaiting for agent updates");
-    await expect(workRow(page, "agent-two").locator(".work-tail .terminal-text-preview")).toHaveText("Reading the assigned issue\nChanges saved\nWaiting for input");
-    await page.evaluate(() => {
-      const target = document.querySelector('.works-surface')!;
-      const row = target.querySelector('[data-window-id="agent-one"].work-row')!;
-      const probe = { active: true, frames: 0, empty: [] as string[], row,
-        output: row.querySelector(".terminal-text-preview"),
-        terminal: target.querySelector('.work-runtime-cache[data-window-id="agent-one"] .xterm') };
-      (window as any).__worksReactivationProbe = probe;
-      const sample = () => {
-        if (!probe.active) return;
-        if ((target as HTMLElement).getClientRects().length && !(target as HTMLElement).hidden) {
-          probe.frames++;
-          const current = target.querySelector('[data-window-id="agent-one"].work-row');
-          if (!current?.textContent?.includes("Aster")
-            || !current.querySelector(".terminal-text-preview")?.textContent?.includes("final line")) probe.empty.push("missing live output");
-        }
-        requestAnimationFrame(sample);
-      };
-      requestAnimationFrame(sample);
-    });
-    for (let turn = 0; turn < 3; turn++) {
-      await openRail(page, "agents");
-      await openRail(page, "works");
-      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    }
-    const continuity = await page.evaluate(() => {
-      const probe = (window as any).__worksReactivationProbe; probe.active = false;
-      const target = document.querySelector('.works-surface')!;
-      return { frames: probe.frames, empty: probe.empty,
-        sameRow: target.querySelector('[data-window-id="agent-one"].work-row') === probe.row,
-        sameOutput: target.querySelector('[data-window-id="agent-one"] .terminal-text-preview') === probe.output,
-        sameTerminal: target.querySelector('.work-runtime-cache[data-window-id="agent-one"] .xterm') === probe.terminal };
-    });
-    expect(continuity.frames).toBeGreaterThan(0);
-    expect(continuity.empty).toEqual([]);
-    expect(continuity.sameRow && continuity.sameOutput && continuity.sameTerminal).toBe(true);
-    await info.attach("works-reactivation-frames", { body: JSON.stringify(continuity), contentType: "application/json" });
-    await page.screenshot({ path: info.outputPath("works-approved-list.png") });
-
-    await workRow(page, "agent-one").focus(); await page.keyboard.press("Enter");
-    await expect(full(page)).toBeVisible();
-    expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
-    const input = full(page).locator(".xterm-helper-textarea"); await input.focus();
+  test("a member's row and its current work open the same live terminal, also when its text changes under a held key", async ({ page }) => {
+    const terminal = await openAgent(page, "agent-one");
+    await terminal.locator(".xterm").evaluate(node => { (window as any).__agentNativeTerminal = node; });
+    const input = terminal.locator(".xterm-helper-textarea"); await input.focus();
     await input.press("Escape"); await input.press("q");
-    await expect.poll(async () => (await sent(page)).some(message => message.kind === "terminal_input" && message.id === "agent-one" && message.data === "\u001b")).toBe(true);
-    await expect.poll(async () => (await sent(page)).some(message => message.kind === "terminal_input" && message.id === "agent-one" && message.data === "q")).toBe(true);
-    await expect(full(page)).toBeVisible();
-    await expect(full(page).locator("input, form, [data-action='close']")).toHaveCount(0);
-    await expect(full(page).getByRole("button", { name: "Stop agent…" })).toBeEnabled();
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await expect(workRow(page, "agent-one")).toBeFocused();
-    expect(await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm').evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
-    await page.keyboard.press("Space"); await expect(full(page)).toBeVisible();
-    await full(page).getByRole("button", { name: "Previous work" }).click();
-    await expect(full(page).locator(".works-full-name .work-name")).toHaveText("Yuu");
-    await expect(full(page).locator(".works-full-name .window-role-badge")).toHaveText("PM");
-    await full(page).getByRole("button", { name: "Next work" }).click();
-    await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
-    await page.screenshot({ path: info.outputPath("works-native-terminal.png") });
-    await full(page).getByRole("button", { name: "View Aster in Agents" }).press("Enter");
-    await expect(main(page)).toHaveAttribute("data-surface", "agents");
-    await expect(roster(page).locator('.roster-row[data-member-id="m-one"]')).toHaveAttribute("aria-selected", "true");
-    await roster(page).locator('.roster-row[data-member-id="m-one"] .roster-current').press("Enter");
-    await expect(main(page)).toHaveAttribute("data-surface", "works");
-    expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
-    await expect(main(page)).toHaveAttribute("data-surface", "agents");
-    const purpose = roster(page).locator('.roster-row[data-member-id="m-one"] .roster-purpose');
-    await purpose.focus();
-    await purpose.evaluate(node => { (window as any).__focusedRosterPurpose = node; });
-    await page.evaluate(() => (window as any).__worksAgentsFixture.workspaceTitle("Updated purpose before Enter"));
-    await expect(purpose).toHaveText("Updated purpose before Enter");
-    expect(await purpose.evaluate(node => node === (window as any).__focusedRosterPurpose)).toBe(true);
-    await expect(purpose).toBeFocused();
-    await purpose.press("Enter");
-    await expect(main(page)).toHaveAttribute("data-surface", "works");
-    await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
-
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
-    const now = roster(page).locator(".roster-now button");
-    await now.focus();
-    await now.evaluate(node => { (window as any).__focusedRosterNow = node; });
-    await page.keyboard.down("Space");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.workspaceTitle("Updated current work while Space held"));
-    await expect(now).toContainText("Updated current work while Space held");
-    expect(await now.evaluate(node => node === (window as any).__focusedRosterNow)).toBe(true);
-    await expect(now).toBeFocused();
-    await page.keyboard.up("Space");
-    await expect(main(page)).toHaveAttribute("data-surface", "works");
-    expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
-
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
-    const terminalAction = roster(page).getByRole("button", { name: "Open terminal in Monitor", exact: true });
-    await terminalAction.focus();
-    await page.keyboard.down("Space");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.workspaceTitle("Updated before opening terminal"));
-    await expect(now).toContainText("Updated before opening terminal");
-    await expect(terminalAction).toBeFocused();
-    await page.keyboard.up("Space");
-    await expect(main(page)).toHaveAttribute("data-surface", "works");
-    expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
-
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await workRow(page, "agent-one").getByRole("button", { name: "View Aster in Agents" }).press("Enter");
-    const memberOrder = () => roster(page).locator(".roster-row").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.memberId));
-    await page.evaluate(() => (window as any).__worksAgentsFixture.reorderMembers(["m-two", "m-one", "m-idle"]));
-    await expect.poll(memberOrder).toEqual(["m-two", "m-one", "m-idle"]);
-    await purpose.focus();
-    await page.keyboard.down("Space");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.reorderMembers(["m-one", "m-two", "m-idle"]));
-    await expect.poll(memberOrder).toEqual(["m-one", "m-two", "m-idle"]);
-    expect(await purpose.evaluate(node => node === (window as any).__focusedRosterPurpose)).toBe(true);
-    await expect(purpose).toBeFocused();
-    await page.keyboard.up("Space");
-    await expect(main(page)).toHaveAttribute("data-surface", "works");
-    await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
-    expect(await full(page).locator(".xterm").evaluate(node => node === (window as any).__worksNativeTerminal)).toBe(true);
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    for (const [state, label] of [["idle", "Idle"], ["error", "Error"], ["waiting", "Waiting"]]) {
-      await page.evaluate(status => (window as any).__worksAgentsFixture.status("agent-two", status), state);
-      await expect(workRow(page, "agent-two").locator(".work-state")).toHaveText(label);
-      expect(await workRow(page, "agent-two").locator(".work-spark").evaluate(node => getComputedStyle(node).color))
-        .toBe(await workRow(page, "agent-two").locator(".work-state").evaluate(node => getComputedStyle(node).color));
-      await expect(works(page).locator(`[data-count="${state === "waiting" ? "block" : state}"]`)).toHaveText("1");
-    }
-    for (const state of ["unavailable", "partial"]) {
-      await page.evaluate(state => (window as any).__worksAgentsFixture.usage(state), state);
-      await expect(works(page).locator('[data-availability="today"]')).toHaveAttribute("data-state", state);
-      await expect(works(page).locator('[data-availability="fleet"]')).toHaveAttribute("data-state", state);
-      await expect(works(page).locator('[data-availability="today"]')).toContainText(state === "unavailable"
-        ? "Fixture transcript cannot be read" : "incomplete");
-      await expect(works(page).locator('[data-metric="today-total"]')).toHaveText("—");
-      await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("—");
-    }
-    await page.evaluate(() => (window as any).__worksAgentsFixture.usage());
-    await expect(works(page).locator('[data-availability="today"]')).toHaveAttribute("data-state", "measured");
-    await expect(works(page).locator('[data-availability="fleet"]')).toHaveAttribute("data-state", "measured");
-    await expect(works(page).locator('[data-metric="today-input"]')).toHaveText("0");
-    await expect(works(page).locator('[data-metric="fleet-now"]')).toHaveText("0");
-    await expect(works(page).locator(".works-fleet svg")).toHaveAttribute("data-known-count", "25");
-    await expect(workRow(page, "agent-one").locator('[data-stat="context"]')).toHaveText("0%");
-    // The detail panel narrows the list: an ordinary title still shows whole.
-    const purposeOne = workRow(page, "agent-one").locator(".work-purpose");
-    await expect(purposeOne).toHaveText("Updated before opening terminal");
-    expect(await purposeOne.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
-    await page.screenshot({ path: info.outputPath("works-measured-zero.png") });
-  });
-
-  test("SPEC 5016 AC-16 an equal usage push leaves Works and Agents untouched", async ({ page }, info) => {
-    const metric = works(page).locator('[data-metric="today-input"]');
-    await page.evaluate(() => (window as any).__worksAgentsFixture.usage("measured", 3, [0, 0], true));
-    await expect(metric).toHaveText("9");
-    await openRail(page, "agents");
-    await expect(roster(page)).toBeVisible();
-    // Opening Agents requests its own readbacks; start counting after two quiet frames.
-    await expect.poll(() => page.evaluate(() => new Promise<number>(resolve => {
-      let mutations = 0;
-      const observer = new MutationObserver(records => { mutations += records.length; });
-      observer.observe(document.querySelector('[aria-label="Main pane"]')!, { childList: true, subtree: true, characterData: true, attributes: true });
-      requestAnimationFrame(() => requestAnimationFrame(() => { observer.disconnect(); resolve(mutations); }));
-    }))).toBe(0);
-    await page.evaluate(() => {
-      const state = { mutations: 0, observer: null as MutationObserver | null };
-      state.observer = new MutationObserver(records => { state.mutations += records.length; });
-      state.observer.observe(document.querySelector('[aria-label="Main pane"]')!, { childList: true, subtree: true, characterData: true, attributes: true });
-      (window as any).__equalUsageObservation = state;
-    });
-    // The injected push is received synchronously; two frames cover its batched render.
-    await page.evaluate(() => (window as any).__worksAgentsFixture.usage("measured", 3, [0, 0], true));
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const equal = await page.evaluate(() => { const state = (window as any).__equalUsageObservation; state.observer.disconnect(); return state.mutations; });
-    expect(equal, "an equal usage push must not re-render the Agents roster").toBe(0);
-    await openRail(page, "works");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.usage("measured", 4, [0, 0], true));
-    await expect(metric).toHaveText("12");
-    await page.screenshot({ path: info.outputPath("works-equal-usage.png") });
-  });
-
-  test("telemetry updates retain native host focus and unchanged SVG children", async ({ page }, info) => {
-    await page.evaluate(() => (window as any).__worksAgentsFixture.usage());
-    const metric = works(page).locator('[data-metric="today-input"]');
-    await expect(metric).toHaveText("0");
-    await expect(works(page).locator(".works-fleet svg")).toHaveAttribute("data-known-count", "25");
-    await workRow(page, "agent-one").focus(); await page.keyboard.press("Enter");
-    const input = full(page).locator(".xterm-helper-textarea"); await input.focus();
-    await full(page).locator(".works-terminal-host").evaluate(host => {
-      const root = host.firstElementChild, terminal = host.querySelector(".xterm");
-      const input = host.querySelector(".xterm-helper-textarea");
-      const surface = host.closest(".works-surface")!;
-      const svgs = [...surface.querySelectorAll(".works-fleet svg, .work-spark")];
-      const observation = { host, root, terminal, input, svgs, removedHosts: 0, svgMutations: 0,
-        observers: [] as MutationObserver[] };
-      const native = new MutationObserver(records => {
-        for (const record of records) if ([...record.removedNodes].includes(root!)) observation.removedHosts++;
-      });
-      native.observe(host, { childList: true }); observation.observers.push(native);
-      for (const svg of svgs) {
-        const observer = new MutationObserver(records => {
-          for (const record of records) observation.svgMutations += record.addedNodes.length + record.removedNodes.length;
-        });
-        observer.observe(svg, { childList: true, subtree: true }); observation.observers.push(observer);
-      }
-      (window as any).__telemetryObservation = observation;
-    });
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Performance.enable");
-    const before = await cdp.send("Performance.getMetrics");
-    for (let tick = 1; tick <= 20; tick++) {
-      const previous = await metric.textContent();
-      await page.evaluate(tick => (window as any).__worksAgentsFixture.usage("measured", tick), tick);
-      await expect(metric).not.toHaveText(previous!);
-    }
-    const observation = await full(page).locator(".works-terminal-host").evaluate(host => {
-      const state = (window as any).__telemetryObservation;
-      state.observers.forEach((observer: MutationObserver) => observer.disconnect());
-      return { sameHost: host === state.host, sameRoot: host.firstElementChild === state.root,
-        sameTerminal: host.querySelector(".xterm") === state.terminal,
-        sameSvgs: state.svgs.every((svg: Element) => svg.isConnected),
-        focused: document.activeElement === state.input, removedHosts: state.removedHosts, svgMutations: state.svgMutations };
-    });
-    expect(observation).toEqual({ sameHost: true, sameRoot: true, sameTerminal: true, sameSvgs: true,
-      focused: true, removedHosts: 0, svgMutations: 0 });
-    await info.attach("renderer-telemetry-observation", { contentType: "application/json",
-      body: JSON.stringify({ scope: "Chromium renderer metrics only; excludes native GUI CPU/RSS", updates: 20,
-        observation, before, after: await cdp.send("Performance.getMetrics") }) });
-    await cdp.detach();
-    await full(page).locator(".works-full-header").evaluate(target => {
-      (window as any).__gwtAttachmentUploader = async ({ file }: { file: File }) => ({
-        upload_id: "telemetry-upload", filename: file.name, mime_type: file.type, size: file.size,
-      });
-      const transfer = new DataTransfer();
-      transfer.items.add(new File(["fixture contents"], "fixture.txt", { type: "text/plain" }));
-      target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
-      target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
-    });
-    await expect.poll(async () => (await sent(page)).filter(message =>
-      message.kind === "attach_files" && message.id === "agent-one")).toHaveLength(1);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.attachmentProgress());
-    await expect(full(page).locator(".attachment-progress")).toContainText("Staging");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.remountInKanban());
-    await expect(page.locator('.agent-kanban-root[data-board-id="telemetry-kanban"]')).toBeAttached();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.usage("measured", 21));
-    await expect.poll(() => full(page).locator(".works-terminal-host").evaluate(host => {
-      const state = (window as any).__telemetryObservation;
-      return host.firstElementChild === state.root && host.querySelector(".xterm") === state.terminal
-        && !!host.querySelector(".attachment-progress");
-    })).toBe(true);
-    await full(page).locator(".xterm-helper-textarea").press("k");
-    await expect.poll(async () => (await sent(page)).some(message =>
-      message.kind === "terminal_input" && message.id === "agent-one" && message.data === "k")).toBe(true);
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await page.screenshot({ path: info.outputPath("works-telemetry-preserved.png") });
-  });
-
-  test("the last output lines keep raw text, readonly rows and native controls", async ({ page }, info) => {
-    // Keep each source line short enough for the narrow terminal grid;
-    // the preview intentionally preserves parsed visual wraps, not source rows.
-    const lines = ["body01", "body02", "body03", "body04", "body05", "body06", "body07", "body08", "<x>raw", "footer", "> input", "last"];
-    const output = async () => page.evaluate(text => (window as any).__worksAgentsFixture.output("agent-one", `\u001b[2J\u001b[H${text}\r\n`), lines.join("\r\n"));
-    const tail = () => page.locator('.works-surface .work-row[data-window-id="agent-one"] .terminal-text-preview');
-    const count = 3;
-    const expectLines = async () => {
-      const surface = page.locator(".works-surface");
-      await expect(surface).toHaveCount(1);
-      await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview'))
-        .toHaveText(lines.slice(-count).join("\n"), { useInnerText: false });
-      await expect(surface.locator('.work-row[data-window-id="agent-one"] .terminal-text-preview x')).toHaveCount(0);
-      await expect(surface.locator(".work-row")).toHaveCount(3);
-      await expect(surface.locator(".works-counts [data-count]")).toHaveCount(4);
-      await expect(surface.locator(".works-today [data-metric]")).toHaveCount(5);
-      await expect(surface.locator(".works-fleet svg")).toHaveAttribute("data-known-count", "0");
-      await expect(surface.locator('.work-row[data-window-id="agent-one"] .work-stats [data-stat]')).toHaveCount(8);
+    await expect.poll(async () => (await sent(page)).filter(message => message.kind === "terminal_input").map(message => message.data)).toEqual(["\u001b", "q"]);
+    const row = roster(page).locator('.roster-row[data-member-id="m-one"]'), now = roster(page).locator(".roster-now button");
+    const openRoster = async () => {
+      await chooseInNavigation(page, "[data-destination=agents]");
+      await row.locator("h3").click();
+      await openRail(page, "agents");
     };
-    await output(); await expectLines();
-    await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm').evaluate(node => {
-      (window as any).__worksLineTerminal = node;
-    });
-    // Leaving the screen and coming back keeps the lines and the live terminal.
-    await openRail(page, "settings");
-    await page.locator('[data-settings-tab="work"]').click();
-    await expect(page.getByLabel("Monitor output lines")).toHaveCount(0);
-    await openRail(page, "works"); await expectLines();
-    expect(await works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm')
-      .evaluate(node => node === (window as any).__worksLineTerminal)).toBe(true);
-    await tail().click();
-    await tail().evaluate(node => {
-      const range = document.createRange(); range.selectNodeContents(node);
-      const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
-    });
-    await tail().hover(); await page.mouse.wheel(200, 0);
-    await expect(full(page)).toBeHidden();
-    await page.setViewportSize({ width: 400, height: 1000 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    await expectLines();
-    const graphLabels = await page.locator(".works-surface .work-side small").evaluateAll(nodes => nodes.map(node => {
-      const style = getComputedStyle(node);
-      return { height: node.getBoundingClientRect().height, line: parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5 };
-    }));
-    for (const label of graphLabels) expect(label.height, "graph explanation remains readable at a narrow width").toBeLessThanOrEqual(label.line * 4);
-    await workRow(page, "agent-one").scrollIntoViewIfNeeded();
-    await page.screenshot({ path: info.outputPath("works-output-lines-400.png") });
-    await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.reload(); await openRail(page, "works"); await output(); await expectLines();
-    await workRow(page, "agent-one").getByRole("button", { name: "Open terminal" }).click();
-    await expect(full(page)).toBeVisible();
-    const nativeInput = full(page).locator(".xterm-helper-textarea");
-    await nativeInput.press("Escape"); await nativeInput.press("q");
-    await expect.poll(async () => (await sent(page)).filter(message => message.kind === "terminal_input" && message.id === "agent-one").map(message => message.data))
-      .toEqual(expect.arrayContaining(["\u001b", "q"]));
-    await full(page).getByRole("button", { name: "Previous work" }).click();
-    await expect(full(page).locator(".works-full-name .window-role-badge")).toHaveText("PM");
-    await full(page).getByRole("button", { name: "Next work" }).click();
-    await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await expectLines();
-    await page.screenshot({ path: info.outputPath("works-output-lines.png") });
+    for (const [action, title] of [[row.locator(".roster-purpose"), "Updated purpose"], [now, "Updated current work"]] as const) {
+      await openRoster();
+      await action.focus();
+      await action.evaluate(node => { (window as any).__focusedRosterAction = node; });
+      await page.keyboard.down("Space");
+      await page.evaluate(title => (window as any).__agentsFixture.workspaceTitle(title), title);
+      await expect(action).toContainText(title);
+      expect(await action.evaluate(node => node === (window as any).__focusedRosterAction)).toBe(true);
+      await expect(action).toBeFocused();
+      await page.keyboard.up("Space");
+      await openAgent(page, "agent-one");
+      expect(await terminal.locator(".xterm").evaluate(node => node === (window as any).__agentNativeTerminal)).toBe(true);
+    }
+    await openRoster();
+    const memberOrder = () => roster(page).locator(".roster-row").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.memberId));
+    for (const order of [["m-two", "m-one", "m-idle"], ["m-one", "m-two", "m-idle"]]) {
+      await page.evaluate(order => (window as any).__agentsFixture.reorderMembers(order), order);
+      await expect.poll(memberOrder).toEqual(order);
+    }
   });
 
   test("Project assignments retain focused buttons across additions and removals and release them on disposal", async ({ page }) => {
@@ -1045,10 +398,10 @@ test.describe("Works and Agents approved baseline", () => {
     await roster(page).locator('.roster-capacity [data-action="add"]').click();
     await expect(roster(page).locator(".roster-count")).toHaveText("4");
     await expect(roster(page).locator(".roster-capacity-value")).toHaveText("4");
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.members.find(member => member.agent_member_id === "m-added").agent_id)).toBe("codex");
+    expect(await page.evaluate(() => (window as any).__agentsFixture.members.find(member => member.agent_member_id === "m-added").agent_id)).toBe("codex");
     // This is the fixture WebSocket roster, not a native backend Session.
     await page.evaluate(() => {
-      const fixture = (window as any).__worksAgentsFixture;
+      const fixture = (window as any).__agentsFixture;
       const member = fixture.members.find((value: any) => value.agent_member_id === "m-added");
       member.enabled = false; // Legacy roster data must never hide a registered member.
       member.saved_manual_profile = { agent_id: "codex", agent_member_id: "m-added", model: "retained-model", reasoning: "high", runtime_target: "Host", skip_permissions: false };
@@ -1061,7 +414,7 @@ test.describe("Works and Agents approved baseline", () => {
       fixture.reorderMembers(["m-one", "m-two", "m-idle", "m-added"]);
     });
     const registeredRecord = await page.evaluate(() => {
-      const fixture = (window as any).__worksAgentsFixture;
+      const fixture = (window as any).__agentsFixture;
       return structuredClone(fixture.members.find(member => member.agent_member_id === "m-added"));
     });
     expect(registeredRecord.saved_implementation_core.model).toBe("retained-model");
@@ -1077,21 +430,21 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4");
     const mutations = (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read");
     expect(mutations.map(message => [message.action, message.expected_revision])).toEqual([[{ kind: "add", name: "Dahlia" }, 3]]);
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedRevisions)).toEqual([]);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.census(null));
+    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
+    await page.evaluate(() => (window as any).__agentsFixture.census(null));
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy —");
     await expect(added).toBeVisible();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.census(["agent-one", "agent-two", "pm-window"]));
+    await page.evaluate(() => (window as any).__agentsFixture.census(["agent-one", "agent-two", "pm-window"]));
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Busy 2");
 
     await roster(page).locator('.roster-row[data-member-id="m-one"]').click();
     await roster(page).locator(".roster-now button").evaluate(button => {
-      (window as any).__worksAgentsFixture.retire("agent-one", true);
+      (window as any).__agentsFixture.retire("agent-one", true);
       (button as HTMLButtonElement).click();
     });
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     await expect(roster(page).locator(".roster-now, .roster-row[data-member-id='m-one'] .roster-current")).toHaveCount(0);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.error("Roster readback unavailable"));
+    await page.evaluate(() => (window as any).__agentsFixture.error("Roster readback unavailable"));
     await expect(roster(page).locator(":scope > .roster-error")).toHaveText("Roster readback unavailable");
     await expect(roster(page).locator(".roster-count")).toHaveText("4");
 
@@ -1102,14 +455,6 @@ test.describe("Works and Agents approved baseline", () => {
     await openRail(page, "agents");
     await roster(page).getByRole("tab", { name: "Past", exact: true }).click();
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
-    await openRail(page, "works");
-    await expect(works(page).locator(".work-row")).toHaveCount(2);
-    await expectNoHorizontalOverflow(page, ".works-surface:not([hidden])");
-    await page.screenshot({ path: info.outputPath("works-approved-400.png") });
-    await expect(works(page).locator('[data-availability="today"]')).toBeVisible();
-    await expect(works(page).locator('[data-availability="fleet"]')).toBeVisible();
-    await expect(works(page).locator(".works-source-note")).toHaveCount(0);
-    await openRail(page, "agents");
     await roster(page).getByRole("tab", { name: "Team", exact: true }).click();
     await added.click();
     await expect(added).toHaveAttribute("aria-selected", "true");
@@ -1117,15 +462,15 @@ test.describe("Works and Agents approved baseline", () => {
     await chooseInNavigation(page, "[data-destination=agents]");
     await expect(added).toBeVisible();
     await expect(added.locator(".roster-state")).toHaveText("Waiting");
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.members.find(member => member.agent_member_id === "m-added"))).toEqual(registeredRecord);
+    expect(await page.evaluate(() => (window as any).__agentsFixture.members.find(member => member.agent_member_id === "m-added"))).toEqual(registeredRecord);
     await expect(added).toHaveAttribute("aria-selected", "true");
     await expect(roster(page).locator(".roster-detail h3")).toHaveText("Dahlia");
     const beforeReconnect = (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read");
     const readyBeforeReconnect = (await sent(page)).filter(message => message.kind === "frontend_ready").length;
-    await page.evaluate(() => (window as any).__worksAgentsFixture.reconnectCatalogs());
-    await expect.poll(() => page.evaluate(() => (window as any).__worksAgentsFixture.sent.filter(message => message.kind === "frontend_ready").length)).toBeGreaterThan(readyBeforeReconnect);
+    await page.evaluate(() => (window as any).__agentsFixture.reconnectCatalogs());
+    await expect.poll(() => page.evaluate(() => (window as any).__agentsFixture.sent.filter(message => message.kind === "frontend_ready").length)).toBeGreaterThan(readyBeforeReconnect);
     await expect(added).toHaveAttribute("aria-selected", "true");
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.members.find(member => member.agent_member_id === "m-added"))).toEqual(registeredRecord);
+    expect(await page.evaluate(() => (window as any).__agentsFixture.members.find(member => member.agent_member_id === "m-added"))).toEqual(registeredRecord);
     expect((await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read")).toEqual(beforeReconnect);
     expect(await roster(page).locator(".roster-history li").allTextContents()).toEqual([
       expect.stringContaining("Later retained"), expect.stringContaining("Earlier retained"),
@@ -1155,11 +500,8 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(roster(page).locator(".roster-capacity-note")).toContainText("Registered 4 · Busy 2 / Team 4");
     await openRail(page, "agents");
     await roster(page).locator(".roster-now button").click();
-    await expect(full(page).locator(".works-full-name")).toHaveText("Aster");
-    await full(page).getByRole("button", { name: "Back to Monitor" }).click();
-    await expect(workRow(page, "agent-one")).toBeVisible();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.census(["agent-two", "pm-window"]));
-    await expect(workRow(page, "agent-one")).toHaveCount(0);
+    await expect(main(page).locator(".task-talk")).toBeVisible();
+    await page.evaluate(() => (window as any).__agentsFixture.census(["agent-two", "pm-window"]));
     await openRail(page, "agents");
     await expect(busy).toHaveAttribute("aria-selected", "true");
     await expect(busy.locator(".roster-state")).toHaveText("Waiting");
@@ -1211,49 +553,15 @@ test.describe("Works and Agents approved baseline", () => {
     }
   });
 
-  // SPEC #6476 T-005wo (AC-1): each Works row's Open terminal (97x28px) and
-  // member name link (about 40x24px) kept their desktop size on a phone. Below
-  // 601px both are 44px tap targets that still open the full terminal view or
-  // the member in Agents; wider layouts keep their size.
-  test("Works row controls are 44px tap targets on a phone and keep their desktop size", async ({ page }, info) => {
-    const open = works(page).locator(".work-row :is(.work-open, button.work-name):visible");
-    await expect(open).toHaveCount(6);
-    const minHeights = () => open.evaluateAll(nodes => nodes.map(node => `${getComputedStyle(node).minWidth}x${getComputedStyle(node).minHeight}`));
-    const desktop = await minHeights();
-    expect(desktop.join(" ")).not.toContain("44px");
-    await page.setViewportSize({ width: 601, height: 1000 });
-    expect(await minHeights(), "601px keeps the desktop size").toEqual(desktop);
-    for (const width of [320, 390]) {
-      await page.setViewportSize({ width, height: 844 });
-      const sizes = await works(page).locator(":is(button, input, select, textarea):visible").evaluateAll(nodes => nodes.map(node => {
-        const box = node.getBoundingClientRect();
-        return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 40), width: box.width, height: box.height };
-      }));
-      expect(sizes.filter(control => control.name === "Open terminal")).toHaveLength(3);
-      expect(sizes.filter(control => /^View .* in Agents$/.test(control.name))).toHaveLength(3);
-      for (const control of sizes) {
-        expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
-        expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
-      }
-      await expectNoHorizontalOverflow(page, ".works-surface");
-      await page.screenshot({ path: info.outputPath(`works-open-${width}.png`) });
-    }
-    await workRow(page, "agent-one").locator(".work-member").click();
-    await expect(main(page)).toHaveAttribute("data-surface", "agents");
-    await openRail(page, "works");
-    await workRow(page, "agent-one").locator(".work-open").click();
-    await expect(full(page)).toBeVisible();
-  });
-
   test("Agents registration needs no tool catalog and keeps the name draft across a reconnect", async ({ page }, info) => {
-    await page.evaluate(() => (window as any).__worksAgentsFixture.holdCatalogs());
+    await page.evaluate(() => (window as any).__agentsFixture.holdCatalogs());
     await chooseInNavigation(page, "[data-destination=agents]");
     const name = roster(page).getByLabel("Name for new member", { exact: true });
     const register = roster(page).locator('.roster-capacity [data-action="add"]');
     await name.fill("Maple");
     await expect(register).toBeEnabled();
     await name.evaluate(node => { (window as any).__catalogDraftInput = node; });
-    await page.evaluate(() => (window as any).__worksAgentsFixture.reconnectCatalogs());
+    await page.evaluate(() => (window as any).__agentsFixture.reconnectCatalogs());
     await expect(register).toBeEnabled();
     await expect(name).toHaveValue("Maple");
     expect(await name.evaluate(node => node === (window as any).__catalogDraftInput)).toBe(true);
@@ -1266,26 +574,26 @@ test.describe("Works and Agents approved baseline", () => {
     const name = roster(page).getByRole("textbox", { name: "Display name", exact: true });
     const status = roster(page).locator(".roster-name-status");
     const writes = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind === "rename");
-    const identity = await page.evaluate(() => (window as any).__worksAgentsFixture.currentIdentity());
-    await page.evaluate(() => (window as any).__worksAgentsFixture.deferRename());
+    const identity = await page.evaluate(() => (window as any).__agentsFixture.currentIdentity());
+    await page.evaluate(() => (window as any).__agentsFixture.deferRename());
     await name.fill("Maple current");
     await expect(status).toContainText("Saving");
     await name.fill("Oak current");
     expect(await writes()).toHaveLength(1);
     await name.focus();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.workspaceStatus("idle"));
+    await page.evaluate(() => (window as any).__agentsFixture.workspaceStatus("idle"));
     await expect(name).toBeFocused();
     await expect(name).toHaveValue("Oak current");
     // A rejected CAS can read back the requested name already saved by another
     // writer. Confirm that result and continue the newer draft without Retry.
     await page.evaluate(() => {
-      (window as any).__worksAgentsFixture.renameElsewhere("Maple current");
-      (window as any).__worksAgentsFixture.releaseRename();
+      (window as any).__agentsFixture.renameElsewhere("Maple current");
+      (window as any).__agentsFixture.releaseRename();
     });
     await expect.poll(async () => (await writes()).length).toBe(2);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.releaseRename());
+    await page.evaluate(() => (window as any).__agentsFixture.releaseRename());
     await expect(status).toHaveText("Saved");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.replayRename());
+    await page.evaluate(() => (window as any).__agentsFixture.replayRename());
     await expect(name).toHaveValue("Oak current");
     await expect(status).toHaveText("Saved");
     await expect(roster(page).getByRole("button", { name: "Retry name", exact: true })).toHaveCount(0);
@@ -1301,19 +609,19 @@ test.describe("Works and Agents approved baseline", () => {
     expect(await writes()).toHaveLength(2);
     await name.dispatchEvent("compositionend");
     await expect.poll(async () => (await writes()).length).toBe(3);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.releaseRename());
+    await page.evaluate(() => (window as any).__agentsFixture.releaseRename());
     await expect(status).toHaveText("Saved");
     await name.fill("Draft after conflict");
     await expect.poll(async () => (await writes()).length).toBe(4);
-    await page.evaluate(() => { (window as any).__worksAgentsFixture.renameElsewhere("Remote name"); (window as any).__worksAgentsFixture.releaseRename(); });
+    await page.evaluate(() => { (window as any).__agentsFixture.renameElsewhere("Remote name"); (window as any).__agentsFixture.releaseRename(); });
     await expect(status).toContainText("changed");
     await expect(name).toHaveValue("Draft after conflict");
     await expect(roster(page).locator(".roster-detail h3")).toHaveText("Remote name");
     await roster(page).getByRole("button", { name: "Retry name", exact: true }).click();
     await expect.poll(async () => (await writes()).length).toBe(5);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.releaseRename());
+    await page.evaluate(() => (window as any).__agentsFixture.releaseRename());
     await expect(status).toHaveText("Saved");
-    const renamedIdentity = await page.evaluate(() => (window as any).__worksAgentsFixture.currentIdentity());
+    const renamedIdentity = await page.evaluate(() => (window as any).__agentsFixture.currentIdentity());
     // The fixture's explicit status refresh is unrelated to the rename.
     expect(renamedIdentity.agents).toEqual(identity.agents);
     expect(renamedIdentity.assignments).toEqual(identity.assignments);
@@ -1325,10 +633,6 @@ test.describe("Works and Agents approved baseline", () => {
     await roster(page).getByRole("tab", { name: "Past", exact: true }).click();
     await expect(roster(page).locator(".roster-past tbody")).toContainText("Earlier author");
     await roster(page).getByRole("tab", { name: "Team", exact: true }).click();
-    await openRail(page, "works");
-    await expect(workRow(page, "agent-one").locator(".work-name")).toHaveText("Draft after conflict");
-    await workRow(page, "agent-one").getByRole("button", { name: "Open terminal", exact: true }).click();
-    await expect(full(page).locator(".works-full-name")).toContainText("Draft after conflict");
     await chooseInNavigation(page, "[data-destination=agents]");
     await page.setViewportSize({ width: 400, height: 1000 });
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
@@ -1354,7 +658,7 @@ test.describe("Works and Agents approved baseline", () => {
     await openRail(page, "agents");
     const plans = roster(page).locator(".roster-plans");
     const plan = (number: number) => plans.locator(`.roster-plan[data-issue-number="${number}"]`);
-    const currentIdentity = await page.evaluate(() => (window as any).__worksAgentsFixture.currentIdentity());
+    const currentIdentity = await page.evaluate(() => (window as any).__agentsFixture.currentIdentity());
     await expect(plans).toBeVisible();
     await expect(roster(page).locator(".roster-current-work")).toBeVisible();
     await expect(roster(page).locator(".roster-current-work + .roster-plans")).toBeVisible();
@@ -1369,7 +673,7 @@ test.describe("Works and Agents approved baseline", () => {
     const target = plan(5002).getByRole("combobox", { name: "Assign issue #5002 to member", exact: true });
     expect(await target.evaluate(node => node.tagName)).toBe("SELECT");
     expect(await target.locator("option").evaluateAll(nodes => nodes.map(node => (node as HTMLOptionElement).value))).not.toContain("m-one");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.deferSchedule());
+    await page.evaluate(() => (window as any).__agentsFixture.deferSchedule());
     const reassign = plan(5002).getByRole("button", { name: "Reassign issue #5002" });
     await expect(reassign).toHaveAccessibleDescription("Choose a member to reassign this issue.");
     await expect(plan(5002).getByText("Choose a member to reassign this issue.")).toBeVisible();
@@ -1378,13 +682,13 @@ test.describe("Works and Agents approved baseline", () => {
     await target.focus();
     await target.evaluate(node => { (window as any).__t20aSelectedTarget = node; });
     const previousCatalogVersion = await roster(page).getAttribute("data-catalog-version");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.status("agent-two", "running"));
+    await page.evaluate(() => (window as any).__agentsFixture.status("agent-two", "running"));
     await page.waitForFunction(previous => document.querySelector(".agents-surface")?.getAttribute("data-catalog-version") !== previous, previousCatalogVersion);
     await expect(target).toHaveValue("m-idle");
     await expect(target).toBeFocused();
     expect(await target.evaluate(node => node === (window as any).__t20aSelectedTarget)).toBe(true);
     const updatedCatalogVersion = await roster(page).getAttribute("data-catalog-version");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.status("agent-two", "waiting"));
+    await page.evaluate(() => (window as any).__agentsFixture.status("agent-two", "waiting"));
     await page.waitForFunction(previous => document.querySelector(".agents-surface")?.getAttribute("data-catalog-version") !== previous, updatedCatalogVersion);
     await plan(5002).getByRole("button", { name: "Reassign issue #5002", exact: true }).click();
     await expect.poll(async () => (await sent(page)).filter(message => message.kind === "agent_schedule" && message.action.kind === "reassign").length).toBe(1);
@@ -1393,7 +697,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(plan(5002)).toBeVisible();
     await expect(plan(5002).locator(".roster-plan-reason")).toHaveText("Same SPEC continuation");
     await expect(plans.getByRole("button", { name: "Refresh plans", exact: true })).toBeEnabled();
-    await page.evaluate(() => { (window as any).__worksAgentsFixture.changeQueueRevision(); (window as any).__worksAgentsFixture.releaseSchedule(); });
+    await page.evaluate(() => { (window as any).__agentsFixture.changeQueueRevision(); (window as any).__agentsFixture.releaseSchedule(); });
     await expect(plans).toContainText("Queue changed; refresh plans before retrying");
     await expect(plan(5002)).toBeVisible();
     await expect(plan(5002).getByRole("button", { name: "Reassign issue #5002", exact: true })).toBeDisabled();
@@ -1404,7 +708,7 @@ test.describe("Works and Agents approved baseline", () => {
     await plan(5002).getByRole("button", { name: "Reassign issue #5002", exact: true }).click();
     await expect.poll(async () => (await sent(page)).filter(message => message.kind === "agent_schedule" && message.action.kind === "reassign").length).toBe(2);
     await expect(plan(5002)).toBeVisible();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.releaseSchedule());
+    await page.evaluate(() => (window as any).__agentsFixture.releaseSchedule());
     await expect(plan(5002)).toHaveCount(0);
     await expect(plan(5003)).toBeVisible();
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
@@ -1414,10 +718,10 @@ test.describe("Works and Agents approved baseline", () => {
     await roster(page).locator('.roster-row[data-member-id="m-two"]').click();
     await expect(plan(5004).locator(".roster-plan-reason")).toHaveText("Queue order");
     await expect(roster(page).locator(".roster-now")).toContainText("Second issue");
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.currentIdentity())).toEqual(currentIdentity);
+    expect(await page.evaluate(() => (window as any).__agentsFixture.currentIdentity())).toEqual(currentIdentity);
     const mutations = (await sent(page)).filter(message => message.kind === "agent_schedule" && message.action.kind === "reassign");
     expect(mutations[1].action).toEqual({ ...first.action, expected_queue_revision: "queue-v1:fixture-2" });
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedScheduleRevisions)).toHaveLength(1);
+    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedScheduleRevisions)).toHaveLength(1);
     await page.setViewportSize({ width: 400, height: 1000 });
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await plans.scrollIntoViewIfNeeded();
@@ -1457,7 +761,7 @@ test.describe("Works and Agents approved baseline", () => {
     const detail = roster(page).locator(".roster-detail");
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
     await expect(detail.locator('[data-action="pm-eligible"], [data-action="select-pm"]')).toHaveCount(0);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(detail.locator('[data-action="select-pm"]')).toBeHidden();
     // Issue #7646 AC-6 (A-26): the project settings' PM row follows the
@@ -1472,7 +776,7 @@ test.describe("Works and Agents approved baseline", () => {
     await roster(page).locator('.roster-capacity [data-action="add"]').click();
     await roster(page).locator('.roster-row[data-member-id="m-added"]').click();
     await expect(detail.locator('[data-action="select-pm"]')).toHaveCount(0);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-added"));
+    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-added"));
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(page.locator('[data-role="pm-watching"]').first()).toContainText("Dahlia is this device's Project Manager.");
     await roster(page).getByRole("button", { name: "Delete Cedar", exact: true }).click();
@@ -1483,7 +787,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(dialog).toBeHidden();
     await expect.poll(order).toEqual(["m-one", "m-two"]);
     expect(await mutations()).toEqual([{ kind: "move", member_id: "m-idle", direction: "up" }, { kind: "remove", member_id: "m-idle" }]);
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedRevisions)).toEqual([]);
+    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
 
     // Application settings keep only a link to the ledger.
     await openRail(page, "settings");
@@ -1499,7 +803,7 @@ test.describe("Works and Agents approved baseline", () => {
 
   test("Issue #8623 offers a new PM conversation after a restore failure", async ({ page }, info) => {
     await chooseInNavigation(page, '[data-destination="agents"]');
-    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    await page.evaluate(() => (window as any).__agentsFixture.pmRestoreFailure());
     const panel = roster(page).locator('[data-role="pm-project-operations"]');
     const status = panel.locator('[data-role="pm-running-as"]');
     await expect(status).toContainText("The saved Session is no longer marked for restore");
@@ -1520,7 +824,7 @@ test.describe("Works and Agents approved baseline", () => {
     const value = page.locator("#op-strip-issue-monitor-value");
     const patrol = roster(page).locator('[data-role="pm-autonomy-status"]');
     await page.evaluate(() => {
-      const f = (window as any).__worksAgentsFixture;
+      const f = (window as any).__agentsFixture;
       f.setDedicatedPm("m-idle");
       f.execution("running");
       f.monitorActive(1, 2);
@@ -1529,7 +833,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(patrol).toHaveText("Autonomous loop active");
     await expect(strip).toHaveAttribute("title", /Autonomous loop active/);
     const panel = roster(page).locator('[data-role="pm-project-operations"]');
-    await page.evaluate(() => (window as any).__worksAgentsFixture.pmStarting());
+    await page.evaluate(() => (window as any).__agentsFixture.pmStarting());
     const line = panel.locator('[data-role="pm-running-as"]');
     await expect(line).not.toContainText("Running as:");
     await page.screenshot({ path: info.outputPath("pm-starting-1278.png") });
@@ -1538,16 +842,16 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(panel.locator('[data-role="pm-restart"]')).toBeInViewport();
     await expect(value).toHaveText("PM starting · 0 queued · 1 of 3 active");
     await expect(page.locator("#app-foot-pm")).toHaveAttribute("data-pm-state", "starting");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    await page.evaluate(() => (window as any).__agentsFixture.pmRestoreFailure());
     await expect(patrol).toBeHidden();
     await expect(value).toHaveText("PM stopped · 0 queued · 1 of 3 active");
     await expect(strip).toHaveAttribute("data-state", "pm_stopped");
     await expect(strip).toHaveAttribute("title", /no longer marked for restore/);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.execution("stopped"));
+    await page.evaluate(() => (window as any).__agentsFixture.execution("stopped"));
     await expect(value).toHaveText("Project stopped · 0 queued · 1 of 3 active");
     await expect(strip).toHaveAttribute("data-state", "project_stopped");
     await expect(page.locator("#op-strip-needs-human")).toContainText("2");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
     await expect(patrol).toHaveText("Autonomous loop stopped with the project");
     await expect(strip).toHaveAttribute("title", /Autonomous loop stopped with the project/);
   });
@@ -1560,27 +864,27 @@ test.describe("Works and Agents approved baseline", () => {
     const row = agents.locator('.roster-row[data-member-id="m-idle"]');
     const panel = agents.locator('[data-role="pm-project-operations"]');
     await expect(row.locator(".roster-state")).toHaveText("Waiting");
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
     await expect(panel.locator('[data-role="pm-running-as"]')).toContainText("Running as:");
     await expect(row.locator(".roster-purpose")).toHaveText("Project Manager");
     await expect(row.locator(".roster-state")).toBeHidden();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    await page.evaluate(() => (window as any).__agentsFixture.pmRestoreFailure());
     await expect(panel.locator('[data-role="pm-running-as"]')).toContainText("no longer marked for restore");
     await expect(panel.locator('[data-role="pm-autonomy-status"]')).toBeHidden();
     await expect(row.locator(".roster-state")).toBeHidden();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-one"));
+    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-one"));
     await expect(row.locator(".roster-state")).toHaveText("Waiting");
     await expect(row.locator(".roster-state")).toBeVisible();
   });
 
   test("Issue #8530 shows the PM restart refusal next to the repair action", async ({ page }, info) => {
     await chooseInNavigation(page, '[data-destination="agents"]');
-    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRestoreFailure());
+    await page.evaluate(() => (window as any).__agentsFixture.pmRestoreFailure());
     const panel = roster(page).locator('[data-role="pm-project-operations"]');
     page.once("dialog", dialog => dialog.accept());
     await panel.locator('[data-role="pm-restart"]').click({ timeout: 6000 });
     await expect.poll(async () => (await sent(page)).some(event => event.kind === "restart_pm_agent")).toBe(true);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.restartRejected());
+    await page.evaluate(() => (window as any).__agentsFixture.restartRejected());
     await expect(panel.getByRole("alert")).toContainText("repo_hash");
     await expect(panel.getByRole("button", { name: "Repair PM registration" })).toBeEnabled();
     await panel.screenshot({ path: info.outputPath("pm-restart-rejected.png") });
@@ -1588,7 +892,7 @@ test.describe("Works and Agents approved baseline", () => {
 
   test("Issue #8553 repairs only the selected PM Session and confirms an overdue force stop", async ({ page }, info) => {
     await chooseInNavigation(page, '[data-destination="agents"]');
-    await page.evaluate(() => (window as any).__worksAgentsFixture.pmRecovery());
+    await page.evaluate(() => (window as any).__agentsFixture.pmRecovery());
     const panel = roster(page).locator('[data-role="pm-project-operations"]');
     await panel.getByRole("button", { name: "Repair PM registration" }).click();
     const register = panel.getByRole("button", { name: "Register selected Session" });
@@ -1624,13 +928,13 @@ test.describe("Works and Agents approved baseline", () => {
     // Disconnect inside the confirmation, before the delayed overlay appears.
     await page.clock.install();
     await page.clock.pauseAt(new Date(Date.now() + 1000));
-    await page.evaluate(() => (window as any).__worksAgentsFixture.loseWorksProof("clear"));
+    await page.evaluate(() => (window as any).__agentsFixture.loseProof("clear"));
     await dialog.getByRole("button", { name: "Force stop", exact: true }).click();
     await expect(page.getByText("Force stop was not sent.", { exact: false })).toBeVisible();
     await page.clock.runFor(1100);
     await page.evaluate(() => {
-      (window as any).__worksAgentsFixture.restoreWorksProof("clear");
-      (window as any).__worksAgentsFixture.pmRecovery();
+      (window as any).__agentsFixture.restoreProof("clear");
+      (window as any).__agentsFixture.pmRecovery();
     });
     await page.clock.resume();
     await panel.getByRole("button", { name: "Force stop #4777…" }).click();
@@ -1684,7 +988,7 @@ test.describe("Works and Agents approved baseline", () => {
     await save.click();
     await expect(row.locator(".roster-row-traits")).toHaveText("Reasoning Max · Measure first, then change.");
     expect((await saved())[1].traits).toEqual({ reasoning_level: "max", personality: "Measure first, then change.\nReport blockers early." });
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedRevisions)).toEqual([]);
+    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
     await page.screenshot({ path: info.outputPath("agent-ledger-traits-saved.png") });
 
     await page.setViewportSize({ width: 400, height: 900 });
@@ -1723,7 +1027,7 @@ test.describe("Works and Agents approved baseline", () => {
       })),
     );
 
-    await page.evaluate(() => (window as any).__worksAgentsFixture.deleteEnvironment("claude"));
+    await page.evaluate(() => (window as any).__agentsFixture.deleteEnvironment("claude"));
     await expect(priority.getByRole("listitem")).toHaveCount(0);
     await expect(row).toContainText("Returned to the project's order");
     await expect(panel).toContainText("Returned to the project's order");
@@ -1756,14 +1060,14 @@ test.describe("Works and Agents approved baseline", () => {
     await picker.getByRole("radio", { name: "Initial" }).click();
     await expect(row.locator(".roster-avatar")).toHaveText("C");
     expect((await saved())[1]).toEqual({ kind: "set_avatar", member_id: "m-idle", avatar: { kind: "default" } });
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedRevisions)).toEqual([]);
+    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
 
     await page.setViewportSize({ width: 400, height: 900 });
     await expectNoHorizontalOverflow(page, ".agents-surface");
   });
 
   test("Issue #7636 the ledger uploads an avatar image, refuses a bad file and returns to a preset", async ({ page }, info) => {
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setRunningPmName("Cedar"));
+    await page.evaluate(() => (window as any).__agentsFixture.setRunningPmName("Cedar"));
     await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(main(page)).toHaveAttribute("data-surface", "agents");
     const row = roster(page).locator('.roster-row[data-member-id="m-idle"]');
@@ -1819,7 +1123,7 @@ test.describe("Works and Agents approved baseline", () => {
     await expect(row.locator(".roster-avatar")).toHaveText("🦉");
     await expect(row.locator(".roster-avatar img")).toHaveCount(0);
     expect((await saved())[1]).toEqual({ kind: "set_avatar", member_id: "m-idle", avatar: { kind: "preset", preset_id: "owl" } });
-    expect(await page.evaluate(() => (window as any).__worksAgentsFixture.rejectedRevisions)).toEqual([]);
+    expect(await page.evaluate(() => (window as any).__agentsFixture.rejectedRevisions)).toEqual([]);
 
     await page.setViewportSize({ width: 400, height: 900 });
     await expectNoHorizontalOverflow(page, ".agents-surface");
@@ -1850,7 +1154,7 @@ test.describe("Works and Agents approved baseline", () => {
     expect(writes).toHaveLength(1); expect(writes[0].action.member_id).toBe("m-idle");
     expect(writes[0].action).not.toHaveProperty("agent_id"); expect(writes[0]).not.toHaveProperty("expected_revision");
     await expect(detail.locator('[data-action="select-pm"]')).toHaveCount(0);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
     await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
     await expect(roster(page).locator('.roster-row[data-member-id="m-idle"]')).toContainText("Project Manager");
     await detail.locator('[aria-label="Display name"]').fill("Cedar PM");
@@ -1860,7 +1164,7 @@ test.describe("Works and Agents approved baseline", () => {
     const pmWrites = (await sent(page)).filter(message => message.kind === "set_pm_launch_profile");
     expect(pmWrites).toHaveLength(1); expect(pmWrites[0]).toMatchObject({ project_key: APP_PROJECT_KEY, member_id: "m-idle", model: "opusplan" });
     expect(pmWrites[0].expected_profile_revision).toBeTruthy(); expect(pmWrites[0].request_id).toBeTruthy();
-    await page.evaluate(() => (window as any).__worksAgentsFixture.pmUnknown());
+    await page.evaluate(() => (window as any).__agentsFixture.pmUnknown());
     await expect(detail.locator('[data-member-tuning-field="model"]')).toBeDisabled();
     await expect(detail.locator('[data-member-tuning-field="model"]')).toHaveValue("opusplan");
     await detail.locator('[data-action="reload-tuning"]').click();
@@ -1877,7 +1181,7 @@ test.describe("Works and Agents approved baseline", () => {
 
   test("Issue #4777 the PM editor offers Ultrafast only when Codex reports it", async ({ page }, info) => {
     await page.setViewportSize({ width: 400, height: 1000 });
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setDedicatedPm("m-idle"));
+    await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
     await openRail(page, "agents");
     await chooseInNavigation(page, "[data-destination=agents]");
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
@@ -1885,27 +1189,27 @@ test.describe("Works and Agents approved baseline", () => {
     const speed = detail.locator('[data-member-tuning-field="speed"]');
     const support = detail.locator("[data-ultrafast-support]");
     const reason = "Codex does not offer Ultrafast for tiered on this account.";
-    await page.evaluate(reason => (window as any).__worksAgentsFixture.setCodexPm(reason), reason);
+    await page.evaluate(reason => (window as any).__agentsFixture.setCodexPm(reason), reason);
     await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast"]);
     await expect(support).toHaveText(reason);
     await support.scrollIntoViewIfNeeded();
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("agents-ultrafast-unavailable-400.png") });
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setCodexPm(null, null));
+    await page.evaluate(() => (window as any).__agentsFixture.setCodexPm(null, null));
     await expect(support).toHaveText("Choose a model to see whether Codex offers Ultrafast for it.");
     await expect(speed.locator("option")).toHaveText(["Agent Settings default", "Off", "Fast"]);
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setCodexPm(null));
+    await page.evaluate(() => (window as any).__agentsFixture.setCodexPm(null));
     await expect(support).toBeHidden();
     await speed.selectOption("ultrafast");
     await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
     expect((await sent(page)).filter(message => message.kind === "set_pm_launch_profile").at(-1)).toMatchObject({ agent_id: "codex", codex_speed: "ultrafast" });
-    await page.evaluate(reason => (window as any).__worksAgentsFixture.setCodexTiers(reason), reason);
+    await page.evaluate(reason => (window as any).__agentsFixture.setCodexTiers(reason), reason);
     await expect(speed).toHaveValue("ultrafast");
     await expect(speed.locator('option[value="ultrafast"]')).toHaveText("Ultrafast (unavailable)");
   });
 
   test("Issue #9052 Traits name the model each tool starts for the chosen proficiency", async ({ page }, info) => {
-    await page.evaluate(() => (window as any).__worksAgentsFixture.setCodexPm(null));
+    await page.evaluate(() => (window as any).__agentsFixture.setCodexPm(null));
     await openRail(page, "agents");
     await chooseInNavigation(page, "[data-destination=agents]");
     await roster(page).locator('.roster-row[data-member-id="m-idle"]').click();
@@ -1924,29 +1228,11 @@ test.describe("Works and Agents approved baseline", () => {
     await expectNoHorizontalOverflow(page, ".agents-surface:not([hidden])");
     await page.screenshot({ path: info.outputPath("agents-proficiency-models-400.png") });
   });
-
-  for (const width of [1440, 400]) {
-    test(`Issue #9052 a work names the model that stands in and the requested one at ${width}px`, async ({ page }, info) => {
-      await openRail(page, "works");
-      const models = works(page).locator(".work-row .work-model");
-      await expect(models.filter({ hasText: "instead of" })).toHaveCount(0);
-      await page.evaluate(() => (window as any).__worksAgentsFixture.standIn("claude-opus-5-6", "fable"));
-      const shown = models.filter({ hasText: "claude-opus-5-6 (instead of fable)" }).first();
-      await expect(shown).toBeAttached();
-      await page.setViewportSize({ width, height: 1000 });
-      await shown.scrollIntoViewIfNeeded();
-      await expect(shown).toBeVisible();
-      await expectNoHorizontalOverflow(page, ".works-surface:not([hidden]):not(.works-surface--preview)");
-      await page.screenshot({ path: info.outputPath(`works-stand-in-model-${width}.png`) });
-    });
-  }
-
 });
 
-async function installWorksAgentsBackend(page: Page) {
+async function installAgentsBackend(page: Page) {
   await page.addInitScript(({ projectKey }) => {
     (window as any).__gwtPlaywrightTestBridge = true;
-    let standIn: { model: string; requested: string } | null = null;
     const baseWindow = (id: string, overrides: Record<string, unknown>) => ({
       id, title: id, preset: "agent", geometry: { x: 2400, y: 1400, width: 560, height: 340 }, geometry_revision: 0,
       z_index: 1, status: "running", persist: true, minimized: false, maximized: false,
@@ -2034,7 +1320,7 @@ async function installWorksAgentsBackend(page: Page) {
       socket.emit(scheduleSnapshot());
     };
     // SPEC #5016 AC-HS1: like the backend, publish the RUN / BLOCK / IDLE / ERROR
-    // aggregate of the project's agent windows; the strip and Works heading render it.
+    // aggregate of the project's agent windows; the strip renders it.
     let aggregateRevision = 0;
     const aggregate = () => {
       const statuses = windows.filter(data => ["agent", "codex", "claude"].includes(data.preset)).map(data => data.status);
@@ -2144,20 +1430,14 @@ async function installWorksAgentsBackend(page: Page) {
       close() { this.readyState = FixtureWebSocket.CLOSED; this.dispatchEvent(new CloseEvent("close")); }
     }
     Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureWebSocket });
-    (window as any).__worksAgentsFixture = {
+    (window as any).__agentsFixture = {
       sent: sentMessages, members, rejectedRevisions, rejectedScheduleRevisions,
       setRunningPmName(name: string) {
         windows.find(data => data.id === "pm-window").agent_name = name;
         socket.emit(workspace());
       },
-      echoInputForWorks() { echoInput = true; },
-      rebindForWorks() {
-        windows.find(data => data.id === "agent-one").session_id = "rebound-session";
-        agents = [{ window_id: "agent-one", session_id: "rebound-session", runtime_incarnation: 9, issue_number: 4777, is_pm: false }];
-        resyncText = "fresh rebound snapshot\r\n";
-        socket.emit(workspace()); socket.emit(activity());
-      },
-      loseWorksProof(phase: string) {
+      echoTyping() { echoInput = true; },
+      loseProof(phase: string) {
         if (phase === "clear") { online = false; sockets.filter(item => item.readyState === FixtureWebSocket.OPEN).forEach(item => item.close()); return; }
         const event: any = phase === "unknown"
           ? { kind: "local_agent_activity", activity: { ...activity().projection.local_agent_activity, agents: null } }
@@ -2165,7 +1445,7 @@ async function installWorksAgentsBackend(page: Page) {
         if (phase === "catalog") event.workspace.tabs[0].workspace.windows = windows.filter(data => data.id !== "agent-one");
         window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: event }));
       },
-      restoreWorksProof(phase: string) {
+      restoreProof(phase: string) {
         if (phase === "clear") {
           online = true;
           const connecting = sockets.filter(item => item.readyState === FixtureWebSocket.CONNECTING);
@@ -2232,42 +1512,13 @@ async function installWorksAgentsBackend(page: Page) {
         }
         socket.emit(executionEnvironments());
       },
-      activityForWorks(session_id: string, runtime_incarnation: number) {
+      activityFor(session_id: string, runtime_incarnation: number) {
         agents = [{ window_id: "agent-one", session_id, runtime_incarnation, issue_number: 4777,
           is_pm: false, current_task: `Live ${session_id}` }];
         socket.emit(activity());
       },
-      catalogForWorks(session_id: string, placement: string) {
-        const event = workspace();
-        const tab = event.workspace.tabs[0];
-        tab.workspace.windows = windows.map(data => data.id === "agent-one" ? { ...data, session_id } : data);
-        if (placement === "background") {
-          event.workspace.tabs.unshift({ ...tab, id: "empty-tab", workspace: { ...tab.workspace, windows: [] } });
-          event.workspace.active_tab_id = "empty-tab";
-        } else if (placement === "empty") {
-          event.workspace.tabs = [];
-          event.workspace.active_tab_id = "";
-        }
-        socket.emit(event);
-      },
       workspaceTitle(title: string) { windows.find(data => data.id === "agent-one").dynamic_title = title; socket.emit(workspace()); },
       workspaceStatus(status: string) { windows.find(data => data.id === "agent-one").status = status; socket.emit(workspace()); socket.emit(aggregate()); },
-      attachmentProgress() {
-        const requests = sentMessages.filter(message => message.kind === "attach_files" && message.id === "agent-one");
-        if (requests.length !== 1) throw new Error("Expected one telemetry attachment request");
-        const [request] = requests;
-        if (!request.operation_id || !request.expected_target) throw new Error("Telemetry attachment request has no captured identity");
-        socket.emit({ kind: "attachment_progress", id: request.id,
-          operation_id: request.operation_id, expected_target: request.expected_target,
-          phase: "staging", file_index: 0, file_count: 1, filename: "fixture.txt", bytes_done: 8, bytes_total: 16, message: null });
-      },
-      remountInKanban() {
-        windows.push(baseWindow("telemetry-kanban", { preset: "agent_kanban", title: "Telemetry Kanban" }));
-        windows.find(data => data.id === "agent-one").placement = {
-          kind: "agent_kanban", board_id: "telemetry-kanban", lane_id: "active", order: 0, collapsed: false,
-        };
-        socket.emit(workspace());
-      },
       reorderMembers(ids: string[]) {
         members.splice(0, members.length, ...ids.map(id => members.find(member => member.agent_member_id === id)));
         revision++;
@@ -2318,14 +1569,13 @@ async function installWorksAgentsBackend(page: Page) {
       status(id: string, status: string) { const data = windows.find(data => data.id === id); if (data) data.status = status; socket.emit({ kind: "terminal_status", id, status }); socket.emit(aggregate()); },
       retire(id: string, immediate: boolean) { agents = agents.filter(agent => agent.window_id !== id); const event = activity(); if (immediate) window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: event })); else socket.emit(event); },
       error(message: string) { socket.emit({ kind: "agent_roster_error", project_key: projectKey, message }); },
-      standIn(model: string, requested: string) { standIn = { model, requested }; this.usage(); },
       usage(quality = "measured", inputTokens = 0, fleetTail = [0, 0], immediate = false) {
         const measured = quality === "measured", value = measured ? 0 : null;
         const send = (event: unknown) => immediate ? window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: event })) : socket.emit(event);
         send({ kind: "provider_usage", accounts: [], consumption: [], sessions: agents.map(agent => ({
           session_id: agent.session_id, provider_session_id: `provider-${agent.session_id}`,
           provider: agent.is_pm || agent.session_id === "s-two" ? "claude_code" : "codex", project_path: "/fixture",
-          model: standIn?.model ?? "Fixture model", ...(standIn ? { substituted_for: standIn.requested } : {}), active: true, input_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0,
+          model: "Fixture model", active: true, input_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0,
           output_tokens: 0, total_tokens: 0, reported_context_left_pct: 0, context_used_tokens: null,
           context_limit_tokens: null, context_left_pct: null, limit_reached: false, eligible: true,
           state: quality === "unavailable" ? { kind: "unavailable", reason: "Fixture transcript cannot be read" } : { kind: "ok" },

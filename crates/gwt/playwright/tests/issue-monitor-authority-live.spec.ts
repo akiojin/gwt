@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
@@ -251,15 +251,8 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
         expect(durable.windows.filter((pane: any) => pane.agent_id === "monitor-delivery-fixture")
           .map((pane: any) => `${pane.id}/${pane.session_id}`).sort())
           .toEqual(windows.map(window => `${window.id.split("::").at(-1)}/${window.session_id}`).sort());
-        await openWorks(page);
-        if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-          await page.locator('.works-surface [data-action="back"]').click();
         for (const window of windows) {
-          const tile = page.locator('.work-row[data-window-id="' + window.id + '"]');
-          await tile.scrollIntoViewIfNeeded({ timeout: 10_000 });
-          const preview = tile.locator(".terminal-text-preview");
-          await expect(preview).toBeVisible();
-          expect((await preview.innerText()).trim().split("\n").length).toBeLessThanOrEqual(3);
+          const tile = await openAgent(page, window.id);
           const receiptPath = join(CHECK_HOME, "workload", `${window.session_id}.json`);
           expect(beforeReceipts.has(`${window.session_id}.json`)).toBe(false);
           await expect(async () => {

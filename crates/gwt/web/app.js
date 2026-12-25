@@ -370,7 +370,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       let updateRepositoryConnection = () => {};
       let projectSpecs = null;
       let taskScreen = null;
-      let taskTerminalId = null;
+      let taskTerminalId = null, terminalToFocus = null;
       // What an ended agent left, while the task's screen shows it.
       let lastOutput = null;
       let agentsSurface = null;
@@ -2063,11 +2063,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       }
 
       // Every window entry point selects the rail host. Saved geometry is ignored.
-      function frameWindow(windowId, { notifyFocus = true } = {}) {
+      function frameWindow(windowId, { notifyFocus = true, terminal = false } = {}) {
         const data = workspaceWindowById(windowId);
         if (!data) return;
         windowCatalogModel.update(state => ({ ...state, pendingSurface: null, navigation: {
-          windowId, notifyFocus, serial: (state.navigation?.serial || 0) + 1,
+          windowId, notifyFocus, terminal, serial: (state.navigation?.serial || 0) + 1,
         } }));
       }
 
@@ -2162,7 +2162,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           return;
         }
         pendingFrameWindowId = null;
-        frameWindow(nextWindowId);
+        frameWindow(nextWindowId, { terminal: true });
         terminalMap.get(nextWindowId)?.terminal.focus();
       }
 
@@ -2695,9 +2695,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       // A task opens on its own screen while an agent works or worked on it, or
       // none could start; else its agent's window or its Issue does.
-      function openTask({ windowId, issue, name }) {
+      function openTask({ windowId, issue, name, terminal }) {
+        // The agent shortcut lands in the terminal, ready to type.
+        terminalToFocus = terminal ? windowId : null;
         if (issue && taskScreen?.has(issue)) {
-          taskScreen.open(issue, { title: name, windowId });
+          taskScreen.open(issue, { title: name, windowId, terminal });
           openSurface("task");
         } else if (windowId && workspaceWindowById(windowId)) frameWindow(windowId);
         else if (issue) runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
@@ -2705,8 +2707,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       // An agent's window belongs to its task's screen. One that works on no
       // task, such as a review or a tool started by hand, shows its own window.
-      function openAgentWindow(windowId, issue) {
-        if (issue && surfaceForWindow(workspaceWindowById(windowId)) === "agent" && taskScreen.has(issue, windowId)) openTask({ issue, windowId });
+      function openAgentWindow(windowId, options) {
+        const data = workspaceWindowById(windowId);
+        const issue = agentActivityModel.read().agents.find(agent => agent.window_id === windowId)?.issue_number ?? data?.linked_issue_number;
+        if (issue && surfaceForWindow(data) === "agent" && taskScreen.has(issue, windowId)) openTask({ issue, windowId, ...options });
         else splitSurfaces.showWindow(windowId);
       }
 
@@ -3821,6 +3825,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         send,
         parentThemeForIssue: number => projectThemes.parentTheme(number),
         finishedWork,
+        todayTokens: () => worksTelemetryModel.read().today_tokens,
         issueThemes: () => readIssueThemes?.() ?? { themes: [], truncated: false, completedToday: null },
         projectAutonomy: projectAutonomyProps,
         openShell: () => openShell(),
@@ -6055,7 +6060,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const live = agentActivityModel.read().agents.find(agent => agent.window_id === assignment?.window_id
           && agent.session_id === assignment?.session_id && agent.runtime_incarnation === assignment?.runtime_incarnation);
         if (!live) return false;
-        openAgentWindow(live.window_id, live.issue_number);
+        openAgentWindow(live.window_id);
         return true;
       }
       projectExecutionPolicy.model.subscribe(state => state, state => {
@@ -6258,7 +6263,10 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         taskTerminalId = id;
         // Files dropped on this screen, and their progress, belong to that window.
         root.dataset.windowId = id;
-        reparentTerminalRuntime(id, createTerminalRuntime(id, own()), root);
+        const runtime = createTerminalRuntime(id, own());
+        reparentTerminalRuntime(id, runtime, root);
+        if (terminalToFocus === id) runtime.terminal.focus();
+        terminalToFocus = null;
         return () => {
           if (taskTerminalId === id) taskTerminalId = null;
           delete root.dataset.windowId;
@@ -6312,8 +6320,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       });
       windowCatalogModel.subscribe(model => model.navigation, navigation => {
         if (!navigation) return;
-        const { windowId, notifyFocus } = navigation;
-        openAgentWindow(windowId, workspaceWindowById(windowId)?.linked_issue_number);
+        const { windowId, notifyFocus, terminal } = navigation;
+        openAgentWindow(windowId, { terminal });
         if (notifyFocus) focusWindowRemotely(windowId);
         else focusWindowLocally(windowId);
       });
@@ -6699,7 +6707,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
       // the host itself, including native and managed browsers that cannot
       // install the test bridge before load, open it through the same
       // openSurface.
-      window.__gwtSurfaceTestApi = Object.freeze({ open: surface => openSurface(surface) });
+      window.__gwtSurfaceTestApi = Object.freeze({ open: surface => openSurface(surface), openWindow: id => frameWindow(id) });
       frontendUnits.projectWorkspaceShell.renderAppState(appState);
       installPlaywrightTestBridge();
       frontendUnits.socketTransport.connect();

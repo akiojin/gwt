@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
 import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { operationOutput, readOperationOutput } from "./_helpers/operation-envelope.mjs";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { setRunAutomatically, showTasks } from "./_helpers/tasks-screen";
 
@@ -2241,11 +2241,7 @@ request.catch(() => {});
         const main = current.getByRole("region", { name: "Main pane", exact: true });
         await expect(main.locator(".roster-capacity-note")).toContainText("Busy 1 / Team");
         await expect(main.locator(`.roster-row[data-member-id="${memberId}"] .roster-current`)).toContainText("Working");
-        await openWorks(current);
-        await expect(main).toHaveAttribute("data-surface", "works");
-        if (await main.locator(".works-full:not([hidden])").isVisible())
-          await main.locator('.works-full [data-action="back"]').click();
-        await expect(main.locator(`.work-row[data-window-id="${agent.window_id}"]`)).toBeVisible();
+        await openAgent(current, agent.window_id);
         return { activity, agent, memberId };
       };
       await expect.poll(async () => field(await session(), "agent_session_id"),
@@ -2422,15 +2418,9 @@ request.catch(() => {});
       expect(agent.runtime_incarnation).toBeGreaterThan(0);
       expect(() => process.kill(launch.pid, 0)).not.toThrow();
       await info.attach(`local-live-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
-      await openWorks(page);
-      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface [data-action="back"]').click();
-      const main = page.getByRole("region", { name: "Main pane", exact: true });
-      await expect(main).toHaveAttribute("data-surface", "works");
-      const workRow = main.locator(`.work-row[data-window-id="${agent.window_id}"]`);
-      await expect(workRow.locator(".terminal-text-preview")).toBeVisible();
-      await workRow.getByRole("button", { name: "Open terminal", exact: true }).click();
-      await expect(main.locator(`.works-full .works-terminal[data-window-id="${agent.window_id}"] .xterm`)).toBeVisible();
+      const terminal = await openAgent(page, agent.window_id);
+      await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "task");
+      await expect(terminal.locator(".xterm")).toBeVisible();
       const currentSurface = info.outputPath(`current-agent-surface-${theme}.png`);
       await page.screenshot({ path: currentSurface });
       await info.attach(`current-agent-surface-${theme}`, { path: currentSurface, contentType: "image/png" });
@@ -3643,13 +3633,8 @@ request.catch(() => {});
       const retained = await agentWindow(restored);
       expect(retained.session_id).toBe(launch.gwt_session_id);
       expect(typeof retained.id === "string" && retained.id.length > 0).toBe(true);
-      // The stopped diagnostic remains in the catalog; Works only shows live census members.
+      // The stopped diagnostic remains in the catalog.
       await expect(restored.locator(`.workspace-window[data-id="${retained.id}"]`)).toHaveCount(1);
-      await openWorks(restored);
-      if (await restored.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await restored.locator('.works-surface [data-action="back"]').click();
-      await expect(restored.locator(`.work-row[data-window-id="${retained.id}"]`)).toHaveCount(0);
-      await expect(restored.locator(".works-empty")).toHaveText("No local agents are active.");
       expect(await fixture.launches(), "Blocked generation must not launch another provider after restore completes").toHaveLength(1);
       expect(fixture.executionStatus(launch.cwd).ecr_status).toBe("blocked");
       expect(errors, "console/page errors including app restart").toEqual([]);
@@ -3821,14 +3806,8 @@ request.catch(() => {});
       await expect.poll(async () => ["running", "idle"].includes((await agentWindow(restored, fresh.gwt_session_id!))?.status),
         { timeout: 60_000 }).toBe(true);
       const freshWindow = await agentWindow(restored, fresh.gwt_session_id!);
-      await openWorks(restored);
-      if (await restored.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await restored.locator('.works-surface [data-action="back"]').click();
-      const tile = restored.locator(`.work-row[data-window-id="${freshWindow.id}"]`);
-      await expect(tile).toBeVisible();
-      await tile.getByRole("button", { name: "Open terminal", exact: true }).click();
-      await expect(restored.locator(".works-full-meta")).toContainText("Interactive");
-      await expect(restored.locator(`.works-full .works-terminal[data-window-id="${freshWindow.id}"] .xterm-helper-textarea`)).toBeVisible();
+      const terminal = await openAgent(restored, freshWindow.id);
+      await expect(terminal.locator(".xterm-helper-textarea")).toBeVisible();
       expect(errors, "console/page errors including cold restart and fresh launch").toEqual([]);
       await info.attach(`active-orphan-recovered-${theme}`, { body: await restored.screenshot(), contentType: "image/png" });
       await info.attach("active-orphan-recovery", { body: JSON.stringify({ execution, start,

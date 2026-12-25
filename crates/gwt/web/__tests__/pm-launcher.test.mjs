@@ -66,7 +66,7 @@ test("AC-11: PM framing publishes its target without releasing the layout", () =
     hasLayout: true,
   });
   frame("pm");
-  assert.deepEqual(calls, [{ windowId: "pm", notifyFocus: true, serial: 1 }]);
+  assert.deepEqual(calls, [{ windowId: "pm", notifyFocus: true, terminal: false, serial: 1 }]);
 });
 
 test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail target", () => {

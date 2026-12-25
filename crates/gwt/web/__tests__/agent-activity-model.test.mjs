@@ -466,6 +466,8 @@ test("Works telemetry sums measured project conversations once, preserves missin
   assert.equal(claudeResult.by_window.w1.branch, "pm/resident");
   const incompleteClaude = selectWorksTelemetry({ ...params, sessions: [{ ...usage, provider: "claude_code" }] });
   assert.equal(incompleteClaude.by_window.w1.cache_tokens, null);
+  assert.deepEqual(result.today_tokens, { input: 20, output: 0, cached: 10 });
+  assert.equal(selectWorksTelemetry({ ...params, sessions: [usage, { ...usage, provider_session_id: "history", telemetry: null }] }).today_tokens.input, null, "a part of the day is not its total");
   assert.equal(result.by_window.w1.verification, "Passed");
   assert.equal(result.by_window.w1.context_remaining_percent, null, "estimated context is never presented as reported");
   assert.equal(selectWorksTelemetry({ ...params, sessions: [{ ...usage, state: { kind: "no_data" }, telemetry: null }] }).by_window.w1.input_tokens, null);

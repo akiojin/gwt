@@ -6,6 +6,7 @@ import { cpus, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gotoLiveGwt, sendLiveGwtEvent } from './_helpers/live-gwt';
+import { agentTerminal, openAgent } from './_helpers/agent-entry';
 
 const ROOT = process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT ?? process.cwd();
 const RUNNER = resolve(ROOT, 'scripts/measure-pull-render.mjs');
@@ -739,7 +740,7 @@ function installMeasurementProbe() {
     start(windowIds: string[], options: { latency?: boolean } = {}) {
       ids = windowIds;
       trackLatency = options.latency !== false;
-      const rowsFor = (id: string) => document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows, .works-terminal[data-window-id="${id}"] .xterm-rows`);
+      const rowsFor = (id: string) => document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows, .terminal-root[data-window-id="${id}"] .xterm-rows, .works-terminal[data-window-id="${id}"] .xterm-rows`);
       for (const id of ids) if (!rowsFor(id)) {
         throw new Error('Measurement requires the actual xterm DOM renderer');
       }
@@ -1113,8 +1114,10 @@ async function showMeasuredTerminal(page: Page, id: string) {
     await expect(works).toBeAttached();
     return;
   }
-  await sendLiveGwtEvent(page, { kind: 'undock_agent_window', id });
-  await expect(page.locator(`.workspace-window[data-id="${id}"] .xterm-rows`)).toBeVisible();
+  // Harness v9: a tree without the Works surface shows an agent in its own window or on
+  // its task's screen. Opening it once mounts the renderer that is measured.
+  await openAgent(page, id);
+  await expect(agentTerminal(page, id).locator('.xterm-rows')).toBeVisible();
 }
 
 // Harness v8 (#5016 T-RNDR-7, PM ruling 2026-12-20 09:09Z): both trees present the same
@@ -1128,15 +1131,11 @@ async function presentOneVisibleTerminal(page: Page, ids: string[]) {
     await open.click();
     await expect(page.locator(`.works-terminal[data-window-id="${ids[0]}"] .xterm-rows`)).toBeVisible();
   } else {
-    await page.evaluate(hidden => { for (const id of hidden) {
-      const element = document.querySelector(`.workspace-window[data-id="${id}"]`) as HTMLElement | null;
-      if (!element) throw new Error(`Measured window ${id} is missing`);
-      element.style.setProperty('visibility', 'hidden', 'important');
-    } }, ids.slice(1));
-    await expect(page.locator(`.workspace-window[data-id="${ids[0]}"] .xterm-rows`)).toBeVisible();
+    await openAgent(page, ids[0]);
+    await expect(agentTerminal(page, ids[0]).locator('.xterm-rows')).toBeVisible();
   }
   return page.evaluate(windowIds => windowIds.map(id => {
-    const rows = document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows, .works-terminal[data-window-id="${id}"] .xterm-rows`);
+    const rows = document.querySelector(`.workspace-window[data-id="${id}"] .xterm-rows, .terminal-root[data-window-id="${id}"] .xterm-rows, .works-terminal[data-window-id="${id}"] .xterm-rows`);
     return { id, visible: !!rows && getComputedStyle(rows).visibility === 'visible' && rows.getClientRects().length > 0 };
   }), ids);
 }

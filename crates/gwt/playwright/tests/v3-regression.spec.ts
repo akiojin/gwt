@@ -23,7 +23,6 @@ const QUESTIONS = ['Which storage should the queue use?', 'Where should the task
 // The project page's surfaces, opened from the project's tabs, and what each shows.
 const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="issues"]', /Run automatically/],
-  ['[data-surface="works"]', /Monitor/],
   ['[data-surface="agents"]', /Agent history/],
   ['[data-surface="settings"]', /Settings/i],
   ['[data-surface="branches"]', /Branches/i],

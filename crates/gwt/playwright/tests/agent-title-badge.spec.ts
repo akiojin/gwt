@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
@@ -71,14 +71,9 @@ test.describe("Agent title role and worktree badges", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, false, true);
     await page.goto(appUrl);
-    await openWorks(page);
-    const owner = page.locator('.work-row[data-window-id="agent-1"]');
-    const review = page.locator('.work-row[data-window-id="agent-2"]');
-    await expect(owner.locator(".work-purpose")).toHaveText("Deliver Issue #42");
-    await expect(review.locator(".work-purpose")).toHaveText("Review · Issue #42");
-    await review.locator(".work-open").click();
-    await expect(page.locator(".works-full-meta")).toContainText("Review · Issue #42");
-    // The legacy titlebar retains the shared semantic adapter while Works owns navigation.
+    const title = (id: string) => page.locator(`.workspace-window[data-id="${id}"] .title-text`);
+    await expect(title("agent-1")).toHaveText("Deliver Issue #42");
+    await expect(title("agent-2")).toHaveText("Review · Issue #42");
     await expect(page.locator('.workspace-window[data-id="agent-2"] .window-worktree-badge'))
       .toHaveAttribute("data-worktree-form", "ephemeral");
     await page.screenshot({ path: info.outputPath("independent-review.png") });
@@ -101,7 +96,7 @@ test.describe("Agent title role and worktree badges", () => {
     await board.screenshot({ path: info.outputPath("kanban-moved.png") });
   });
 
-  test("late names reach Kanban and live purpose updates reach Works in both themes", async ({ page }, info) => {
+  test("late names reach Kanban and live purpose updates reach the open agent in both themes", async ({ page }, info) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, true);
     await page.goto(appUrl);
@@ -119,14 +114,13 @@ test.describe("Agent title role and worktree badges", () => {
     const screenshot = info.outputPath("kanban-agent-names.png");
     await kanban.screenshot({ path: screenshot });
     await info.attach("Kanban agent names", { path: screenshot, contentType: "image/png" });
-    await openWorks(page);
-    await expect(page.locator(".work-row[data-window-id='agent-1'] .work-name")).toHaveText(assignedName);
-    await expect(page.locator(".work-row[data-window-id='agent-1'] .work-purpose")).toHaveText("Fix cache");
-    await expect(page.locator(".work-row[data-window-id='agent-2'] .work-purpose")).toHaveText("Intake Agent");
+    await openAgent(page, "agent-1");
+    const agentTitle = page.locator('.workspace-window[data-id="agent-1"] .title-text');
+    await expect(agentTitle).toHaveText("Fix cache");
     const frameResults = [];
     for (const suspended of [false, true]) {
-      const result = await page.evaluate(async ({ suspended, assignedName }) => {
-        const title = document.querySelector<HTMLElement>(".works-surface .work-row[data-window-id='agent-1'] .work-purpose")!;
+      const result = await page.evaluate(async ({ suspended }) => {
+        const title = document.querySelector<HTMLElement>(".workspace-window[data-id='agent-1'] .title-text")!;
         const before = title.textContent;
         const label = suspended ? "Fallback" : "Frame";
         const expected = `${label} 49`;
@@ -147,28 +141,23 @@ test.describe("Agent title role and worktree badges", () => {
           for (let index = 0; index < 50; index++) (window as any).__injectAgentTitle(`${label} ${index}`);
           const beforeFlush = title.textContent;
           await Promise.race([changed, new Promise<never>((_, reject) => {
-            deadline = setTimeout(() => reject(new Error("Works frame did not render within one second")), 1000);
+            deadline = setTimeout(() => reject(new Error("The title did not change within one second")), 1000);
           })]);
           return { before, beforeFlush, renders, elapsed: performance.now() - started,
-            title: `${title.closest(".work-row")!.querySelector(".work-name")!.textContent} — ${title.textContent}`, expected: `${assignedName} — ${expected}` };
+            title: title.textContent, expected };
         } finally {
           clearTimeout(deadline);
           observer.disconnect();
           window.requestAnimationFrame = originalFrame;
         }
-      }, { suspended, assignedName });
+      }, { suspended });
       expect(result.beforeFlush, "receipts leave the displayed title intact until the frame").toBe(result.before);
       expect(result.renders, "the burst renders the latest title once").toBe(1);
       expect(result.title).toBe(result.expected);
       expect(result.elapsed).toBeLessThan(1000);
       frameResults.push({ suspended, ...result });
     }
-    await info.attach("Works frame results", { body: JSON.stringify(frameResults, null, 2), contentType: "application/json" });
-    const agentTitle = page.locator('.work-row[data-window-id="agent-1"]');
-    await agentTitle.focus();
-    await agentTitle.hover();
-    await expect(agentTitle).toBeFocused();
-    await expect(agentTitle).toHaveAttribute("aria-label", new RegExp(`${assignedName}.*Fallback 49.*Open terminal`));
+    await info.attach("Title results", { body: JSON.stringify(frameResults, null, 2), contentType: "application/json" });
     await page.screenshot({ path: info.outputPath("agent-names.png") });
   });
 

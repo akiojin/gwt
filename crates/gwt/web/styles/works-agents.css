@@ -67,7 +67,6 @@
 .roster-state { display: inline-flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-pill); padding: var(--space-0-5) var(--space-2); background: var(--color-success-soft); color: var(--color-state-active); }
 .roster-state::before { content: ""; flex: 0 0 6px; width: 6px; height: 6px; border-radius: var(--radius-pill); background: currentColor; }
 .roster-state { background: var(--color-neutral-soft); }
-.works-full { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .agents-surface { gap: var(--space-3); padding: var(--space-4) var(--space-5); overflow: auto; }
 .agents-surface .settings-status { overflow-wrap: anywhere; }
 .roster-pm-identity { border: 1px solid var(--color-border); padding: var(--space-3); background: var(--color-surface-elevated); }

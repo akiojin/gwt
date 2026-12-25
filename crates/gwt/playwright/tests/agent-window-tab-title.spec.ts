@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -22,9 +22,8 @@ test.describe("Agent window navigation without tabs", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installTabbedAgentsBackend(page);
     await page.goto(appUrl);
-    await openWorks(page);
-    await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
-    await expect(page.locator(".works-terminal[data-window-id='agent-1']")).toBeVisible();
+    await openAgent(page, "agent-1");
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
   });
 
   test.afterEach(async ({ page }, info) => {
@@ -40,18 +39,16 @@ test.describe("Agent window navigation without tabs", () => {
 
   });
 
-  test("Works focuses a legacy grouped agent for input without destructive close chrome", async ({ page }) => {
-    const active = page.locator(".works-terminal[data-window-id='agent-1']");
-    const target = page.locator(".works-terminal[data-window-id='agent-2']");
+  test("a legacy grouped agent takes input without destructive close chrome", async ({ page }) => {
+    const active = agentTerminal(page, "agent-1");
+    const target = agentTerminal(page, "agent-2");
     const source = page.locator(".workspace-window[data-id='agent-2']");
     await expect(target).toBeHidden();
     await target.locator(".xterm").evaluate(node => { (window as any).__legacyGroupedTerminal = node; });
-    await page.locator('.works-full [data-action="back"]').click();
-    await page.locator('.work-row[data-window-id="agent-2"] .work-open').click();
+    await openAgent(page, "agent-2");
     await expect(target).toBeVisible();
     expect(await target.locator(".xterm").evaluate(node => node === (window as any).__legacyGroupedTerminal)).toBe(true);
     await expect(active).toBeHidden();
-    await expect(page.locator(".works-full-name")).toHaveText("Birch");
     // Read-only list caches intentionally omit the startup performance beacon;
     // the existing input readiness metric and real input prove the live gate.
     await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi.metrics("agent-2").isReady)).toBe(true);
@@ -66,40 +63,31 @@ test.describe("Agent window navigation without tabs", () => {
     await expect(source.locator('[data-action="close"]')).toHaveCount(0);
     await expect(page.locator("#window-close-confirm-modal")).toHaveCount(0);
     expect(await closedIds()).toEqual([]);
-    // Back changes presentation only; the native terminal remains owned by its session.
-    await page.locator('.works-full [data-action="back"]').click();
+    // Leaving changes presentation only; the native terminal remains owned by its session.
+    await openTasks(page);
+    await expect(target).toBeHidden();
     expect(await closedIds()).toEqual([]);
-    await openWorks(page);
-    await page.locator('.work-row[data-window-id="agent-2"] .work-open').click();
+    await openAgent(page, "agent-2");
     await expect(target).toBeVisible();
     expect(await target.locator(".xterm").evaluate(node => node === (window as any).__legacyGroupedTerminal)).toBe(true);
   });
 
-  test("provider runtime pushes update Works and fleet counts within one second", async ({ page }, info) => {
-    await page.locator('.works-full [data-action="back"]').click();
+  test("provider runtime pushes update the agents and the strip within one second", async ({ page }, info) => {
     await page.evaluate(() => window.__tabbedAgentsFixture.emitStaleWorkProjection());
     const transitions = [];
     for (const state of ["running", "waiting", "idle"]) {
       const label = state[0].toUpperCase() + state.slice(1);
       await page.evaluate(state => window.__tabbedAgentsFixture.emitProviderStates(state), state);
       await expect.poll(() => page.evaluate(({ state, label }) => {
-        const rows = ["agent-1", "agent-2"].every(id => document.querySelector(`.work-row[data-window-id="${id}"] .work-state`)?.textContent === label);
-        // SPEC #5016 AC-HS1: the strip and the Works heading render the same server BLOCK count.
+        const rows = ["agent-1", "agent-2"].every(id => document.querySelector(`.workspace-window[data-id="${id}"] .status-label`)?.textContent === label);
         const counts = ["running", "waiting", "idle"].every(candidate =>
-          document.querySelector(`.works-counts [data-count="${candidate === "waiting" ? "block" : candidate}"]`)?.textContent === (candidate === state ? "2" : "0") &&
           document.getElementById(`op-strip-${candidate}`)?.textContent === (candidate === state ? "2" : "0"));
         if (rows && counts) window.__tabbedAgentsFixture.lastStateObserved = performance.now();
         return rows && counts;
       }, { state, label }), { timeout: 1000, intervals: [10, 25, 50] }).toBe(true);
       const elapsed = await page.evaluate(() => window.__tabbedAgentsFixture.lastStateObserved - window.__tabbedAgentsFixture.lastStatePush);
-      expect(elapsed, `${state} push reaches Works and fleet`).toBeLessThan(1000);
+      expect(elapsed, `${state} push reaches the agents and the strip`).toBeLessThan(1000);
       transitions.push({ state, elapsed_ms: elapsed });
-      for (const [id, name] of [["agent-1", "Aster"], ["agent-2", "Birch"]]) {
-        const row = page.locator(`.work-row[data-window-id="${id}"]`);
-        await expect(row.locator(".work-name")).toHaveText(name);
-        await expect(row).toHaveAttribute("data-state", state);
-        await expect(row.locator(".work-state")).toHaveText(label);
-      }
     }
     await info.attach("runtime-transitions", { body: JSON.stringify(transitions, null, 2), contentType: "application/json" });
     await page.screenshot({ path: info.outputPath("provider-runtime-states.png"), fullPage: true });

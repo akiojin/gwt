@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
 import { gotoLiveGwt, openLiveDedicatedPm, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
+import { chooseInViewsMenu } from "./_helpers/tasks-screen";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 if (process.env.GWT_CI_HEADED_EVIDENCE === "1") {
@@ -82,11 +83,11 @@ test("Issue #7492 PM execution log starts when its delayed layout becomes availa
   await expect(pm.locator(".xterm-rows")).toContainText("PM queued output");
 
   // Preserve the reported recovery route as well as uninterrupted live output.
-  await openWorks(page);
+  await openTasks(page);
   await openPmTerminal(page);
-  await emit(page, "terminal_output", "\r\nPM after Works return");
-  await expect.poll(() => text(page)).toContain("PM after Works return");
-  await expect(pm.locator(".xterm-rows")).toContainText("PM after Works return");
+  await emit(page, "terminal_output", "\r\nPM after another screen");
+  await expect.poll(() => text(page)).toContain("PM after another screen");
+  await expect(pm.locator(".xterm-rows")).toContainText("PM after another screen");
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await info.attach(`delayed-layout-after-${theme}`, { body: await pm.screenshot(), contentType: "image/png" });
   expect(errors, "console and page errors").toEqual([]);
@@ -95,8 +96,8 @@ test("Issue #7492 PM execution log starts when its delayed layout becomes availa
 // Issue #7650 (SPEC #7007 T-032): the structured Logs window is the only log
 // surface, so the PM view carries no Log tab re-rendering notifications.
 // Returning to the page replaces the transport, which clears agent activity.
-// A PM terminal that Works showed earlier must stay in the PM window.
-test("Issue #7558 PM execution log stays in its window when the transport is replaced after a Works visit", async ({ page }, info) => {
+// The PM terminal must stay in the PM window after another screen was shown.
+test("Issue #7558 PM execution log stays in its window when the transport is replaced after another screen was shown", async ({ page }, info) => {
   const errors: string[] = [];
   const theme = info.project.name.includes("light") ? "light" : "dark";
   page.on("pageerror", error => errors.push(error.message));
@@ -117,8 +118,8 @@ test("Issue #7558 PM execution log stays in its window when the transport is rep
   await emit(page, "terminal_snapshot", "\x1b[H\x1b[2JPM initial snapshot");
   await activity();
   await expect(log).toContainText("PM initial snapshot");
-  await openWorks(page);
-  await expect(page.locator(`.work-row[data-window-id="${PM}"]`)).toBeVisible();
+  await openTasks(page);
+  await expect(pm).toBeHidden();
   await openPmTerminal(page);
   await expect(log).toContainText("PM initial snapshot");
 
@@ -141,7 +142,7 @@ test("Issue #7558 PM execution log stays in its window when the transport is rep
 
 // The reported trigger itself: a real hidden page returning to the foreground
 // replaces the transport through the trusted visibilitychange.
-test("Issue #7558 PM execution log survives a native page hide and return after a Works visit", async ({ page, playwright }, info) => {
+test("Issue #7558 PM execution log survives a native page hide and return after another screen was shown", async ({ page, playwright }, info) => {
   test.skip(info.project.use.headless !== false, "requires native foreground and background windows");
   test.setTimeout(60_000);
   await page.goto("about:blank");
@@ -173,8 +174,7 @@ test("Issue #7558 PM execution log survives a native page hide and return after 
     await nativePage.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_snapshot", id: "pm-terminal", data_base64: btoa("\x1b[H\x1b[2JPM initial snapshot") }));
     await nativePage.evaluate(activity);
     await expect.poll(async () => (await nativePage.evaluate(state)).log).toContain("PM initial snapshot");
-    await openWorks(nativePage);
-    await expect.poll(() => nativePage.evaluate(() => !!document.querySelector('.work-row[data-window-id="pm-terminal"]'))).toBe(true);
+    await openTasks(nativePage);
     await nativePage.evaluate(click, "[data-destination=agents]");
     await expect.poll(() => nativePage.evaluate(openTerminal)).toBe(true);
     await expect.poll(async () => (await nativePage.evaluate(state)).log).toContain("PM initial snapshot");
@@ -511,11 +511,10 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
     fixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("DISCARDED COLD SUFFIX") });
     return before;
   });
-  // Works has to open on the activity sent above, not on the one before it.
+  // The page has to work from the activity sent above, not on the one before it.
   await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("pm-terminal").outputPending)).toBe(false);
-  await openWorks(page);
-  await page.locator('.work-row[data-window-id="cold-retention"] .work-open').click();
-  await expect(page.locator('.works-surface .works-terminal[data-window-id="cold-retention"]')).toBeVisible();
+  await openAgent(page, "cold-retention");
+  await expect(agentTerminal(page, "cold-retention")).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
   await expect.poll(() => page.evaluate(() => (window as any).__pmTerminalFixture.sent
     .some((entry: any) => entry.kind === "frontend_ready"))).toBe(true);
@@ -812,9 +811,9 @@ test("real PTY receives one input and converges with the visible terminal grid",
       const shell = page.locator(`.workspace-window[data-id="${id}"]`);
       const showShell = async () => {
         if (!await shell.isVisible()) {
-          // Monitor's button returns to the shell that is still running.
-          await openWorks(page);
-          await page.locator('.works-surface [data-action="open-shell"]').click();
+          // The Tasks menu returns to the shell that is still running.
+          await openTasks(page);
+          await chooseInViewsMenu(page.locator(".tasks-screen"), '[data-action="open-shell"]');
         }
         await expect(shell).toBeVisible();
       };
@@ -868,7 +867,7 @@ test("real PTY receives one input and converges with the visible terminal grid",
     } finally {
       if (id) {
         await sendLiveGwtEvent(page, { kind: "terminal_input", id, data: "\x03" });
-        await openWorks(page);
+        await openTasks(page);
         await sendLiveGwtEvent(page, { kind: "close_window", id });
       }
     }
@@ -876,7 +875,7 @@ test("real PTY receives one input and converges with the visible terminal grid",
 });
 
 // Actual provider proof is opt-in: discovery never copies credentials or starts a provider.
-test("owned actual Codex PM renderer profile retains genuine history and composer across Works reentry", async ({ page }, info) => {
+test("owned actual Codex PM renderer profile retains genuine history and composer across reentry", async ({ page }, info) => {
   test.skip(process.env.GWT_PLAYWRIGHT_REAL_CODEX_PM !== "1", "requires explicitly enabled isolated actual Codex PM");
   test.setTimeout(300_000);
   const { spawnSync } = await import("node:child_process");
@@ -1232,18 +1231,18 @@ exit 67
     recordControlledWire = true;
     await page.keyboard.type(prompt);
     // Submit and leave in one browser task: no asynchronous provider response
-    // can reach the visible PM before the Works surface is selected.
+    // can reach the visible PM before the Tasks screen is selected.
     diagnosticPhase = "submit-and-hide";
     await page.evaluate(id => {
       const textarea = document.querySelector(`.workspace-window[data-id="${id}"] .xterm-helper-textarea:focus`) as HTMLTextAreaElement;
       if (!textarea) throw new Error("owned PM composer is not focused");
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      const works = (window as any).__gwtSurfaceTestApi;
-      if (!works) throw new Error("Works entry missing");
-      works.open("works");
+      const surfaces = (window as any).__gwtSurfaceTestApi;
+      if (!surfaces) throw new Error("screen entry missing");
+      surfaces.open("issues");
     }, id);
     diagnosticPhase = "hidden";
-    await expect(page.locator('.works-surface')).toBeVisible();
+    await expect(page.locator(".tasks-screen")).toBeVisible();
     await expect.poll(async () => {
       expect(unexpectedTool, "unexpected native tool call").toBe(false);
       if (monitorError) throw monitorError;
@@ -1386,16 +1385,13 @@ exit 67
     expect({ cols: reentryMetrics.cols, rows: reentryMetrics.rows }).toEqual({ cols: reading.cols, rows: reading.rows });
     expect(reentryMetrics.viewportY).toBe(reading.viewportY);
     expect((await logicalBuffer()).lines.slice(0, history.length)).toEqual(history);
-    await openWorks(page);
-    const row = page.locator('.works-surface .work-row').filter({ hasText: "Owned Codex PM" });
-    await row.getByRole("button", { name: "Open terminal" }).click();
-    await expect(page.locator(".works-full")).toBeVisible();
+    await openTasks(page);
+    const terminal = await openAgent(page, id);
     // A real resize lets the native TUI clear and redraw its width-dependent
     // decorations. Its complete response must remain in scrollback exactly once.
     await expect.poll(responseState).toEqual(expectedResponseState);
     await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-    await openWorks(page);
-    await expect(page.locator(".works-full")).toBeVisible();
+    await openAgent(page, id);
     await expect.poll(responseState).toEqual(expectedResponseState);
     const sequence = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
     await expect.poll(async () => (await metrics()).snapshotPending).toBe(false);
@@ -1408,9 +1404,9 @@ exit 67
       return state.snapshotAccepted > beforeSnapshot.snapshotAccepted
         && state.snapshotApplied === state.snapshotAccepted && !state.snapshotPending;
     }, { timeout: 30_000, message: "the newly accepted snapshot finished writing to the current terminal" }).toBe(true);
-    await expect(page.locator(".works-full")).toBeVisible();
+    await expect(terminal).toBeVisible();
     await expect.poll(responseState).toEqual(expectedResponseState);
-    expect(await page.locator(`.works-terminal[data-window-id="${id}"] .xterm`).evaluate(node => node === (window as any).__ownedPmNative)).toBe(true);
+    expect(await terminal.locator(".xterm").evaluate(node => node === (window as any).__ownedPmNative)).toBe(true);
     await openPmTerminal(page);
     await page.evaluate(id => (window as any).__gwtTerminalTestApi.scrollToBottom(id), id);
     await expect.poll(buffer).toContain("Ask Codex");
@@ -1513,69 +1509,4 @@ exit 67
   }
   if (primaryError || cleanupErrors.length) throw new AggregateError(
     [...(primaryError ? [primaryError] : []), ...cleanupErrors], "Owned PM proof or cleanup failed");
-});
-
-test("ready Works terminal follows model header layout while native hidden", async ({ page, playwright }, info) => {
-  test.skip(info.project.use.headless !== false, "requires native foreground and background windows");
-  test.setTimeout(60_000);
-  await page.goto("about:blank");
-  const theme = info.project.name.includes("light") ? "light" : "dark";
-  // The task keeps one line whatever its length; a reason for waiting adds its own.
-  const reason = "Model status update " + "waiting for an answer about shared rendering and terminal state ".repeat(6).trim();
-  const result = await withNativeHiddenPage(playwright.chromium, info, async nativePage => {
-    await nativePage.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
-    await installPmBackend(nativePage);
-    await nativePage.goto(appUrl);
-    await expect.poll(() => nativePage.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
-    await expect.poll(() => nativePage.evaluate(() => !!(window as any).__pmTerminalFixture)).toBe(true);
-    await nativePage.evaluate(() => { const fixture = (window as any).__pmTerminalFixture; fixture.addColdWindow(); fixture.reconnect(); });
-    await openWorks(nativePage);
-    await expect.poll(() => nativePage.evaluate(() => !!document.querySelector('.work-row[data-window-id="cold-retention"] .work-open'))).toBe(true);
-    await nativePage.evaluate(() => (document.querySelector('.work-row[data-window-id="cold-retention"] .work-open') as HTMLElement).click());
-    await expect.poll(() => nativePage.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
-    await nativePage.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  }, async reason => {
-    const selector = '.works-surface .works-terminal[data-window-id="cold-retention"]';
-    const host = document.querySelector(selector)!, xterm = host.querySelector(".xterm");
-    const capture = () => ({ ...(window as any).__gwtTerminalTestApi.metrics("cold-retention"),
-      hostHeight: host.getBoundingClientRect().height, screenHeight: host.querySelector(".xterm-screen")!.getBoundingClientRect().height,
-      header: document.querySelector('.works-surface .works-full-header')!.textContent,
-      sameHost: document.querySelector(selector) === host, sameXterm: host.querySelector(".xterm") === xterm,
-      hidden: document.hidden, focused: document.hasFocus(),
-      published: (window as any).__pmTerminalFixture.sent.filter((event: any) => event.kind === "update_terminal_grid" && event.id === "cold-retention").at(-1) });
-    const before = capture(), started = performance.now();
-    let focusEvents = 0, visibilityEvents = 0;
-    const focus = () => focusEvents++, visibility = () => visibilityEvents++;
-    window.addEventListener("focus", focus); host.addEventListener("focusin", focus); document.addEventListener("visibilitychange", visibility);
-    return new Promise<any>(resolve => {
-      const finish = (timedOut: boolean) => {
-        observer.disconnect(); clearTimeout(timer);
-        window.removeEventListener("focus", focus); host.removeEventListener("focusin", focus); document.removeEventListener("visibilitychange", visibility);
-        resolve({ before, after: capture(), elapsedMs: performance.now() - started, timedOut, focusEvents, visibilityEvents });
-      };
-      const observer = new MutationObserver(() => {
-        const after = capture(), cellHeight = before.screenHeight / before.rows;
-        if (after.header?.includes(reason) && after.hostHeight < before.hostHeight && after.rows < before.rows
-          && after.screenHeight <= after.hostHeight && after.hostHeight - after.screenHeight < cellHeight + 1
-          && after.published?.rows === after.rows && after.published?.cols === after.cols) finish(false);
-      });
-      const timer = setTimeout(() => finish(true), 1000);
-      observer.observe(host.closest(".works-full")!, { childList: true, subtree: true, attributes: true, characterData: true });
-      (window as any).__pmTerminalFixture.emit({ kind: "terminal_status", id: "cold-retention", status: "waiting", detail: reason });
-    });
-  }, reason);
-  await info.attach("native-ready-model-reflow.json", { contentType: "application/json", body: JSON.stringify(result) });
-  expect(result.before.isReady).toBe(true); expect(result.after.isReady).toBe(true);
-  expect(result.before.published).toMatchObject({ rows: result.before.rows, cols: result.before.cols });
-  expect(result.before.screenHeight).toBeLessThanOrEqual(result.before.hostHeight);
-  expect(result.before.hostHeight - result.before.screenHeight).toBeLessThan(result.before.screenHeight / result.before.rows + 1);
-  expect(result.after.sameHost).toBe(true); expect(result.after.sameXterm).toBe(true);
-  expect(result.after.header).toContain(reason);
-  expect(result.after.hostHeight).toBeGreaterThan(30); expect(result.after.hostHeight).toBeLessThan(result.before.hostHeight);
-  expect(result.after.rows).toBeLessThan(result.before.rows);
-  expect(result.after.published).toMatchObject({ rows: result.after.rows, cols: result.after.cols });
-  expect(result.timedOut).toBe(false); expect(result.elapsedMs).toBeLessThanOrEqual(1000);
-  expect([result.before.hidden, result.after.hidden]).toEqual([true, true]);
-  expect([result.before.focused, result.after.focused]).toEqual([false, false]);
-  expect(result.focusEvents).toBe(0); expect(result.visibilityEvents).toBe(0);
 });

@@ -532,6 +532,10 @@ export function selectWorksTelemetry({ sessions = [], projectRoot, agents = [], 
   const sumKnown = values => values.length && values.every(value => typeof value === "number" && Number.isFinite(value))
     ? values.reduce((sum, value) => sum + value, 0) : null;
   const cache = (provider, read, creation) => provider === "codex" ? read ?? null : sumKnown([read, creation]);
+  // What this project's agents used today: known only when every session is measured.
+  const today = key => sumKnown(projectSessions.map(session => session.telemetry?.[key]));
+  const today_tokens = { input: today("today_input_tokens"), output: today("today_output_tokens"),
+    cached: sumKnown(projectSessions.map(session => cache(session.provider, session.telemetry?.today_cache_read_tokens, session.telemetry?.today_cache_creation_tokens))) };
   const by_member = {};
   for (const session of projectSessions) {
     const id = session.agent_member_id;
@@ -567,7 +571,7 @@ export function selectWorksTelemetry({ sessions = [], projectRoot, agents = [], 
       substituted_for: projectSessions.find(session => session.session_id === agent.session_id && session.active !== false)?.substituted_for ?? null,
     };
   }
-  return { by_window, by_member };
+  return { by_window, by_member, today_tokens };
 }
 
 // Display-only membership. Window status, Work history and Issues reservations

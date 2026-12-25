@@ -16,7 +16,8 @@ import { pathToFileURL } from "node:url";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { readLatestOwnActivity, readProcessState, startExactRelaunchFixture, writeFixtureNodeCommand, type ExactRelaunchInvocation } from "./_helpers/exact-relaunch";
 import { gotoLiveGwt, liveGwtProjectUrl, openLiveDedicatedPm, sendLiveGwtEvent } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
+import { chooseInViewsMenu } from "./_helpers/tasks-screen";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 type AgentWindow = { id: string; session_id: string; status: string; agent_id: string };
@@ -30,6 +31,7 @@ type RosterMember = { agent_member_id: string; agent_id: string; name: string; p
   saved_implementation_core_revision?: string;
   history: { session_id: string; name: string | null; provider: string | null; model: string | null }[] };
 type AgentRoster = { project_key: string; revision: number; capacity: number; members: RosterMember[]; error: string | null };
+// The Windows check runs this case by its name.
 const WINDOWS_WORKS_CASE = "Works shows the real PM and four implementation children after reload";
 
 async function rosterAfter(page: Page, after: number, previousRevision = -1): Promise<AgentRoster> {
@@ -186,8 +188,7 @@ test("Issue #7440 publishes Work and launches Codex on an existing branch linked
       })]),
       agents: expect.arrayContaining([expect.objectContaining({ session_id: pane.session_id, attached_by: "start" })]),
     })]));
-    await openWorks(page);
-    await expect(page.locator(`.work-row[data-window-id="${pane.id}"]`)).toBeVisible();
+    await openAgent(page, pane.id);
     await attachScreenshot(page, info, `existing-issue-work-${theme}`);
     expect(errors, "console and page errors during linked launch").toEqual([]);
   } finally {
@@ -217,8 +218,7 @@ test.describe("Issue #6767 final quota output (isolated checkout)", () => {
       const pane = await liveCodexWindow(page, sessionId);
       await expect.poll(async () => tomlString(await sessionRecord(fixture.home, sessionId), "agent_session_id"),
         { timeout: 60_000 }).toBe(launch.provider_session_id);
-      await openWorks(page);
-      await page.locator(`.work-row[data-window-id="${pane.id}"] .work-open`).click();
+      await openAgent(page, pane.id);
       await expect(page.locator(".xterm-screen:visible")).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: pane.id, data: "GWT_FIXTURE_PING\r" });
@@ -271,8 +271,7 @@ test.describe("Issue #3340 explicit STOP retention (isolated checkout)", () => {
       const launch = (await fixture.launches())[0];
       const sessionId = launch.gwt_session_id!;
       const pane = await liveCodexWindow(page, sessionId);
-      await openWorks(page);
-      await page.locator(`.work-row[data-window-id="${pane.id}"] .work-open`).click();
+      await openAgent(page, pane.id);
       const transcript = page.locator(".xterm-screen:visible");
       await expect(transcript).toBeVisible();
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: pane.id, data: "GWT_FIXTURE_PING\r" });
@@ -285,7 +284,6 @@ test.describe("Issue #3340 explicit STOP retention (isolated checkout)", () => {
         { timeout: 60_000 }).toMatchObject({ session_id: sessionId, status: "stopped" });
       await expect(transcript).toContainText(`GWT_FAKE_PROVIDER_READY ${launch.provider_session_id}`);
       await expect(page.locator(".toast-alerts__item").filter({ hasText: "Resize failed" })).toHaveCount(0);
-      await expect(page.locator(".works-full-meta")).toContainText("Stopped");
       await expect.poll(() => sessionRecord(fixture.home, sessionId), { timeout: 30_000 })
         .toMatch(/^restore_window_on_startup\s*=\s*false/m);
       expect(tomlString(await sessionRecord(fixture.home, sessionId), "status")).toBe("Stopped");
@@ -312,7 +310,7 @@ test.describe("Issue #3340 explicit STOP retention (isolated checkout)", () => {
       await expect.poll(() => codexWindows(page)).toEqual([]);
       expect(await fixture.launches()).toHaveLength(1);
       expect(await sessionRecord(fixture.home, sessionId)).not.toBe("");
-      await openWorks(page);
+      await openTasks(page);
       await attachScreenshot(page, info, `stopped-not-restored-${theme}`);
       expect(errors, "console/page errors across STOP retention and cold restart").toEqual([]);
     } finally {
@@ -698,7 +696,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       // The other project's assignment leads to that exact project and Session.
       await firstRow.locator(`[data-assignment-project="${secondKey}"]`).click();
       await expect(page).toHaveURL(url => url.pathname.split("/")[2] === secondKey);
-      await expect(page.locator(`.works-terminal[data-window-id="${second.id}"]`)).toBeVisible();
+      await expect(agentTerminal(page, second.id)).toBeVisible();
       await expect(page).toHaveURL(url => url.search === "");
       await gotoLiveGwt(page, liveGwtProjectUrl(fixture.url, firstKey), { enableTestBridge: true });
       await openAgents(page);
@@ -1599,7 +1597,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     expect(secondErrors, "project B cleanup console and page errors").toEqual([]);
   });
 
-  test("Works keeps its last three output lines through reload and owned native restart, and leaves a retired line count in the file", async ({ page }, info) => {
+  test("an agent's output returns through reload and owned native restart, and a retired line count stays in the file", async ({ page }, info) => {
     const lines = ["body01", "body02", "body03", "body04", "body05", "body06", "body07", "body08", "<x>raw", "footer", "> input", "last"];
     const fixture = await startExactRelaunchFixture(info, {
       page,
@@ -1626,7 +1624,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     await page.addInitScript(theme => {
       if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", theme);
     }, theme);
-    const surface = page.locator(".works-surface");
     const config = join(fixture.home, ".gwt", "config.toml");
     const restartObservations: unknown[] = [];
     let restartSession = "";
@@ -1670,7 +1667,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     };
     try {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await openWorks(page);
+      await openTasks(page);
       await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings.getByLabel("Monitor output lines")).toHaveCount(0);
@@ -1678,8 +1675,8 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await settings.getByLabel("Output Language", { exact: true }).selectOption("en");
       await expect.poll(() => readFile(config, "utf8")).toMatch(/^language\s*=\s*"en"$/m);
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
-      await page.screenshot({ path: info.outputPath("settings-native-works-output-lines.png") });
-      await openWorks(page);
+      await page.screenshot({ path: info.outputPath("settings-native-agent-output.png") });
+      await openTasks(page);
       await launchCodex(page, fixture.branch);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       const launch = (await fixture.launches())[0];
@@ -1688,25 +1685,16 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(session).toBeTruthy();
       const checkOutput = async (stage: string, observedSession = session) => {
         const window = await liveCodexWindow(page, observedSession);
-        await openWorks(page);
-        if (await surface.locator(".works-full").isVisible()) await surface.locator('[data-action="back"]').click();
-        const row = surface.locator(`.work-row[data-window-id="${window.id}"]`);
-        await expect(row).toBeVisible({ timeout: 60_000 });
+        const terminal = await openAgent(page, window.id);
         await sendLiveGwtEvent(page, { kind: "terminal_input", id: window.id, data: "GWT_FIXTURE_LINES\r" });
-        await expect(row.locator(".terminal-text-preview")).toHaveText(lines.slice(-3).join("\n"), { useInnerText: false });
-        await expect(row.locator(".terminal-text-preview x")).toHaveCount(0);
-        await expect(surface.locator(".works-counts [data-count]")).toHaveCount(4);
-        await expect(surface.locator(".works-today [data-metric]")).toHaveCount(5);
-        await expect(row.locator(".work-stats [data-stat]")).toHaveCount(8);
-        await row.locator(".work-tail").click(); await expect(surface.locator(".works-full")).toBeHidden();
-        await row.getByRole("button", { name: "Open terminal" }).click();
-        await expect(surface.locator(".works-full .xterm-helper-textarea")).toBeVisible();
-        await surface.locator('[data-action="back"]').click();
-        await page.screenshot({ path: info.outputPath(`works-output-lines-native-${stage}.png`) });
+        for (const line of ["<x>raw", lines.at(-1)!]) await expect(terminal.locator(".xterm-rows")).toContainText(line, { timeout: 60_000 });
+        await expect(terminal.locator(".xterm-rows x")).toHaveCount(0);
+        await expect(terminal.locator(".xterm-helper-textarea")).toBeVisible();
+        await page.screenshot({ path: info.outputPath(`agent-output-native-${stage}.png`) });
       };
       await checkOutput("saved");
       // Remove only this fixture's non-agent Settings host. A restored host
-      // would fetch System settings on its own and mask Works-only bootstrap.
+      // would fetch System settings on its own and mask the terminal-only bootstrap.
       const beforeClose = await cursor(page);
       await sendLiveGwtEvent(page, { kind: "list_windows" });
       const windowList = await page.waitForFunction(after => ((window as any).__gwtPlaywrightMessages || [])
@@ -1739,7 +1727,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(fixture.ownedPid).not.toBe(oldPid);
       await gotoLiveGwt(page, restarted, { enableTestBridge: true });
       await snapshot("after-restart");
-      await openWorks(page);
+      await openTasks(page);
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(2);
       const resumed = (await fixture.launches())[1];
@@ -1752,14 +1740,14 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(tomlString(restoredRecord, "agent_session_id")).toBe(launch.provider_session_id);
       expect(tomlString(restoredRecord, "restore_source_session_id")).toBe(session);
       expect(tomlString(restoredRecord, "launch_origin")).toBe("automatic_restore");
-      await info.attach("works-output-lines-restore-continuity", { body: JSON.stringify({
+      await info.attach("agent-output-restore-continuity", { body: JSON.stringify({
         source_session: session, restored_session: resumed.gwt_session_id,
         native_conversation: resumed.provider_session_id, settings_host_restored: false,
       }), contentType: "application/json" });
       await expect(page.locator('.workspace-window[data-preset="settings"]')).toHaveCount(0);
       await page.setViewportSize({ width: 400, height: 1000 });
-      expect(await surface.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-      await page.screenshot({ path: info.outputPath("works-output-lines-native-400.png") });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      await page.screenshot({ path: info.outputPath("agent-output-native-400.png") });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       expect(errors, "real settings/terminal/restart console and page errors").toEqual([]);
     } finally {
@@ -1951,7 +1939,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
     const errors = capture(page);
     const theme = info.project.name.includes("light") ? "light" : "dark";
     const main = page.getByRole("region", { name: "Main pane", exact: true });
-    const rows = main.locator(".works-surface .work-row");
+    const pmWindow = page.locator('.workspace-window[data-pm="true"]');
     const captureCapacity = async (phase: string) => {
       for (const name of ["agent-capacity", "agent-settings"]) {
         const body = await readFile(join(fixture.home, ".gwt", "machine-state", `${name}.json`))
@@ -2017,31 +2005,18 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
     const assertAggregates = async () => {
       await expect.poll(() => usage?.filter((session: any) => session.state.kind === "ok"
         && session.telemetry?.quality === "measured").length, { timeout: 45_000 }).toBe(5);
+      await openTasks(page);
+      await chooseInViewsMenu(main.locator(".tasks-screen"), '[data-issue-view="results"]');
       const format = (value: number) => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);
       await expect.poll(async () => {
         const sum = (key: string) => usage.reduce((total: number, session: any) => total + session.telemetry[key], 0);
         const input = sum("today_input_tokens"), output = sum("today_output_tokens");
         const cache = sum("today_cache_read_tokens") + usage.filter((session: any) => session.provider === "claude_code")
           .reduce((total: number, session: any) => total + session.telemetry.today_cache_creation_tokens, 0);
-        const fleetWindows = activity?.agents.map((agent: any) => usage.find((session: any) => session.session_id === agent.session_id)
-          ?.telemetry.minute_buckets.slice(-6, -1)) ?? [];
-        if (fleetWindows.length !== 5 || fleetWindows.some((buckets: any[]) => buckets?.length !== 5
-          || buckets.some(bucket => !Number.isFinite(bucket.tokens)))) return false;
-        const minuteStarts = (buckets: any[]) => buckets.map(bucket => bucket.started_at).join(",");
-        if (new Set(fleetWindows.map(minuteStarts)).size !== 1) return false;
-        const expected = { "today-total": input + output, "today-input": input, "today-cache": cache,
-          "today-output": output, "fleet-now": fleetWindows.flat().reduce((total: number, bucket: any) => total + bucket.tokens, 0) / 5 };
-        for (const [metric, value] of Object.entries(expected)) {
-          if (await main.locator('[data-metric="' + metric + '"]').textContent() !== format(value)) return false;
-        }
+        const line = `Tokens used today: ${format(input)} in · ${format(cache)} cached · ${format(output)} out`;
+        if (!(await main.locator("[data-measured]").allTextContents()).includes(line)) return false;
         return true;
-      }, { timeout: 45_000, message: "Today and Fleet match all five measured wire conversations" }).toBe(true);
-      await expect(main.locator('[data-metric="today-cost"]')).toHaveCount(0);
-      await expect(main.locator('[data-metric="today-landed"]')).toHaveText("—");
-      await expect(main.locator('[data-availability="today"]')).toHaveAttribute("data-state", "measured");
-      await expect(main.locator('[data-availability="fleet"]')).toHaveAttribute("data-state", "partial");
-      await expect(main.locator(".works-source-note")).toHaveCount(0);
-      await expect.poll(async () => Number(await main.locator(".works-fleet svg").getAttribute("data-known-count"))).toBeGreaterThan(0);
+      }, { timeout: 45_000, message: "Today matches all five measured wire conversations" }).toBe(true);
     };
     let failed = false;
     try {
@@ -2073,48 +2048,20 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       for (const [index, worker] of live.filter((window: any) => !window.is_pm).entries())
         await input(worker.id, index === 0 ? "GWT_FIXTURE_BEGIN_MISSED" : "GWT_FIXTURE_BEGIN");
       await input(pm.id, "GWT_FIXTURE_PM_BEGIN");
-      await openWorks(page);
-      await expect(rows).toHaveCount(5, { timeout: 60_000 });
-      await expect(rows.last()).toBeInViewport({ ratio: 1 });
-      expect(await rows.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.windowId)))
-        .toEqual([pm.id, ...live.filter((window: any) => !window.is_pm).map((window: any) => window.id)]);
-      const first = rows.first();
-      await expect(first.locator(".work-name")).toHaveText(pmName);
-      await expect(first.locator(".work-name-host .window-role-badge")).toHaveText("PM");
-      await expect(first.locator(".work-purpose")).toHaveText(purpose, { timeout: 30_000 });
-      await expect(first.locator(".work-identity")).toHaveText("PM · claude");
-      await expect(first).toHaveAttribute("data-state", "running");
-      await expect(main.locator('[data-count="running"]')).toHaveText("5");
-      await expect(first.locator(".work-model")).toHaveText("claude-sonnet-4-5 (instead of fable)", { timeout: 45_000 });
-      for (const metric of ["input", "cache", "output"]) await expect(first.locator(`[data-stat="${metric}"]`)).toHaveText(/^[1-9]/);
+      await expect(page.locator("#op-strip-running")).toHaveText("5", { timeout: 60_000 });
+      await expect(pmWindow).toHaveAttribute("data-agent-state", "running");
       await assertAggregates();
-      await expect.poll(async () => Number(await first.locator("svg").getAttribute("data-known-count"))).toBeGreaterThan(0);
-      await expect.poll(() => first.locator("svg circle").evaluateAll(nodes => nodes.some(node => Number(node.getAttribute("cy")) < 53))).toBe(true);
       const registration = JSON.parse(await readFile(join(fixture.preferences, "agents.json"), "utf8")).registration;
       expect(registration.session_id).toBe(pm.session_id);
-      const pmWorktree = registration.worktree_path;
-      expect(pmWorktree).toBeTruthy();
-      const pmBranch = execFileSync("git", ["-C", pmWorktree!, "branch", "--show-current"], { encoding: "utf8" }).trim();
-      await expect(first.locator('[data-stat="branch"]')).toHaveText(pmBranch);
-      for (const worker of live.filter((window: any) => !window.is_pm)) {
-        const launch = (await fixture.launches()).find(entry => entry.gwt_session_id === worker.session_id)!;
-        const branch = execFileSync("git", ["-C", launch.cwd, "branch", "--show-current"], { encoding: "utf8" }).trim();
-        await expect(main.locator(`.work-row[data-window-id="${worker.id}"] [data-stat="branch"]`)).toHaveText(branch);
-      }
-      await page.screenshot({ path: info.outputPath("works-live-five.png") });
+      await page.screenshot({ path: info.outputPath("live-five.png") });
       await input(pm.id, "GWT_FIXTURE_IDLE");
-      await expect(first).toHaveAttribute("data-state", "idle");
+      await expect(pmWindow).toHaveAttribute("data-agent-state", "idle");
       await input(pm.id, "GWT_FIXTURE_PM_BEGIN");
-      await expect(first).toHaveAttribute("data-state", "running");
+      await expect(pmWindow).toHaveAttribute("data-agent-state", "running");
       usage = null; activity = null;
       await page.reload();
-      await expect(rows).toHaveCount(5, { timeout: 60_000 });
-      await expect(rows.first().locator(".work-name")).toHaveText(pmName);
-      await expect(rows.first().locator(".work-name-host .window-role-badge")).toHaveText("PM");
-      await expect(rows.first().locator(".work-purpose")).toHaveText(purpose);
-      await expect(rows.first().locator(".work-identity")).toHaveText("PM · claude");
-      await expect(rows.first()).toHaveAttribute("data-state", "running");
-      await expect(main.locator('[data-count="running"]')).toHaveText("5");
+      await expect(page.locator("#op-strip-running")).toHaveText("5", { timeout: 60_000 });
+      await expect(pmWindow).toHaveAttribute("data-agent-state", "running");
       await assertAggregates();
       await expect.poll(async () => {
         const capacity = JSON.parse(await readFile(join(fixture.home, ".gwt", "machine-state", "agent-capacity.json"), "utf8"));
@@ -2135,29 +2082,19 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         exit_code: 0, signal: null, shutdown_requested: true, cleanup_completed: true, backstop: false,
       });
       await gotoLiveGwt(page, restarted, { enableTestBridge: true, suppressProjectSurfaces: true });
-      await openWorks(page);
-      await expect(rows).toHaveCount(5, { timeout: 90_000 });
-      await expect(rows.first().locator(".work-name")).toHaveText(pmName);
-      await expect(rows.first().locator(".work-name-host .window-role-badge")).toHaveText("PM");
-      await expect(rows.first().locator(".work-purpose")).toHaveText(purpose);
-      await expect(rows.first().locator(".work-identity")).toHaveText("PM · claude");
-      await expect(rows.first()).toHaveAttribute("data-state", "idle");
-      await expect(rows.first().locator(".work-model")).toHaveText("claude-sonnet-4-5 (instead of fable)", { timeout: 45_000 });
-      for (const metric of ["input", "cache", "output"]) await expect(rows.first().locator(`[data-stat="${metric}"]`)).toHaveText(/^[1-9]/);
-      await expect.poll(async () => Number(await rows.first().locator("svg").getAttribute("data-known-count"))).toBeGreaterThan(0);
-      await expect.poll(() => rows.first().locator("svg circle").evaluateAll(nodes => nodes.some(node => Number(node.getAttribute("cy")) < 53))).toBe(true);
-      await expect(rows.first().locator('[data-stat="branch"]')).toHaveText(pmBranch);
+      await expect.poll(async () => activity?.agents?.length, { timeout: 90_000 }).toBe(5);
+      await expect(pmWindow).toHaveAttribute("data-agent-state", "idle");
       await assertAggregates();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       expect(errors).toEqual([]);
-      await page.screenshot({ path: info.outputPath("works-live-five-reloaded.png") });
+      await page.screenshot({ path: info.outputPath("live-five-reloaded.png") });
       const images: { name: string; image: string }[] = [];
-      for (const surface of ["pm", "agents", "works"]) {
+      for (const surface of ["pm", "agents", "issues"]) {
         if (surface === "pm") {
           await chooseInNavigation(page, "[data-destination=agents]");
           await page.getByRole("button", { name: "Open PM terminal" }).click();
-        } else if (surface === "works") {
-          await openWorks(page);
+        } else if (surface === "issues") {
+          await openTasks(page);
         } else {
           await chooseInNavigation(page, `.project-screens [data-surface="${surface}"]`);
         }
@@ -2197,30 +2134,13 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
             .toEqual(expectedMemberIds);
           await expect(main.locator(".roster-count")).toHaveText("5");
         } else {
-          await expect(rows).toHaveCount(5);
-          await expect(rows.first().locator(".work-name")).toHaveText(pmName);
-          await expect(rows.first().locator(".work-name-host .window-role-badge")).toHaveText("PM");
-          // Every running row leads to its own Agents row and back to its own terminal.
-          const roster = await readRoster(page);
+          // Every running agent opens its own terminal.
           for (const window of await windows()) {
-            await rows.and(page.locator(`[data-window-id="${window.id}"]`))
-              .getByRole("button", { name: `View ${window.agent_name} in Agents`, exact: true }).click();
-            await expect(main).toHaveAttribute("data-surface", "agents");
-            if (window.is_pm) {
-              const back = main.locator(".roster-pm-identity").getByRole("button", { name: `View ${window.agent_name} in Monitor`, exact: true });
-              await expect(back).toBeFocused();
-              await back.click();
-            } else {
-              const member = roster.members.find(member => member.assignment?.session_id === window.session_id)!;
-              expect(member.name).toBe(window.agent_name);
-              await expect(main.locator('.roster-row[aria-selected="true"]')).toHaveAttribute("data-member-id", member.agent_member_id);
-              await main.locator(".roster-now button").click();
-            }
-            await expect(main).toHaveAttribute("data-surface", "works");
-            await expect(main.locator(`.works-full .works-terminal[data-window-id="${window.id}"]`)).toBeVisible();
-            await main.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
-            await expect(rows).toHaveCount(5);
+            const terminal = await openAgent(page, window.id);
+            await expect(terminal.locator(".xterm")).toBeVisible();
+            await expect(main).toHaveAttribute("data-surface", window.is_pm ? "pm" : "agent");
           }
+          await openTasks(page);
         }
         images.push({ name: surface, image: (await page.screenshot({ path: info.outputPath(`pm-identity-${surface}.png`) })).toString("base64") });
         if (surface !== "pm") {
@@ -2255,7 +2175,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
     } finally {
       const cleanupErrors: unknown[] = [];
       try {
-        await info.attach("works-source-state", { body: JSON.stringify({ workspace, activity, usage, activityObservations }), contentType: "application/json" });
+        await info.attach("source-state", { body: JSON.stringify({ workspace, activity, usage, activityObservations }), contentType: "application/json" });
         await captureCapacity("final");
         const profiles = (await readdir(fixture.home)).filter(name => /^hook-[0-9a-f-]+\.jsonl$/.test(name));
         for (const name of profiles) {
@@ -2275,11 +2195,11 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       }
       if (cleanupErrors.length) {
         try {
-          await info.attach("works-cleanup-failures", { body: cleanupErrors.map(String).join("\n"), contentType: "text/plain" });
+          await info.attach("cleanup-failures", { body: cleanupErrors.map(String).join("\n"), contentType: "text/plain" });
         } catch (error) {
           cleanupErrors.push(error);
         }
-        if (!failed) throw new AggregateError(cleanupErrors, "Works evidence or cleanup failed");
+        if (!failed) throw new AggregateError(cleanupErrors, "Evidence or cleanup failed");
       }
     }
     if (process.platform !== "win32") {
@@ -2329,9 +2249,6 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
     try {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await openWorks(page);
-      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface [data-action="back"]').click();
       await launchCodex(page, fixture.branch);
 
       // Initial launch: a fresh conversation whose native id gwt learns from the provider hook.
@@ -2377,12 +2294,9 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         const member = roster.members.find(member => member.agent_member_id === memberId)!;
         expect(member).toMatchObject({ name: memberName, agent_id: "codex" });
         expect(currentWindow.agent_id).toBe("codex");
-        const nativeHost = target.locator(`.works-full .works-terminal[data-window-id="${currentWindow.id}"]`);
-        await expect(nativeHost).toBeVisible();
-        await expect(target.locator(".works-full-name .work-member")).toHaveText(memberName);
-        await target.locator(".works-full-name .work-member").press("Enter");
-        await expect(target.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agents");
-        await expect(target.locator(`.roster-row[data-member-id="${memberId}"]`)).toHaveAttribute("aria-selected", "true");
+        const nativeHost = await openAgent(target, currentWindow.id);
+        await chooseInNavigation(target, "[data-destination=agents]");
+        await target.locator(`.roster-row[data-member-id="${memberId}"] h3`).click();
         await expect(target.locator(".roster-detail h3")).toHaveText(memberName);
         await attachScreenshot(target, testInfo, `agents-real-${stage}-${theme}`);
         if (member.assignment?.session_id) {
@@ -2399,13 +2313,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
           session_id: sessionId, current_task_link: member.assignment?.session_id ? "exact assignment" : "n/a (manual launch has no current assignment)" }), contentType: "application/json" });
         return roster;
       };
-      const row = page.locator(`.work-row[data-window-id="${firstWindow.id}"]`);
-      await expect(row).toHaveCount(1);
-      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface [data-action="back"]').click();
-      await expect(row.locator(".terminal-text-preview")).toBeVisible();
-      await row.getByRole("button", { name: "Open terminal", exact: true }).click();
-      await expect(page.locator(`.works-full .works-terminal[data-window-id="${firstWindow.id}"] .xterm-helper-textarea`)).toBeVisible();
+      const terminal = await openAgent(page, firstWindow.id);
+      await expect(terminal.locator(".xterm-helper-textarea")).toBeVisible();
       await attachScreenshot(page, testInfo, `launched-${theme}`);
       const initialRoster = await checkMemberLinks(page, firstWindow, first.gwt_session_id!, "initial");
       await chooseInNavigation(page, "[data-destination=agents]");
@@ -2422,15 +2331,14 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await page.locator(`.roster-row[data-member-id="${addedMember.agent_member_id}"]`).click();
       await expect(page.locator(`[data-member-id="${addedMember.agent_member_id}"] .roster-state`)).toHaveText("Waiting");
       const savedRosterIdentities = identities(added);
-      await openWorks(page);
-      if (!await page.locator(".works-full:not([hidden])").isVisible()) await row.locator(".work-open").click();
+      await openAgent(page, firstWindow.id);
 
       // Window restart: the provider exits, then an explicit runtime restart
-      // rebinds the same window through the Works full-screen terminal.
+      // rebinds the same window.
       // Let the SessionStart runtime state land first so it cannot race the exit.
       await expect.poll(async () => (await codexWindows(page)).find((entry) => entry.id === firstWindow.id)?.status,
         { timeout: 60_000, message: "SessionStart runtime state reaches the window" }).toBe("idle");
-      // A provider failure retains its diagnostic catalog window, while Works drops the dead census member.
+      // A provider failure retains its diagnostic window.
       const beforeExit = await cursor(page);
       process.kill(first.pid, "SIGTERM");
       await page.waitForFunction(({ after, id }) => (window as any).__gwtPlaywrightMessages?.some((entry: any) =>
@@ -2439,7 +2347,6 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       { after: beforeExit, id: firstWindow.id }, { timeout: 60_000 });
       await expect.poll(async () => (await codexWindows(page)).find(entry => entry.id === firstWindow.id)?.status,
         { timeout: 60_000 }).toBe("error");
-      await expect(row).toHaveCount(0);
       const wizardCursor = await cursor(page);
       await sendLiveGwtEvent(page, { kind: "open_active_work_launch_wizard", branch_name: fixture.branch });
       const { wizard } = await latestWizard(page, wizardCursor, true);
@@ -2455,17 +2362,12 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       expect(second.provider_session_id).toBe(native);
       const secondWindow = await liveCodexWindow(page, second.gwt_session_id!);
       expect(secondWindow.id).toBe(firstWindow.id);
-      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface [data-action="back"]').click();
-      await expect(row).toBeVisible();
-      await row.getByRole("button", { name: "Open terminal", exact: true }).click();
-      await expect(page.locator(".works-full-meta")).toContainText("Interactive");
-      await expect(page.locator(`.works-full .works-terminal[data-window-id="${secondWindow.id}"] .xterm-helper-textarea`)).toBeVisible();
+      await openAgent(page, secondWindow.id);
+      await expect(terminal.locator(".xterm-helper-textarea")).toBeVisible();
       const secondRecord = await syncedResumeId(second.gwt_session_id!);
       expect(tomlString(secondRecord, "agent_session_id")).toBe(native);
       expect(tomlString(secondRecord, "agent_member_id")).toBe(memberId);
       expect(tomlString(secondRecord, "agent_name")).toBe(memberName);
-      await expect(page.locator(".works-full-name .work-member")).toHaveText(memberName);
       const secondRoster = await readRoster(page); await assertCapacity(secondRoster);
       expect(identities(secondRoster)).toEqual(savedRosterIdentities);
       expect(secondRecord, "the restarted Session stays eligible for the next app restore")
@@ -2484,16 +2386,11 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       errors = capture(restored);
       await gotoLiveGwt(restored, fixture.url, { enableTestBridge: true });
       await expect(restored.locator("html")).toHaveAttribute("data-theme", theme);
-      await openWorks(restored);
       const third = await launchAt(3);
       expect(third.argv.slice(third.argv.indexOf("resume"))).toContain(native);
       expect(third.resume_session_id).toBe(native);
       expect(third.provider_session_id).toBe(native);
       const thirdWindow = await liveCodexWindow(restored, third.gwt_session_id!);
-      await expect(restored.locator(`.work-row[data-window-id="${thirdWindow.id}"]`)).toHaveCount(1);
-      if (await restored.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await restored.locator('.works-surface [data-action="back"]').click();
-      await expect(restored.locator(`.work-row[data-window-id="${thirdWindow.id}"] .terminal-text-preview`)).toBeVisible();
       const thirdRecord = await syncedResumeId(third.gwt_session_id!);
       expect(tomlString(thirdRecord, "agent_session_id")).toBe(native);
       expect(tomlString(thirdRecord, "agent_member_id")).toBe(memberId);
@@ -2503,7 +2400,6 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       expect(tomlString(thirdRecord, "restore_source_session_id")).toBe(second.gwt_session_id);
       expect(tomlString(thirdRecord, "launch_origin")).toBe("automatic_restore");
       expect((await fixture.launches()).map((launch) => launch.provider_session_id)).toEqual([native, native, native]);
-      await restored.locator(`.work-row[data-window-id="${thirdWindow.id}"] .work-open`).click();
       const restoredRoster = await checkMemberLinks(restored, thirdWindow, third.gwt_session_id!, "app-restored");
       expect(identities(restoredRoster)).toEqual(savedRosterIdentities);
       // Startup registers the one dedicated PM beside the saved members (#8553).
@@ -2566,7 +2462,6 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
     await page.addInitScript(value => {
       if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", value);
     }, theme);
-    const surface = page.locator(".works-surface");
     const rawPath = join(fixture.home, "attachment-raw.bin");
     const readyPath = join(fixture.home, "attachment-raw-ready.json");
     const file = { name: "owned-drop-4777.txt", type: "text/plain", content: "owned attachment proof 4777\n" };
@@ -2581,11 +2476,7 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
       await expect.poll(async () => JSON.parse(await readFile(readyPath, "utf8").catch(() => "{}")), { timeout: 30_000 })
         .toMatchObject({ pid: launch.pid, session, raw: true });
       const window = await liveCodexWindow(page, session);
-      await openWorks(page);
-      const row = surface.locator(`.work-row[data-window-id="${window.id}"]`);
-      await expect(row).toBeVisible();
-      await row.getByRole("button", { name: "Open terminal" }).click();
-      await expect(surface.locator(".works-full")).toBeVisible();
+      const terminal = await openAgent(page, window.id);
       const snapshot = await page.evaluate(({ id, session }) => {
         const messages = (window as any).__gwtPlaywrightMessages ?? [];
         return messages.map((entry: any) => entry.payload.kind === "local_agent_activity" ? entry.payload.activity : entry.payload.projection?.local_agent_activity)
@@ -2599,9 +2490,9 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
       const beforeRaw = await readFile(rawPath);
       const uploadResponse = page.waitForResponse(response => response.request().method() === "POST"
         && new URL(response.url()).pathname === "/internal/attachments/upload");
-      const progress = surface.locator(".works-full .attachment-progress");
+      const progress = page.locator(".attachment-progress");
       const attachedVisible = expect(progress.filter({ hasText: "Attached" })).toBeVisible({ timeout: 30_000 }).then(() => null, error => error);
-      await surface.locator(".works-full-header").evaluate((element, file) => {
+      await terminal.evaluate((element, file) => {
         const transfer = new DataTransfer();
         transfer.items.add(new File([file.content], file.name, { type: file.type }));
         for (const type of ["dragover", "drop"]) element.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
@@ -2636,7 +2527,7 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
       expect(afterRaw.subarray(beforeRaw.length)).toEqual(Buffer.from(`File: "${match![1]}"`, "utf8"));
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-      await openWorks(page);
+      await openTasks(page);
       expect((await liveCodexWindow(page, session)).id).toBe(window.id);
       await page.reload();
       expect((await liveCodexWindow(page, session)).id).toBe(window.id);

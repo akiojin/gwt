@@ -1,7 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { APP_URL, APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent } from "./_helpers/agent-entry";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -67,7 +67,7 @@ test.describe("Agent window scrollback lifecycle", () => {
       await setActiveAgentTab(page, "agent-2");
       await expect(agentTile(page, "agent-1")).toBeHidden();
       await emitTerminalText(page, "agent-1", numberedLines(`hidden-${index}`, 20));
-      // Inert native caches retain a measured grid while another work is full.
+      // Inert native caches retain a measured grid while another agent is shown.
       // Output must parse immediately so visible Issue mirrors remain live.
       await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi!.bufferText("agent-1")))
         .toContain(`hidden-${index} 020`);
@@ -307,65 +307,10 @@ test.describe("Agent window touch scroll on a phone viewport", () => {
     await more.tap();
     await sheet.locator('[data-destination="agents"]').tap();
     await expect(sheet, "choosing a screen closes the sheet").toBeHidden();
-    await openWorks(page);
-    await expect(agentTile(page, "agent-1")).toBeVisible();
+    await openAgent(page, "agent-1");
     await page.setViewportSize({ width: 1360, height: 900 });
     const desktop = (await sheet.boundingBox())!;
     expect(desktop.height, "desktop navigation is a vertical column").toBeGreaterThan(desktop.width);
-    expect(errors, "zero console/page errors").toEqual([]);
-  });
-
-  // SPEC #6476 T-005h (AC-1): the Works header wrapped meta and usage over
-  // several lines on a phone (about 160px at 390px). Below 601px it is three
-  // fixed rows: Back / name / previous / next, then meta and usage on one
-  // line each, with the full text kept in the DOM.
-  test("works header stays three rows on a phone and keeps desktop layout", async ({ page }, info) => {
-    const errors = await openAgentsFixture(page, info.project.name);
-    const header = page.locator(".works-full-header");
-    const desktopLayout = () => header.evaluate(element => {
-      const meta = element.querySelector(".works-full-meta")!;
-      const back = element.querySelector("[data-action='back']")!;
-      return {
-        padding: getComputedStyle(element).padding,
-        metaWhiteSpace: getComputedStyle(meta).whiteSpace,
-        metaBasis: getComputedStyle(meta).flexBasis,
-        backMinHeight: getComputedStyle(back).minHeight,
-      };
-    });
-    for (const width of [601, 1360]) {
-      await page.setViewportSize({ width, height: 900 });
-      expect(await desktopLayout(), `header unchanged at ${width}px`).toEqual({
-        padding: "8px 12px", metaWhiteSpace: "normal", metaBasis: "240px", backMinHeight: "auto",
-      });
-    }
-    for (const width of [320, 390]) {
-      await page.setViewportSize({ width, height: 844 });
-      const box = (await header.boundingBox())!;
-      expect(box.height, `header height at ${width}px`).toBeLessThanOrEqual(100);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
-        .toBeLessThanOrEqual(0);
-      const firstRow = await Promise.all(["[data-action='back']", "[data-action='previous']", "[data-action='next']"]
-        .map(selector => header.locator(selector).boundingBox()));
-      for (const control of firstRow) {
-        expect(control!.width).toBeGreaterThanOrEqual(44);
-        expect(control!.height).toBeGreaterThanOrEqual(44);
-        expect(Math.abs(control!.y - firstRow[0]!.y), "controls share the first row").toBeLessThanOrEqual(1);
-      }
-      for (const selector of [".works-full-meta", ".works-full-usage"]) {
-        const line = header.locator(selector);
-        const lineBox = (await line.boundingBox())!;
-        expect(lineBox.y, `${selector} sits below the controls`).toBeGreaterThanOrEqual(firstRow[0]!.y + firstRow[0]!.height - 1);
-        expect(await line.evaluate(element => {
-          const lineHeight = parseFloat(getComputedStyle(element).lineHeight);
-          return element.getBoundingClientRect().height <= lineHeight + 1;
-        }), `${selector} is one line`).toBe(true);
-        expect((await line.textContent())!.length, `${selector} keeps its full text`).toBeGreaterThan(20);
-      }
-      await page.screenshot({ path: info.outputPath(`works-header-${width}.png`) });
-    }
-    await releaseTouchKeys(page);
-    await expect.poll(() => screenHeight(page, "agent-1"), "the terminal gains the header rows (412px before)")
-      .toBeGreaterThanOrEqual(460);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -571,7 +516,7 @@ async function expectDragCopiesRenderedRows(page: Page, info: TestInfo, phase: s
 
 function agentTile(page: Page, windowId: string) {
   if (windowId === "shell-1") return page.locator('.workspace-window[data-id="shell-1"]');
-  return page.locator(`.works-surface .works-terminal[data-window-id='${windowId}']`);
+  return agentTerminal(page, windowId);
 }
 
 /// Esc, Tab, the arrows and Ctrl+C take a row below a focused terminal on a
@@ -579,7 +524,7 @@ function agentTile(page: Page, windowId: string) {
 /// keyboard the terminal has that row.
 async function releaseTouchKeys(page: Page) {
   await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
-  await expect(page.locator(".works-full-keys:visible")).toHaveCount(0);
+  await expect(page.locator(".task-talk__keys:visible")).toHaveCount(0);
 }
 
 async function screenHeight(page: Page, windowId: string): Promise<number> {
@@ -595,7 +540,6 @@ async function openAgentsFixture(page: Page, projectName: string): Promise<strin
   if (!liveBase) await installEmbeddedRoutes(page);
   await installAgentScrollBackend(page);
   await page.goto(appUrl);
-  await openWorks(page);
   await setActiveAgentTab(page, "agent-1");
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   return errors;
@@ -696,8 +640,7 @@ async function terminalScrollMetrics(page: Page, windowId: string): Promise<{
   viewportRefreshPending: boolean;
 }> {
   return page.evaluate((id) => {
-    const tile = document.querySelector<HTMLElement>(id === "shell-1" ? '.workspace-window[data-id="shell-1"]'
-      : `.works-surface .works-terminal[data-window-id='${id}']`);
+    const tile = document.querySelector<HTMLElement>(`.task-talk__terminal .terminal-root[data-window-id="${id}"], .workspace-window[data-id="${id}"]`);
     const metrics = window.__gwtTerminalTestApi?.metrics(id);
     const baseY = metrics?.baseY ?? 0;
     const rows = metrics?.rows ?? 0;
@@ -759,11 +702,7 @@ async function setActiveAgentTab(page: Page, windowId: string): Promise<void> {
     await expect(agentTile(page, windowId)).toBeVisible();
     return;
   }
-  await openWorks(page);
-  const back = page.locator('.works-surface .works-full:not([hidden]) [data-action="back"]');
-  if (await back.isVisible()) await back.click();
-  await page.locator(`.works-surface .work-row[data-window-id="${windowId}"] .work-open`).click();
-  await expect(agentTile(page, windowId)).toBeVisible();
+  await openAgent(page, windowId);
 }
 
 async function emitBackendEvent(page: Page, payload: unknown): Promise<void> {

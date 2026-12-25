@@ -11,6 +11,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { gotoLiveGwt, readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { openAgent } from "./_helpers/agent-entry";
 import { startManagedBrowserSource } from "./_helpers/managed-browser-source";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
@@ -314,11 +315,7 @@ async function fixture(page: Page, info: TestInfo): Promise<Fixture> {
       }, pane.session_id);
       return pane.gui_id;
     }, { timeout: 30_000 }).not.toBe("");
-    const work = current.locator(`.work-row[data-window-id="${pane.gui_id}"]`);
-    await expect(work).toBeVisible({ timeout: 30_000 });
-    await work.getByRole("button", { name: "Open terminal", exact: true }).click();
-    await expect(current.locator(`.works-full .works-terminal[data-window-id="${pane.gui_id}"] .xterm-helper-textarea`))
-      .toBeVisible();
+    await openAgent(current, pane.gui_id);
     await expect.poll(() => current.evaluate(id => (window as any).__gwtTerminalTestApi?.metrics(id)?.isReady, pane.gui_id),
       { timeout: 30_000 }).toBe(true);
   }

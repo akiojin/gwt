@@ -48,10 +48,11 @@ export function FinishedTasks({ view: { days, error, loading, searching }, selec
   ));
 }
 
-export function WorkResults({ view: { rows, error, loading }, onReload }) {
+export function WorkResults({ view: { rows, error, loading, measured }, onReload }) {
   return (
     <section className="work-results" aria-label="Results">
       <p className="task-note">The Project Manager uses these to choose the level the next work starts at. Work starts low and goes up one level when it is returned. Design starts at Level 3.</p>
+      {measured.map(line => <p key={line} className="task-note" data-measured="">{line}</p>)}
       {error ? <Failure text={error} onReload={onReload} />
         : !rows ? <p className="task-note" role="status">{loading ? "Reading the results…" : ""}</p>
         : rows.length === 0 ? <div className="task-empty" data-kind="results"><h2>No results yet</h2>

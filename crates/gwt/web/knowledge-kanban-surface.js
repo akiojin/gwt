@@ -826,6 +826,7 @@ export function createKnowledgeKanbanSurface({
   // The project's themes as `project-themes.js` derived them.
   issueThemes = () => ({ themes: [], truncated: false, completedToday: null }),
   finishedWork = createFinishedWork({ send: () => {} }),
+  todayTokens = () => null,
   // The one project stop/start: what `ProjectAutonomy` needs.
   projectAutonomy = () => ({ autonomy: null }),
   openShell = null,
@@ -3847,7 +3848,7 @@ export function createKnowledgeKanbanSurface({
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
           ready: !state.loading && !state.error, searchGap: state.semanticGap });
-        return { ...list, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read()) : null,
+        return { ...list, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: issueMonitorModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
