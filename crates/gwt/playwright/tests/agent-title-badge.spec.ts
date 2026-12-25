@@ -89,7 +89,7 @@ test.describe("Agent title role and worktree badges", () => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installAgentTitleBadgeBackend(page, undefined, true);
     await page.goto(appUrl);
-    await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
+    await chooseInNavigation(page, '.project-screens [data-surface="board"]');
     const board = page.locator(".workspace-window[data-id='board-1']");
     await expect(board).toBeVisible();
     const authored = board.locator("[data-board-entry-id='named-post']");

@@ -84,7 +84,7 @@ test("Issue #6476: narrow project chrome keeps Operator tokens and shared contro
   const mobile = extractMediaBlocks(componentsStyle, "max-width: 600px");
   assert.match(mobile, /\.project-bar/, "project actions need a narrow-screen layout");
   const sheet = extractMediaBlocks(componentsStyle, "max-width: 860px");
-  assert.match(sheet, /\.workspace-tools \.op-rail__surface,\s*\.workspace-tools \.app-head__item\s*\{[^}]*min-height:\s*44px/, "navigation entries keep 44px touch targets");
+  assert.match(sheet, /\.workspace-tools \.app-head__item,\s*\.side-row,\s*\.side-fold\s*\{[^}]*min-height:\s*44px/, "navigation entries keep 44px touch targets");
   assert.doesNotMatch(mobile, /\.workspace-tools\s*\{[^}]*overflow-x:\s*(auto|scroll)/, "rail entries are never hidden behind a sideways scroll");
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
@@ -205,7 +205,8 @@ function extractContainerBlocks(css, condition) {
 test("index.html declares Operator chrome scaffold", () => {
   for (const sel of [
     "#theme-toggle-island",
-    ".op-rail",
+    "#app-side-main",
+    "#project-screens",
     ".op-status-strip",
     "#op-strip-clock",
     "#op-strip-running",
@@ -226,7 +227,7 @@ test("SPEC-3038 Command Rail retires the legacy sidebar entirely", () => {
   assert.equal(
     document.querySelectorAll(".op-layer").length,
     0,
-    ".op-layer rows must be replaced by .op-rail__item buttons",
+    ".op-layer rows must stay retired",
   );
   assert.equal(
     document.querySelector(".op-sidebar__heading"),
@@ -247,9 +248,9 @@ test("SPEC-3038 Command Rail retires the legacy sidebar entirely", () => {
 // normal Workspace route stays available.
 test("command rail omits deprecated launch entries while preserving Open Issues", () => {
   assert.equal(
-    document.querySelector('.op-rail .op-rail__item[data-cmd="start-work"]'),
+    document.querySelector('[data-cmd="start-work"]'),
     null,
-    "the Command Rail must not expose a Start Work action",
+    "the page must not expose a Start Work action",
   );
   assert.doesNotMatch(
     appSource,
@@ -257,9 +258,9 @@ test("command rail omits deprecated launch entries while preserving Open Issues"
     "app.js must not route a start-work command",
   );
   assert.equal(
-    document.querySelector('.op-rail .op-rail__item[data-cmd="intake-session"]'),
+    document.querySelector('[data-cmd="intake-session"]'),
     null,
-    "the Command Rail must not expose the deprecated Intake action",
+    "the page must not expose the deprecated Intake action",
   );
   assert.match(
     appSource,
@@ -410,19 +411,15 @@ test("Sidebar retires the Active Works overview in favor of the Work surface (SP
   );
 });
 
-test("Command Rail retains navigation and direct surface entries without retired window groups (#4777)", () => {
-  const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
-    (group) => group.getAttribute("aria-label"),
-  );
-  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
+// gui-full-refresh FR-009 / FR-011: the shared frame (app-chrome.test.mjs) draws
+// the navigation and the project's tabs; the page ships only their hosts.
+test("the page ships the hosts of the navigation and the tabs, and no entry of its own", () => {
+  for (const id of ["app-side-head", "app-side-main", "app-side-machine", "app-side-pm", "app-side-bug", "app-side-tabs", "project-screens"]) {
+    assert.equal(document.getElementById(id)?.children.length, 0, id);
+  }
+  assert.equal(document.querySelector("#op-rail, .op-rail, .workspace-tools [data-surface], .workspace-tools [data-cmd]"), null);
   for (const id of ["window-list-button", "window-list-panel", "op-rail-window-count", "add-button", "preset-modal"]) {
     assert.equal(Boolean(document.getElementById(id)), false, `${id} must be removed`);
-  }
-  for (const [command, label] of [["open-logs", "Logs"], ["open-index", "Search"], ["open-profile", "Env vars"]]) {
-    const entry = document.querySelector(`.op-rail__item[data-cmd="${command}"]`);
-    assert.ok(entry, `${label} must remain directly reachable`);
-    assert.equal(entry.textContent.trim().endsWith(label), true);
-    if (command === "open-profile") assert.equal(entry.getAttribute("aria-label"), "Environment variables");
   }
   assert.match(componentsStyle, /\.workspace-tools\s*\{[^}]*overflow-y:\s*auto/s);
 });
@@ -436,7 +433,6 @@ test("command palette is removed from the rail, DOM, and shortcuts (#7879)", () 
     "#op-palette-input",
     "#op-palette-list",
     ".op-palette",
-    ".op-rail__icon--palette",
   ]) {
     assert.equal(document.querySelector(sel), null, `${sel} must be removed`);
   }
@@ -864,20 +860,7 @@ test("Launch Wizard groups Start methods by backend UX priority", () => {
   );
 });
 
-test("Workspace Overview is separate from live-only Active Work", () => {
-  assert.ok(
-    document.querySelector("#op-workspace-overview-entry"),
-    "expected Sidebar to expose a Workspace Overview entry even when Active Work is hidden",
-  );
-  assert.ok(
-    !document.querySelector("#project-workspace-overview-button"),
-    "Workspace Overview is per-project content and must live in the Sidebar, not the global Project Bar",
-  );
-  // Issue #4777 T-1: the entry is the Issues surface of the rail.
-  assert.equal(
-    document.querySelector("#op-workspace-overview-entry")?.dataset.surface,
-    "issues",
-  );
+test("the project's tabs open its screens through the split surfaces", () => {
   assert.match(
     appSource,
     /splitSurfaces\?\.show\(surface\)/,
@@ -1235,41 +1218,13 @@ test("Status Strip labels the WebSocket connection state as Connected/Disconnect
   assert.match(appSource, /connectionStatusLabel\.textContent\s*=\s*connected\s*\?\s*"Connected"\s*:\s*"Disconnected"/);
 });
 
-test("Command Rail keeps real shortcuts on its keyshortcut items (SPEC-3038 AS-1.2)", () => {
-  // After the 2026-06-20 Update the Navigate group is Start Work + Workspace
-  // only, so the Workspace rail item is the keyshortcut-bearing Navigate entry.
-  const workspace = document.getElementById("op-workspace-overview-entry");
-  assert.ok(workspace, "expected the Workspace rail item");
-  assert.ok(
-    workspace.classList.contains("op-rail__item"),
-    "Workspace entry must be a rail item",
-  );
-  const shortcut = workspace.getAttribute("aria-keyshortcuts") ?? "";
-  assert.match(shortcut, /Meta\+G/, "Workspace must declare its Meta+G shortcut");
-  // Issue #4777 T-1: surface entries show their label, so the shortcut
-  // rides in the hover title instead of a flyout kbd chip.
-  assert.match(workspace.getAttribute("title") ?? "", /⌘G/);
-});
-
-test("Board and Logs retain their rail and hotkey access paths (#4777)", () => {
-  assert.ok(document.querySelector('.op-rail__surface[data-surface="board"]'));
-  assert.ok(document.querySelector('.op-rail__item[data-cmd="open-logs"]'));
+test("Issues, Board and Logs keep their shortcuts (#4777)", () => {
+  assert.match(operatorShellSource, /hotkey\.register\("cmd\+g"/);
   assert.match(operatorShellSource, /hotkey\.register\("cmd\+b"/);
   assert.match(operatorShellSource, /hotkey\.register\("cmd\+l"/);
 });
 
-test("Command Rail retires the pseudo kbd badges (SPEC-3038 FR-012)", () => {
-  // GO / INFO looked like keyboard shortcuts but were not. kbd chips are
-  // reserved for real shortcuts only.
-  const kbdTexts = Array.from(document.querySelectorAll(".op-rail kbd")).map((el) =>
-    el.textContent?.trim(),
-  );
-  for (const fake of ["GO", "INFO"]) {
-    assert.ok(!kbdTexts.includes(fake), `pseudo kbd badge ${fake} must be removed`);
-  }
-});
-
-test("Command Rail is always visible — hover-reveal chrome is fully retired (SPEC-3038 AS-1.1/AS-1.6)", () => {
+test("the navigation is always visible — hover-reveal chrome is fully retired (SPEC-3038 AS-1.1/AS-1.6)", () => {
   // SPEC-3038 US-1: the rail is docked into the layout grid, so the peek 帯,
   // the chip toggles, and the data-op-sidebar reveal machinery are all gone.
   assert.equal(
@@ -1303,10 +1258,7 @@ test("Command Rail is always visible — hover-reveal chrome is fully retired (S
     "window controls peek 帯 stays retired",
   );
 
-  const rail = document.getElementById("op-rail");
-  assert.ok(rail, "expected #op-rail");
-  assert.ok(rail.classList.contains("op-rail"), "rail root carries .op-rail");
-  assert.match(rail.getAttribute("aria-label") ?? "", /project screens/i);
+  assert.ok(document.getElementById("workspace-tools"), "expected the navigation");
 });
 
 test("fixed window headers offer no titlebar drag, docking, or ungroup controls", () => {
@@ -2546,9 +2498,7 @@ test("FR-044 (安心) / SPEC #3885 FR-015: fixed surface controls retain agent R
 });
 
 test("#7882: retired palette-only operations leave no internal route behind", () => {
-  const railItem = document.querySelector('.op-rail__item[data-cmd="stop-all-windows"]');
-  assert.equal(Boolean(railItem), false, "Stop all agents must be absent from the rail");
-  assert.equal(Boolean(document.querySelector(".op-rail__item--stop-all")), false);
+  assert.equal(document.querySelector('[data-cmd="stop-all-windows"]'), null, "Stop all agents must be absent");
   assert.equal(Boolean(document.getElementById("recovery-center-modal")), false);
   // SPEC #7007 items 151 / 179: Recovery Center and the manual STOP ALL are
   // retired, and Work projection prune lives in gwtd only.
@@ -2858,30 +2808,16 @@ test("every readable non-terminal surface participates in the opaque window chro
   }
 });
 
-test("Rail item buttons reset UA chrome so Windows WebView2 stops drawing default border (FR-030)", () => {
-  // SPEC-2356 FR-030 / SPEC-3038: WebView2 / Chromium の `<button>` UA
-  // default は border + grey background を出す。`.op-rail__item` は ghost
-  // ボタンとして icon + flyout + token focus ring のみで状態を表現するため、
-  // base rule で UA chrome を解除する必要がある。
+test("navigation buttons reset UA chrome so Windows WebView2 stops drawing default border (FR-030)", () => {
+  // SPEC-2356 FR-030: WebView2 / Chromium の `<button>` UA default は border +
+  // grey background を出す。並びとタブのボタンは自前の見た目だけで状態を表す。
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  const itemRule = css.match(/\.op-rail__item\s*\{([^}]*)\}/);
-  assert.ok(itemRule, "expected base .op-rail__item rule in components.css");
-  const body = itemRule[1];
-  assert.match(
-    body,
-    /appearance:\s*none/,
-    ".op-rail__item must declare appearance:none to disable UA <button> chrome",
-  );
-  assert.match(
-    body,
-    /border:\s*0|border:\s*none/,
-    ".op-rail__item must zero out border so WebView2 stops drawing the default frame",
-  );
-  assert.match(
-    body,
-    /background:\s*transparent/,
-    ".op-rail__item must clear background so the rail surface shows through",
-  );
+  for (const selector of [".side-fold", ".project-screens__tab", ".project-screens__menu button"]) {
+    const body = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, name]) => name.trim().split(/,\s*/).at(-1) === selector)?.[2];
+    assert.ok(body, `expected a rule for ${selector}`);
+    assert.match(body, /border:\s*0/, selector);
+    assert.match(body, /background:\s*transparent/, selector);
+  }
 });
 
 // --- SPEC-2359 Work Unification (US-49): Workspace → Work/Works labels ---
@@ -2891,17 +2827,6 @@ test("Rail item buttons reset UA chrome so Windows WebView2 stops drawing defaul
 // (Workspace = place / Work = launch / Session = conversation), so surface
 // entry points say "Workspace" while launch-level rows keep "Work".
 test("SPEC-3885: surface entry points open Issues and Other", () => {
-  const railLabel = document.querySelector(
-    "#op-workspace-overview-entry .op-rail__surface-label",
-  );
-  assert.ok(railLabel, "expected rail Workspace entry to exist");
-  // The visible label is the accessible name (Issue #4777 T-1).
-  assert.equal(railLabel.textContent.trim(), "Issues");
-  assert.equal(
-    document.querySelector("#op-workspace-overview-entry").hasAttribute("aria-label"),
-    false,
-  );
-
   // SPEC-3671 FR-015 supersedes FR-392 for the ADD WINDOW card only: the card
   // opens the surface that lists Works (launches), and its window title already
   // said "Work", so the card now matches the window instead of the place. The
@@ -4160,14 +4085,8 @@ test("app.css must not redeclare display for the Workspace overview shell", () =
 
 test("SPEC #3206 v2: the notification bell lives in the shared header, not the rail (FR-009, Issue #7740)", () => {
   // app-chrome.test.mjs owns the bell's own contract (id, count, aria state).
-  assert.equal(document.querySelector('.op-rail [data-cmd="toggle-notifications"]'), null);
-  assert.equal(document.querySelector(".op-rail #op-notifications-button"), null);
+  assert.equal(document.querySelector('[data-cmd="toggle-notifications"], .workspace-tools #op-notifications-button'), null);
   assert.ok(document.querySelector(".project-bar.app-head #app-head-nav"), "the header nav hosts the bell");
-  // The rail group order stays intact.
-  const groups = Array.from(document.querySelectorAll(".workspace-tools > .op-rail__group")).map(
-    (group) => group.getAttribute("aria-label"),
-  );
-  assert.deepEqual(groups, ["Home", "Project screens", "Application tools"]);
 });
 
 test("SPEC #3206: the bell and op:command toggle the hosted Notifications screen, and Esc leaves it (FR-009 / FR-010)", () => {
@@ -4253,11 +4172,11 @@ test("window navigation publishes the selected pane without changing layout", ()
 
 // Issue #7646 AC-1: the agent ledger opens from the header. Issue #7740 moved
 // the entry into the shared header's nav (app-chrome.test.mjs).
-test("Issue #7646: the shared header opens the agent ledger", () => {
+test("Issue #7646: the navigation opens the agent ledger, and a project its own history", () => {
   assert.equal(document.getElementById("open-agents-button"), null, "the old top-bar entry is gone");
   assert.match(appSource, /agents: \(\) => openAgents\("ledger"\),/);
-  // Issue #7649: the rail's Agents is the project's agents screen.
-  assert.match(appSource, /surface === "agents" \? openAgents\("project"\)\s*: [\s\S]{0,120}: openSurface\(surface\)/);
+  // Issue #7649: Agent history is the project's agents screen.
+  assert.match(appSource, /history: \(\) => openAgents\("project"\),/);
 });
 
 // Issue #8516: the strip never wraps or overflows; long values are cut with an

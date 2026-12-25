@@ -1,9 +1,9 @@
 import { surfaceForWindow } from "./surface-rail.js";
 
-const SURFACES = { themes: "Themes", issues: "Issues", works: "Monitor", agents: "Agent history", board: "Board", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
+const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", issues: "Issues", works: "Monitor", agents: "Agent history", board: "Board", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
 const PRESETS = { issues: "issue", board: "board", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
-const HOSTED = ["agents", "works", "environments", "themes", "specs", "branches", "updates", "notifications"];
+const HOSTED = ["chat", "needs", "agents", "works", "environments", "themes", "specs", "branches", "updates", "notifications"];
 
 // A client-local layout: one pane shows one surface (#7007 dropped the second
 // pane). It moves live views, never clones terminals or persists geometry;
@@ -12,10 +12,10 @@ const HOSTED = ["agents", "works", "environments", "themes", "specs", "branches"
 export function createSplitSurfaces({
   document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout,
   onAgentsHost = () => {}, onWorksHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
-  onBranchesHost = () => {}, onNotificationsHost = () => {},
+  onBranchesHost = () => {}, onNotificationsHost = () => {}, onChatHost = () => {},
 }) {
   const host = document.getElementById("split-surfaces");
-  const hosts = { agents: onAgentsHost, works: onWorksHost, environments: onEnvironmentsHost, themes: onThemesHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
+  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), agents: onAgentsHost, works: onWorksHost, environments: onEnvironmentsHost, themes: onThemesHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
   let active = null;
   let activeWindowId = null;
   let renderedCatalog = null;
@@ -87,7 +87,9 @@ export function createSplitSurfaces({
       requested.set(active, new Set(windows.filter(data => matchesSurface(data, active)).map(data => data.id)));
       openSurface(active);
     }
-    for (const [surface, onHost] of Object.entries(hosts)) onHost(surface === active ? body : null);
+    // The surface that leaves gives its place back before the next one takes it.
+    for (const [surface, onHost] of Object.entries(hosts)) if (surface !== active) onHost(null);
+    hosts[active]?.(body);
     const element = data && getElement(data.id);
     if (element) activeWindowId = data.id;
     const moved = [];

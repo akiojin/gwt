@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt, openLiveGwtProject, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const configuredUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = configuredUrl
@@ -61,7 +62,7 @@ test("ordinary reconnect recovers a lost Knowledge cache reply in the mounted wi
     await gotoLiveGwt(page, configuredUrl!, { enableTestBridge: true });
     await openLiveGwtProject(page, identity.project);
     await page.bringToFront();
-    await page.locator('.op-rail [data-surface="issues"]').click();
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
     const surface = page.locator(".surface-knowledge").first();
     const input = surface.locator(".knowledge-search");
     await expect(surface).toBeVisible();

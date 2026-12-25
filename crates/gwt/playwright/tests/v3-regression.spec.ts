@@ -20,7 +20,7 @@ import { chooseInNavigation } from "./_helpers/navigation";
 
 const QUESTIONS = ['Which storage should the queue use?', 'Where should the task list live?', 'Should the release wait?'];
 
-// The project page's surfaces, opened from the project rail and App tools, and what each shows.
+// The project page's surfaces, opened from the project's tabs, and what each shows.
 const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="themes"]', /Themes/],
   ['[data-surface="issues"]', /Issues/i],
@@ -29,14 +29,13 @@ const RAIL_SURFACES: [string, RegExp][] = [
   ['[data-surface="board"]', /Board/i],
   ['[data-surface="settings"]', /Settings/i],
   ['[data-surface="branches"]', /Branches/i],
-  ['[data-cmd="open-logs"]', /Logs/i],
-  ['[data-cmd="open-index"]', /Search/i],
-  ['[data-cmd="open-profile"]', /Environment variables/i],
+  ['[data-surface="logs"]', /Logs/i],
+  ['[data-surface="index"]', /Search/i],
+  ['[data-surface="profile"]', /Environment variables/i],
 ];
 
-// The PM and Agent roster are pinned outside the App navigation.
-const appHeader = (page: Page) => page.locator('.app-head');
-const decisionsEntry = (page: Page) => appHeader(page).locator('[data-destination="decisions"]');
+// The PM's entry says how many decisions wait, on every page.
+const pmEntry = (page: Page) => page.locator('[data-destination="pm"]');
 
 test.describe('T-036 v3 regression (isolated checkout)', () => {
   test.skip(process.env.GWT_PLAYWRIGHT_TASK_EXPERIENCE !== '1', 'requires checkout binaries (target/debug/gwt, gwtd)');
@@ -131,8 +130,8 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
     };
     const openProject = () => gotoLiveGwt(page, target.url, { enableTestBridge: true, projectKey });
     const expectWaiting = async (count: number, view: Page = page) => {
-      await expect(decisionsEntry(view)).toHaveAttribute('aria-label',
-        count ? new RegExp(`: ${count} decisions? waiting$`) : /: No decisions waiting$/, { timeout: 20_000 });
+      await expect(pmEntry(view)).toHaveAttribute('aria-label',
+        count ? new RegExp(`: ${count} decisions? waiting$`) : /: no decisions waiting$/, { timeout: 20_000 });
     };
     try {
       const decisions = QUESTIONS.map(question => register(question).decision);
@@ -148,9 +147,15 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expectWaiting(3);
       await expect(page.locator('#op-strip-issue-monitor')).toHaveAttribute('title', /PM decisions 3/, { timeout: 20_000 });
 
-      // Needs you opens the Decisions view on the page at `/`.
-      await decisionsEntry(page).click();
-      await expect(page).toHaveURL(/\?view=decisions$/);
+      // Needs you lists them on the project's own page.
+      await chooseInNavigation(page, '[data-destination="needs"]');
+      for (const question of QUESTIONS) {
+        await expect(page.locator('.split-pane [data-home-topic]').filter({ hasText: question })).toHaveCount(1);
+      }
+      await expect(page).toHaveURL(new RegExp(`/p/${projectKey}`));
+
+      // The Decisions view on the page at `/` holds those of every project.
+      await page.goto(new URL('/?view=decisions', target.url).href);
       await expect(page.getByRole('heading', { name: 'Decisions' })).toBeVisible();
       await expect(page.locator('[data-home-waitjump]')).toHaveText('3 decisions waiting');
       await compare(page, 'decisions', 'gwt', 'g-decide');
@@ -195,19 +200,17 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
         id: decisions[0].id, status: 'answered', answer: expect.objectContaining({ text: '1. Keep it' }),
       }));
 
-      // Header destinations on the page at `/`.
-      await appHeader(page).getByRole('button', { name: 'Projects', exact: true }).click();
+      // The navigation on the page at `/`.
+      await chooseInNavigation(page, '[data-destination="projects"]');
       await expect(page.getByRole('heading', { name: 'Projects', level: 1 })).toBeVisible();
       await expectWaiting(1);
 
       await compare(page, 'projects', 'projects', 'projects-main');
 
-      // The project opens from the list in its own browser tab (SPEC-3287);
-      // its count followed the answer.
-      const opened = page.context().waitForEvent('page');
+      // The project opens from the list in this browser tab; its count
+      // followed the answer.
       await page.getByRole('region', { name: 'Open' }).getByRole('link').first().click();
-      const project = await opened;
-      watchErrors(project);
+      const project = page;
       await expect(project).toHaveURL(new RegExp(`/p/${projectKey}$`));
       await expect(project.locator('html')).toHaveAttribute('data-theme', theme);
       await expectWaiting(1, project);
@@ -227,7 +230,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       const registeredMembers = project.getByRole('meter', { name: 'Registered members', exact: true });
       await expect(registeredMembers).toBeVisible();
       await compare(project, 'agent-ledger', 'agents', 'agents-ledger');
-      await navigation.getByRole('button', { name: 'Environments', exact: true }).click();
+      await navigation.getByRole('button', { name: 'Tools and accounts', exact: true }).click();
       await expect(project.getByRole('heading', { name: 'Execution environments', exact: true })).toBeVisible();
       await compare(project, 'environments', 'tools', 'tools-env');
       await project.emulateMedia({ forcedColors: 'active' });
@@ -259,10 +262,10 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await compare(project, 'notifications', 'notifications', 'notifications-main');
       await project.keyboard.press('Escape');
 
-      // Every surface of the project page, from the project rail and App tools.
+      // Every surface of the project page, from its tabs.
       const mockScreens = ['g-tasks', 'g-issues', '', 'g-agents', 'g-board', 'g-settings', 'g-logs', 'g-index', 'profile-main'];
       for (const [index, [selector, content]] of RAIL_SURFACES.entries()) {
-        await project.locator(`.workspace-tools ${selector}`).click();
+        await chooseInNavigation(project, `.project-screens ${selector}`);
         await expect(project.locator('.surface-area'), selector).toContainText(content);
         const mockScreen = mockScreens[index];
         if (mockScreen === 'g-board') {

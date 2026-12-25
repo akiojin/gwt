@@ -220,6 +220,8 @@ root_js_modules! {
     // hub-app.js imports this at module top level, so the asset MUST be
     // registered or the ES module load 404s.
     "home-conversation.js" => "createHomeConversation",
+    "project-chat.js" => "createProjectChat",
+    "side-list.js" => "createSideList",
     // The issue quoted into Home's message box; app.js imports it at top level.
     "home-quote.js" => "takeHomeQuote",
     "home-tasks.js" => "createHomeTasks",
@@ -282,7 +284,7 @@ root_js_modules! {
     // Issue #4777 T-1 — the rail picks Issues / Agents / Board / Settings and
     // presses the surface of the focused window. app.js imports it at module
     // top level, so a missing entry would hang the splash.
-    "surface-rail.js" => "installSurfaceRail",
+    "surface-rail.js" => "surfaceForPreset",
     "split-surfaces.js" => "createSplitSurfaces",
     // Issue #7635 — the avatar part every Agent display shares. app-chrome.js
     // and agents-surface.js import it at module top level, so the asset MUST

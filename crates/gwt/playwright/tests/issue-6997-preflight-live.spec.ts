@@ -20,7 +20,7 @@ test("Issue #6997 source preflight precedes real themed Chromium", async ({ page
   });
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await expect(page.locator(".project-bar")).toBeVisible();
-  await expect(page.locator(".op-rail")).toBeVisible();
+  await expect(page.locator(".workspace-tools")).toBeVisible();
   await page.screenshot({ path: info.outputPath(`${theme}-preflight.png`) });
   expect(errors, "console and page errors").toEqual([]);
   await info.attach("source-preflight", { body: evidence, contentType: "application/json" });

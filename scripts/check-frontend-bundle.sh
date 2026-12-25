@@ -23,6 +23,8 @@ node_check crates/gwt/web/frontend-bootstrap.js
 node_check crates/gwt/web/frontend-route.js
 node_check crates/gwt/web/hub-app.js
 node_check crates/gwt/web/home-conversation.js
+node_check crates/gwt/web/project-chat.js
+node_check crates/gwt/web/side-list.js
 node_check crates/gwt/web/home-quote.js
 node_check crates/gwt/web/first-run-setup.js
 node_check crates/gwt/web/project-specs.js

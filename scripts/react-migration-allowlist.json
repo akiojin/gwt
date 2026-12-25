@@ -13,7 +13,6 @@
   "crates/gwt/web/project-shell-surface.js",
   "crates/gwt/web/settings-surface.js",
   "crates/gwt/web/split-surfaces.js",
-  "crates/gwt/web/surface-rail.js",
   "crates/gwt/web/ui-content.js",
   "crates/gwt/web/window-worktree-form.js",
   "crates/gwt/web/works-surface.js"

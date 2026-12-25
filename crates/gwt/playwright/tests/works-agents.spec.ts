@@ -20,7 +20,7 @@ const workRow = (page: Page, id: string) => works(page).locator(`.work-row[data-
 const full = (page: Page) => works(page).locator(".works-full");
 // Issue #7880 (design item 137): Works has no rail entry.
 const openRail = (page: Page, surface: string) => surface === "works" ? openWorks(page)
-  : chooseInNavigation(page, `.op-rail__surface[data-surface="${surface}"]`);
+  : chooseInNavigation(page, `.project-screens [data-surface="${surface}"]`);
 const sent = (page: Page) => page.evaluate(() => [...(window as any).__worksAgentsFixture.sent]);
 
 async function expectNoHorizontalOverflow(page: Page, selector: string) {
@@ -340,7 +340,7 @@ test.describe("Works and Agents approved baseline", () => {
   test("workspace snapshots refresh Works and Agents while preserving native controls", async ({ page }, info) => {
     const terminal = works(page).locator('.work-runtime-cache[data-window-id="agent-one"] .xterm');
     await terminal.evaluate(node => { (window as any).__workspaceTerminal = node; });
-    const rail = page.locator('.op-rail__surface[data-surface="issues"]');
+    const rail = page.locator('.project-screens [data-surface="issues"]');
     await rail.focus();
     for (const title of ['First workspace snapshot', '<img src=x> latest workspace']) {
       await page.evaluate(title => (window as any).__worksAgentsFixture.workspaceTitle(title), title);
