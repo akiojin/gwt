@@ -47,6 +47,7 @@ const ROOT_MODULES = new Set([
   "initial-setup.js",
   "open-project.js",
   "project-execution-environments.js",
+  "projects-folder.js",
   "project-specs.js",
   "project-themes.js",
   "repository-screen.js",

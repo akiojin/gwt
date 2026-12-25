@@ -27,6 +27,7 @@ import { shortIdentifier } from "./time-format.js";
 //   when their tab opens for the first time. Returns the mounted island.
 // - mountProjectAgents(host): the agents of the open project, mounted like the
 //   notifications.
+// - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
 // - getIndexStatus: per-project shared index status snapshot owned by the
 //   Project Index surface instance created in app.js (E3).
@@ -753,6 +754,7 @@ export function createSettingsSurface({
   renderUsagePanel,
   getIndexStatus,
   onOpenAgents,
+  mountProjectsFolder = null,
   renderProjectEnvironments = null,
   renderPmEnvironments = null,
   mountEnvironmentSets = null,
@@ -1484,6 +1486,8 @@ export function createSettingsSurface({
         body.themeControl = null;
         body.notificationSettings?.unmount();
         body.notificationSettings = null;
+        body.projectsFolder?.unmount();
+        body.projectsFolder = null;
         body.projectAgents?.unmount();
         body.projectAgents = null;
         body.githubIdentity?.unmount();
@@ -1622,6 +1626,8 @@ export function createSettingsSurface({
         body.themeControl = themeManager ? mountThemeChoice(themeHost, themeManager) : null;
         const directory = createNode("code", "settings-value");
         directory.dataset.machineSetting = "directory";
+        const projectsFolder = createDiv();
+        body.projectsFolder = mountProjectsFolder?.(projectsFolder) || null;
         // Issue #7731: every step of the first-run setup stays reachable
         // from here. The setup lives on the Hub page.
         const setupLinks = createDiv("settings-link-row");
@@ -1640,6 +1646,7 @@ export function createSettingsSurface({
         machinePanels.general.appendChild(card(
           row({ title: "Theme", help: "Auto follows this computer's appearance.", controls: [themeHost] }),
           systemSlot("general"),
+          projectsFolder,
           row({
             title: "Terminal shell",
             help: "Used by the next terminal you open. Terminals and agents already running keep theirs.",
