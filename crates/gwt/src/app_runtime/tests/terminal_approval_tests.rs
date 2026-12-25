@@ -322,8 +322,10 @@ fn app_runtime_status_thread_reports_process_exit_without_reader_eof() {
         },
     );
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the status event decides.
+    let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
     let mut observed_status = None;
+    // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
     while Instant::now() < deadline {
         if let Ok(events) = captured_events.lock() {
             observed_status = events.iter().find_map(|event| match event {

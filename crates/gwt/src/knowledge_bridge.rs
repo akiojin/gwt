@@ -383,7 +383,13 @@ impl CanonicalProjectIndexSearchRunner for ProductionProjectIndexSearchRunner {
         crate::index_search::IndexSearchAttemptError,
     > {
         crate::index_search::search_project_index_attempt(
-            repo_path, query, scopes, None, match_mode, auto_build,
+            repo_path,
+            query,
+            scopes,
+            None,
+            match_mode,
+            auto_build,
+            crate::index_search::RepairHost::ThisProcess,
         )
     }
 }

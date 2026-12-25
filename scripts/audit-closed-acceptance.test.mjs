@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { auditClosedAcceptance, uncheckedAcceptance } from "./audit-closed-acceptance.mjs";
 
@@ -84,10 +89,10 @@ test("closed audit reads only routed SPEC comments and assembles split acceptanc
     return { status: 0, stdout: JSON.stringify(commentId ? { body: comments[commentId], issue_url: issue.url } : [[issue]]) };
   }), [{ number: 7, url: issue.html_url, unchecked: ["AC-2"] }]);
   delete comments[11];
-  assert.throws(() => auditClosedAcceptance("owner/repo", (_command, args) => {
+  assert.deepEqual(auditClosedAcceptance("owner/repo", (_command, args) => {
     const commentId = args[3].match(/\/issues\/comments\/(\d+)$/)?.[1];
     return { status: 0, stdout: JSON.stringify(commentId ? { body: comments[commentId], issue_url: issue.url } : [[issue]]) };
-  }), /missing SPEC section/);
+  }), [{ number: 7, url: issue.html_url, error: "missing SPEC section in comment:11" }]);
   // Plain bug reports can quote a SPEC routing index as a code example.
   issue.labels = [];
   issue.body = `\`\`\`markdown\n${issue.body}\n\`\`\`\n## Acceptance Criteria\n- [ ] AC-plain: remaining\n`;
@@ -99,18 +104,18 @@ test("closed audit reads only routed SPEC comments and assembles split acceptanc
 
 test("closed audit rejects an explicitly empty SPEC route", () => {
   const issue = {
-    number: 7, state: "closed", state_reason: "completed",
+    number: 7, state: "closed", state_reason: "completed", html_url: "https://example.test/issues/7",
     labels: [],
     body: "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\nspec=\n-->\n## Acceptance Criteria\n- [x] AC-1: done\n",
   };
-  assert.throws(() => auditClosedAcceptance("owner/repo", () => ({
+  assert.deepEqual(auditClosedAcceptance("owner/repo", () => ({
     status: 0, stdout: JSON.stringify([[issue]]),
-  })), /invalid SPEC comment route/);
+  })), [{ number: 7, url: issue.html_url, error: "invalid SPEC comment route" }]);
 });
 
 test("closed audit rejects a routed SPEC comment belonging to another Issue", () => {
   const issue = {
-    number: 7, state: "closed", state_reason: "completed",
+    number: 7, state: "closed", state_reason: "completed", html_url: "https://example.test/issues/7",
     url: "https://api.github.com/repos/owner/repo/issues/7",
     labels: [],
     body: "<!-- gwt-spec id=7 version=1 -->\n<!-- sections:\nspec=comment:11\n-->",
@@ -119,7 +124,45 @@ test("closed audit rejects a routed SPEC comment belonging to another Issue", ()
     issue_url: "https://api.github.com/repos/owner/repo/issues/8",
     body: "<!-- artifact:spec BEGIN -->\n## Acceptance Criteria\n- [x] AC-1: done\n<!-- artifact:spec END -->",
   };
-  assert.throws(() => auditClosedAcceptance("owner/repo", (_command, args) => ({
+  assert.deepEqual(auditClosedAcceptance("owner/repo", (_command, args) => ({
     status: 0, stdout: JSON.stringify(args[3].endsWith("/comments/11") ? comment : [[issue]]),
-  })), /SPEC comment belongs to another Issue/);
+  })), [{ number: 7, url: issue.html_url, error: "SPEC comment belongs to another Issue (comment:11)" }]);
+});
+
+test("one unreadable SPEC is reported without hiding the other Issues", () => {
+  const closed = (number, body) => ({
+    number, state: "closed", state_reason: "completed", body,
+    html_url: `https://example.test/issues/${number}`,
+    url: `https://api.github.com/repos/owner/repo/issues/${number}`,
+  });
+  const remaining = "## Acceptance Criteria\n- [ ] AC-1: remaining\n";
+  const spec = "<!-- gwt-spec id=2 version=1 -->\n<!-- sections:\nspec=comment:21\n-->";
+  const report = auditClosedAcceptance("owner/repo", (_command, args) => (args[3].endsWith("/comments/21")
+    ? { status: 1, stderr: "gh: Not Found (HTTP 404)" }
+    : { status: 0, stdout: JSON.stringify([[closed(1, remaining), closed(2, spec), closed(3, remaining)]]) }));
+  assert.deepEqual(report, [
+    { number: 1, url: "https://example.test/issues/1", unchecked: ["AC-1"] },
+    { number: 2, url: "https://example.test/issues/2", error: "gh: Not Found (HTTP 404)" },
+    { number: 3, url: "https://example.test/issues/3", unchecked: ["AC-1"] },
+  ]);
+});
+
+test("the command prints the whole report and still fails when a SPEC is unreadable", { skip: process.platform === "win32" }, () => {
+  const bin = mkdtempSync(path.join(tmpdir(), "gwt-audit-closed-"));
+  try {
+    const issues = [[
+      { number: 1, state: "closed", state_reason: "completed", html_url: "https://example.test/issues/1", body: "<!-- gwt-spec id=1 version=1 -->\n<!-- sections:\nspec=\n-->" },
+      { number: 2, state: "closed", state_reason: "completed", html_url: "https://example.test/issues/2", body: "## Acceptance Criteria\n- [ ] AC-1: remaining\n" },
+    ]];
+    writeFileSync(path.join(bin, "issues.json"), JSON.stringify(issues));
+    writeFileSync(path.join(bin, "gh"), `#!/bin/sh\ncat "${bin}/issues.json"\n`, { mode: 0o755 });
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("./audit-closed-acceptance.mjs", import.meta.url)), "owner/repo"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(result.status, 1);
+    assert.deepEqual(JSON.parse(result.stdout).map((entry) => entry.number), [1, 2]);
+    assert.match(result.stderr, /#1: invalid SPEC comment route/);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
 });

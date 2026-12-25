@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::errand::Desk;
 use crate::lane::Watched;
 use crate::{Keeper, Lane, LaneStatus, Note, Phase};
 
@@ -18,8 +19,17 @@ pub struct Settings {
     /// This many faults within `fault_window` halt the lane.
     pub faults_to_halt: usize,
     pub fault_window: Duration,
-    /// This many decision threads given up, over all lanes, call for a restart
-    /// of the process.
+    /// Errands one lane, and all lanes together, may have out at once.
+    pub errands_per_lane: usize,
+    pub errands_at_once: usize,
+    /// Errands a lane may have in line before one comes back `NotStarted`.
+    pub errands_waiting: usize,
+    /// No errand gets a longer limit than this.
+    pub errand_longest: Duration,
+    /// What an errand gets beyond its limit to end what it started.
+    pub errand_grace: Duration,
+    /// This many threads given up, over all lanes, call for a restart of the
+    /// process.
     pub given_up_to_restart: usize,
 }
 
@@ -32,6 +42,11 @@ impl Default for Settings {
             stuck_after: Duration::from_secs(30),
             faults_to_halt: 2,
             fault_window: Duration::from_secs(600),
+            errands_per_lane: 2,
+            errands_at_once: 8,
+            errands_waiting: 64,
+            errand_longest: Duration::from_secs(600),
+            errand_grace: Duration::from_secs(5),
             given_up_to_restart: 3,
         }
     }
@@ -42,6 +57,7 @@ const NOTHING_DUE: u64 = u64::MAX;
 /// What every lane may reach of the host. Lanes never reach each other.
 pub(crate) struct Shared {
     pub(crate) settings: Settings,
+    pub(crate) desk: Desk,
     on_note: Box<dyn Fn(Note) + Send + Sync>,
     given_up: AtomicUsize,
     started: Instant,
@@ -74,7 +90,7 @@ impl Shared {
         }
     }
 
-    /// Counts one decision thread that cannot be ended. True exactly once, when
+    /// Counts one thread that cannot be ended. True exactly once, when
     /// the limit is reached.
     pub(crate) fn gave_up_a_thread(&self) -> bool {
         self.given_up.fetch_add(1, Ordering::SeqCst) + 1 == self.settings.given_up_to_restart
@@ -121,6 +137,11 @@ impl Host {
         on_note: impl Fn(Note) + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
+            desk: Desk::new(
+                settings.errands_per_lane,
+                settings.errands_at_once,
+                settings.errands_waiting,
+            ),
             settings,
             on_note: Box::new(on_note),
             given_up: AtomicUsize::new(0),

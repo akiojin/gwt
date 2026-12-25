@@ -589,10 +589,7 @@ mod tests {
                 )
                 .await
             });
-            tokio::time::timeout(Duration::from_secs(30), ready_rx)
-                .await
-                .expect("fixture received the exchange")
-                .unwrap();
+            ready_rx.await.expect("fixture received the exchange");
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(60)).await;
             let result = runner.await.unwrap();
@@ -742,9 +739,7 @@ mod tests {
             DaemonFrame::VerificationAccepted(accepted) => accepted.pid,
             other => panic!("expected unrelated command acceptance, got {other:?}"),
         };
-        let safety = std::time::Instant::now() + Duration::from_secs(30);
         while !root.join("cancelled-ready").exists() || !root.join("unrelated-ready").exists() {
-            assert!(std::time::Instant::now() < safety, "fixtures did not start");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let grandchild_pid = std::fs::read_to_string(root.join("cancelled-grandchild.pid"))
@@ -755,15 +750,16 @@ mod tests {
         cancel.store(true, Ordering::SeqCst);
         // Both commands are held by their release files. This deadline is
         // only a fixture safety guard, not a command or lease timeout.
-        let outcome = tokio::time::timeout(Duration::from_secs(30), &mut runner).await;
+        let outcome =
+            // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
+            tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, &mut runner).await;
         if outcome.is_err() {
             std::fs::write(root.join("cancelled-release"), "release").unwrap();
             let _ = runner.await;
         }
-        let safety = std::time::Instant::now() + Duration::from_secs(30);
-        while (crate::process::is_process_alive(child_pid)
-            || crate::process::is_process_alive(grandchild_pid))
-            && std::time::Instant::now() < safety
+        // The exit of both processes decides; a tree that survives never ends this.
+        while crate::process::is_process_alive(child_pid)
+            || crate::process::is_process_alive(grandchild_pid)
         {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -849,9 +845,7 @@ mod tests {
             .await
         });
         let child_pid = started_rx.await.unwrap();
-        let safety = std::time::Instant::now() + Duration::from_secs(30);
         while !root.join("ready").exists() {
-            assert!(std::time::Instant::now() < safety, "fixture did not start");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let grandchild_pid = std::fs::read_to_string(root.join("grandchild.pid"))
@@ -861,6 +855,7 @@ mod tests {
             .unwrap();
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(60)).await;
+        // test-hygiene: allow-wall-clock-deadline Runs on the paused Tokio clock, which this test advances itself.
         let outcome = tokio::time::timeout(Duration::from_secs(1), &mut runner);
         tokio::time::advance(Duration::from_secs(1)).await;
         let outcome = outcome.await;
@@ -870,10 +865,9 @@ mod tests {
             std::fs::write(root.join("release"), "release").unwrap();
             let _ = runner.await;
         }
-        let safety = std::time::Instant::now() + Duration::from_secs(30);
-        while (crate::process::is_process_alive(child_pid)
-            || crate::process::is_process_alive(grandchild_pid))
-            && std::time::Instant::now() < safety
+        // The exit of both processes decides; a tree that survives never ends this.
+        while crate::process::is_process_alive(child_pid)
+            || crate::process::is_process_alive(grandchild_pid)
         {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }

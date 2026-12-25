@@ -937,12 +937,12 @@ mod tests {
         let mut runtime =
             PerfRuntime::from_config(&PerfConfig::default()).expect("create perf runtime");
 
-        let started = Instant::now();
+        let started = gwt_core::test_support::thread_cpu_time();
         for _ in 0..2_000 {
             // test-hygiene: allow-short-duration synthetic measurement value recorded as data; nothing waits on it
             runtime.record_route(PerfRoute::PromptSend, Duration::from_millis(1));
         }
-        let elapsed = started.elapsed();
+        let used = gwt_core::test_support::thread_cpu_time() - started;
 
         let perf_dir = gwt_logs_dir().join("perf");
         assert!(perf_dir.exists());
@@ -951,8 +951,8 @@ mod tests {
             "the burst must have produced a daily log"
         );
         assert!(
-            elapsed < Duration::from_secs(20),
-            "2000 samples took {elapsed:?}; collection must stay cheap"
+            used < Duration::from_secs(20),
+            "2000 samples used {used:?} of CPU; collection must stay cheap"
         );
     }
 }
