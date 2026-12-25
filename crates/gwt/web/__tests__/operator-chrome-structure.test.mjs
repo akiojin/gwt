@@ -1789,7 +1789,8 @@ test("Hotkey overlay manages focus on open / close (modal dialog a11y)", () => {
   toggleHotkeys();
   assert.deepEqual([overlay.getAttribute("data-open"), overlay.hasAttribute("aria-hidden"), focused.at(-1)], ["true", false, "card"]);
   const escape = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" });
-  card.dispatchEvent(escape);
+  // A shortcut can have moved the focus out of the card.
+  trigger.dispatchEvent(escape);
   assert.deepEqual([overlay.hasAttribute("data-open"), overlay.getAttribute("aria-hidden"), focused.at(-1)], [false, "true", "trigger"]);
   toggleHotkeys();
   overlay.dispatchEvent(new window.Event("click", { bubbles: true }));

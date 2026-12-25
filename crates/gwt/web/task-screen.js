@@ -40,9 +40,9 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     const { number } = reading;
     reading = null;
     // A read that failed takes nothing away from what stands there.
-    const before = notes.number === number ? notes : nothing(number), asked = event.question;
-    notes = { number, list: event.error ? before.list : notesOf(number, event.entries || []),
-      question: asked && asked.id !== answered ? { ...questionFrom(asked), ...(before.question?.id === asked.id && answering(before.question)) } : null };
+    const before = notes.number === number ? notes : nothing(number), asked = event.question, entries = event.entries || [];
+    const question = asked ? { ...questionFrom(asked), ...(before.question?.id === asked.id && answering(before.question)) } : event.error ? before.question : null;
+    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries), question: question?.id === answered ? null : question };
     draw();
     if (changed) readNotes();
     return true;
@@ -114,11 +114,13 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       : event?.kind === "decision_result" ? receiveAnswer(event) : talk.receive(event),
     // What was said while the connection was away is read again.
     connected() {
-      if (!island) return;
-      talk.refresh();
+      // What was asked on the connection that went gets no reply any more, also
+      // while another screen stands here.
       reading = null;
       // Whether an answer arrived before the connection went is read again.
       if (notes.question?.status === "sending") mark({ status: null, error: null });
+      if (!island) return;
+      talk.refresh();
       readNotes();
     },
     dispose() { for (const stop of stops) stop(); talk.dispose(); island?.unmount(); },

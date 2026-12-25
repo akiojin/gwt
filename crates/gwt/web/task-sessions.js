@@ -94,10 +94,12 @@ export function notesOf(number, entries) {
     while (byId.has(entry.parent_id) && !seen.has(entry.id)) { seen.add(entry.id); entry = byId.get(entry.parent_id); }
     return entry;
   };
+  // A thread in which any post names the task is shown whole.
+  const about = new Set(entries.filter(owned).map(entry => rootOf(entry).id));
   const threads = new Map();
   for (const entry of entries) {
     const root = rootOf(entry);
-    if (NOTED[root.kind] && (owned(root) || owned(entry))) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
+    if (NOTED[root.kind] && about.has(root.id)) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
   }
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.

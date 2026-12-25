@@ -21,11 +21,7 @@ impl AppRuntime {
         request_id: u64,
         issue_number: u64,
     ) -> Vec<OutboundEvent> {
-        let reply = move |notes: Result<Vec<BoardEntry>, String>, question| {
-            let (entries, error) = match notes {
-                Ok(entries) => (entries, None),
-                Err(error) => (Vec::new(), Some(error)),
-            };
+        let reply = move |entries, question, error| {
             OutboundEvent::reply(
                 &client_id,
                 BackendEvent::TaskNotes {
@@ -41,22 +37,31 @@ impl AppRuntime {
         let project_root = context.project_root.clone();
         let proxy = self.proxy.for_project(context.clone());
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let notes = gwt::board_provider::load_entries_since(&project_root, UtcTimestamp::MIN)
-                .map(|entries| task_entries(&entries, issue_number))
-                .map_err(|error| error.to_string());
-            let question = gwt::pm_current::load_decisions(&project_root)
-                .and_then(|queue| {
-                    queue
-                        .items
-                        .into_iter()
-                        .find(|item| item.issue == Some(issue_number))
-                })
-                .map(Box::new);
-            proxy.send(UserEvent::Dispatch(vec![worker_reply(notes, question)]));
+            // Each is shown as far as it can be read; `error` says that what is
+            // missing is not known to be gone.
+            let (entries, mut error) =
+                match gwt::board_provider::load_entries_since(&project_root, UtcTimestamp::MIN) {
+                    Ok(entries) => (task_entries(&entries, issue_number), None),
+                    Err(error) => (Vec::new(), Some(error.to_string())),
+                };
+            let question = match gwt::pm_current::load_decisions(&project_root) {
+                Some(queue) => queue
+                    .items
+                    .into_iter()
+                    .find(|item| item.issue == Some(issue_number))
+                    .map(Box::new),
+                None => {
+                    error.get_or_insert_with(|| "The questions could not be read.".to_string());
+                    None
+                }
+            };
+            proxy.send(UserEvent::Dispatch(vec![worker_reply(
+                entries, question, error,
+            )]));
         });
         match spawn {
             Ok(()) => Vec::new(),
-            Err(error) => vec![reply(Err(error.to_string()), None)],
+            Err(error) => vec![reply(Vec::new(), None, Some(error.to_string()))],
         }
     }
 }
