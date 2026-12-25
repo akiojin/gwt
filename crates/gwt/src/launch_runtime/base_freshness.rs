@@ -155,6 +155,36 @@ fn inspect_and_refresh(repo: &Path, branch: &str, worktree: &Path) -> Result<Str
     ))
 }
 
+/// Bring a checkout nobody has changes in up to `target`, when that is a
+/// fast-forward. Anything else keeps it as it is; the launch goes on either way.
+pub(super) fn fast_forward_clean_checkout(worktree: &Path, target: &str) {
+    let result = has_agent_changes(worktree).and_then(|changed| {
+        if changed {
+            return Err("it has uncommitted changes".to_string());
+        }
+        git_output(
+            worktree,
+            &[
+                "-c",
+                // The launch must not wait for the repository's own hooks.
+                "core.hooksPath=/dev/null",
+                "merge",
+                "--ff-only",
+                // `branch.<name>.mergeOptions` may ask for a squash, which
+                // would stage the pushed work and leave the branch behind.
+                "--no-squash",
+                "--no-overwrite-ignore",
+                "--quiet",
+                target,
+            ],
+        )
+        .map(drop)
+    });
+    if let Err(error) = result {
+        tracing::info!(worktree = %worktree.display(), target, %error, "launch did not bring the checkout up to date");
+    }
+}
+
 fn has_agent_changes(worktree: &Path) -> Result<bool, String> {
     let status = git_output(
         worktree,

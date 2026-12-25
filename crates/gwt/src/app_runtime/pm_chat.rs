@@ -527,6 +527,10 @@ impl AppRuntime {
             let question = outcome.as_ref().ok().map(|item| item.question.clone());
             let error = outcome.err().map(|error| error.to_string());
             if error.is_none() && answer.is_some() {
+                // Before the PM hears of it, so that what it starts can start.
+                if let Err(error) = gwt::take_start_answers(&root) {
+                    tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
+                }
                 if let Ok(deliveries) = queue::pending_deliveries(&root) {
                     proxy.send(UserEvent::DecisionAnswersPending {
                         project_root: root.clone(),

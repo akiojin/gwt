@@ -129,6 +129,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RequestWorkAdvisory` | 読み取り | — | Start Work で重複作業を調べるための候補を取得する。 |
 | `SelectKnowledgeBridgeEntry` | GUI 内部 | — | Knowledge ウィンドウ内の選択とプレビューを更新する。 |
 | `EditIssueSubtask` | 一部対応 | `issue.edit` | 課題本文の子課題を追加・削除し、選択中の課題詳細を更新する。エンベロープでは本文を編集できる。 |
+| `EditIssue` | 一部対応 | `issue.edit`, `issue.comment`, `issue.close` | 課題の件名を変える、コメントを足す、閉じる。GUI は読み直した課題詳細で答える。 |
 | `RunBranchCleanup` | 一部対応 | `branch.prune_merged` | マージ済みブランチの削除に対応する。GUI は候補選択、作業ツリーの削除オプションと進捗も扱う。 |
 | `RunWorkspaceCleanup` | 後回し | — | ブランチに紐づく作業ツリーの除去を、利用中のセッションと削除オプションを確認して実行する。 |
 | `SyncBranchCleanup` | GUI 内部 | — | 再接続したブラウザへ実行中のクリーンアップの履歴を再配信する。 |
@@ -136,6 +137,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RebuildIndexCell` | 対応 | `index.rebuild` | インデックスの対象スコープを指定して再構築する。 |
 | `RefreshIndexStatus` | 対応 | `index.status` | 現在のインデックスの健全性と進捗を確認する。 |
 | `PostBoardEntry` | 対応 | `board.post` | 認証された投稿者と指定した宛先の権限で Board に投稿する。 |
+| `RetryBoardSharing` | 対応 | `board.sync` | `retry: true` と同じく、送れなかった投稿を戻して GitHub Discussions との同期をすぐに試す。 |
 | `OpenBoardOriginAgent` | GUI 内部 | — | Board 投稿の送信元ペインを GUI で開く。 |
 | `SelectProfile` | GUI 内部 | — | プロファイル編集ウィンドウ内で表示対象を変更する。 |
 | `CreateProfile` | 後回し | — | ホストに永続化される環境変数プロファイルを新規作成する。 |
@@ -235,6 +237,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `BoardProviderSignIn` | 人だけ | — | OS ブラウザで利用者の OAuth 同意を取り、ホストへ認証を戻す。 |
 | `BoardProviderSignOut` | 人だけ | — | ホストのセキュアストアに保存された Board プロバイダー認証を消去する。 |
 | `UpdateBoardProviderConfig` | 人だけ | — | ホスト設定とセキュアストアを使い、Board プロバイダーの接続設定を更新する。 |
+| `UpdateBoardDiscussions` | 人だけ | — | Board の正本を GitHub Discussions に置くか、そのカテゴリーをホスト設定で変更する。公開リポジトリでは投稿が公開される。 |
 | `UpdateBoardOauthPort` | 人だけ | — | 次回起動時にバインドするホストの OAuth コールバックポートを変更する。 |
 | `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティングを確認する。 |
 | `UpdateProjectBoardConfig` | 対応 | `board.config.set` | プロジェクト個別の Board 設定を変更する。envelope は既存の承認契約を使う。 |

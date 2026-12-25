@@ -336,22 +336,28 @@ pub struct CapabilitiesReport {
 }
 
 /// The things the PM cannot do. Only these are declared by hand; every
-/// executable row comes from the dispatch catalog, and the test fails when a
+/// other row comes from the dispatch catalog, and the test fails when a
 /// missing operation lands or a permission row names an unknown operation.
 /// Issue #8083: no PM operation waits for an owner permission, so no
 /// permission gap is declared by hand. A missing operation lands here.
 const CAPABILITY_GAPS: &[(&str, &str, CapabilityGapReason, &str)] = &[];
 
 pub(crate) fn capabilities_report() -> CapabilitiesReport {
-    let executable = crate::cli::operation_catalog::canonical_names().map(|name| Capability {
-        operation: name.to_string(),
-        params: None,
-        executable: true,
-        reason: None,
-        owner_action: None,
-        permission_stage: gwt_core::pm_authorization::needs_confirmation(name)
-            .then(|| gwt_core::pm_authorization::CONFIRMED.into()),
-        alternative_operation: None,
+    let dispatched = crate::cli::operation_catalog::canonical_names().map(|name| {
+        // Issue #8617: repository administration stays with the owner until
+        // the PM has a GitHub identity of its own.
+        let administration = gwt_core::pm_authorization::ADMINISTRATION.contains(&name);
+        Capability {
+            operation: name.to_string(),
+            params: None,
+            executable: !administration,
+            reason: administration.then_some(CapabilityGapReason::Permission),
+            owner_action: administration
+                .then(|| super::pm_authorization::administration::owner_action(name).to_string()),
+            permission_stage: gwt_core::pm_authorization::needs_confirmation(name)
+                .then(|| gwt_core::pm_authorization::CONFIRMED.into()),
+            alternative_operation: None,
+        }
     });
     let owner_only = crate::host_operations::OWNER_ONLY
         .iter()
@@ -378,7 +384,7 @@ pub(crate) fn capabilities_report() -> CapabilitiesReport {
         });
     CapabilitiesReport {
         schema_version: 1,
-        capabilities: executable.chain(gaps).chain(owner_only).chain([
+        capabilities: dispatched.chain(gaps).chain(owner_only).chain([
             "actions.diagnostic.request",
             "actions.diagnostic.cancel",
         ].into_iter().map(|operation| Capability {
@@ -3046,8 +3052,9 @@ mod tests {
                     .iter()
                     .any(|entry| entry.operation == name
                         && entry.params.is_none()
-                        && entry.executable),
-                "{name} is dispatched, so the PM can call it"
+                        && entry.executable
+                            != gwt_core::pm_authorization::ADMINISTRATION.contains(&name)),
+                "{name} is dispatched, so the PM can call it unless the owner keeps it"
             );
         }
         let dispatched = |name: &str| {
@@ -3063,8 +3070,11 @@ mod tests {
             assert!(gap.owner_action.as_deref().is_some_and(|a| !a.is_empty()));
             match gap.reason {
                 Some(CapabilityGapReason::Permission) => assert!(
-                    dispatched(&gap.operation) && gap.params.is_some(),
-                    "{} is refused by parameter, not missing",
+                    dispatched(&gap.operation)
+                        && gap.params.is_some()
+                            != gwt_core::pm_authorization::ADMINISTRATION
+                                .contains(&gap.operation.as_str()),
+                    "{} is refused by parameter or kept by the owner, not missing",
                     gap.operation
                 ),
                 // A missing operation that lands must leave this list.
@@ -3110,9 +3120,12 @@ mod tests {
                 "{operation} uses PM authority without a scoped approval route"
             );
         }
-        // Issue #8083: no bounded operation, including the elevated scopes
-        // run through pm.operation.execute, is handed to the owner.
-        for operation in gwt_core::pm_authorization::OPERATIONS {
+        // Issue #8083: no other bounded operation, including the elevated
+        // scopes run through pm.operation.execute, is handed to the owner.
+        for operation in gwt_core::pm_authorization::OPERATIONS
+            .iter()
+            .filter(|operation| !gwt_core::pm_authorization::ADMINISTRATION.contains(operation))
+        {
             assert!(
                 !report
                     .capabilities

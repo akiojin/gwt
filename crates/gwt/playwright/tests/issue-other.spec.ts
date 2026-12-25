@@ -434,7 +434,7 @@ test("Other stays authoritative under search and queue columns, with no Workspac
   await expect(row(page, "other-paused")).toBeVisible();
   await expect(row(page, "linked-visible")).toHaveCount(0);
   await expect(page.locator("[data-issue-filter], [data-issue-lane-filter]")).toHaveCount(0);
-  await expect(page.locator("[data-queue-column]")).toHaveCount(4);
+  await expect(page.locator("[data-queue-column]")).toHaveCount(7);
   await expect(row(page, "linked-uncached")).toHaveCount(0);
   await expect(row(page, "other-paused")).toBeVisible();
   await expect(row(page, "remote-start:feature/remote")).toBeVisible();

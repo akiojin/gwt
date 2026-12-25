@@ -22,7 +22,11 @@ test("close project dialog renders preview and preserves exact actions during re
     onConfirm: choice => calls.push(choice), onReconcile: () => calls.push("check"), onRetry: () => calls.push("retry") })));
   assert.match(document.body.textContent, /Alpha: close all 2 project views/);
   assert.match(document.body.textContent, /Agent \(main\)/);
+  assert.equal(document.querySelector('[data-role="close-project-confirm"]').textContent, "Close project");
   await act(async () => document.querySelector('[data-role="close-project-stop"]').click());
+  assert.deepEqual(calls, [], "choosing sends nothing");
+  assert.equal(document.querySelector('[data-role="close-project-confirm"]').textContent, "Stop and close");
+  await act(async () => document.querySelector('[data-role="close-project-confirm"]').click());
   assert.deepEqual(calls, ["stop"]);
   await act(async () => store.update(() => ({ preview: null, intent: { choice: "stop" }, unknown: true, absent: true, retrySameIntent: false })));
   assert.match(document.body.textContent, /No saved receipt/);

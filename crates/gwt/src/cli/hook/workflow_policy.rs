@@ -401,7 +401,11 @@ fn evaluate_pm_spec_survey_guard(
     if !is_issue_registration_event(event) {
         return Ok(HookOutput::Silent);
     }
-    Ok(HookOutput::pre_tool_use_permission(
+    Ok(pm_spec_survey_denial())
+}
+
+fn pm_spec_survey_denial() -> HookOutput {
+    HookOutput::pre_tool_use_permission(
         "establish the owning SPEC before registering",
         "Run JSON operation `issue.spec.list` first, then register.\n\n\
 It returns every open SPEC with its scope in one call, so it cannot miss the owner the way a keyword phrasing can. `gwt-search` is the supporting step: an empty search result does not establish that no spec owns the area, because the result turns on the words you chose.\n\n\
@@ -409,21 +413,59 @@ Read the candidate owner's body, spec/plan/tasks, and all addenda, corrections, 
 For `issue.create`, supply `params.owner_check`: `owner_spec` is a positive spec number with a nonempty `reason` for the child, or null with nonempty `search_queries` when no spec owns the area. Record the rationale and search queries in one to three lines. No owner remains a valid outcome; this survey gate asks whether you looked, not what you found.\n\n\
 Also supply `params.theme_check`: `{\"theme\":123}` for the theme this work belongs to, or `{\"theme\":null,\"reason\":\"...\"}` when it belongs to none."
             .to_string(),
-    ))
+    )
+}
+
+/// Why gwtd itself refuses `operation` to the calling Session, if it does.
+///
+/// The hook reads the operation out of a command line, so a payload that comes
+/// from a file, a pipe or another program passes it unseen. Both contracts are
+/// about the operation, so the process that runs it asks again.
+pub(crate) fn operation_denial(operation: &str, repo_path: &Path) -> Option<String> {
+    let denial = if crate::issue_monitor_review::review_dispatch_session_active() {
+        if !is_review_dispatch_denied_operation(operation) {
+            return None;
+        }
+        review_dispatch_denial(&format!("`{operation}`"))
+    } else {
+        let lists = SPEC_SURVEY_OPERATIONS.contains(&operation);
+        if !lists && !ISSUE_REGISTRATION_OPERATIONS.contains(&operation) {
+            return None;
+        }
+        let root = gwt_core::paths::resolve_current_worktree_root(repo_path);
+        if !pm_identity_exempt_session_for_worktree(&root) {
+            return None;
+        }
+        if lists {
+            super::pm_spec_survey::record_survey(&root);
+            return None;
+        }
+        if super::pm_spec_survey::survey_is_fresh(&root) {
+            return None;
+        }
+        pm_spec_survey_denial()
+    };
+    match denial {
+        HookOutput::PreToolUsePermission { deny_reason, .. } => Some(deny_reason),
+        _ => None,
+    }
 }
 
 /// The two operations that put a new Issue into the backlog.
+const ISSUE_REGISTRATION_OPERATIONS: &[&str] = &["issue.create", "issue.spec.create"];
+const SPEC_SURVEY_OPERATIONS: &[&str] = &["issue.spec.list"];
+
 fn is_issue_registration_event(event: &HookEvent) -> bool {
     event.command().is_some_and(is_issue_registration_command)
 }
 
 fn is_issue_registration_command(command: &str) -> bool {
-    is_json_envelope_operation(command, &["issue.create", "issue.spec.create"])
+    is_json_envelope_operation(command, ISSUE_REGISTRATION_OPERATIONS)
 }
 
 /// The read-only survey whose execution the gate above is waiting for.
 fn is_spec_survey_command(command: &str) -> bool {
-    is_json_envelope_operation(command, &["issue.spec.list"])
+    is_json_envelope_operation(command, SPEC_SURVEY_OPERATIONS)
 }
 
 /// SPEC-3248 P9a (T-120): the execution/evidence state files are written

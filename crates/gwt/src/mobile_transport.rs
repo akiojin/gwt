@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
 use str0m::{
@@ -24,6 +27,7 @@ use uuid::Uuid;
 use crate::{
     mobile_connection::{
         AuthorizationError, HostBinding, MobileAuthorization, MobileConnection, MobileInputRequest,
+        PeerBinding,
     },
     mobile_host::{
         credential::LoadedHostCredential,
@@ -31,6 +35,7 @@ use crate::{
             run_registration, ConnectionEvent, OutboundSignal, RegistrationClientError,
         },
         signal::{BrowserSignal, HostSignal, MAX_CANDIDATES},
+        sockets::HostSockets,
         transport::{HostWebRtcError, HostWebRtcPeer, MAX_FRAME_BYTES},
         MobileHost, MobileHostConfig,
     },
@@ -166,6 +171,15 @@ struct SnapshotChunk<'a> {
     index: usize,
     count: usize,
     data_base64: String,
+}
+
+#[derive(Serialize)]
+struct PaneGrid<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    id: &'a str,
+    cols: u16,
+    rows: u16,
 }
 
 #[derive(Default)]
@@ -501,6 +515,12 @@ pub enum MobileReadPumpStatus {
 pub struct MobileReadPump {
     project: ProjectKey,
     pending: Option<(MobileReadDelivery, usize)>,
+    /// The newest Project projection, sent before anything queued.
+    projection: Option<MobileReadDelivery>,
+    /// Pane sizes, sent before the output drawn at them.
+    grids: Vec<MobileReadDelivery>,
+    /// The panes of the newest projection and the size last sent for each.
+    sized: HashMap<String, Option<(u16, u16)>>,
     next_snapshot: u64,
     repair_panes: Vec<String>,
 }
@@ -511,6 +531,9 @@ impl MobileReadPump {
         Self {
             project,
             pending: None,
+            projection: None,
+            grids: Vec::new(),
+            sized: HashMap::new(),
             next_snapshot: 0,
             repair_panes: Vec::new(),
         }
@@ -554,6 +577,10 @@ impl MobileReadPump {
                 }
                 continue;
             }
+            if let Some(first) = self.projection.take().or_else(|| self.grids.pop()) {
+                self.pending = Some((first, 0));
+                continue;
+            }
             let (payload, source_project, repair_panes) = match queue.try_next() {
                 None => return Ok(MobileReadPumpStatus::Idle),
                 Some(DrainStep::Closed(_)) => return Ok(MobileReadPumpStatus::Closed),
@@ -579,6 +606,51 @@ impl MobileReadPump {
                 &allows_pane,
             ) {
                 self.pending = Some((delivery, 0));
+            }
+        }
+    }
+
+    /// Replace the waiting Project projection. A tab of another Project, or
+    /// one too large to send, is ignored.
+    fn push_projection(&mut self, tab: &ProjectTabView, allows_pane: impl Fn(&str) -> bool) {
+        let snapshot_id = format!("project-{}", self.next_snapshot);
+        self.next_snapshot += 1;
+        if let Ok(delivery) = MobileReadDelivery::new(
+            env!("CARGO_PKG_VERSION"),
+            tab,
+            &snapshot_id,
+            &self.project,
+            &self.project,
+            allows_pane,
+        ) {
+            for pane in &delivery.pane_ids {
+                self.sized.entry(pane.clone()).or_default();
+            }
+            self.sized
+                .retain(|pane, _| delivery.pane_ids.contains(pane));
+            self.projection = Some(delivery);
+        }
+    }
+
+    /// Queue the size of every projected pane whose size changed.
+    fn push_grids(&mut self, grid: impl Fn(&str) -> Option<(u16, u16)>) {
+        for (pane, sent) in &mut self.sized {
+            let Some((cols, rows)) = grid(pane).filter(|grid| *sent != Some(*grid)) else {
+                continue;
+            };
+            let frame = PaneGrid {
+                kind: "pane_grid",
+                id: pane,
+                cols,
+                rows,
+            };
+            if let Ok(frame) = encode_text_frame(&frame) {
+                *sent = Some((cols, rows));
+                self.grids.push(MobileReadDelivery {
+                    project: self.project.clone(),
+                    pane_ids: vec![pane.clone()],
+                    frames: vec![frame],
+                });
             }
         }
     }
@@ -611,6 +683,11 @@ pub enum MobileCommand {
         data: String,
         sequence: u64,
     },
+    /// The device key's proof that keeps this session (`auth_challenge`).
+    AuthProof {
+        challenge_id: String,
+        signature: Vec<u8>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -625,6 +702,10 @@ enum WireCommand {
         window: String,
         data: String,
         sequence: String,
+    },
+    AuthProof {
+        challenge_id: String,
+        signature: String,
     },
 }
 
@@ -660,6 +741,15 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
                 sequence,
             })
         }
+        WireCommand::AuthProof {
+            challenge_id,
+            signature,
+        } => Ok(MobileCommand::AuthProof {
+            challenge_id,
+            signature: URL_SAFE_NO_PAD
+                .decode(signature)
+                .map_err(|_| InvalidMobileCommand)?,
+        }),
     }
 }
 
@@ -670,6 +760,11 @@ pub enum MobileInbound {
     /// Queue for the Host input path. Its sequence is consumed only by the
     /// final dispatch, which repeats every authorization check.
     TerminalInput(Arc<MobileInputRequest>),
+    /// Check against the challenge this session sent last.
+    AuthProof {
+        challenge_id: String,
+        signature: Vec<u8>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -705,6 +800,13 @@ pub fn admit_command(
         .with_authorized_read(project, &binding, now, || {
             Ok(client.while_current(project, || match command {
                 MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
+                MobileCommand::AuthProof {
+                    challenge_id,
+                    signature,
+                } => Some(MobileInbound::AuthProof {
+                    challenge_id,
+                    signature,
+                }),
                 MobileCommand::TerminalInput {
                     window,
                     data,
@@ -728,14 +830,19 @@ pub fn admit_command(
 /// Longest wait before the session rechecks its authorization. Revocation
 /// has no wakeup of its own, so this bounds how long a revoked session lives.
 const AUTHORIZATION_RECHECK: Duration = Duration::from_secs(1);
-/// Larger than any datagram str0m sends or accepts.
-const DATAGRAM_BYTES: usize = 2048;
+/// Shortest time between two projections asked of the runtime.
+const RESYNC_INTERVAL: Duration = Duration::from_secs(2);
+/// Shortest time between two renewal challenges: as long as one is valid.
+const RENEWAL_INTERVAL: Duration = Duration::from_secs(60);
 
-/// One authenticated connection, ready for `drive_peer`. `socket` is the UDP
-/// socket whose address the Host offered as its candidate, bound to that IP.
+/// Larger than any datagram str0m sends or accepts.
+pub(crate) const DATAGRAM_BYTES: usize = 2048;
+
+/// One authenticated connection, ready for `drive_peer`. `socket` holds the
+/// UDP sockets whose addresses the Host offered as its candidates.
 pub struct MobileSession {
     pub peer: HostWebRtcPeer,
-    pub socket: UdpSocket,
+    pub socket: HostSockets,
     pub connection: Arc<MobileConnection>,
     pub client_id: String,
     pub project: ProjectKey,
@@ -756,16 +863,28 @@ pub enum MobileSessionEnd {
     Transport,
 }
 
+/// A mobile client that needs its whole screen: the runtime replies with the
+/// Project's current tab and queues a terminal snapshot of each of its panes.
+/// It names no authority; the session checks what it may send.
+#[derive(Clone, Debug)]
+pub struct MobileResync {
+    pub client_id: String,
+    pub project: ProjectKey,
+    pub reply: mpsc::Sender<ProjectTabView>,
+}
+
 /// Drive one authenticated connection until it ends. While it runs, its
 /// client is registered on `hub` for its Project: queued terminal events go
 /// to the data channel through `MobileReadPump`, and admitted terminal input
 /// goes to `submit_input`. Every turn first rechecks the read authorization.
-/// Snapshot resync requests are accepted but not yet served. On return the
-/// client is unregistered and the peer closed.
+/// `request_resync` is called once at the start, whenever the phone asks, and
+/// when dropped output must be repaired. On return the client is unregistered
+/// and the peer closed.
 pub async fn drive_peer(
     session: MobileSession,
     hub: ClientHub,
     submit_input: impl FnMut(Arc<MobileInputRequest>),
+    request_resync: impl FnMut(MobileResync),
     allows_pane: impl Fn(&str) -> bool,
     now: impl FnMut() -> u64,
     stop: watch::Receiver<bool>,
@@ -784,11 +903,13 @@ pub async fn drive_peer(
                 &mut peer,
                 &socket,
                 &connection,
+                &hub,
                 &queue,
                 &client,
                 &client_id,
                 &project,
                 submit_input,
+                request_resync,
                 allows_pane,
                 now,
                 stop,
@@ -923,6 +1044,21 @@ impl MobileSessionLauncher {
         }))
     }
 
+    pub(crate) fn runtime(&self) -> &tokio::runtime::Handle {
+        &self.runtime
+    }
+
+    pub(crate) fn clock(&self) -> fn() -> u64 {
+        self.now
+    }
+
+    /// Resolves when the Host stops its sessions.
+    pub(crate) async fn stopped(&self) {
+        let mut stop = self.stop.clone();
+        // A dropped sender also stops every session.
+        let _ = stop.wait_for(|stopped| *stopped).await;
+    }
+
     /// Whether the Host stopped its sessions. A session launched afterwards
     /// ends at once.
     pub fn is_stopped(&self) -> bool {
@@ -937,11 +1073,12 @@ impl MobileSessionLauncher {
         session: MobileSession,
         allows_pane: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> tokio::task::JoinHandle<MobileSessionEnd> {
-        let transport = self.transport.clone();
+        let (transport, resync) = (self.transport.clone(), self.transport.clone());
         self.runtime.spawn(drive_peer(
             session,
             self.clients.clone(),
             move |request| transport.send_mobile_input(request),
+            move |request| resync.send_mobile_resync(request),
             allows_pane,
             self.now,
             self.stop.clone(),
@@ -1094,7 +1231,7 @@ pub async fn establish_reconnect(
                         .map_err(EstablishError::Authorization)?;
                     return Ok(MobileSession {
                         peer,
-                        socket,
+                        socket: socket.into(),
                         connection: Arc::new(MobileConnection::new(authorization, session)),
                         client_id,
                         project,
@@ -1225,25 +1362,55 @@ pub async fn route_reconnects(
     establishing.shutdown().await;
 }
 
+/// Ask the phone to prove its key again. `None`: the channel is busy, so the
+/// next turn tries again.
+fn send_renewal(
+    peer: &mut HostWebRtcPeer,
+    connection: &MobileConnection,
+    binding: &PeerBinding,
+    now: u64,
+) -> Result<Option<String>, MobileSessionEnd> {
+    let challenge = connection
+        .challenge_renewal(binding, now)
+        .map_err(MobileSessionEnd::Authorization)?;
+    let frame = String::from_utf8(challenge.signing_payload)
+        .ok()
+        .and_then(|signing_payload| {
+            encode_text_frame(&HostSignal::AuthChallenge {
+                challenge_id: challenge.id.clone(),
+                signing_payload,
+            })
+            .ok()
+        })
+        .ok_or(MobileSessionEnd::PeerClosed)?;
+    match peer.try_send_text(&frame) {
+        Ok(sent) => Ok(sent.then_some(challenge.id)),
+        Err(_) => Err(MobileSessionEnd::PeerClosed),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_session(
     peer: &mut HostWebRtcPeer,
-    socket: &UdpSocket,
+    socket: &HostSockets,
     connection: &Arc<MobileConnection>,
+    hub: &ClientHub,
     queue: &ClientQueue,
     client: &ClientProjectBinding,
     client_id: &str,
     project: &ProjectKey,
     mut submit_input: impl FnMut(Arc<MobileInputRequest>),
+    mut request_resync: impl FnMut(MobileResync),
     allows_pane: impl Fn(&str) -> bool,
     mut now: impl FnMut() -> u64,
     mut stop: watch::Receiver<bool>,
 ) -> MobileSessionEnd {
-    let Ok(local) = socket.local_addr() else {
-        return MobileSessionEnd::Transport;
-    };
     let mut pump = MobileReadPump::new(project.clone());
     let mut datagram = vec![0; DATAGRAM_BYTES];
+    let (tabs, mut projected) = mpsc::channel(1);
+    let mut resync = true;
+    let mut resynced_at = None;
+    let mut renewal: Option<(String, Instant)> = None;
     loop {
         if *stop.borrow_and_update() {
             return MobileSessionEnd::Stopped;
@@ -1254,6 +1421,34 @@ async fn run_session(
         if let Err(error) = connection.with_authorized_read(project, &binding, &mut now, || Ok(()))
         {
             return MobileSessionEnd::Authorization(error);
+        }
+        let time = now();
+        // A phone that does not answer simply reaches the session's end.
+        if connection.renewal_due(time)
+            && renewal
+                .as_ref()
+                .is_none_or(|(_, sent)| sent.elapsed() >= RENEWAL_INTERVAL)
+        {
+            match send_renewal(peer, connection, &binding, time) {
+                Ok(Some(id)) => renewal = Some((id, Instant::now())),
+                Ok(None) => {}
+                Err(end) => return end,
+            }
+        }
+        if let Ok(tab) = projected.try_recv() {
+            pump.push_projection(&tab, &allows_pane);
+        }
+        pump.push_grids(|pane| hub.pane_grid(project, pane));
+        resync |= !pump.take_repair_panes().is_empty();
+        // A phone or a slow link must not make the runtime project endlessly.
+        if resync && resynced_at.is_none_or(|at: Instant| at.elapsed() >= RESYNC_INTERVAL) {
+            resync = false;
+            resynced_at = Some(Instant::now());
+            request_resync(MobileResync {
+                client_id: client_id.to_owned(),
+                project: project.clone(),
+                reply: tabs.clone(),
+            });
         }
         match pump.pump(queue, peer, connection, client, &mut now, &allows_pane) {
             Ok(MobileReadPumpStatus::Closed) => return MobileSessionEnd::ClientClosed,
@@ -1268,13 +1463,9 @@ async fn run_session(
             match peer.poll_output() {
                 Err(_) => return MobileSessionEnd::PeerClosed,
                 Ok(Output::Transmit(packet)) => {
-                    if socket
-                        .send_to(&packet.contents, packet.destination)
-                        .await
-                        .is_err()
-                    {
-                        return MobileSessionEnd::Transport;
-                    }
+                    socket
+                        .send(packet.source, packet.destination, &packet.contents)
+                        .await;
                 }
                 Ok(Output::Timeout(deadline)) => break deadline,
                 Ok(Output::Event(Event::ChannelData(data))) => {
@@ -1290,8 +1481,21 @@ async fn run_session(
                         &allows_pane,
                     ) {
                         Ok(MobileInbound::TerminalInput(request)) => submit_input(request),
-                        // Served by a later slice; the client resyncs again.
-                        Ok(MobileInbound::SnapshotResync) => {}
+                        Ok(MobileInbound::SnapshotResync) => resync = true,
+                        Ok(MobileInbound::AuthProof {
+                            challenge_id,
+                            signature,
+                        }) => {
+                            // An answer to an earlier challenge changes nothing.
+                            if renewal.as_ref().is_some_and(|(id, _)| *id == challenge_id) {
+                                renewal = None;
+                                if let Err(error) =
+                                    connection.renew(&challenge_id, &binding, &signature, now())
+                                {
+                                    return MobileSessionEnd::Authorization(error);
+                                }
+                            }
+                        }
                         Err(MobileCommandError::Invalid(_) | MobileCommandError::Scope) => {}
                         Err(MobileCommandError::Authorization(error)) => {
                             return MobileSessionEnd::Authorization(error)
@@ -1313,7 +1517,7 @@ async fn run_session(
                 }
             }
             received = socket.recv_from(&mut datagram) => {
-                let Ok((len, source)) = received else {
+                let Ok((len, source, local)) = received else {
                     return MobileSessionEnd::Transport;
                 };
                 let Ok(contents) = datagram[..len].try_into() else {
@@ -1338,6 +1542,7 @@ async fn run_session(
                 }
             }
             _ = queue.wait_ready() => {}
+            Some(tab) = projected.recv() => pump.push_projection(&tab, &allows_pane),
         }
     }
 }
@@ -1616,6 +1821,7 @@ mod tests {
                 hub: HubStateView {
                     orphan_daemons: Vec::new(),
                     app_version: "1.0.0".into(),
+                    device_name: "device".into(),
                     projects: Vec::new(),
                     recent_projects: Vec::new(),
                 },

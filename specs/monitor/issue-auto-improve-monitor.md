@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 13
+version: 14
 revision: 1
 status: current
 depends_on: []
@@ -540,8 +540,8 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - AR1-OBS-004: raw RuntimeState互換は既status/historyを保ちcurrentはunknown。known legacyの実出力履歴をcurrent認定へ昇格しない。non-hookの実context/lifecycle/activity変更はcurrentだけ失効させる。中立な再確認は既writer/publication下の最新完全typed contextと意図するsnapshotが一致し、callerのSession/native検証も満たす場合のみraw bytes/timestampを変えないno-opとする。同一status/proofだけやstale snapshotは不十分。歴史pairとfresh constructorの既契約を維持する。（原典「2026-11-01 PM0453/0454: AR1 observed hook correlation の限定要件」）
 - AR1-OBS-005: 対象RMWをread/check/mutate/atomic publishまで既writerで直列化する。既File lockのpath-bound内部Rust guardでalready-held/cross-crate callerのnested取得を避け、新lock資源/timeoutは増やさない。Session removal/GCの既Session/publication順でlate callbackのresurrectionを防ぎ、physical exit/deletion権限は広げない。（原典「2026-11-01 PM0453/0454: AR1 observed hook correlation の限定要件」）
 - AR1-OBS-006: Switchは既Idle/exact proof/writer/input/checkpoint/native authority/census/ACK/exit条件に、validなcurrent observed completed Normal Stopを必要AND条件として追加する。これはcurrent input-turnの十分条件やgrantではない。capture後input fenceを維持し、capture前input→provider hook前、およびpending A→new input→A completionの既gapは親AR2/T-94115の未達に残す。timestamp/空active calls/unknown clearで充足しない。（原典「2026-11-01 PM0453/0454: AR1 observed hook correlation の限定要件」）
-- FR-232: distinguish priority_order / normal_order / launch_now / urgent in queue projections. Existing pm_demoted and urgent_limit_reached diagnostics remain intact.（原典「Issue #5083 — priority provenance and shared order」。元は ID なし、転記時に付番）
-- FR-233: launch_now moves the target to the head of priority_order using the shared order writer, retains explicit queue admission, clears retry/completion holds, and requests the immediate scan. Urgent admission remains bounded and keeps its existing precedence.（原典「Issue #5083 — priority provenance and shared order」。元は ID なし、転記時に付番）
+- FR-232: distinguish priority_order / normal_order / launch_now / urgent in queue projections. Existing pm_demoted and urgent_limit_reached diagnostics remain intact.（原典「Issue #5083 — priority provenance and shared order」。元は ID なし、転記時に付番）（v14 r1 で一部を置き換え、2026-12-25：根拠は 2026-12-10 のオーナー裁定（割当と順番は PM が決める）。後継は specs/monitor/urgent-self-improvement-fast-lane.md FR-009〜FR-013。削除せず明記して残す。置き換えたのは`urgent_limit_reached` の診断だけで、`pm_demoted` と並びの区別は残る）
+- FR-233: launch_now moves the target to the head of priority_order using the shared order writer, retains explicit queue admission, clears retry/completion holds, and requests the immediate scan. Urgent admission remains bounded and keeps its existing precedence.（原典「Issue #5083 — priority provenance and shared order」。元は ID なし、転記時に付番）（v14 r1 で一部を置き換え、2026-12-25：根拠は 2026-12-10 のオーナー裁定（割当と順番は PM が決める）。後継は specs/monitor/urgent-self-improvement-fast-lane.md FR-009〜FR-013。削除せず明記して残す。置き換えたのは`urgent` の課題を上限つきで先に入れる最後の1文だけで、`launch_now` の動きは残る）
 - FR-234: GUI reorder and PM priority.set/move share the same persisted order. The last successful write is observable in issue.monitor.status priority_order; scan publications retain their existing snapshot semantics.（原典「Issue #5083 — priority provenance and shared order」。元は ID なし、転記時に付番）
 - FR-235: Preserve queue membership, unrelated hosts, admission checks, and CAS guards.（原典「Issue #5083 — priority provenance and shared order」。元は ID なし、転記時に付番）
 - FR-236: Ordinary CR/LF outside bracketed paste and a matching bracketed-paste terminator invalidate the exact Monitor source's current hook observation before input acceptance. Paste framing is private, bounded and retained across chunks; both newline-bearing and plain paste complete at their terminator. Empty Enter may conservatively invalidate. Arrow, Ctrl-L and other non-confirming input alone do not invalidate. This observes accepted bytes, not provider consumption or an authenticated new turn.（原典「Raw input C boundary — PM fcb5606f (2026-11-14)」。元は ID なし、転記時に付番）
@@ -1049,6 +1049,7 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
+- v14 r1（2026-12-25、#8526）：意味変更。v12 で変えた `urgent` の扱いと合わない FR-232・FR-233 の部分に、置き換えと後継を明記した。文面は変えていない。
 - v13 r1（2026-12-25、#8526）：意味変更。関係する課題をまとめて1人に任せる FR-089・FR-091・FR-092 を実装に合わせて具体化した。claim は Primary だけに書き、member は読むだけにした（全員に書く形を置き換え）。束ね方の決まり、画面の文、続きから始める時の引き継ぎを足した。
 - v12 r1（2026-12-25、#8526）：意味変更。FR-158・AC-138 のうち、`urgent` の課題を通常の順番の上に重ねる部分に置き換えを明記した。並びは PM が決めた順だけになる。
 - v11 r1（2026-12-25、#8526）：意味変更。追跡していない生きた担当がいる課題を人の対応待ちに変える条文（FR-5248-4）を、同居を理由に止めない裁定（2026-12-10 C07、specs/core/same-worktree-cohabitation.md FR-004）に合わせた。課題は開始待ちのまま残り、担当が作業中だという理由を出す。

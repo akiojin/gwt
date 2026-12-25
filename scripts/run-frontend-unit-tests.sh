@@ -3,15 +3,20 @@ set -euo pipefail
 
 bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/close-project.test.mjs \
+  crates/gwt/web/__tests__/attachment-upload.test.mjs \
   crates/gwt/web/__tests__/project-execution-policy-model.test.mjs \
   crates/gwt/web/__tests__/time-format.test.mjs \
   crates/gwt/web/__tests__/socket-project-scope.test.mjs \
   crates/gwt/web/__tests__/frontend-route.test.mjs \
   crates/gwt/web/__tests__/hub-app.test.mjs \
   crates/gwt/web/__tests__/home-conversation.test.mjs \
+  crates/gwt/web/__tests__/issues-list.test.mjs \
+  crates/gwt/web/__tests__/home-places.test.mjs \
   crates/gwt/web/__tests__/home-tasks-model.test.mjs \
   crates/gwt/web/__tests__/first-run-setup.test.mjs \
   crates/gwt/web/__tests__/project-themes.test.mjs \
+  crates/gwt/web/__tests__/phone-connection.test.mjs \
+  crates/gwt/web-mobile/__tests__/link.test.mjs \
   crates/gwt/web/__tests__/app-chrome.test.mjs \
   crates/gwt/web/__tests__/contrast.test.mjs \
   crates/gwt/web/__tests__/theme-manager.test.mjs \

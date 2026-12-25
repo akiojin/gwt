@@ -1438,6 +1438,7 @@ pub(super) fn run<E: CliEnv>(
             current_focus,
             title_summary,
         } => {
+            require_own_or_pm_session("workspace.join", env.repo_path(), &agent_session)?;
             transact_workspace_state(env.repo_path(), |projection, work_items, _persisted| {
                 reject_discarded_session_attachment(work_items, &agent_session)?;
                 let Some(item) = work_items
@@ -1511,6 +1512,7 @@ pub(super) fn run<E: CliEnv>(
             split_from,
             boundary,
         } => {
+            require_own_or_pm_session("workspace.create", env.repo_path(), &agent_session)?;
             let workspace_id =
                 transact_workspace_state(env.repo_path(), |projection, existing, _persisted| {
                     reject_discarded_session_attachment(existing, &agent_session)?;
@@ -1819,6 +1821,10 @@ pub(super) fn run<E: CliEnv>(
                 .as_deref()
                 .map(Path::new)
                 .unwrap_or_else(|| env.repo_path());
+            if let (false, Some(session)) = (dry_run, ambient_session_id()) {
+                session_authorizes_project("workspace.work_prune", Some(&session), target)
+                    .map_err(string_error)?;
+            }
             run_work_prune(target, dry_run, &ids, out)
         }
         WorkspaceCommand::WorkRepair { work_id, dry_run } => {
@@ -2057,7 +2063,11 @@ fn run_store_consolidate(
         );
     };
 
-    if let Err(reason) = session_authorizes_project(session_id.as_deref(), project_root) {
+    if let Err(reason) = session_authorizes_project(
+        "workspace.store_consolidate",
+        session_id.as_deref(),
+        project_root,
+    ) {
         return emit_needs_human(project_root, "unauthorized_session", false, &reason, out);
     }
 
@@ -2109,21 +2119,24 @@ fn ambient_session_id() -> Option<String> {
 /// calling Session actually belongs to, established from the persisted Session
 /// record rather than from environment paths the caller controls. An unmanaged
 /// invocation has no authority at all.
-fn session_authorizes_project(session_id: Option<&str>, project_root: &Path) -> Result<(), String> {
+fn session_authorizes_project(
+    operation: &str,
+    session_id: Option<&str>,
+    project_root: &Path,
+) -> Result<(), String> {
     let Some(session_id) = session_id else {
-        return Err(
-            "workspace.store_consolidate moves durable project state and requires a gwt-managed \
-             Session; relaunch this work from gwt and retry"
-                .to_string(),
-        );
+        return Err(format!(
+            "{operation} changes durable project state and requires a gwt-managed Session; \
+             relaunch this work from gwt and retry"
+        ));
     };
     let path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
     let session = match gwt_agent::session::Session::load(&path) {
         Ok(session) => session,
         Err(error) => {
             return Err(format!(
-                "Session {session_id} has no readable record, so it cannot authorize a store \
-                 consolidation: {error}"
+                "Session {session_id} has no readable record, so it cannot authorize \
+                 {operation}: {error}"
             ));
         }
     };
@@ -2132,10 +2145,29 @@ fn session_authorizes_project(session_id: Option<&str>, project_root: &Path) -> 
     if session_project != target_project {
         return Err(format!(
             "Session {session_id} belongs to project {session_project}, not to {target_project}; \
-             a Session may only consolidate its own project's stores"
+             a Session may only run {operation} for its own project"
         ));
     }
     Ok(())
+}
+
+/// A Session moves only itself to another Work. The registered PM and a person
+/// at a terminal may move any.
+fn require_own_or_pm_session(
+    operation: &str,
+    repo_path: &Path,
+    agent_session: &str,
+) -> Result<(), SpecOpsError> {
+    match ambient_session_id() {
+        Some(session)
+            if session != agent_session && !super::pm::caller_is_registered_pm(repo_path) =>
+        {
+            Err(string_error(format!(
+                "{operation} agent Session must exactly match ambient GWT_SESSION_ID"
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Render a fail-closed refusal as the structured `needs_human` payload the
@@ -10079,6 +10111,9 @@ pub(crate) mod tests {
                 boundary: None,
             },
         ] {
+            // A person asks, since a Session may not move another one.
+            let _person =
+                gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
             let error = run(&mut env, command, &mut String::new())
                 .expect_err("old Session must stay on discarded predecessor");
             assert!(error.to_string().contains("discarded Work"), "{error}");
@@ -13385,6 +13420,77 @@ pub(crate) mod tests {
             !message.contains("Issue #"),
             "the refusal must not send an agent to a tracking Issue that can close: {message}"
         );
+    }
+
+    /// Work is changed by a Session of the project it belongs to, and a
+    /// Session's place in it by that Session. The PM and a person may do both.
+    #[test]
+    fn work_changes_check_the_calling_session() {
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        write_session_with_project_state_root("session-own", &repo, &repo);
+        seed_same_container_duplicate_fixture(&repo, "session-own");
+        let elsewhere = temp.path().join("elsewhere");
+        write_session_with_project_state_root("session-elsewhere", &elsewhere, &elsewhere);
+        let mut env = TestEnv::new(repo.clone());
+        let mut run_as = |caller: Option<&str>, command: WorkspaceCommand| {
+            let key = gwt_agent::GWT_SESSION_ID_ENV;
+            let _caller = match caller {
+                Some(session) => gwt_core::test_support::ScopedEnvOverride::set(key, session),
+                None => gwt_core::test_support::ScopedEnvOverride::unset(key),
+            };
+            run(&mut env, command, &mut String::new()).map_err(|error| error.to_string())
+        };
+        let prune = |dry_run| WorkspaceCommand::WorkPrune {
+            dry_run,
+            ids: vec!["work-legacy-dup".into()],
+            project_root: None,
+        };
+        let join = || WorkspaceCommand::Join {
+            agent_session: "session-own".into(),
+            workspace_id: "work-missing".into(),
+            current_focus: None,
+            title_summary: None,
+        };
+        let create = || WorkspaceCommand::Create {
+            agent_session: "session-missing".into(),
+            title_summary: "Another".into(),
+            current_focus: None,
+            spec: None,
+            issue: None,
+            split_from: None,
+            boundary: None,
+        };
+        let discarded = || {
+            load_workspace_work_items(&repo)
+                .unwrap()
+                .unwrap()
+                .work_items
+                .iter()
+                .any(|item| item.id == "work-legacy-dup" && item.discarded)
+        };
+
+        run_as(Some("session-elsewhere"), prune(true)).expect("a dry run changes nothing");
+        let refused = run_as(Some("session-elsewhere"), prune(false)).unwrap_err();
+        assert!(refused.contains("belongs to project"), "{refused}");
+        assert!(!discarded());
+        for command in [join(), create()] {
+            let refused = run_as(Some("session-elsewhere"), command).unwrap_err();
+            assert!(refused.contains("must exactly match"), "{refused}");
+        }
+        // Past the check, each stops at what it names.
+        for caller in [Some("session-own"), None] {
+            let missing = run_as(caller, join()).unwrap_err();
+            assert!(missing.contains("workspace not found"), "{missing}");
+        }
+        let missing = run_as(None, create()).unwrap_err();
+        assert!(missing.contains("agent session not found"), "{missing}");
+
+        run_as(Some("session-own"), prune(false)).expect("its own project");
+        assert!(discarded());
     }
 
     /// Issue #4465 AC-3': the accretion shape must be a prune candidate. The

@@ -2,7 +2,7 @@
 //!
 //! Runs as a tokio task for the lifetime of the GUI process but only does work
 //! while at least one browser client is connected (FR-007). Each tick it
-//! builds a [`UsageSnapshot`] and broadcasts it as
+//! builds a [`UsageSnapshot`] and sends it to the open windows as
 //! [`BackendEvent::ProviderUsage`].
 //!
 //! Account-level usage is sourced here:
@@ -33,6 +33,7 @@ use time::Duration as SignedDuration;
 use tokio::sync::Notify;
 use tokio::time::{interval, MissedTickBehavior};
 
+use crate::app_runtime::ClientScope;
 use crate::embedded_server::ClientHub;
 use crate::OutboundEvent;
 use gwt::BackendEvent;
@@ -159,7 +160,7 @@ async fn run(
             .read()
             .map(|roots| roots.clone())
             .unwrap_or_default();
-        let snapshot = match poller.poll_in_background(now, forced, roots).await {
+        let snapshot = match poller.poll_in_background(now, forced, roots.clone()).await {
             Ok((returned, snapshot)) => {
                 poller = returned;
                 snapshot
@@ -177,15 +178,61 @@ async fn run(
         if account_usage_changed(&mut observed_accounts, &monitored) {
             observe_accounts(monitored);
         }
-        clients.dispatch(vec![OutboundEvent::broadcast(
-            BackendEvent::ProviderUsage {
-                accounts: snapshot.accounts,
-                sessions: snapshot.sessions,
-                consumption: snapshot.consumption,
-                providers: snapshot.providers,
-            },
-        )]);
+        clients.dispatch(usage_events(&snapshot, clients.browser_scopes(), &roots));
     }
+}
+
+/// Address one snapshot to the windows that are open. Every window shows the
+/// accounts and the running sessions. Past sessions count only toward their own
+/// project's totals, and a long-used machine has thousands of them, so only
+/// that project's windows receive them (#8121).
+fn usage_events(
+    snapshot: &UsageSnapshot,
+    scopes: Vec<ClientScope>,
+    project_roots: &[PathBuf],
+) -> Vec<OutboundEvent> {
+    let roots = project_roots
+        .iter()
+        .filter_map(|root| {
+            let key = gwt_core::project_execution_policy::project_key(root);
+            Some((key, dunce::canonicalize(root).ok()?))
+        })
+        .collect::<Vec<_>>();
+    scopes
+        .into_iter()
+        .map(|scope| {
+            let project = match &scope {
+                ClientScope::Hub => None,
+                ClientScope::Project(key) => Some(key.as_str()),
+            };
+            let own = roots
+                .iter()
+                .filter(|(key, _)| project == Some(key.as_str()))
+                .map(|(_, root)| root.as_path())
+                .collect::<Vec<_>>();
+            let event = BackendEvent::ProviderUsage {
+                accounts: snapshot.accounts.clone(),
+                sessions: snapshot
+                    .sessions
+                    .iter()
+                    .filter(|session| {
+                        session.active
+                            || session
+                                .project_path
+                                .as_deref()
+                                .is_some_and(|path| own.contains(&path))
+                    })
+                    .cloned()
+                    .collect(),
+                consumption: snapshot.consumption.clone(),
+                providers: snapshot.providers.clone(),
+            };
+            match scope {
+                ClientScope::Hub => OutboundEvent::hub(event),
+                ClientScope::Project(key) => OutboundEvent::project(key, event),
+            }
+        })
+        .collect()
 }
 
 /// Poll timestamps and the age of an already-stale reading do not alter quota
@@ -931,6 +978,8 @@ fn collect_sessions_with_clock(
     };
     let mut registered_pms = HashMap::<PathBuf, Option<String>>::new();
     let mut conversation_decisions = HashMap::new();
+    // Thousands of sessions share a few project folders.
+    let mut project_paths = HashMap::<PathBuf, Option<PathBuf>>::new();
     for (session, provider, agent_sid) in references {
         let (ambiguous, selected_session_id) = conversation_decisions
             .entry((provider, agent_sid.clone()))
@@ -1025,13 +1074,18 @@ fn collect_sessions_with_clock(
         usage.session_id = session.id.clone();
         usage.provider_session_id = (!agent_sid.is_empty()).then_some(agent_sid.clone());
         usage.agent_member_id = session.agent_member_id.clone();
-        usage.project_path = dunce::canonicalize(
-            session
-                .project_state_root
-                .as_deref()
-                .unwrap_or(&session.worktree_path),
-        )
-        .ok();
+        let project = session
+            .project_state_root
+            .as_ref()
+            .unwrap_or(&session.worktree_path);
+        usage.project_path = match project_paths.get(project) {
+            Some(path) => path.clone(),
+            None => {
+                let path = dunce::canonicalize(project).ok();
+                project_paths.insert(project.clone(), path.clone());
+                path
+            }
+        };
         usage.active = is_active_status(session.status)
             && (session.agent_session_id.as_deref() == Some(agent_sid.as_str())
                 || agent_sid.is_empty());
@@ -1165,6 +1219,60 @@ mod tests {
         });
         drop(runtime);
         assert_eq!(workers.load(Ordering::SeqCst), 0);
+    }
+
+    /// Issue #8121: thousands of past sessions reach only their own project.
+    #[test]
+    fn past_sessions_are_sent_only_to_their_own_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let roots = ["one", "two"].map(|name| {
+            let root = temp.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            root
+        });
+        let row = |id: &str, root: &PathBuf, active: bool| {
+            let mut usage = codex::parse_codex_session(id, "");
+            usage.session_id = id.into();
+            usage.project_path = Some(dunce::canonicalize(root).unwrap());
+            usage.active = active;
+            usage
+        };
+        let snapshot = UsageSnapshot {
+            sessions: vec![
+                row("one-past", &roots[0], false),
+                row("one-live", &roots[0], true),
+                row("two-past", &roots[1], false),
+                row("two-live", &roots[1], true),
+            ],
+            ..Default::default()
+        };
+        let clients = ClientHub::default();
+        let hub = clients.register("hub".into());
+        let projects = roots.clone().map(|root| {
+            let key = gwt_core::project_execution_policy::project_key(&root);
+            let scope = ClientScope::Project(gwt_core::repo_hash::ProjectKey::parse(&key).unwrap());
+            clients.register_scoped(key, scope)
+        });
+        let pane = clients.register_pane_for_test("agent".into());
+
+        clients.dispatch(usage_events(&snapshot, clients.browser_scopes(), &roots));
+
+        let received = |queue: &crate::embedded_server::ClientQueue| {
+            let event: serde_json::Value =
+                serde_json::from_str(&queue.try_recv().unwrap()).unwrap();
+            assert!(queue.try_recv().is_none(), "one snapshot for each window");
+            event["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["session_id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(received(&hub), ["one-live", "two-live"]);
+        assert_eq!(received(&projects[0]), ["one-past", "one-live", "two-live"]);
+        assert_eq!(received(&projects[1]), ["one-live", "two-past", "two-live"]);
+        assert!(pane.try_recv().is_none());
     }
 
     #[test]

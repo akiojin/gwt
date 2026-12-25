@@ -143,17 +143,33 @@ test("v3 surface styles resolve colors through tokens", () => {
   }
 });
 
-test("light v3 tokens preserve the reference palette", () => {
-  const mock = readFileSync(resolve(realpathSync(here), "../../../../docs/design/issue-7007/mock-full-refresh-v3.html"), "utf8");
-  const pairs = {
-    bg: "canvas", panel: "surface", panel2: "surface-elevated", ink: "text",
-    ink2: "text-muted", line: "border", line2: "border-strong",
-    accent: "focus-ring", "accent-ink": "link",
-    "accent-soft": "accent-soft", amber: "warning", "amber-soft": "warning-soft",
-    "red-soft": "danger-soft", blue: "info", "blue-soft": "info-soft", "gray-soft": "neutral-soft",
+test("both themes use the mock v4 palette", () => {
+  const mock = readFileSync(resolve(realpathSync(here), "../../../../docs/design/issue-7007/mock-full-refresh-v4.html"), "utf8");
+  const reference = theme => {
+    const block = mock.match(new RegExp(`html\\[data-theme=${theme}\\]\\{([^}]*)\\}`))[1];
+    return name => block.match(new RegExp(`--${name}:(#[0-9a-f]+);`))?.[1];
   };
-  for (const [reference, token] of Object.entries(pairs)) {
-    assert.equal(light[`--color-${token}`], mock.match(new RegExp(`--${reference}:(#[0-9a-f]+);`))?.[1], reference);
+  // Light text tones are darker than the mock where its own value misses AA.
+  const pairs = {
+    dark: { canvas: "canvas", surface: "surface", raised: "surface-elevated", "ink-1": "text",
+      accent: "accent", human: "state-needs-input", run: "state-active", danger: "state-blocked" },
+    light: { surface: "surface", "ink-1": "text", accent: "button-bg" },
+  };
+  for (const [theme, tokens] of Object.entries(pairs)) {
+    const expected = reference(theme);
+    for (const [name, token] of Object.entries(tokens)) {
+      assert.equal((theme === "dark" ? dark : light)[`--color-${token}`], expected(name), `${theme} ${token}`);
+    }
+  }
+});
+
+test("action and state colors stay readable on their soft fills", () => {
+  for (const [name, theme] of [["dark", dark], ["light", light]]) {
+    for (const [fg, soft] of [["accent", "accent-soft"], ["state-active", "success-soft"]]) {
+      const surface = parseColor(theme["--color-surface"]);
+      const ratio = contrastRatioRgb(parseColor(theme[`--color-${fg}`]), compositeColor(parseColor(theme[`--color-${soft}`]), surface));
+      assert.ok(ratio >= 4.5, `[${name}] ${fg} on ${soft}: ${ratio.toFixed(2)}`);
+    }
   }
 });
 

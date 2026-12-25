@@ -25,7 +25,7 @@ export function createThemeManager(env) {
       notify(next);
     }
   };
-  mql.addEventListener?.("change", onSchemeChange);
+  mql?.addEventListener?.("change", onSchemeChange);
 
   function applyDocument(eff) {
     setDocumentTheme?.(eff);
@@ -85,7 +85,7 @@ export function createBrowserEnv(doc, win) {
       set(k, v) { try { win.localStorage.setItem(k, v); } catch { /* ignore */ } },
       delete(k) { try { win.localStorage.removeItem(k); } catch { /* ignore */ } },
     },
-    matchMedia: (q) => win.matchMedia(q),
+    matchMedia: (q) => win.matchMedia?.(q) ?? null,
     setDocumentTheme: (t) => { root.setAttribute("data-theme", t); },
   };
 }

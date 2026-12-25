@@ -90,6 +90,11 @@ pub use bundle::{
     append_issue_monitor_delivery_notes, issue_monitor_launch_delivery_notes,
     issue_monitor_pending_launch_bundle, IssueMonitorLaunchDeliveryNotes,
 };
+mod start_gate;
+pub use start_gate::{
+    ask_about_outside_issue, hold_until_first_order, propose_first_order, read_start_gate,
+    refresh_start_gate, take_start_answers, IssueStartGate, StartGateView, StartQuestionState,
+};
 pub use start_wait::{grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES};
 pub(crate) use tiers::record_work_done_tier_landing;
 pub use tiers::{
@@ -1346,6 +1351,10 @@ pub struct IssueMonitorPrefs {
     /// `false` preserves SPEC #3165 human-gated behavior exactly (FR-001).
     #[serde(default)]
     pub autonomous_mode: bool,
+    /// What still waits for the user's own answer before an Issue may start
+    /// (the first-run-setup specification, FR-026 and FR-028).
+    #[serde(default, skip_serializing_if = "IssueStartGate::is_open")]
+    pub start_gate: IssueStartGate,
     /// Issue #3917 AC-5: close delivered Issues after their work merges.
     /// `None` follows `autonomous_mode`; `Some` is an explicit override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1550,6 +1559,7 @@ impl Default for IssueMonitorPrefs {
             completion_records: SharedHistory::default(),
             closure_records: SharedHistory::default(),
             autonomous_mode: false,
+            start_gate: IssueStartGate::default(),
             auto_close_merged_issues: None,
             merged_issue_settlements: SharedHistory::default(),
             autonomous_tuning: AutonomousTuning::default(),
@@ -2572,8 +2582,8 @@ pub struct IssueMonitorLaunchProfile {
     pub docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent,
     #[serde(default)]
     pub windows_shell: Option<gwt_agent::WindowsShellKind>,
-    /// SPEC #3914 FR-002: work kinds this candidate prefers (`type:<cc>`,
-    /// `kind:spec` / `kind:issue`, `label:<lowercase>`). Empty is general.
+    /// Retired (Issue #4777 AC-CAND2). A saved value is read and kept, but no
+    /// selection uses it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefer_for: Vec<String>,
 }
@@ -5480,10 +5490,9 @@ pub(crate) fn custom_coding_agent_definition(
 /// SPEC #3914 FR-004: pick the launch candidate for one Issue.
 ///
 /// Pure, so the decision can be tested without a clock. Held candidates
-/// (`reset_at > now`) are excluded; the rest are ranked by work-kind routing
-/// (`prefer_for` ∩ `work_tags` → general → mismatch, each in pool order; no
-/// tags means no routing), then by `avoid_provider` as a soft demotion, and
-/// the first one wins.
+/// (`reset_at > now`) are excluded; the rest keep pool order with
+/// `avoid_provider` as a soft demotion, and the first one wins. A saved
+/// `prefer_for` is not an input (Issue #4777 AC-CAND2).
 ///
 /// Issue #4908 AC-1: usage is deliberately not an input. A candidate leaves
 /// the pool when its provider refuses a launch, never because a reading or a
@@ -5493,7 +5502,6 @@ pub(crate) fn custom_coding_agent_definition(
 pub fn select_launch_profile(
     pool: &[IssueMonitorLaunchProfile],
     holds: &BTreeMap<String, String>,
-    work_tags: &[String],
     avoid_provider: Option<&str>,
     now: &str,
 ) -> LaunchProfileSelection {
@@ -5537,23 +5545,11 @@ pub fn select_launch_profile(
         }
         eligible.push((index, profile, provider));
     }
-    // Rank: routing group, then avoid demotion, then pool order.
-    let routing_rank = |profile: &IssueMonitorLaunchProfile| -> u8 {
-        if work_tags.is_empty() {
-            0
-        } else if profile.prefer_for.is_empty() {
-            1
-        } else if profile.prefer_for.iter().any(|tag| work_tags.contains(tag)) {
-            0
-        } else {
-            2
-        }
-    };
+    // Rank: avoid demotion, then pool order.
     selection.selected = eligible
         .iter()
-        .min_by_key(|(index, profile, provider)| {
+        .min_by_key(|(index, _, provider)| {
             (
-                routing_rank(profile),
                 u8::from(avoid_provider.is_some() && *provider == avoid_provider),
                 *index,
             )
@@ -6183,6 +6179,8 @@ pub struct IssueMonitorState {
     closure_held: BTreeSet<u64>,
     /// SPEC #3200 FR-001: opt-in autonomous (unattended) resolution mode.
     autonomous_mode: bool,
+    #[serde(default)]
+    start_gate: IssueStartGate,
     /// Issue #3917 AC-5: auto-close override; `None` follows `autonomous_mode`.
     #[serde(default)]
     auto_close_merged_issues: Option<bool>,
@@ -6604,7 +6602,7 @@ pub fn autonomous_eligibility(
             gwt_git::branch_protection::BranchProtectionStatus::Unreadable(detail) => {
                 format!("branch protection could not be verified (permissions): {detail}")
             }
-            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check (repository.required_checks.update) and force pushes disabled (repository.branch_protection.update with allow_force_pushes:false)".to_string(),
+            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check and force pushes disabled; the owner sets both on GitHub under Settings > Branches".to_string(),
         };
         return EligibilityDecision::NotReady(reason);
     }
@@ -7357,6 +7355,10 @@ pub struct MergedEvidenceReview {
     pub previous_fail_id: String,
     verdict_token_hash: String,
     pub outcome: MergedEvidenceReviewOutcome,
+    /// A later delivery passed its own review, so this one holds nothing. It
+    /// stays as the record of what was already judged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resolved: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -7516,6 +7518,7 @@ impl AutonomousIssueRecord {
     fn unresolved_merged_review(&self) -> Option<&MergedEvidenceReview> {
         self.merged_evidence_reviews.last().filter(|review| {
             review.outcome != MergedEvidenceReviewOutcome::Pass
+                && !review.resolved
                 && !(self.review_passed == Some(true)
                     && self.reviewed_sha.as_deref() != Some(review.reviewed_sha.as_str()))
         })
@@ -9756,6 +9759,7 @@ impl IssueMonitorState {
             newly_certified_issues: BTreeSet::new(),
             closure_held: BTreeSet::new(),
             autonomous_mode: false,
+            start_gate: IssueStartGate::default(),
             auto_close_merged_issues: None,
             merged_issue_settlements: HistoryIndex::default(),
             stop_deadline_ms: None,
@@ -9951,6 +9955,7 @@ impl IssueMonitorState {
         state.refresh_merged_issue_projection();
         state.closure_records = (&prefs.closure_records).into();
         state.autonomous_mode = prefs.autonomous_mode;
+        state.start_gate = prefs.start_gate;
         state.auto_close_merged_issues = prefs.auto_close_merged_issues;
         state.merged_issue_settlements = (&prefs.merged_issue_settlements).into();
         state.stop_deadline_ms = prefs.stop_deadline_ms;
@@ -10130,6 +10135,7 @@ impl IssueMonitorState {
             completion_records: self.completion_records.stored(),
             closure_records: self.closure_records.stored(),
             autonomous_mode: self.autonomous_mode,
+            start_gate: self.start_gate.clone(),
             auto_close_merged_issues: self.auto_close_merged_issues,
             merged_issue_settlements: self.merged_issue_settlements.stored(),
             stop_deadline_ms: self.stop_deadline_ms,
@@ -11040,15 +11046,16 @@ impl IssueMonitorState {
         let Some(mut record) = self.autonomous_records.remove(&issue_number) else {
             return;
         };
-        if record.unresolved_merged_review().is_none()
-            && record
-                .merged_evidence_reviews
-                .last()
-                .is_some_and(|review| review.outcome != MergedEvidenceReviewOutcome::Pass)
-        {
+        if record.unresolved_merged_review().is_none() {
             // A later delivery passed. Without its verdict, which this reset
             // drops, the old failure would veto the Issue again.
-            record.merged_evidence_reviews.clear();
+            if let Some(review) = record
+                .merged_evidence_reviews
+                .last_mut()
+                .filter(|review| review.outcome != MergedEvidenceReviewOutcome::Pass)
+            {
+                review.resolved = true;
+            }
         }
         record.end_merged_evidence_review(MergedEvidenceReviewOutcome::Interrupted);
         let mut wait_control = record.wait_control;
@@ -11428,7 +11435,7 @@ impl IssueMonitorState {
             if self
                 .shared_prefs(prefs)
                 .select_auto_launch_profile(issue_number, is_spec, None, |pool| {
-                    select_launch_profile(pool, &holds, &[], None, now)
+                    select_launch_profile(pool, &holds, None, now)
                 })
                 .is_none()
             {
@@ -11438,7 +11445,7 @@ impl IssueMonitorState {
             let pool = self
                 .shared_prefs(prefs)
                 .registered_launch_profiles_for_issue(issue_number);
-            if select_launch_profile(&pool, &self.provider_quota_holds, &[], None, now)
+            if select_launch_profile(&pool, &self.provider_quota_holds, None, now)
                 .selected
                 .is_none()
             {
@@ -13733,6 +13740,8 @@ impl IssueMonitorState {
         }
         self.launch_usage_threshold_percent = disk.launch_usage_threshold_percent;
         self.autonomous_mode = disk.autonomous_mode;
+        // Written only by the first open, the author check and the user's answer.
+        self.start_gate = disk.start_gate.clone();
         // Issue #4037: the drain is raised and cleared through controls that
         // commit to disk, so disk owns it like the other config switches.
         self.update_drain = disk.update_drain.clone();
@@ -14236,7 +14245,7 @@ impl IssueMonitorState {
         } else {
             reason.push_str(&format!(" held until {reset_at}"));
         }
-        let selection = select_launch_profile(&self.launch_profiles, &holds, &[], None, now);
+        let selection = select_launch_profile(&self.launch_profiles, &holds, None, now);
         let selected = selection
             .selected
             .and_then(|index| Some((index, self.launch_profiles.get(index)?)));
@@ -14275,9 +14284,8 @@ impl IssueMonitorState {
     ) -> Option<crate::cli::permission_readiness::PermissionReadinessRecord> {
         let now_instant = parse_rfc3339_utc(now)?;
         let holds = self.admission_provider_quota_holds(now_instant);
-        let select = |pool: &[IssueMonitorLaunchProfile]| {
-            select_launch_profile(pool, &holds, &[], None, now)
-        };
+        let select =
+            |pool: &[IssueMonitorLaunchProfile]| select_launch_profile(pool, &holds, None, now);
         let automatic = if self.launch_auto {
             let is_spec = self
                 .inbox_item(issue_number)
@@ -14290,14 +14298,7 @@ impl IssueMonitorState {
                     })
                 });
             self.prefs()
-                .select_auto_launch_profile(issue_number, is_spec, None, |pool| {
-                    let work_tags = vec![if is_spec {
-                        "kind:spec".to_string()
-                    } else {
-                        "kind:issue".to_string()
-                    }];
-                    select_launch_profile(pool, &holds, &work_tags, None, now)
-                })
+                .select_auto_launch_profile(issue_number, is_spec, None, select)
         } else {
             None
         };
@@ -15061,7 +15062,7 @@ impl IssueMonitorState {
                     Ok(index) if audit[index].outcome == MergedEvidenceReviewOutcome::Pending => {
                         audit[index] = review
                     }
-                    Ok(_) => {}
+                    Ok(index) => audit[index].resolved |= review.resolved,
                     Err(index) => audit.insert(index, review),
                 }
             }
@@ -16652,6 +16653,20 @@ impl IssueMonitorState {
         }
     }
 
+    /// The inbox with the waits for an assignment named, as the PM is woken by
+    /// them. The stored rows do not carry that reason.
+    pub fn inbox_with_assignment_waits(&self) -> Vec<IssueMonitorInboxItem> {
+        let mut rows = self.inbox.clone();
+        for item in &mut rows {
+            if item.state == MonitorInboxState::Queued && item.exclusion_reason.is_none() {
+                item.exclusion_reason = self
+                    .assignment_wait(item.issue.number)
+                    .map(|wait| wait.describe());
+            }
+        }
+        rows
+    }
+
     /// Read-only projection; dependency waits preserve stored queue membership.
     pub fn inbox_view_at(&self, now: &str) -> Vec<IssueMonitorInboxItem> {
         let prefs = SharedPrefs::new();
@@ -17838,15 +17853,12 @@ impl IssueMonitorState {
                             })
                         {
                             item.exclusion_reason.clone().or_else(|| {
-                                issue_monitor_candidate_exclusion(
-                                    &item.issue,
-                                    self.source_repository,
-                                )
-                                .map(|(_, reason)| reason)
-                                .or_else(|| {
-                                    (!self.allows_issue_labels(&item.issue))
-                                        .then(|| "excluded by allowed labels".to_string())
-                                })
+                                self.candidate_exclusion(&item.issue)
+                                    .map(|(_, reason)| reason)
+                                    .or_else(|| {
+                                        (!self.allows_issue_labels(&item.issue))
+                                            .then(|| "excluded by allowed labels".to_string())
+                                    })
                             })
                         } else {
                             item.exclusion_reason.clone()
@@ -18881,8 +18893,10 @@ impl IssueMonitorState {
     }
 
     /// Read which of the Issues waiting for certification the PM has fully
-    /// certified, so their recorded delivery settles again.
+    /// certified, so their recorded delivery settles again. One that only its
+    /// merged CI keeps open is tried again every ten minutes.
     pub(crate) fn refresh_newly_certified_issues(&mut self, project_root: &Path) {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         self.newly_certified_issues = self
             .inbox
             .iter()
@@ -18891,15 +18905,37 @@ impl IssueMonitorState {
                 let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
                     item.issue.body.as_deref().unwrap_or(""),
                 );
+                let number = item.issue.number;
+                let is_spec = item.issue.is_spec();
                 crate::issue_monitor_settlement::outstanding_criteria(
                     project_root,
-                    item.issue.number,
+                    number,
                     &criteria,
+                    is_spec,
                 )
                 .is_empty()
+                    || (self.settled_ten_minutes_ago(number, now)
+                        && crate::issue_monitor_settlement::awaits_merged_ci(
+                            project_root,
+                            number,
+                            &criteria,
+                            is_spec,
+                            now,
+                        ))
             })
             .map(|item| item.issue.number)
             .collect();
+    }
+
+    fn settled_ten_minutes_ago(
+        &self,
+        issue_number: u64,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> bool {
+        self.merged_issue_settlements
+            .get(&issue_number)
+            .and_then(|settlement| parse_rfc3339_utc(&settlement.settled_at))
+            .is_some_and(|settled| now.whole_seconds_since(settled) >= 10 * 60)
     }
 
     /// Keep a delivered Issue out of the launch queue while it waits for the
@@ -19260,7 +19296,9 @@ impl IssueMonitorState {
     }
 
     pub fn effect_attempt_is_ready(&self, effect: &PendingIssueMonitorEffect, now: &str) -> bool {
-        if self.claim_effect_is_blocked_by_admission(&effect.payload) {
+        // A hold that began after the claim was planned ends by itself, so it
+        // is judged at this attempt and not at the time in the claim.
+        if self.claim_effect_is_blocked_by_admission(&effect.payload, Some(now)) {
             return false;
         }
         // #8121: a committed journal can be recovered before a scan has
@@ -19527,11 +19565,17 @@ impl IssueMonitorState {
         }
     }
 
-    fn claim_effect_is_blocked_by_admission(&self, payload: &IssueMonitorEffectPayload) -> bool {
+    /// `at` is the time of the attempt; a claim only now being planned carries
+    /// its own.
+    fn claim_effect_is_blocked_by_admission(
+        &self,
+        payload: &IssueMonitorEffectPayload,
+        at: Option<&str>,
+    ) -> bool {
         matches!(
             payload,
             IssueMonitorEffectPayload::AcquireClaim { issue_number, heartbeat_at, .. }
-                if self.launch_admission_is_held_at(heartbeat_at)
+                if self.launch_admission_is_held_at(at.unwrap_or(heartbeat_at))
                     || self.cancelled_claim_awaits_runtime(*issue_number)
                     || self.nominated_launch_holds_issue(*issue_number)
                     || self.delivered_verification_launch_held(*issue_number)
@@ -19548,7 +19592,7 @@ impl IssueMonitorState {
         if effect.effect_id.is_empty()
             || effect.state != IssueMonitorEffectState::Prepared
             || effect.authority_epoch != self.effect_authority_epoch
-            || self.claim_effect_is_blocked_by_admission(&effect.payload)
+            || self.claim_effect_is_blocked_by_admission(&effect.payload, None)
             || self.settlement_overridden_by_operator(&effect.payload)
             || (matches!(
                 &effect.payload,
@@ -19592,7 +19636,7 @@ impl IssueMonitorState {
     ) -> Option<IssueMonitorEffectAttemptKey> {
         let effect_id = effect_id.into();
         if effect_id.is_empty()
-            || self.claim_effect_is_blocked_by_admission(&payload)
+            || self.claim_effect_is_blocked_by_admission(&payload, None)
             || self.settlement_overridden_by_operator(&payload)
             || (matches!(&payload, IssueMonitorEffectPayload::RenewClaim { .. })
                 && !self.claim_renewal_is_current(&payload))
@@ -19613,11 +19657,20 @@ impl IssueMonitorState {
     }
 
     pub fn mark_pending_effect_attempting(&mut self, key: &IssueMonitorEffectAttemptKey) -> bool {
+        self.mark_pending_effect_attempting_at(key, None)
+    }
+
+    /// `now` is the time the attempt was found ready at.
+    pub fn mark_pending_effect_attempting_at(
+        &mut self,
+        key: &IssueMonitorEffectAttemptKey,
+        now: Option<&str>,
+    ) -> bool {
         if self
             .pending_effects
             .iter()
             .find(|effect| effect_matches_key(effect, key))
-            .is_some_and(|effect| self.claim_effect_is_blocked_by_admission(&effect.payload))
+            .is_some_and(|effect| self.claim_effect_is_blocked_by_admission(&effect.payload, now))
         {
             return false;
         }
@@ -20893,6 +20946,7 @@ impl IssueMonitorState {
             previous_fail_id,
             outcome: MergedEvidenceReviewOutcome::Pending,
             verdict_token_hash: format!("{:x}", Sha256::digest(verdict_token.as_bytes())),
+            resolved: false,
         };
         let issue_number = dispatch.issue_number;
         dispatch.merged_evidence = Some(MergedEvidenceReviewDispatch {
@@ -21253,6 +21307,7 @@ impl IssueMonitorState {
             return None;
         }
         self.apply_bound_review_verdict(issue_number, reviewed_sha, verdict_raw, true)
+            .map(|(passed, _)| passed)
     }
 
     pub(crate) fn apply_merged_evidence_review_verdict(
@@ -21273,14 +21328,20 @@ impl IssueMonitorState {
         }
         // A merged-evidence review exists to judge the external evidence, so
         // it defers nothing.
-        let passed =
+        let (passed, kept) =
             self.apply_bound_review_verdict(issue_number, reviewed_sha, verdict_raw, false)?;
         let record = self.autonomous_record_mut(issue_number);
-        record.end_merged_evidence_review(if passed {
+        let outcome = if !passed {
+            MergedEvidenceReviewOutcome::Fail
+        } else if kept {
             MergedEvidenceReviewOutcome::Pass
         } else {
-            MergedEvidenceReviewOutcome::Fail
-        });
+            // The certification has no proof to read, so the PM may ask for
+            // the same review again.
+            record.review_passed = None;
+            MergedEvidenceReviewOutcome::Interrupted
+        };
+        record.end_merged_evidence_review(outcome);
         // The source is already merged. Settlement consumes the new verdict;
         // there is no merge to arm or implementation to requeue. A failure
         // ends the decision on who does the work: the PM reads the findings
@@ -21296,13 +21357,14 @@ impl IssueMonitorState {
     }
 
     /// issue-completion-settlement FR-022: the merge clears this record, and
-    /// the certification that follows it still needs the verdict.
-    fn keep_passed_review(&self, issue_number: u64, reviewed_sha: &str, judged: &[String]) {
+    /// the certification that follows it still needs the verdict. `false` when
+    /// it could not be saved.
+    fn keep_passed_review(&self, issue_number: u64, reviewed_sha: &str, judged: &[String]) -> bool {
         let (Some(root), Some(record)) = (
             self.wait_project_root(),
             self.autonomous_record(issue_number),
         ) else {
-            return;
+            return true;
         };
         let criteria = record
             .acceptance_snapshot
@@ -21312,9 +21374,9 @@ impl IssueMonitorState {
             .cloned()
             .collect::<Vec<_>>();
         let Some(pr_number) = record.pr_number.filter(|_| !criteria.is_empty()) else {
-            return;
+            return true;
         };
-        if let Err(error) = crate::issue_monitor_settlement::record_passed_review(
+        let kept = crate::issue_monitor_settlement::record_passed_review(
             root,
             issue_number,
             crate::issue_monitor_settlement::PassedReview {
@@ -21322,18 +21384,21 @@ impl IssueMonitorState {
                 reviewed_sha: reviewed_sha.to_string(),
                 criteria,
             },
-        ) {
+        );
+        if let Err(error) = &kept {
             tracing::warn!(issue_number, %error, "the passed independent review was not saved");
         }
+        kept.is_ok()
     }
 
+    /// Whether the verdict passed, and whether its proof is saved.
     fn apply_bound_review_verdict(
         &mut self,
         issue_number: u64,
         reviewed_sha: &str,
         verdict_raw: &str,
         defer_external: bool,
-    ) -> Option<bool> {
+    ) -> Option<(bool, bool)> {
         let record = self.autonomous_records.get(&issue_number)?;
         // Reject a verdict that is not for the SHA we are reviewing.
         if record.reviewed_sha.as_deref() != Some(reviewed_sha) {
@@ -21383,10 +21448,8 @@ impl IssueMonitorState {
             findings,
             findings_only,
         );
-        if passed {
-            self.keep_passed_review(issue_number, reviewed_sha, &required);
-        }
-        Some(passed)
+        let kept = !passed || self.keep_passed_review(issue_number, reviewed_sha, &required);
+        Some((passed, kept))
     }
 
     /// SPEC #3200: transition Reviewing→Delivering once the strong gate passes
@@ -21614,7 +21677,7 @@ impl IssueMonitorState {
                         })
                     });
                 (matches!(
-                    issue_monitor_candidate_exclusion(&item.issue, self.source_repository),
+                    self.candidate_exclusion(&item.issue),
                     Some((
                         MonitorInboxState::NotReady | MonitorInboxState::SourceExcluded,
                         _
@@ -21678,7 +21741,8 @@ impl IssueMonitorState {
             self.label_excluded_issues.remove(&issue_number);
         }
         let mut existing = self.inbox_item(issue_number).cloned();
-        let exclusion = issue_monitor_candidate_exclusion(&issue, self.source_repository)
+        let exclusion = self
+            .candidate_exclusion(&issue)
             .or_else(|| self.grouping_exclusion(&issue))
             .or_else(|| {
                 (!allowed).then(|| {
@@ -23227,9 +23291,11 @@ impl IssueMonitorState {
     /// Explain why new work lacks trusted source evidence. Existing-pane ACKs
     /// are checked separately and do not authorize a new materializer or pane.
     pub fn launch_source_exclusion(&self, issue_number: u64) -> Option<String> {
+        if let Some(reason) = self.start_gate.first_order_exclusion() {
+            return Some(reason);
+        }
         match self.inbox_item(issue_number) {
-            Some(item) => issue_monitor_source_exclusion(&item.issue, self.source_repository)
-                .map(|(_, reason)| reason),
+            Some(item) => self.source_exclusion(&item.issue).map(|(_, reason)| reason),
             None if self.source_repository == IssueMonitorSourceRepository::Other => None,
             None => Some("Issue provenance unavailable; refresh required".to_string()),
         }
@@ -23242,6 +23308,7 @@ impl IssueMonitorState {
         issue: &IssueMonitorIssue,
     ) -> Option<(MonitorInboxState, String)> {
         issue_monitor_source_exclusion(issue, self.source_repository)
+            .or_else(|| self.outside_exclusion(issue))
     }
 
     /// The claim slots still open, paired with the ordered queue entries a
@@ -23896,7 +23963,7 @@ impl IssueMonitorState {
         if self
             .inbox_item(delivery.issue_number)
             .map_or(!self.allowed_labels.is_empty(), |item| {
-                issue_monitor_candidate_exclusion(&item.issue, self.source_repository).is_some()
+                self.candidate_exclusion(&item.issue).is_some()
                     || !self.allows_issue_labels(&item.issue)
             })
         {
@@ -28223,9 +28290,9 @@ impl IssueMonitorState {
         self.review_windows.remove(&issue_number);
         // Releasing an old launch does not waive the current candidate gate,
         // including when this fence is replayed after a prefs rebase.
-        let exclusion = self.inbox_item(issue_number).and_then(|item| {
-            issue_monitor_candidate_exclusion(&item.issue, self.source_repository)
-        });
+        let exclusion = self
+            .inbox_item(issue_number)
+            .and_then(|item| self.candidate_exclusion(&item.issue));
         // A block observed after requeue belongs to the new attempt. Only
         // another explicit release or the normal expiry check can lift it.
         let blocked = !revoke_claims
@@ -28322,6 +28389,19 @@ impl IssueMonitorState {
                 .insert(release.issue_number, release.clone());
             self.merge_requeue_audit(std::iter::once(release.clone()));
             self.apply_failure_release(release.issue_number, true);
+            // The release and the PM's resume count were written together. A
+            // person's resume sets the count back to zero the same way.
+            let saved = disk
+                .autonomous_records
+                .iter()
+                .find(|record| record.issue_number == release.issue_number);
+            if let Some((local, saved)) = self
+                .autonomous_records
+                .get_mut(&release.issue_number)
+                .zip(saved)
+            {
+                local.pm_resumes = saved.pm_resumes;
+            }
         }
         self.failure_release_version = observed.max(disk.failure_release_version);
     }
@@ -29753,7 +29833,7 @@ impl IssueMonitorState {
                     && issue.is_spec()
                     && Self::issue_completion_decision(issue) == IssueCompletionDecision::Incomplete
                     && self.allows_issue_labels(issue)
-                    && issue_monitor_candidate_exclusion(issue, self.source_repository).is_none()
+                    && self.candidate_exclusion(issue).is_none()
                     && {
                         let criteria = crate::issue_monitor_gate::classify_acceptance_criteria(
                             issue.body.as_deref().unwrap_or(""),
@@ -30530,7 +30610,7 @@ impl IssueMonitorState {
         };
         if item.issue.state != IssueMonitorIssueState::Open
             || !self.allows_issue_labels(&item.issue)
-            || issue_monitor_candidate_exclusion(&item.issue, self.source_repository).is_some()
+            || self.candidate_exclusion(&item.issue).is_some()
         {
             return;
         }
@@ -30830,7 +30910,7 @@ pub fn scan_issue_monitor_candidates(
         .filter(|issue| {
             issue.state == IssueMonitorIssueState::Open
                 && monitor.allows_issue_labels(issue)
-                && issue_monitor_candidate_exclusion(issue, monitor.source_repository).is_none()
+                && monitor.candidate_exclusion(issue).is_none()
                 && monitor.grouping_exclusion(issue).is_none()
                 && monitor.scan_dependency_exclusion(issue.number).is_none()
                 && !monitor
@@ -36125,7 +36205,6 @@ mod tests {
         let selected = select_launch_profile(
             &[profiles[0].clone(), test_launch_profile("claude")],
             &BTreeMap::from([("codex".into(), "2099-01-01T00:00:00Z".into())]),
-            &[],
             None,
             "2026-10-26T00:00:00Z",
         );
@@ -36448,6 +36527,51 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_attempt_goes_on_once_the_usage_limit_has_reset() {
+        let now = "2026-10-23T00:00:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            IssueMonitorConfig::default(),
+            IssueMonitorPrefs {
+                enabled: true,
+                launch_auto: true,
+                max_active_agents: 2,
+                max_active_agents_mode: IssueMonitorMaxActiveMode::Manual,
+                launch_tiers: vec![vec![test_launch_profile("claude")]],
+                ..Default::default()
+            },
+        );
+        monitor.set_gui_connected(true);
+        monitor.terminal_queue_push(&[42], "test", now);
+        monitor.record_candidate(issue(42));
+        monitor.record_candidate(issue(44));
+        monitor.complete_active_launch(44, "tab-1::agent-44");
+        assert_eq!(
+            monitor.prepare_claim_effects_with_probe("owner", now, 2, |_| false),
+            1
+        );
+        let prepared = monitor.pending_effects()[0].clone();
+        assert!(monitor.mark_pending_effect_attempting(&prepared.attempt_key()));
+        assert_eq!(
+            monitor.try_hold_provider_usage_limit(
+                44,
+                "tab-1::agent-44",
+                "claude",
+                "Claude quota exhausted",
+                Some("2026-10-24T00:00:00Z"),
+                None,
+                now,
+            ),
+            IssueMonitorProviderUsageLimitOutcome::Held
+        );
+        // Nobody knows whether the claim went through, so it stays to be read
+        // back. It takes a slot until then.
+        let attempting = monitor.pending_effects()[0].clone();
+        assert_eq!(attempting.state, IssueMonitorEffectState::Attempting);
+        assert!(!monitor.effect_attempt_is_ready(&attempting, now));
+        assert!(monitor.effect_attempt_is_ready(&attempting, "2026-10-24T00:01:00Z"));
+    }
+
+    #[test]
     fn auto_tiers_recheck_provider_availability_after_claim_acquisition() {
         let now = "2026-10-23T00:00:00Z";
         let mut prefs = IssueMonitorPrefs {
@@ -36579,7 +36703,7 @@ mod tests {
             let selected = monitor
                 .prefs()
                 .select_auto_launch_profile(42, false, None, |pool| {
-                    select_launch_profile(pool, &BTreeMap::new(), &[], None, "2026-09-29T00:00:00Z")
+                    select_launch_profile(pool, &BTreeMap::new(), None, "2026-09-29T00:00:00Z")
                 })
                 .unwrap();
             assert_eq!(selected.tier, expected_tier);
@@ -36634,7 +36758,7 @@ mod tests {
         let choose = |prefs: IssueMonitorPrefs| {
             prefs
                 .select_auto_launch_profile(42, false, None, |pool| {
-                    select_launch_profile(pool, &BTreeMap::new(), &[], None, "2026-09-29T00:00:00Z")
+                    select_launch_profile(pool, &BTreeMap::new(), None, "2026-09-29T00:00:00Z")
                 })
                 .unwrap()
         };
@@ -36717,7 +36841,7 @@ mod tests {
         let available = vec!["codex".to_string(), "claude".to_string()];
         let holds = BTreeMap::from([("codex".to_string(), "2026-09-30T00:00:00Z".to_string())]);
         let select = |pool: &[IssueMonitorLaunchProfile]| {
-            select_launch_profile(pool, &holds, &[], None, "2026-09-29T00:00:00Z")
+            select_launch_profile(pool, &holds, None, "2026-09-29T00:00:00Z")
         };
         let choice = prefs
             .select_auto_launch_profile(42, false, Some(&available), select)
@@ -36744,7 +36868,7 @@ mod tests {
         );
         let choice = roundtrip
             .select_auto_launch_profile(42, false, None, |pool| {
-                select_launch_profile(pool, &BTreeMap::new(), &[], None, "2026-09-29T00:00:00Z")
+                select_launch_profile(pool, &BTreeMap::new(), None, "2026-09-29T00:00:00Z")
             })
             .unwrap();
         assert_eq!(choice.tier, 1);
@@ -36839,13 +36963,13 @@ mod tests {
         let unsupported = test_launch_profile("openclaw");
         let hermes = test_launch_profile("hermes");
         let pool = vec![unsupported.clone(), hermes.clone()];
-        let selection = select_launch_profile(&pool, &BTreeMap::new(), &[], None, now);
+        let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
         // Issues #9054, #9072: these are never assigned Issue work.
         for agent in ["muse", "qwen", "zcode"] {
             let pool = [test_launch_profile(agent), hermes.clone()];
-            let selection = select_launch_profile(&pool, &BTreeMap::new(), &[], None, now);
+            let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
             assert_eq!(selection.selected, Some(1), "{agent}");
         }
 
@@ -36888,7 +37012,7 @@ mod tests {
         let now = "2026-08-22T03:00:00Z";
         let held = BTreeMap::from([("codex".to_string(), "2026-08-22T04:00:00Z".to_string())]);
 
-        let selection = select_launch_profile(&pool, &held, &[], None, now);
+        let selection = select_launch_profile(&pool, &held, None, now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("claude"));
         assert_eq!(selection.skipped.len(), 1);
         assert_eq!(selection.skipped[0].index, 0);
@@ -36896,7 +37020,7 @@ mod tests {
         assert!(selection.skipped[0].reason.contains("04:00"));
 
         let expired = BTreeMap::from([("codex".to_string(), "2026-08-22T02:00:00Z".to_string())]);
-        let selection = select_launch_profile(&pool, &expired, &[], None, now);
+        let selection = select_launch_profile(&pool, &expired, None, now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("codex"));
         assert!(selection.skipped.is_empty());
 
@@ -36906,7 +37030,7 @@ mod tests {
             "codex".to_string(),
             PROVIDER_QUOTA_UNKNOWN_RESET_AT.to_string(),
         )]);
-        let selection = select_launch_profile(&pool, &unknown, &[], None, now);
+        let selection = select_launch_profile(&pool, &unknown, None, now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("claude"));
         assert_eq!(selection.skipped[0].reason, "Held codex → reset unknown");
 
@@ -36914,69 +37038,48 @@ mod tests {
             ("codex".to_string(), "2026-08-22T04:00:00Z".to_string()),
             ("claude".to_string(), "2026-08-22T05:00:00Z".to_string()),
         ]);
-        let selection = select_launch_profile(&pool, &all_held, &[], None, now);
+        let selection = select_launch_profile(&pool, &all_held, None, now);
         assert_eq!(selection.selected, None);
         assert_eq!(selection.skipped.len(), 2);
 
-        let selection = select_launch_profile(&[], &BTreeMap::new(), &[], None, now);
+        let selection = select_launch_profile(&[], &BTreeMap::new(), None, now);
         assert_eq!(selection.selected, None);
         assert!(selection.skipped.is_empty());
     }
 
     #[test]
-    fn select_launch_profile_avoids_a_provider_softly_and_routes_by_work_tags() {
+    fn select_launch_profile_avoids_a_provider_softly() {
         let now = "2026-08-22T03:00:00Z";
         let pool = vec![test_launch_profile("codex"), test_launch_profile("claude")];
-        let selection = select_launch_profile(&pool, &BTreeMap::new(), &[], Some("codex"), now);
+        let selection = select_launch_profile(&pool, &BTreeMap::new(), Some("codex"), now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("claude"));
         let claude_held =
             BTreeMap::from([("claude".to_string(), "2026-08-22T04:00:00Z".to_string())]);
-        let selection = select_launch_profile(&pool, &claude_held, &[], Some("codex"), now);
+        let selection = select_launch_profile(&pool, &claude_held, Some("codex"), now);
         assert_eq!(
             selected_agent(&pool, &selection).as_deref(),
             Some("codex"),
             "avoid is a soft preference, not an exclusion"
         );
+    }
 
+    /// Issue #4777 AC-CAND2: "Prefer for" is retired. A saved value neither
+    /// fails to load nor changes which candidate starts.
+    #[test]
+    fn a_saved_prefer_for_does_not_change_the_choice() {
+        let now = "2026-08-22T03:00:00Z";
         let mut codex = test_launch_profile("codex");
-        codex.prefer_for = vec!["type:perf".to_string(), "type:fix".to_string()];
+        codex.prefer_for = vec!["type:perf".to_string(), "not a tag".to_string()];
         let mut claude = test_launch_profile("claude");
         claude.prefer_for = vec!["kind:spec".to_string()];
-        let grok = test_launch_profile("grok");
-        let pool = vec![codex, claude, grok];
-        let holds = BTreeMap::new();
-
-        let perf = vec!["type:perf".to_string(), "kind:issue".to_string()];
-        let selection = select_launch_profile(&pool, &holds, &perf, None, now);
+        let mut prefs = IssueMonitorPrefs::default();
+        prefs.set_launch_profile_pool(vec![codex, claude, test_launch_profile("grok")]);
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let loaded: IssueMonitorPrefs = serde_json::from_str(&saved).unwrap();
+        let pool = loaded.launch_profile_pool();
+        assert_eq!(pool, prefs.launch_profile_pool());
+        let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
         assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("codex"));
-
-        let spec = vec!["type:feat".to_string(), "kind:spec".to_string()];
-        let selection = select_launch_profile(&pool, &holds, &spec, None, now);
-        assert_eq!(selected_agent(&pool, &selection).as_deref(), Some("claude"));
-
-        let docs = vec!["type:docs".to_string(), "kind:issue".to_string()];
-        let selection = select_launch_profile(&pool, &holds, &docs, None, now);
-        assert_eq!(
-            selected_agent(&pool, &selection).as_deref(),
-            Some("grok"),
-            "a general candidate outranks mismatched ones"
-        );
-
-        let codex_held =
-            BTreeMap::from([("codex".to_string(), "2026-08-22T04:00:00Z".to_string())]);
-        let selection = select_launch_profile(&pool, &codex_held, &perf, None, now);
-        assert_eq!(
-            selected_agent(&pool, &selection).as_deref(),
-            Some("grok"),
-            "a preferred candidate never crosses its hold"
-        );
-
-        let selection = select_launch_profile(&pool, &holds, &[], None, now);
-        assert_eq!(
-            selected_agent(&pool, &selection).as_deref(),
-            Some("codex"),
-            "without work tags routing is off and pool order stands"
-        );
     }
 
     /// Issue #4249 AC-5 / T-124..T-127: `stall_reason` names the one gate
@@ -43741,6 +43844,36 @@ mod tests {
         assert_eq!(monitor.pm_resume_refusal(42), None);
     }
 
+    /// Issue #8526: the daemon holds its own copy of the record. It takes the
+    /// resume count together with the release, or its next save would erase it.
+    #[test]
+    fn issue_8526_the_daemon_takes_the_resume_count_with_the_release() {
+        let now = "2026-12-24T00:00:00Z";
+        let mut daemon = launched_monitor(42, "tab-1::agent-1");
+        daemon.set_autonomous_mode(true);
+        daemon.autonomous_tuning.max_attempts = 1;
+        let caller = |prefs: IssueMonitorPrefs| {
+            test_monitor_with_prefs(
+                IssueMonitorConfig::default(),
+                serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap(),
+            )
+        };
+        let resumes = |monitor: &IssueMonitorState| monitor.autonomous_records[&42].pm_resumes;
+        for expected in 1..=PM_RESUME_LIMIT {
+            daemon.record_autonomous_failure(42, "still failing", now);
+            let mut pm = caller(daemon.prefs());
+            pm.requeue_failed_issue_by_pm(42, "try again", now);
+            daemon.rebase_daemon_driver_prefs(&pm.prefs());
+            assert_eq!(resumes(&daemon), expected);
+        }
+        daemon.record_autonomous_failure(42, "still failing", now);
+        assert!(daemon.pm_resume_refusal(42).is_some());
+        let mut person = caller(daemon.prefs());
+        person.requeue_failed_issue(42, "the owner looked at it", now);
+        daemon.rebase_daemon_driver_prefs(&person.prefs());
+        assert_eq!(resumes(&daemon), 0);
+    }
+
     /// Issue #8526: with registered members, a failure of the work ends the
     /// assignment, and a fault of the host keeps it.
     #[test]
@@ -49550,6 +49683,7 @@ mod tests {
                 id: CommentId(9),
                 body: render_claim_comment(&claim),
                 updated_at: UpdatedAt::new("t1"),
+                origin: None,
             }],
         });
 
@@ -50810,14 +50944,14 @@ mod tests {
                     reason.contains("branch protection"),
                     "names branch protection: {reason}"
                 );
-                // Issue #7311: the reason names the checked conditions and the
-                // canonical operations that clear them, so the PM does not
-                // guess at unrelated protection fields.
+                // Issue #7311 / #8617: the reason names the checked conditions
+                // and where the owner clears them, so nobody guesses at
+                // unrelated protection fields.
                 for needle in [
                     "required status check",
                     "force pushes",
-                    "repository.required_checks.update",
-                    "repository.branch_protection.update",
+                    "owner",
+                    "Settings > Branches",
                 ] {
                     assert!(reason.contains(needle), "names {needle}: {reason}");
                 }
@@ -55687,6 +55821,20 @@ mod tests {
         assert_eq!(view.urgent_count, 1);
         assert_eq!(view.urgent_waiting_for_pm, vec![4]);
 
+        // A closed Issue no longer waits, though its label is never read again.
+        let mut closed = monitor.clone();
+        closed.record_closed(4, None);
+        assert!(closed
+            .urgent_queue_projection(&host)
+            .urgent_waiting_for_pm
+            .is_empty());
+        assert!(closed
+            .prefs()
+            .urgent_projection(&Default::default())
+            .urgent_waiting_for_pm
+            .iter()
+            .all(|number| *number != 4));
+
         monitor.terminal_queue_push(&[4], "project-manager", now);
         monitor.terminal_queue_move(4, 0, now);
         scan_issue_monitor_candidates(
@@ -55716,6 +55864,7 @@ mod tests {
         scan_issue_monitor_candidates(&mut monitor, &[issue(1), third], now);
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 3]);
         let status = serde_json::to_value(monitor.status_view()).unwrap();
+        assert_eq!(status["terminal_queue"][1]["priority"], "urgent");
         assert_eq!(status["terminal_queue"][1]["priority_reason"], "pm_demoted");
     }
 
@@ -58563,6 +58712,84 @@ mod tests {
             monitor.merged_issue_close_allowed(42),
             "the old failure does not come back"
         );
+        // It stays on record, so the same evidence is not judged again, and a
+        // daemon that still holds the unresolved one does not bring it back.
+        let audit = |monitor: &IssueMonitorState| {
+            let reviews = &monitor
+                .autonomous_record(42)
+                .unwrap()
+                .merged_evidence_reviews;
+            reviews.last().unwrap().clone()
+        };
+        assert_eq!(audit(&monitor).outcome, MergedEvidenceReviewOutcome::Fail);
+        assert!(monitor
+            .dispatch_merged_evidence_review(
+                dispatch(7, "aaa", &texts),
+                9,
+                "comment:1",
+                "again".into(),
+                now,
+            )
+            .is_err());
+        let mut disk = monitor.prefs();
+        for record in &mut disk.autonomous_records {
+            for review in &mut record.merged_evidence_reviews {
+                review.resolved = false;
+            }
+        }
+        monitor.rebase_daemon_driver_prefs(&disk);
+        assert!(monitor.merged_issue_close_allowed(42));
+    }
+
+    /// A passed verdict whose proof was not saved can be asked for again.
+    #[test]
+    fn an_unsaved_merged_review_is_not_used_up() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let now = "2026-09-01T00:01:00Z";
+        let mut monitor = test_monitor(IssueMonitorConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        monitor.set_wait_project_root(repo.path());
+        scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+        let mut dispatch = review_dispatch_for(42, 7);
+        dispatch.reviewed_sha = "aaa".into();
+        dispatch.criterion_texts = vec![("AC-1".into(), "saves".into())];
+        let verdict = r#"{"schema":"gwt-autonomous-review/v1","overall":"pass","criteria":[{"id":"AC-1","verdict":"pass"}]}"#;
+        // A file where the folder of the proofs belongs.
+        let proofs = crate::issue_monitor_prefs_path_for_repo_path(repo.path())
+            .with_file_name("issue-certifications");
+        std::fs::create_dir_all(proofs.parent().unwrap()).unwrap();
+        std::fs::write(&proofs, "").unwrap();
+        for (comment, saved) in [(1, false), (2, true)] {
+            if saved {
+                std::fs::remove_file(&proofs).unwrap();
+            }
+            monitor
+                .dispatch_merged_evidence_review(
+                    dispatch.clone(),
+                    comment,
+                    "comment:1",
+                    "token".into(),
+                    now,
+                )
+                .unwrap();
+            assert_eq!(
+                monitor.apply_merged_evidence_review_verdict(42, "aaa", "token", verdict),
+                Some(true)
+            );
+            assert_eq!(
+                crate::issue_monitor_settlement::passed_reviews(repo.path(), 42)
+                    .map(|reviews| reviews.len())
+                    .unwrap_or_default(),
+                usize::from(saved)
+            );
+        }
+        assert!(monitor
+            .dispatch_merged_evidence_review(dispatch, 3, "comment:2", "token".into(), now)
+            .is_err());
     }
 
     #[test]
@@ -60441,6 +60668,7 @@ mod tests {
                         handed_to: None,
                     }],
                     settled: false,
+                    completed: None,
                 },
             )
             .unwrap();
@@ -60450,7 +60678,7 @@ mod tests {
         certify("an older wording");
         assert!(propose(&mut monitor).is_empty(), "the criterion changed");
         certify("done");
-        retire_certification(repo.path(), 42);
+        retire_certification(repo.path(), 42, true);
         assert!(propose(&mut monitor).is_empty(), "already used once");
 
         certify("done");
@@ -60468,6 +60696,82 @@ mod tests {
             "closing the Issue launches nothing"
         );
         assert!(propose(&mut monitor).is_empty(), "proposed once");
+    }
+
+    /// FR-017: a merge whose required CI could not be confirmed is settled
+    /// again without the PM, but not at every scan, and not for ever.
+    #[test]
+    fn an_unconfirmed_merged_ci_is_read_again() {
+        use crate::issue_monitor_settlement::{
+            record_passed_review, save_certification, CertifiedCriterion, IssueCertification,
+            PassedReview,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let hours_ago = |hours: i64| {
+            let now = gwt_core::timestamp::UtcTimestamp::now().timestamp();
+            gwt_core::timestamp::UtcTimestamp::from_unix_seconds(now - hours * 60 * 60)
+                .unwrap()
+                .to_rfc3339_seconds()
+        };
+        let retried = |settled_at: &str, certified_at: &str, met: bool| {
+            let mut monitor = test_monitor(IssueMonitorConfig {
+                enabled: true,
+                ..IssueMonitorConfig::default()
+            });
+            monitor.set_autonomous_mode(true);
+            scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+            monitor.record_merged_issue_settlement(
+                42,
+                7,
+                Some("aaa".into()),
+                MergedIssueSettlementAction::AwaitClose {
+                    unmet: vec!["AC-1".into()],
+                },
+                settled_at,
+            );
+            save_certification(
+                repo.path(),
+                &IssueCertification {
+                    issue_number: 42,
+                    certified_by: "pm".into(),
+                    certified_at: certified_at.into(),
+                    criteria: vec![CertifiedCriterion {
+                        id: "AC-1".into(),
+                        text: "done".into(),
+                        met,
+                        evidence: "PR #7".into(),
+                        owner_approval: None,
+                        delivery: None,
+                        handed_to: None,
+                    }],
+                    settled: false,
+                    completed: None,
+                },
+            )
+            .unwrap();
+            monitor.refresh_newly_certified_issues(repo.path());
+            monitor.merged_issue_settlement_applies(42, &merged_delivery(7, "aaa", &hours_ago(3)))
+        };
+        assert!(
+            !retried(&hours_ago(1), &hours_ago(2), true),
+            "no review passed the criterion, so the CI is not what is missing"
+        );
+        record_passed_review(
+            repo.path(),
+            42,
+            PassedReview {
+                pr_number: 7,
+                reviewed_sha: "aaa".into(),
+                criteria: vec![("AC-1".into(), "done".into())],
+            },
+        )
+        .unwrap();
+        assert!(retried(&hours_ago(1), &hours_ago(2), true));
+        assert!(!retried(&hours_ago(0), &hours_ago(2), true), "just tried");
+        assert!(!retried(&hours_ago(1), &hours_ago(25), true), "given up");
+        assert!(!retried(&hours_ago(1), &hours_ago(2), false), "not met");
     }
 
     #[test]

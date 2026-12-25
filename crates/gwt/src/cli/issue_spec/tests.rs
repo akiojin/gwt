@@ -921,7 +921,7 @@ fn spec_lint_reports_missing_references_and_orphan_parts() {
     snapshot.comments = vec![CommentSnapshot {
         id: CommentId(333),
         body: "<!-- artifact:tasks BEGIN part=1/2 -->\nrecovered task\n<!-- artifact:tasks END part=1/2 -->".into(),
-        updated_at: UpdatedAt::new("orphan"),
+        updated_at: UpdatedAt::new("orphan"), origin: None,
     }];
     fixture.env.client.seed(snapshot);
 

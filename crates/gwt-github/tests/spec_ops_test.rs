@@ -35,6 +35,7 @@ fn legacy_artifact_plan_reads_and_edits_through_canonical_sections() {
                 "<!-- GWT_SPEC_ARTIFACT:doc:{name}.md -->\r\ndoc:{name}.md\r\n\r\n{content}"
             ),
             updated_at: UpdatedAt::new("legacy"),
+            origin: None,
         });
     }
     cache.write_snapshot(&snapshot).unwrap();
@@ -108,7 +109,7 @@ fn repair_broken_spec_and_tasks_restores_diagnosis_and_editing() {
     snapshot.comments.push(CommentSnapshot {
         id: CommentId(7),
         body: "<!-- artifact:tasks BEGIN -->\n<!-- artifact:tasks BEGIN -->\ntasks\n<!-- artifact:tasks END -->\n<!-- artifact:tasks END -->\n".into(),
-        updated_at: UpdatedAt::new("broken"),
+        updated_at: UpdatedAt::new("broken"), origin: None,
     });
     client.seed(snapshot);
     let ops = SpecOps::new(client, cache);

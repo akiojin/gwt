@@ -4933,6 +4933,15 @@ pub fn load_workspace_work_items(repo_path: &Path) -> Result<Option<WorkItemsPro
     load_workspace_work_items_from_path(&gwt_workspace_work_items_path_for_repo_path(repo_path))
 }
 
+/// [`load_workspace_work_items`] for a reader that does not change the Works.
+pub fn load_shared_workspace_work_items(
+    repo_path: &Path,
+) -> Result<Option<Arc<WorkItemsProjection>>> {
+    load_shared_workspace_work_items_from_path(&gwt_workspace_work_items_path_for_repo_path(
+        repo_path,
+    ))
+}
+
 fn classify_json_decode_error(context: &'static str, error: serde_json::Error) -> GwtError {
     let kind = match error.classify() {
         serde_json::error::Category::Syntax | serde_json::error::Category::Eof => {
@@ -7649,13 +7658,39 @@ fn append_workspace_journal_entries_if_missing(
     Ok(())
 }
 
-fn append_workspace_work_events_if_missing(path: &Path, events: &[WorkEvent]) -> Result<()> {
+pub(super) fn append_workspace_work_events_if_missing(
+    path: &Path,
+    events: &[WorkEvent],
+) -> Result<()> {
     let mut seen = existing_jsonl_ids(path)?;
     let missing = events
         .iter()
         .filter(|event| seen.insert(event.id.clone()))
         .cloned()
         .collect::<Vec<_>>();
+    append_workspace_work_events_to_path(path, &missing)
+}
+
+/// Append each event the log does not hold in exactly this form. Copies of one
+/// event may name different checkouts, and a rebuild reads all of them.
+pub(super) fn append_workspace_work_event_copies_if_missing(
+    path: &Path,
+    events: &[WorkEvent],
+) -> Result<()> {
+    repair_jsonl_tail(path)?;
+    let held = read_machine_local_workspace_work_events_from_path_read_only(path)?;
+    let mut copies: HashMap<&str, Vec<&WorkEvent>> = HashMap::new();
+    for event in &held {
+        copies.entry(&event.id).or_default().push(event);
+    }
+    let mut missing = Vec::new();
+    for event in events {
+        let copies = copies.entry(&event.id).or_default();
+        if !copies.contains(&event) {
+            copies.push(event);
+            missing.push(event.clone());
+        }
+    }
     append_workspace_work_events_to_path(path, &missing)
 }
 
@@ -9482,13 +9517,13 @@ fn recover_unprojected_workspace_work_events_locked(
 ///
 /// 1. Each WorkItem in `work_items.json`: at least one
 ///    [`WorkspaceExecutionContainerRef`] whose `branch` starts with `"work/"`
-///    and whose `pr_state` matches `"merged"` case-insensitively.
+///    and whose `pr_state` matches `"merged"` case-insensitively, unless the
+///    Work was resumed after that merge was recorded.
 /// 2. The current Workspace projection at `current_path`: `git_details.branch`
 ///    starts with `"work/"`, `pr_state` matches `"merged"` case-insensitively,
-///    and `created_by_start_work` is true. This catches the case where an
-///    older gwtd version updated `current.json` after a PR merged but never
-///    emitted a corresponding Done event, which would otherwise leave the
-///    WorkItem stuck outside the Completed column.
+///    and `created_by_start_work` is true. This only speaks for a Work that
+///    `work_items.json` does not hold; a recorded Work is judged by source 1,
+///    because the shared Git details may describe another Work's branch.
 ///
 /// Emission is delegated to [`emit_workspace_done_event_if_absent_paths`] so
 /// repeated invocations are idempotent. Returns the number of WorkItems that
@@ -9501,8 +9536,15 @@ pub fn retroactive_auto_done_scan_paths(
     now: UtcTimestamp,
 ) -> Result<usize> {
     let mut emitted = 0;
+    let mut recorded = HashSet::new();
 
     if let Some(work_items_projection) = load_workspace_work_items_from_path(work_items_path)? {
+        recorded.extend(
+            work_items_projection
+                .work_items
+                .iter()
+                .map(|item| item.id.clone()),
+        );
         let candidates: Vec<String> = work_items_projection
             .work_items
             .iter()
@@ -9523,7 +9565,9 @@ pub fn retroactive_auto_done_scan_paths(
     }
 
     if let Some(current) = load_workspace_projection_from_path(current_path)? {
-        if workspace_projection_is_eligible_for_auto_done(&current) {
+        if !recorded.contains(&current.id)
+            && workspace_projection_is_eligible_for_auto_done(&current)
+        {
             let mut event = WorkEvent::new(WorkEventKind::Done, &current.id, now);
             event.status_category = Some(WorkspaceStatusCategory::Done);
             if emit_workspace_terminal_event_if_absent_paths_inner(
@@ -9736,11 +9780,44 @@ fn work_item_is_eligible_for_auto_done(item: &WorkItem) -> bool {
             .branch
             .as_deref()
             .is_some_and(|branch| branch.starts_with("work/"));
-        let pr_state_merged = container
-            .pr_state
-            .as_deref()
-            .is_some_and(|state| state.eq_ignore_ascii_case("merged"));
-        branch_starts_with_work && pr_state_merged
+        branch_starts_with_work
+            && container_pr_is_merged(container)
+            && !work_item_continued_after_merge(item, container)
+    })
+}
+
+fn container_pr_is_merged(container: &WorkspaceExecutionContainerRef) -> bool {
+    container
+        .pr_state
+        .as_deref()
+        .is_some_and(|state| state.eq_ignore_ascii_case("merged"))
+}
+
+/// The container keeps its merged PR after `workspace.reopen`, so the merge
+/// alone cannot close a Work again. The history may no longer hold the merge;
+/// then it cannot prove that nothing followed it. Eventless legacy rows have
+/// no history to ask.
+fn work_item_continued_after_merge(
+    item: &WorkItem,
+    merged: &WorkspaceExecutionContainerRef,
+) -> bool {
+    if item.events.is_empty() {
+        return false;
+    }
+    let recorded_at = item.events.iter().position(|event| {
+        event.execution_container.as_ref().is_some_and(|container| {
+            container_pr_is_merged(container)
+                && container.pr_number == merged.pr_number
+                && workspace_execution_container_same(container, merged)
+        })
+    });
+    recorded_at.is_none_or(|index| {
+        item.events[index + 1..].iter().any(|event| {
+            event.kind == WorkEventKind::Resume
+                && event
+                    .status_category
+                    .is_some_and(|status| status != WorkspaceStatusCategory::Done)
+        })
     })
 }
 
@@ -9762,7 +9839,8 @@ fn workspace_projection_is_eligible_for_auto_done(projection: &WorkspaceProjecti
 /// SPEC-2359 US-37 / FR-118: Emit a Done WorkEvent for the Workspace
 /// WorkItem currently associated with `branch`. The function loads the current
 /// projection at `current_path` and emits Done iff
-/// `projection.git_details.branch` matches `branch`. Used by user-confirmed
+/// `projection.git_details.branch` matches `branch` and the Work is not
+/// recorded on other branches only. Used by user-confirmed
 /// cleanup to mark the matching Workspace as completed after worktree/branch
 /// deletion succeeds. Idempotent per `work_item_id` via
 /// [`emit_workspace_done_event_if_absent_paths`].
@@ -9782,6 +9860,27 @@ pub fn emit_workspace_done_event_for_branch_paths(
         .and_then(|details| details.branch.as_deref())
         .is_some_and(|stored_branch| stored_branch == branch);
     if !matches {
+        return Ok(false);
+    }
+    // The Git details are shared per repository and may still name the branch
+    // of the Work that was current before this one.
+    let recorded_elsewhere = load_workspace_work_items_from_path(work_items_path)?
+        .and_then(|works| {
+            works
+                .work_items
+                .into_iter()
+                .find(|item| item.id == projection.id)
+        })
+        .is_some_and(|item| {
+            let mut recorded = item
+                .execution_containers
+                .iter()
+                .filter_map(|container| container.branch.as_deref())
+                .peekable();
+            recorded.peek().is_some()
+                && !recorded.any(|known| super::identity::same_work_branch(known, branch))
+        });
+    if recorded_elsewhere {
         return Ok(false);
     }
     emit_workspace_done_event_if_absent_paths(work_items_path, events_path, &projection.id, now)
@@ -10304,7 +10403,7 @@ fn read_workspace_work_event_shard_records_from_dir(
 
     let mut records = Vec::new();
     for path in paths {
-        if is_workspace_work_event_writer_temp_residue(&path) {
+        if is_ignorable_workspace_work_event_entry(&path) {
             if fs::symlink_metadata(&path)?.file_type().is_file() {
                 continue;
             }
@@ -10348,7 +10447,7 @@ fn read_workspace_work_event_shard_records_from_dir(
             .collect::<std::io::Result<Vec<_>>>()?;
         bucket_paths.sort();
         for shard_path in bucket_paths {
-            if is_workspace_work_event_writer_temp_residue(&shard_path) {
+            if is_ignorable_workspace_work_event_entry(&shard_path) {
                 if fs::symlink_metadata(&shard_path)?.file_type().is_file() {
                     continue;
                 }
@@ -10454,10 +10553,14 @@ fn is_lowercase_sha256_hex(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn is_workspace_work_event_writer_temp_residue(path: &Path) -> bool {
+/// A writer's own temporary file, or a file manager's marker.
+fn is_ignorable_workspace_work_event_entry(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
+    if matches!(name, ".DS_Store" | "Thumbs.db") {
+        return true;
+    }
     let Some(rest) = name.strip_prefix('.') else {
         return false;
     };

@@ -17,6 +17,7 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { readLatestOwnActivity, readProcessState, startExactRelaunchFixture, writeFixtureNodeCommand, type ExactRelaunchInvocation } from "./_helpers/exact-relaunch";
 import { gotoLiveGwt, liveGwtProjectUrl, openLiveDedicatedPm, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { openWorks } from "./_helpers/works-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 type AgentWindow = { id: string; session_id: string; status: string; agent_id: string };
 type RosterMember = { agent_member_id: string; agent_id: string; name: string;
@@ -629,7 +630,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
     });
     const errors = capture(page), secondErrors = capture(secondPage);
     const theme = info.project.name.includes("light") ? "light" : "dark";
-    const openAgents = async (target: Page) => target.locator('.app-head [data-destination=agents]').click();
+    const openAgents = async (target: Page) => target.locator('[data-destination=agents]').click();
     let secondOwner: { pid: number; birth: number } | undefined;
     let secondWindow: AgentWindow | undefined;
     try {
@@ -742,7 +743,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
     try {
       await page.setViewportSize({ width: 400, height: 1000 });
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await page.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(page, '[data-destination=agents]');
       const before = await readRoster(page);
       expect(before.capacity).toBe(2);
       const legacyMember = before.members.find(member => member.name === legacyName)!;
@@ -837,14 +838,14 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await displayName.scrollIntoViewIfNeeded();
       await page.screenshot({ path: info.outputPath(`named-registration-${theme}.png`) });
       await page.reload();
-      await page.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(page, '[data-destination=agents]');
       expect((await readRoster(page)).members.find(value => value.agent_member_id === member.agent_member_id)).toEqual(member);
       // Leave the old page before intentionally stopping its server so its
       // reconnect loop does not create unrelated connection-refused errors.
       await page.goto("about:blank");
       const restarted = await fixture.restart();
       await gotoLiveGwt(page, restarted, { enableTestBridge: true });
-      await page.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(page, '[data-destination=agents]');
       const restored = await readRoster(page);
       expect(restored.members.find(value => value.name === legacyName)).toEqual(legacyMember);
       await expect(legacyRow.locator(".roster-state")).toHaveText("Waiting");
@@ -984,14 +985,14 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         }
       };
       await expectOnlyNewStores();
-      await page.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(page, '[data-destination=agents]');
       await readRoster(page);
       await surface.locator(`.roster-row[data-member-id="${memberId}"] h3`).click();
       await expect(surface.locator(".roster-current-config")).toHaveText(expected);
       await expect(surface.locator(".roster-member-id")).toHaveText(`Member ID: ${memberId}`);
       await expect(surface.locator(".roster-current-role")).toHaveText("Role: Implementation");
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(fixture.url, secondProjectKey), { enableTestBridge: true });
-      await secondPage.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(secondPage, '[data-destination=agents]');
       const secondSurface = secondPage.locator(".agents-surface:not(.agents-surface--preview)");
       const secondBefore = await readRoster(secondPage);
       expect(secondBefore.project_key).toBe(secondProjectKey);
@@ -1071,69 +1072,19 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       };
       await assertSaved();
       await assertSharedSaved();
-      const beforeTuningRoster = await readRoster(page);
-      const beforeCoreRevision = (beforeTuningRoster.members.find(value => value.agent_member_id === memberId) as any)?.saved_implementation_core_revision;
-      expect(beforeCoreRevision).toBeTruthy();
-      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       await expect(surface.locator(".roster-current-config")).toHaveText(expected);
-      await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "agents" } })));
-      const settings = page.locator('.workspace-window[data-preset="settings"] [data-settings-candidates]');
-      await expect(settings).toBeVisible();
-      await page.getByRole("button", { name: "Split view", exact: true }).click();
-      await page.getByRole("combobox", { name: "Right pane surface", exact: true }).selectOption("agents");
-      await surface.evaluate(node => { (window as any).__savedCandidateRoster = node; });
-      const beforeInlineSave = await cursor(page);
-      const candidate = settings.locator(`fieldset[data-agent-member-id="${memberId}"]`);
-      await expect(candidate.locator('[data-profile-field="model"], [data-profile-field="reasoning"]')).toHaveCount(0);
-      const reasoning = candidate.locator('[data-member-tuning-field="reasoning"]');
-      await expect(reasoning).toBeEnabled();
-      await expect(reasoning).toHaveValue("medium");
-      const requestCount = tuningRequests.length;
-      await reasoning.focus();
-      await expect(reasoning).toBeFocused();
-      await reasoning.fill("high");
-      await expect.poll(() => tuningRequests.length).toBe(requestCount + 1);
-      const tuningRequest = tuningRequests[requestCount];
-      expect(tuningRequest).toMatchObject({ kind: "agent_roster", project_key: firstProjectKey,
-        action: { kind: "set_tuning", member_id: memberId, model: savedCandidate.model, reasoning: "high", expected_core_revision: beforeCoreRevision } });
-      expect(typeof tuningRequest.request_id).toBe("string");
-      expect(tuningRequest.request_id).toBeTruthy();
-      const inlineReply = await page.waitForFunction(({ after, requestId }) => ((window as any).__gwtPlaywrightMessages || []).find((entry: any) =>
-        entry.sequence > after && entry.payload.request_id === requestId
-        && ["agent_roster", "agent_roster_error"].includes(entry.payload.kind))?.payload,
-      { after: beforeInlineSave, requestId: tuningRequest.request_id }).then(handle => handle.jsonValue());
-      expect(inlineReply.kind, inlineReply.message).toBe("agent_roster");
-      expect(inlineReply.roster.project_key).toBe(firstProjectKey);
-      expect(inlineReply.roster.error).toBeFalsy();
-      const tuned = inlineReply.roster.members.find((value: any) => value.agent_member_id === memberId);
-      expect(tuned.saved_implementation_core).toMatchObject({ agent_id: "codex", model: savedCandidate.model, reasoning: "high" });
-      expect(tuned.saved_implementation_core_revision).toBeTruthy();
-      expect(tuned.saved_implementation_core_revision).not.toBe(beforeCoreRevision);
-      // No manual read, host change or reload can mask a missing ACK invalidation.
-      await expect.poll(async () => (await readRoster(page)).members.find(value => value.agent_member_id === memberId)!.saved_manual_revision).not.toBe(savedRevision);
-      const retuned = (await readRoster(page)).members.find(value => value.agent_member_id === memberId)!;
-      expect(retuned.saved_manual_profile).toMatchObject({ reasoning: "high" });
-      savedRevision = retuned.saved_manual_revision!;
-      expect(savedRevision).toMatch(/^manual-profile-v1:[a-f0-9]{64}$/);
-      await expect(surface.locator(".roster-current-config")).toHaveText(expected);
-      expect(await surface.evaluate(node => node === (window as any).__savedCandidateRoster)).toBe(true);
-      savedCandidate.reasoning = "high";
-      await assertSharedSaved();
-      // Exercise the same saved core from Agents, through the actual writer.
       const detail = surface.locator(".roster-detail");
-      // Issue #7647: the ledger offers no tool, model or reasoning for an
-      // implementation member. Settings holds them for a pooled candidate.
-      const launchTuning = candidate;
+      // Issue #7647: no screen offers a tool, model or reasoning for an
+      // implementation member, so the catalog is exercised for the PM below.
       const checkCatalogRecovery = async (role: string) => {
-        const scope = role === "implementation" ? launchTuning : detail;
         const cache = join(fixture.home, ".codex/models_cache.json");
         await writeFile(cache, "{broken");
         let after = await cursor(page);
-        await scope.locator('[data-action="reload-tuning"]').click();
+        await detail.locator('[data-action="reload-tuning"]').click();
         await rosterAfter(page, after);
-        await expect(scope.locator('[data-model-catalog-status]')).toContainText("live Codex model catalog is unavailable");
+        await expect(detail.locator('[data-model-catalog-status]')).toContainText("live Codex model catalog is unavailable");
         await detail.screenshot({ path: info.outputPath(`catalog-${role}-unavailable-${theme}.png`) });
-        const input = scope.locator('[data-member-tuning-field="model"]');
+        const input = detail.locator('[data-member-tuning-field="model"]');
         const original = await input.inputValue(), writes = tuningRequests.length + pmProfileRequests.length;
         await input.evaluate(node => { (window as any).__catalogDraftInput = node; });
         await input.dispatchEvent("compositionstart");
@@ -1143,9 +1094,9 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
           supported_reasoning_levels: ["low", "medium", "high", "xhigh", "max", "ultra"].map(effort => ({ effort })),
         })) }));
         after = await cursor(page);
-        await scope.locator('[data-action="retry-model-catalog"]').click();
+        await detail.locator('[data-action="retry-model-catalog"]').click();
         await rosterAfter(page, after);
-        await expect(scope.locator('[data-model-catalog-status]')).toBeHidden();
+        await expect(detail.locator('[data-model-catalog-status]')).toBeHidden();
         await expect(input.locator('..').locator('datalist option[value="catalog-recovered-4777"]')).toHaveCount(1);
         expect(await input.evaluate(node => node === (window as any).__catalogDraftInput)).toBe(true);
         await expect(input).toHaveValue("未確定-model");
@@ -1157,57 +1108,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         await expect.poll(() => tuningRequests.length + pmProfileRequests.length).toBe(writes + 1);
         await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
       };
-      const agentReasoning = launchTuning.locator('[data-member-tuning-field="reasoning"]');
-      const requestsBeforeComposition = tuningRequests.length;
-      await agentReasoning.dispatchEvent("compositionstart");
-      await agentReasoning.fill("ultracode");
-      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-      expect(tuningRequests).toHaveLength(requestsBeforeComposition);
-      const beforeRefusal = await cursor(page);
-      await agentReasoning.dispatchEvent("compositionend");
-      await expect.poll(() => tuningRequests.length).toBe(requestsBeforeComposition + 1);
-      const refusedRequest = tuningRequests[requestsBeforeComposition];
-      expect(refusedRequest.action).toMatchObject({ member_id: memberId, reasoning: "ultracode",
-        expected_core_revision: tuned.saved_implementation_core_revision });
-      const refused = await page.waitForFunction(({ after, requestId }) => ((window as any).__gwtPlaywrightMessages || []).find((entry: any) =>
-        entry.sequence > after && entry.payload.request_id === requestId && entry.payload.kind === "agent_roster")?.payload.roster,
-      { after: beforeRefusal, requestId: refusedRequest.request_id }).then(handle => handle.jsonValue());
-      expect(refused.error).toContain("unsupported");
-      const unchanged = refused.members.find((value: any) => value.agent_member_id === memberId);
-      expect(unchanged.saved_implementation_core_revision).toBe(tuned.saved_implementation_core_revision);
-      expect(unchanged.saved_manual_revision).toBe(savedRevision);
-      await expect(agentReasoning).toHaveValue("ultracode");
-      await expect(detail.locator('[data-member-tuning-status]')).toContainText("unsupported");
-      await agentReasoning.fill("medium");
-      expect(tuningRequests).toHaveLength(requestsBeforeComposition + 1);
-      await detail.locator('[data-action="retry-tuning"]').click();
-      await expect.poll(() => tuningRequests.length).toBe(requestsBeforeComposition + 2);
-      await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-      await expect.poll(async () => (await readRoster(page)).members.find(value => value.agent_member_id === memberId)!.saved_manual_revision).not.toBe(savedRevision);
-      const retunedAgain = (await readRoster(page)).members.find(value => value.agent_member_id === memberId)!;
-      expect(retunedAgain.saved_manual_profile).toMatchObject({ reasoning: "medium" });
-      savedRevision = retunedAgain.saved_manual_revision!;
-      savedCandidate.reasoning = "medium";
-      await expect(surface.locator(".roster-current-config")).toHaveText(expected);
-      await assertSharedSaved();
-      // Issue #7647: the ledger no longer offers an implementation member a
-      // model, so its catalog recovery is exercised for the Project Manager below.
-      const agentModel = launchTuning.locator('[data-member-tuning-field="model"]');
-      const requestsBeforeCustom = tuningRequests.length;
-      await agentModel.fill("private-model-4777");
-      await expect.poll(() => tuningRequests.length).toBe(requestsBeforeCustom + 1);
-      const customRequest = tuningRequests[requestsBeforeCustom];
-      const custom = await page.waitForFunction(requestId => ((window as any).__gwtPlaywrightMessages || []).find((entry: any) =>
-        entry.payload.request_id === requestId && entry.payload.kind === "agent_roster")?.payload.roster,
-      customRequest.request_id).then(handle => handle.jsonValue());
-      expect(custom.error).toBeNull();
-      expect(custom.members.find((value: any) => value.agent_member_id === memberId).saved_manual_profile.model).toBe("private-model-4777");
-      await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-      await expect(launchTuning.locator('[data-model-unavailable]')).toContainText("an unlisted model may still be supported");
-      await agentModel.fill(savedCandidate.model);
-      await expect.poll(() => tuningRequests.length).toBe(requestsBeforeCustom + 2);
-      await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
-      await expect(surface.locator(".roster-current-config")).toHaveText(expected);
       const beforeSettings = await cursor(secondPage);
       await sendLiveGwtEvent(secondPage, { kind: "issue_monitor_configure_profile" });
       const openedSettings = await latestWizard(secondPage, beforeSettings, true);
@@ -1234,11 +1134,9 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await expect(settingsWizard.locator('.launch-range__tick[data-active="true"]')).toHaveAttribute("data-value", savedCandidate.reasoning);
       await secondPage.locator("#wizard-cancel-button").click();
       await expect(settingsWizard).not.toHaveClass(/open/);
-      await secondPage.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(secondPage, '[data-destination=agents]');
       await assertSharedSaved();
       expect(await savedSettings()).toEqual(beforeSelection);
-      await page.getByRole("button", { name: "Close split", exact: true }).click();
-      await page.locator('.app-head [data-destination=agents]').click();
       // Exercise the new fields while the exact original child is still alive.
       // Restore inherited settings before the pre-existing two-project assertions.
       const liveRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
@@ -1248,7 +1146,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const beforeLiveEdits = (await readRoster(page)).members.find(member => member.agent_member_id === memberId)!;
       const saveLiveField = async (field: string, value: string) => {
         const offset = tuningRequests.length;
-        await (["agent_id", "model", "reasoning"].includes(field) ? launchTuning : detail).locator(`[data-member-tuning-field="${field}"]`).selectOption(value);
+        await detail.locator(`[data-member-tuning-field="${field}"]`).selectOption(value);
         await expect.poll(() => tuningRequests.length).toBe(offset + 1);
         const request = tuningRequests[offset];
         const reply = await page.waitForFunction(id => ((window as any).__gwtPlaywrightMessages || []).find(entry =>
@@ -1257,7 +1155,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         expect(reply.error).toBeNull();
         const saved = reply.members.find(member => member.agent_member_id === memberId).saved_implementation_core;
         expect(saved[field]).toBe(value || null);
-        if (field === "agent_id") expect(saved).toMatchObject({ model: null, reasoning: null });
         await expect(detail.locator('[data-member-tuning-status]')).toHaveText("Saved");
         expect(await sessionRecord(fixture.home, launch.gwt_session_id)).toBe(liveRecord);
         expect(await readProcessState(launch.pid)).toEqual(liveBirth);
@@ -1286,11 +1183,11 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const afterSaveRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
       expect(tomlString(afterSaveRecord, "model")).toBe(facts.model);
       expect(tomlString(afterSaveRecord, "reasoning_level")).toBe(tomlString(record, "reasoning_level"));
-      await page.reload(); await page.locator('.app-head [data-destination=agents]').click();
+      await page.reload(); await chooseInNavigation(page, '[data-destination=agents]');
       await assertSaved(); await assertSharedSaved();
       await expect(surface.locator(".roster-current-config")).toHaveText(expected);
       await secondPage.reload();
-      await secondPage.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(secondPage, '[data-destination=agents]');
       await assertSharedSaved();
       await secondPage.setViewportSize({ width: 400, height: 1000 });
       expect(await secondSurface.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
@@ -1301,7 +1198,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: window.id, data: "GWT_FIXTURE_EXIT\r" });
       await expect.poll(async () => tomlString(await sessionRecord(fixture.home, launch.gwt_session_id), "status"),
         { timeout: 60_000 }).toBe("Stopped");
-      await page.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(page, '[data-destination=agents]');
       const before = await readRoster(page);
       const member = before.members.find(value => value.agent_member_id === memberId)!;
       expect(member.history.find(value => value.session_id === launch.gwt_session_id)).toMatchObject(facts);
@@ -1319,7 +1216,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(await sessionRecord(fixture.home, launch.gwt_session_id)).toBe(beforeRename);
       const assertHistory = async () => {
         await assertSaved();
-        await page.locator('.op-rail__surface[data-surface="agents"]').click();
+        await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
         const roster = await readRoster(page);
         const saved = roster.members.find(value => value.agent_member_id === memberId)!;
         expect(saved.name).toBe("Current renamed member");
@@ -1333,15 +1230,15 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       };
       await assertHistory();
       await assertSharedSaved();
-      await page.reload(); await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await page.reload(); await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
       await assertHistory();
       await page.goto("about:blank");
       await secondPage.goto("about:blank");
       const restarted = await fixture.restart();
       await gotoLiveGwt(page, liveGwtProjectUrl(restarted, firstProjectKey), { enableTestBridge: true });
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(restarted, secondProjectKey), { enableTestBridge: true });
-      await secondPage.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(secondPage, '[data-destination=agents]');
       await assertHistory();
       await assertSharedSaved();
       await expect(secondPage.locator("html")).toHaveAttribute("data-theme", theme);
@@ -1397,9 +1294,9 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const beforePmRead = await cursor(page);
       await readRoster(page);
       await pmStatus(page, firstProjectKey, beforePmRead, { configured_member_id: pmMemberId });
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
       await surface.locator('[data-tab="past"]').click();
-      await page.locator(".app-head [data-destination=agents]").click();
+      await chooseInNavigation(page, "[data-destination=agents]");
       await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
       await expect(detail.locator("[data-pm-badge]")).toHaveText("Configured Project Manager");
       await expect(detail).toContainText("Saved Project Manager profile");
@@ -1473,7 +1370,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await page.reload();
       await pmStatus(page, firstProjectKey, -1, { configured_member_id: pmMemberId, configured_model: "gpt-6.1-sol",
         loop_interval_secs_decimal: "90", paused: true, auto_start: false });
-      await page.locator(".app-head [data-destination=agents]").click();
+      await chooseInNavigation(page, "[data-destination=agents]");
       await expect(operations).toBeVisible();
       await expect(interval).toHaveValue("90");
       await expect(autoStart).not.toBeChecked();
@@ -1485,7 +1382,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(await pmSettings(pmSettingsPath)).toEqual(savedPm);
       await expectOnlyNewStores();
       await secondPage.reload();
-      await secondPage.locator('.app-head [data-destination=agents]').click();
+      await chooseInNavigation(secondPage, '[data-destination=agents]');
       await pmStatus(secondPage, secondProjectKey, -1, { configured_member_id: pmMemberId,
         configured_agent_id: "codex", configured_model: "gpt-6.1-sol",
         loop_interval_secs_decimal: "90", paused: secondStatusBefore.paused, auto_start: false });
@@ -1530,13 +1427,13 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const originalRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
       for (const key of ["agent_member_id", "agent_name", "model", "reasoning_level", "agent_session_id"])
         expect(tomlString(originalRecord, key)).toBe(tomlString(record, key));
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
       await assertHistory();
       await assertSharedSaved();
       expect(await pmSettings(secondPmSettingsPath)).toEqual(secondPmBefore);
       expect((await fixture.launches()).length).toBe(launchesBeforePm + 1);
       // A member's saved execution settings change future NEW launches, never the old conversation.
-      await page.locator(".app-head [data-destination=agents]").click();
+      await chooseInNavigation(page, "[data-destination=agents]");
       await surface.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       const beforeExecutionEdit = await readRoster(page);
       const beforeExecutionMember = beforeExecutionEdit.members.find(member => member.agent_member_id === memberId)!;
@@ -1573,7 +1470,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
         .toMatchObject({ agent_id: "claude", model: null, reasoning: null });
       expect(await sessionRecord(fixture.home, launch.gwt_session_id)).toBe(originalBytes);
       await saveExecution("runtime_target", "Docker", { runtime_target: "Docker" });
-      await page.reload(); await page.locator('.app-head [data-destination=agents]').click();
+      await page.reload(); await chooseInNavigation(page, '[data-destination=agents]');
       await surface.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       await expect(detail.locator('[data-member-tuning-field="agent_id"]')).toHaveValue("claude");
       await expect(detail.locator('[data-member-tuning-field="runtime_target"]')).toHaveValue("Docker");
@@ -1643,7 +1540,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(tomlString(resumedRecord, "model")).toBe(facts.model);
       expect(resumedRecord).toMatch(/^runtime_target\s*=\s*"Host"/m);
       expect(resumedRecord).toMatch(/^skip_permissions\s*=\s*true/m);
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
       await surface.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       expect((await readRoster(page)).members.find(member => member.agent_member_id === memberId)?.saved_implementation_core)
         .toEqual(executionMember.saved_implementation_core);
@@ -1745,8 +1642,8 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await openWorks(page);
       await expect(surface).toHaveCSS("--works-preview-lines", "3");
-      await page.locator('.op-rail__surface[data-surface="settings"]').click();
-      const setting = page.getByRole("spinbutton", { name: "Works output lines", exact: true });
+      await chooseInNavigation(page, '.op-rail__surface[data-surface="settings"]');
+      const setting = page.getByRole("spinbutton", { name: "Monitor output lines", exact: true });
       await expect(setting).toHaveValue("3");
       await setting.fill("10"); await setting.press("Tab");
       await expect(page.locator('[data-role="system-settings-status"]')).toContainText("Saved system settings");
@@ -2231,12 +2128,12 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       const images: { name: string; image: string }[] = [];
       for (const surface of ["pm", "agents", "works"]) {
         if (surface === "pm") {
-          await page.locator(".app-head [data-destination=agents]").click();
+          await chooseInNavigation(page, "[data-destination=agents]");
           await page.getByRole("button", { name: "Open PM terminal" }).click();
         } else if (surface === "works") {
           await openWorks(page);
         } else {
-          await page.locator(`.op-rail__surface[data-surface="${surface}"]`).click();
+          await chooseInNavigation(page, `.op-rail__surface[data-surface="${surface}"]`);
         }
         await expect(main).toHaveAttribute("data-surface", surface);
         if (surface === "pm") {
@@ -2463,7 +2360,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await expect(page.locator(`.works-full .works-terminal[data-window-id="${firstWindow.id}"] .xterm-helper-textarea`)).toBeVisible();
       await attachScreenshot(page, testInfo, `launched-${theme}`);
       const initialRoster = await checkMemberLinks(page, firstWindow, first.gwt_session_id!, "initial");
-      await page.locator(".app-head [data-destination=agents]").click();
+      await chooseInNavigation(page, "[data-destination=agents]");
       const registeredBefore = new Set(initialRoster.members.map(member => member.agent_member_id));
       await page.getByLabel("Name for new member", { exact: true }).fill("Relaunch helper");
       const beforeAdd = await cursor(page);
@@ -2688,7 +2585,7 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
       expect(await readFile(join(launch.cwd, match![1]), "utf8")).toBe(file.content);
       expect(afterRaw.subarray(beforeRaw.length)).toEqual(Buffer.from(`File: "${match![1]}"`, "utf8"));
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
       await openWorks(page);
       expect((await liveCodexWindow(page, session)).id).toBe(window.id);
       await page.reload();
