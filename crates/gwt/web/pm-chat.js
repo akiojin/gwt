@@ -1,3 +1,4 @@
+import { createLaunchOperationId } from './launch-pending-controller.js';
 import { createUiStateStore } from './ui-state-store.js';
 
 // Only adapt diagnostics from the request-task protocol. Titles, history,
@@ -340,7 +341,7 @@ export function createPmWindowModel() {
       || !String(evidence.title ?? '').trim() || !String(evidence.purpose ?? '').trim()
       || !Array.isArray(evidence.completion_conditions) || !evidence.completion_conditions.length
       || evidence.completion_conditions.some(value => !String(value ?? '').trim()))) return null;
-    const requestId = ++requestSequence, operationId = `task-${action}-${globalThis.crypto.randomUUID()}`;
+    const requestId = ++requestSequence, operationId = createLaunchOperationId(`task-${action}`);
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
       taskMutation: { action, key: selected.key, requestId, operationId, revision: selected.revision, status: 'pending', error: null },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));

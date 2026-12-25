@@ -185,7 +185,8 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__options .wizard-button { height: auto; min-height: 36px; max-width: 100%; white-space: normal; }
 
 .task-talk__terminal > p { flex: none; padding: var(--space-2) var(--space-4); }
-.task-talk__terminal .terminal-root { flex: 1; min-height: 0; }
+/* In a window the terminal lies over the whole body; here it is one row. */
+.task-talk__terminal .terminal-root { position: relative; inset: auto; flex: 1; min-height: 0; }
 
 .task-talk__composer {
   display: grid;

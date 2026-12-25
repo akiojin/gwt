@@ -1,4 +1,5 @@
 import { conversationHistory } from "./home-conversation.js";
+import { createLaunchOperationId } from "./launch-pending-controller.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 // The screen of one task: its conversation first, the raw terminal beside it.
@@ -206,7 +207,7 @@ function taskConversationView(state) {
   };
 }
 
-export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, makeId = () => crypto.randomUUID(), requestsAfter = 0, scheduleFrame } = {}) {
+export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
   const state = createUiStateStore(EMPTY, { scheduleFrame });
   const store = createUiStateStore(null, { scheduleFrame });
   // Requests this screen is still waiting for. A reply nobody waits for, such

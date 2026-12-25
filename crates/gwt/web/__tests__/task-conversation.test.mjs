@@ -209,6 +209,21 @@ test("text goes to a running agent's terminal, and is kept until it is known to 
   page.close();
 });
 
+test("text can be sent from a page opened over plain HTTP, where the browser makes no UUID", t => {
+  Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: undefined });
+  t.after(() => delete globalThis.crypto.randomUUID);
+  const page = screen(task([agent("a")]), { makeId: undefined });
+  page.history("a", [words("m1", "assistant", "Hello.", 1)]);
+  for (const text of ["One", "Two"]) {
+    page.model.actions.edit(text);
+    page.model.actions.submit();
+    page.model.receive({ kind: "pane_send_result", ok: true, request_id: page.last("pane_send_input").request_id });
+  }
+  assert.equal(page.model.store.read().composer.draft, "");
+  assert.equal(page.container.querySelectorAll("[data-sent]").length, 2);
+  page.close();
+});
+
 test("text to an ended agent continues it, and a refusal keeps the text", () => {
   const page = screen(task([agent("a", { running: false, state: "stopped" })]));
   page.history("a", [words("m1", "assistant", "Done.", 1)], { running: false, continuation: { available: true, keeps_conversation: false } });
