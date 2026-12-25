@@ -7976,7 +7976,7 @@ fn owner_monitor_fixture_with_prefs(
         issue,
         &serde_json::json!({"state": "OPEN", "updatedAt": now}).to_string(),
     );
-    assign_recommended_members(&root, &gwt_core::paths::gwt_sessions_dir());
+    start_queued_issues(&root, &gwt_core::paths::gwt_sessions_dir());
     let owner = owner_fixture_block_on(
         gwt::project_runtime::test_support::ProjectOwnerHarness::start_with_monitor_control_budget(
             &root,
@@ -8119,9 +8119,9 @@ fn owner_monitor_fresh_fixture(
     )
 }
 
-/// Issue #8526: decide each queued Issue's member as a PM does, so the owner
-/// fixtures reach the launch they exercise.
-fn assign_recommended_members(root: &Path, sessions: &Path) {
+/// Issue #8526: decide that each queued Issue starts, as a PM does, so the
+/// owner fixtures reach the launch they exercise.
+fn start_queued_issues(root: &Path, sessions: &Path) {
     use gwt::issue_monitor::{mutate_project_agent_schedule, AgentScheduleAction};
     let mut read =
         mutate_project_agent_schedule(root, sessions, AgentScheduleAction::Read).unwrap();
@@ -8131,7 +8131,7 @@ fn assign_recommended_members(root: &Path, sessions: &Path) {
             sessions,
             AgentScheduleAction::Assign {
                 issue_number: wait.issue_number,
-                member_id: wait.recommended_member_id.unwrap(),
+                member_id: String::new(),
                 settings: Default::default(),
                 expected_roster_revision: read.roster_revision,
                 expected_queue_revision: read.queue_revision.clone(),
@@ -9268,7 +9268,7 @@ fn start_monitor_relaunch_owner_with_monitor(
         &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
     )
     .unwrap();
-    assign_recommended_members(&fixture.project_root, &fixture.sessions_dir);
+    start_queued_issues(&fixture.project_root, &fixture.sessions_dir);
     let owner = Arc::new(
         owner_fixture_block_on(async {
             if with_monitor {

@@ -939,7 +939,10 @@ impl IssueMonitorPrefs {
         target > 0 && intent.source.assignment.issue_number != Some(target)
             && self.agent_roster.as_ref().is_some_and(|roster| roster.members.iter().any(|member| member.agent_member_id == intent.request.member_id && member.implementation_eligible() && member.assignment.as_ref().is_some_and(|assignment| assignment.host_id == host && assignment.project_key.as_deref().is_none_or(|key| self.agent_registry_project_key.as_deref() == Some(key)))))
             && self.agent_issue_schedule.validate().is_ok()
-            && self.agent_issue_schedule.reservations.iter().any(|reservation| reservation.host_id == host && reservation.agent_member_id == intent.request.member_id && reservation.issue_number == target)
+            && match self.agent_issue_schedule.reservations.iter().find(|reservation| reservation.issue_number == target) {
+                Some(reservation) => reservation.host_id == host && reservation.agent_member_id == intent.request.member_id,
+                None => self.queued_issue_is_decided(host, target),
+            }
             && self.terminal_queues.get(host).is_some_and(|queue| queue.entries.iter().filter(|entry| entry.number == target).count() == 1)
             && !self.pending_effects.iter().any(|effect| matches!(effect.payload, IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } if issue_number == target))
             && !self.launching_issues.iter().any(|entry| entry.issue_number == target)

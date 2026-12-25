@@ -1814,7 +1814,7 @@ fn run_fresh_monitor_startup_failures(failures: &[&str]) {
                 wait.contains("no member is assigned"),
                 "a startup fault is not the member's work failing: {wait}"
             );
-            assign_recommended_members(root, &gwt_core::paths::gwt_sessions_dir());
+            start_queued_issues(root, &gwt_core::paths::gwt_sessions_dir());
             let mut retry = owner_monitor_read(root, 2359);
             retry.synchronize_agent_issue_schedule(root).unwrap();
             assert_eq!(
