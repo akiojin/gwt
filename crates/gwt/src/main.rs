@@ -5841,6 +5841,7 @@ mod tests {
             project_picker: Default::default(),
             project_route: Default::default(),
             project_aggregates: Default::default(),
+            sent_side_list: None,
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             recent_projects: Vec::new(),
