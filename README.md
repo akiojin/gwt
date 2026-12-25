@@ -1719,8 +1719,9 @@ run `node scripts/audit-closed-acceptance.mjs OWNER/REPOSITORY` from this checko
 The read-only audit uses `gh` to fetch all closed-Issue pages and prints a JSON
 list with each Issue's number, URL, and unchecked criteria. It excludes pull
 requests and Issues closed as not planned. For comment-resident SPECs it reads
-the referenced `spec` comments, including split sections, and reports unreadable
-sections as errors rather than silently skipping them.
+the referenced `spec` comments, including split sections, and reports an
+unreadable section as that Issue's `error` instead of silently skipping it. The
+audit still covers the remaining Issues, then exits with a failure.
 
 Unattended lifecycle events (merge completed, retry scheduled, gate passed,
 needs-human escalations) surface as toasts and accumulate in a persistent,
