@@ -4602,6 +4602,10 @@ pub enum BackendEvent {
         measurement_enabled: bool,
         /// Zero keeps every record.
         measurement_retention_days: u32,
+        /// How many tasks run at once, once gwt has decided the first number.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worker_count: Option<usize>,
+        lower_when_busy: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },

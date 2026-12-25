@@ -1703,24 +1703,28 @@ impl RecoveredOwnerLedger {
         ledger: &AuthorityFileStamp,
         worktrees: &std::collections::BTreeMap<String, PathBuf>,
     ) -> bool {
-        RECOVERED_OWNER_LEDGERS
+        let mut verdicts = RECOVERED_OWNER_LEDGERS
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_mut(owner_dir)
-            .is_some_and(|recovered| {
-                let holds = recovered.ledger == *ledger
-                    && recovered
-                        .publication
-                        .as_ref()
-                        .is_none_or(|(worktree, files)| {
-                            worktrees.values().any(|known| known == worktree)
-                                && files.iter().all(AuthorityFileStamp::is_current)
-                        });
-                if holds {
-                    recovered.seen_at = std::time::Instant::now();
-                }
-                holds
-            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let holds = verdicts.get_mut(owner_dir).is_some_and(|recovered| {
+            let holds = recovered.ledger == *ledger
+                && recovered
+                    .publication
+                    .as_ref()
+                    .is_none_or(|(worktree, files)| {
+                        worktrees.values().any(|known| known == worktree)
+                            && files.iter().all(AuthorityFileStamp::is_current)
+                    });
+            if holds {
+                recovered.seen_at = std::time::Instant::now();
+            }
+            holds
+        });
+        if !holds {
+            // The age of a ledger that is gone must not let its owner rest.
+            verdicts.remove(owner_dir);
+        }
+        holds
     }
 }
 
@@ -24566,6 +24570,9 @@ mod tests {
         assert!(RecoveredOwnerLedger::rests(&resting, seen_at(&resting)));
         fs::write(&path, "changed").unwrap();
         assert!(!holds());
+        // The new ledger is looked at in every pass, whatever the age of the
+        // one before it.
+        assert!(!RecoveredOwnerLedger::rests(&resting, seen));
     }
 
     /// The periodic readers of a seat share one decoding of its ledger until
