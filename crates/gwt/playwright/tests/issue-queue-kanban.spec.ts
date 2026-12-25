@@ -820,18 +820,11 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(settings).toBeHidden();
   await chooseInNavigation(page, '#app-tools [data-surface="settings"]');
   await settings.locator('[data-settings-tab="issues"]').click();
-  const labels = controls.getByRole("group", { name: "Allowed labels", exact: true });
-  const bug = labels.getByRole("checkbox", { name: "bug", exact: true });
-  const draft = labels.getByRole("checkbox", { name: "draft", exact: true });
-  await bug.click();
-  await expect(bug).toBeEnabled();
-  await expect(bug).toBeChecked();
-  await draft.click();
-  await expect(draft).toBeEnabled();
+  await expect(controls).not.toContainText(/labels/i);
+  const autonomous = controls.getByRole("switch", { name: "Autonomous", exact: true });
+  await autonomous.focus();
   await confirm(page, [3, 4]);
-  await expect(bug).toBeChecked();
-  await expect(draft).toBeChecked();
-  await expect(draft).toBeFocused();
+  await expect(autonomous).toBeFocused();
   await page.setViewportSize({ width: 400, height: 900 });
   await chooseInNavigation(page, '.op-rail [data-surface="issues"]');
   await expect(issues).toBeVisible();
@@ -842,9 +835,6 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(settings).toBeVisible();
   await expect(settings.locator(".issue-bridge-root")).toHaveCount(0);
   await settings.locator('[data-settings-tab="issues"]').click();
-  await expect(bug).toBeChecked();
-  await expect(draft).toBeChecked();
-  const autonomous = controls.getByRole("switch", { name: "Autonomous", exact: true });
   await autonomous.scrollIntoViewIfNeeded();
   await expect(autonomous).toBeInViewport({ ratio: 1 });
   const settingsWidth = await settings.locator(".settings-body").evaluate(element => ({
@@ -2177,10 +2167,6 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
         else if(message.kind==="get_repository_labels") {
           this.emit({kind:"repository_labels",project_root:"/fixture",loaded:true,error:null,
             labels:[{name:"bug",color:"d73a4a"},{name:"draft",color:"0075ca"}]});
-        }
-        else if(message.kind==="set_issue_monitor_allowed_labels") {
-          status.allowed_labels=message.allowed_labels;
-          this.emit({kind:"issue_monitor_status",status});
         }
         else if(message.kind==="agent_roster") {
           this.emit({kind:"agent_roster",roster:{project_key:projectKey,revision:1,capacity:1,members:[

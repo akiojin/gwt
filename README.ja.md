@@ -1150,7 +1150,7 @@ Monitor はキュー内の位置を維持し、**Blocked by dependency** と未�
 状態、順番の件数、エージェントの枠は下の帯に、新しい作業が止まっている理由は Monitor に出ます。
 スイッチの On / Off はサーバーで確定した状態を示します。今の障害がある時だけ **Issues details** が出て、
 通知センターの詳細を開きます。**Issues settings** から **Settings → Project → This project** を開き、
-**How work runs** で、開始と停止、Autonomous、Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
+**How work runs** で、開始と停止、Autonomous を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 Issues と Settings は独立した面で、行き来しても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 メンバーは **Agent roster** で登録します。Project settings では名簿人数や機械上限を変更しません。
@@ -1194,18 +1194,10 @@ machine 上限を Auto に戻すには **Agent limit** の隣の **Auto** ボタ
 `max_active_last_change` は最後の明示的な設定変更の `changed_at` と
 `source`（`gui` / `json_operation`）を返し、自動計測による上限更新ではこの記録を保持します。
 
-**Settings → This project** の **Allowed labels** では、GitHub のラベル名と色を見ながら
-チェックボックスで複数選択できます。保存済みリストのいずれかに一致する Issue が対象になります。
-ラベル一覧はキャッシュされ、**Refresh labels** で再取得できます。取得に失敗するとエラーを表示し、
-保存済みの選択は保持します。GitHub 側で削除・改名された選択済みラベルには **Unavailable on GitHub**
-と表示され、チェックを外せます。Kanban カードは色付きラベルを最大3件と、残りの件数を `+N` で表示します。
-チップや件数にカーソルを合わせると、ラベルの正式名を確認できます。
-照合では大文字・小文字と前後の空白を区別しません。空のリストは全ラベルを許可し、従来の対象条件を
-維持します。変更は次の scan で反映され、実行中のエージェントは中止しません。
-自動化からは
-`issue.monitor.config.set` に `{"allowed_labels":["agent:mac"]}` を渡せます。
-`issue.monitor.status` は `allowed_labels`、`label_excluded_count`、
-`label_excluded_issues` を返します。
+ラベルは Issue の説明で、どの Issue を始めるかは決めません。前の版で保存したラベルの一覧は
+設定ファイルに残りますが、使いません。その一覧が止めていた Issue は、更新後の最初の scan で
+キューから外れるので、急に始まることはありません。Kanban カードは色付きラベルを最大3件と、
+残りの件数を `+N` で表示します。チップや件数にカーソルを合わせると、ラベルの正式名を確認できます。
 
 open な GitHub Issue は、PM か人が追加するまで Backlog に留まります。キューへの所属は Monitor の実行候補になる条件であり、
 準備状態・claim・同時実行数のチェックは引き続き適用されます。行の `Launch now` は
@@ -1480,9 +1472,8 @@ Autonomous モードはループ全体を無人で実行します: 適格 Issue 
 1. プロジェクトの **Start** を押す。最初の 1 回は、`Autonomous` もオンになることを
    gwt が知らせ、やめると何も始めません。一度設定したプロジェクトでは、Start は
    この設定を変えません。Project Settings の `Autonomous` トグルで変えられます。
-2. 自律処理したい各 Issue を対象に含める。Issue の詳細を開き、Operations の
-   Autonomous target で `Include` を選ぶ（`auto-merge` ラベルが付く。ラベルを
-   直接付けてもよい）。
+2. 自律処理したい各 Issue を、自分で、または Project Manager に頼んで、キューに
+   入れる。どの Issue を始めるかは、ラベルでは決まりません。
 
 さらに、機械検証可能な受け入れ基準（本文の `## Acceptance Criteria`
 チェックリスト）があり、ベースブランチの protection ルールが検証可能で、

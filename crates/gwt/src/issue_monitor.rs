@@ -1221,9 +1221,15 @@ pub struct IssueMonitorPrefs {
     /// Latest explicitly reasoned order, retained as history after later unreasoned writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_reason_note: Option<IssueMonitorPriorityReasonNote>,
-    /// Project-local any-of admission; an empty list preserves existing policy.
+    /// Saved by earlier versions, where labels chose the Issues. Kept as saved.
+    /// Read only until [`Self::allowed_labels_review`] is settled.
     #[serde(default)]
     pub allowed_labels: Vec<String>,
+    /// Queue entries the saved labels may have been holding back when labels
+    /// stopped choosing. They must not start by surprise, so the first complete
+    /// live list takes the ones without a saved label out of the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_labels_review: Option<BTreeSet<u64>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub monitor_runtime_counts: BTreeMap<String, IssueMonitorRuntimeCounts>,
     /// Exact runtime revocations remain as fences after the captured child exits.
@@ -1628,6 +1634,7 @@ impl Default for IssueMonitorPrefs {
             priority_launch_now: None,
             priority_reason_note: None,
             allowed_labels: Vec::new(),
+            allowed_labels_review: None,
             monitor_runtime_counts: BTreeMap::new(),
             monitor_runtime_stop_requests: Vec::new(),
             retired_completed_sessions: BTreeSet::new(),
@@ -1763,6 +1770,21 @@ impl IssueMonitorPrefs {
             .filter(|drain| drain.is_effective(self.enabled, self.autonomous_mode))
     }
 
+    /// What is left to review: as saved, or every queued Issue the first time a
+    /// project with saved labels is read.
+    fn pending_allowed_labels_review(&self) -> Option<BTreeSet<u64>> {
+        self.allowed_labels_review.clone().or_else(|| {
+            (!normalize_issue_monitor_allowed_labels(self.allowed_labels.clone()).is_empty()).then(
+                || {
+                    self.terminal_queues
+                        .values()
+                        .flat_map(|queue| queue.entries.iter().map(|entry| entry.number))
+                        .collect()
+                },
+            )
+        })
+    }
+
     /// Saved inputs observed by guarded config writes, excluding runtime state.
     pub fn config_observation(&self) -> serde_json::Value {
         serde_json::json!({
@@ -1773,7 +1795,6 @@ impl IssueMonitorPrefs {
             })),
             "enabled": self.enabled,
             "autonomous_mode": self.autonomous_mode,
-            "allowed_labels": self.allowed_labels,
             "max_active_mode": self.max_active_agents_mode,
             "max_active_agents_override":
                 (self.max_active_agents_mode == IssueMonitorMaxActiveMode::Manual)
@@ -4607,12 +4628,6 @@ pub struct IssueMonitorStatusView {
     pub agent_roster_revision: Option<u64>,
     #[serde(default = "machine_max_active_scope")]
     pub max_active_agents_scope: String,
-    #[serde(default)]
-    pub allowed_labels: Vec<String>,
-    #[serde(default)]
-    pub label_excluded_count: usize,
-    #[serde(default)]
-    pub label_excluded_issues: Vec<u64>,
     pub enabled: bool,
     pub state: String,
     pub queue_len: usize,
@@ -4825,12 +4840,6 @@ pub struct IssueMonitorAgentStatus {
     pub verification_capacity: Option<VerificationCapacity>,
     #[serde(default = "machine_max_active_scope")]
     pub max_active_agents_scope: String,
-    #[serde(default)]
-    pub allowed_labels: Vec<String>,
-    #[serde(default)]
-    pub label_excluded_count: usize,
-    #[serde(default)]
-    pub label_excluded_issues: Vec<u64>,
     /// Issue #7845 AC-3: open sub-issues the inbox did not admit, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sub_issue_exclusions: Vec<IssueMonitorSubIssueExclusion>,
@@ -6038,6 +6047,11 @@ pub struct IssueMonitorState {
     queue_label_observation: Option<(IssueMonitorCandidateSource, BTreeSet<u64>)>,
     #[serde(default)]
     allowed_labels: Vec<String>,
+    #[serde(default)]
+    allowed_labels_review: Option<BTreeSet<u64>>,
+    /// This process settled the review; a rebase onto an older save keeps it.
+    #[serde(default)]
+    allowed_labels_reviewed: bool,
     #[serde(default)]
     label_excluded_issues: BTreeSet<u64>,
     /// Issue #7845: GitHub's sub-issue parent of each Issue in the last live
@@ -9810,6 +9824,8 @@ impl IssueMonitorState {
             launch_auth_required: false,
             active_launches: Vec::new(),
             allowed_labels: Vec::new(),
+            allowed_labels_review: None,
+            allowed_labels_reviewed: false,
             label_excluded_issues: BTreeSet::new(),
             issue_parents: BTreeMap::new(),
             sub_issue_exclusions: Vec::new(),
@@ -9939,7 +9955,8 @@ impl IssueMonitorState {
         state.tier_overrides = prefs.tier_overrides.clone();
         state.work_settings = prefs.work_settings.clone();
         state.launch_usage_threshold_percent = prefs.launch_usage_threshold_percent;
-        state.allowed_labels = normalize_issue_monitor_allowed_labels(prefs.allowed_labels);
+        state.allowed_labels_review = prefs.pending_allowed_labels_review();
+        state.allowed_labels = prefs.allowed_labels;
         state.priority_order = prefs.priority_order;
         state.priority_launch_now = prefs.priority_launch_now;
         state.priority_reason_note = prefs.priority_reason_note;
@@ -10140,6 +10157,7 @@ impl IssueMonitorState {
             priority_launch_now: self.priority_launch_now,
             priority_reason_note: self.priority_reason_note.clone(),
             allowed_labels: self.allowed_labels.clone(),
+            allowed_labels_review: self.allowed_labels_review.clone(),
             monitor_runtime_counts: self.monitor_runtime_counts.clone(),
             monitor_runtime_stop_requests: self.monitor_runtime_stop_requests.clone(),
             retired_completed_sessions: self.retired_completed_sessions.clone(),
@@ -13860,7 +13878,12 @@ impl IssueMonitorState {
         self.sign_ins_off = disk.sign_ins_off.clone();
         self.environments_known = disk.environments_known.clone();
         self.environments_off = disk.environments_off.clone();
-        self.set_allowed_labels(disk.allowed_labels.clone());
+        self.allowed_labels = disk.allowed_labels.clone();
+        self.allowed_labels_review = if self.allowed_labels_reviewed {
+            Some(BTreeSet::new())
+        } else {
+            disk.pending_allowed_labels_review()
+        };
         self.apply_terminal_queue_retirements();
         self.apply_priority_order_to_queue();
         self.apply_priority_order_to_inbox();
@@ -17487,9 +17510,6 @@ impl IssueMonitorState {
                 .map(|roster| roster.implementation_enabled_count()),
             agent_roster_revision: self.agent_roster.as_ref().map(|roster| roster.revision),
             max_active_agents_scope: machine_max_active_scope(),
-            allowed_labels: self.allowed_labels.clone(),
-            label_excluded_count: self.label_excluded_issues.len(),
-            label_excluded_issues: self.label_excluded_issues.iter().copied().collect(),
             enabled: self.config.enabled,
             state: if !self.config.enabled {
                 "disabled".to_string()
@@ -17866,9 +17886,6 @@ impl IssueMonitorState {
         IssueMonitorAgentStatus {
             verification_capacity: None,
             max_active_agents_scope: machine_max_active_scope(),
-            allowed_labels: self.allowed_labels.clone(),
-            label_excluded_count: self.label_excluded_issues.len(),
-            label_excluded_issues: self.label_excluded_issues.iter().copied().collect(),
             sub_issue_exclusions: self.sub_issue_exclusions.clone(),
             // Issue #4413: this is the live driver talking about itself. Only
             // a reader that failed to reach one may downgrade the provenance.
@@ -17991,7 +18008,7 @@ impl IssueMonitorState {
                                     .map(|(_, reason)| reason)
                                     .or_else(|| {
                                         (!self.allows_issue_labels(&item.issue))
-                                            .then(|| "excluded by allowed labels".to_string())
+                                            .then(|| "held until its labels are read".to_string())
                                     })
                             })
                         } else {
@@ -21898,7 +21915,7 @@ impl IssueMonitorState {
                 (!allowed).then(|| {
                     (
                         MonitorInboxState::Skipped,
-                        "excluded by allowed labels".to_string(),
+                        "held until its labels are read".to_string(),
                     )
                 })
             })
@@ -22394,31 +22411,50 @@ impl IssueMonitorState {
                 .is_some_and(|queue| queue.entries.iter().any(|entry| entry.number == number))
     }
 
-    pub fn set_allowed_labels(&mut self, labels: Vec<String>) {
-        let labels = normalize_issue_monitor_allowed_labels(labels);
-        if labels == self.allowed_labels {
-            return;
-        }
-        self.allowed_labels = labels;
-        self.label_excluded_issues = self
-            .inbox
-            .iter()
-            .filter(|item| {
-                item.issue.state == IssueMonitorIssueState::Open
-                    && !self.allows_issue_labels(&item.issue)
-            })
-            .map(|item| item.issue.number)
-            .collect();
-        self.reconcile_terminal_queue();
+    /// False only for an Issue that waits for the review of the saved labels.
+    fn allows_issue_labels(&self, issue: &IssueMonitorIssue) -> bool {
+        !self.awaits_label_review(issue.number)
+            || normalize_issue_monitor_allowed_labels(self.allowed_labels.clone())
+                .iter()
+                .any(|allowed| {
+                    issue
+                        .labels
+                        .iter()
+                        .any(|label| allowed.eq_ignore_ascii_case(label))
+                })
     }
 
-    fn allows_issue_labels(&self, issue: &IssueMonitorIssue) -> bool {
-        self.allowed_labels.is_empty()
-            || issue.labels.iter().any(|label| {
-                self.allowed_labels
-                    .iter()
-                    .any(|allowed| allowed.eq_ignore_ascii_case(label))
+    fn awaits_label_review(&self, number: u64) -> bool {
+        self.allowed_labels_review
+            .as_ref()
+            .is_some_and(|review| review.contains(&number))
+    }
+
+    /// A complete live list shows the labels of every open Issue, so nothing is
+    /// left to review after it.
+    fn settle_allowed_labels_review(&mut self, issues: &[IssueMonitorIssue]) {
+        if self.allowed_labels_review.is_none() || self.allowed_labels_reviewed {
+            return;
+        }
+        let held = issues
+            .iter()
+            .filter(|issue| {
+                issue.state == IssueMonitorIssueState::Open && !self.allows_issue_labels(issue)
             })
+            .map(|issue| issue.number)
+            .collect::<BTreeSet<_>>();
+        let held = self
+            .terminal_queues
+            .get(&crate::process::current_hostname())
+            .into_iter()
+            .flat_map(|queue| queue.entries.iter())
+            .filter(|entry| held.contains(&entry.number))
+            .cloned()
+            .collect();
+        self.retire_terminal_queue_entries(held);
+        self.allowed_labels_review = Some(BTreeSet::new());
+        self.allowed_labels_reviewed = true;
+        self.label_excluded_issues.clear();
     }
 
     /// Issue #7845: replace the sub-issue parents with the last live list's.
@@ -22572,6 +22608,11 @@ impl IssueMonitorState {
     pub fn terminal_queue_push(&mut self, issue_numbers: &[u64], queued_by: &str, now: &str) {
         for number in issue_numbers {
             self.terminal_queue_retirements.remove(number);
+            // Someone chose it now, whatever its labels are.
+            if let Some(review) = self.allowed_labels_review.as_mut() {
+                review.remove(number);
+            }
+            self.label_excluded_issues.remove(number);
         }
         let host = crate::process::current_hostname();
         if let Some(excluded) = self.terminal_queue_exclusions.get_mut(&host) {
@@ -22659,8 +22700,8 @@ impl IssueMonitorState {
             return false;
         };
         let entry = queue.entries.remove(index);
-        // Clients send the displayed index, which skips entries that the label
-        // filter hides.
+        // Clients send the displayed index, which skips entries that wait for
+        // the review of the saved labels.
         let position = queue
             .entries
             .iter()
@@ -23848,14 +23889,14 @@ impl IssueMonitorState {
         {
             return false;
         }
-        // Cold prefs restore no candidates, so configured labels need a refresh.
-        if self
-            .inbox_item(delivery.issue_number)
-            .map_or(!self.allowed_labels.is_empty(), |item| {
+        // Cold prefs restore no candidates, so a label review needs a refresh.
+        if self.inbox_item(delivery.issue_number).map_or(
+            self.awaits_label_review(delivery.issue_number),
+            |item| {
                 self.candidate_exclusion(&item.issue).is_some()
                     || !self.allows_issue_labels(&item.issue)
-            })
-        {
+            },
+        ) {
             return false;
         }
         if self
@@ -31254,6 +31295,7 @@ pub fn scan_issue_monitor_candidates_for_project_tab_with_provenance(
             .map(|issue| issue.number)
             .collect::<BTreeSet<_>>();
         monitor.prune_inflight_launches_for_live_snapshot(&live_issue_numbers);
+        monitor.settle_allowed_labels_review(issues);
     }
     // Issue #3883 AC-4: a GUI scan carries a project tab identity and a daemon
     // scan cannot, so the shared transition already knows which of the two
@@ -32082,83 +32124,99 @@ mod tests {
         assert!(monitor.has_capacity_for_monitor_spawn(42, false));
     }
 
-    fn label_allowlist_monitor(labels: &[&str]) -> IssueMonitorState {
-        let mut saved = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
-        saved["allowed_labels"] = serde_json::json!(labels);
-        test_monitor_with_prefs(
-            IssueMonitorConfig::default(),
-            serde_json::from_value(saved).unwrap(),
-        )
+    /// What an earlier version left: a queue, and labels that chose from it.
+    fn saved_label_monitor(labels: &[&str], queued: &[u64]) -> IssueMonitorState {
+        let mut earlier = test_monitor(IssueMonitorConfig::default());
+        earlier.terminal_queue_push(queued, "operator", "2026-10-06T00:00:00Z");
+        let mut saved = earlier.prefs();
+        saved.allowed_labels = labels.iter().map(|label| label.to_string()).collect();
+        test_monitor_with_prefs(IssueMonitorConfig::default(), saved)
+    }
+
+    fn stored_queue(prefs: &IssueMonitorPrefs) -> Vec<u64> {
+        prefs
+            .terminal_queues
+            .values()
+            .flat_map(|queue| queue.entries.iter().map(|entry| entry.number))
+            .collect()
     }
 
     #[test]
-    fn label_allowlist_any_of_quietly_filters_queued_and_urgent() {
-        let mut monitor = label_allowlist_monitor(&["Server", "Tools"]);
-        monitor.terminal_queue_push(&[1, 2, 3, 4], "operator", "2026-10-06T00:00:00Z");
-        let mut server = issue(1);
-        server.labels = vec!["server".into()];
-        let mut tools = issue(2);
-        tools.labels = vec!["Tools".into()];
-        let mut client = issue(3);
-        client.labels = vec!["Client".into(), "urgent".into()];
-        let mut held = issue(4);
-        held.labels = vec!["Server".into(), "hold".into()];
-        scan_issue_monitor_candidates(
-            &mut monitor,
-            &[server, tools, client, held],
-            "2026-10-06T00:00:00Z",
-        );
-        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2, 4]);
-        assert!(monitor.inbox_item(3).is_none());
-        let status = serde_json::to_value(monitor.agent_status()).unwrap();
-        assert_eq!(
-            status["allowed_labels"],
-            serde_json::json!(["Server", "Tools"])
-        );
-        assert_eq!(status["label_excluded_count"], 1);
-        assert_eq!(status["label_excluded_issues"], serde_json::json!([3]));
-        assert!(!monitor.agent_status().needs_human.contains(&3));
-    }
-
-    #[test]
-    fn label_allowlist_rescan_removes_and_restores_saved_membership() {
+    fn saved_labels_hold_the_old_queue_until_a_complete_live_list() {
         let root = tempfile::tempdir().unwrap();
-        let mut monitor = label_allowlist_monitor(&["Server"]);
-        monitor.terminal_queue_push(&[1], "operator", "2026-10-06T00:00:00Z");
-        let mut matching = issue(1);
-        matching.labels = vec!["Server".into()];
-        scan_issue_monitor_candidates(&mut monitor, &[matching.clone()], "2026-10-06T00:00:00Z");
-        assert_eq!(monitor.queued_issue_numbers(), vec![1]);
+        let mut monitor = saved_label_monitor(&[" Server ", "Tools"], &[1, 2, 3, 4]);
+        let saved = monitor.prefs();
+        let labelled = |number, labels: &[&str]| IssueMonitorIssue {
+            labels: labels.iter().map(|label| label.to_string()).collect(),
+            ..issue(number)
+        };
+        let listed = [
+            labelled(1, &["server"]),
+            labelled(2, &["Tools"]),
+            labelled(3, &["Client", "urgent"]),
+            labelled(4, &["Server", "hold"]),
+        ];
+        scan_issue_monitor_candidates(&mut monitor, &listed, "2026-10-06T00:00:00Z");
+        assert_eq!(monitor.local_terminal_queue_numbers(), vec![1, 2, 4]);
+        assert!(!monitor.agent_status().needs_human.contains(&3));
+        assert_eq!(stored_queue(&monitor.prefs()), vec![1, 2, 3, 4]);
+
         let summary = scan_issue_monitor_candidates_with_provenance(
             &mut monitor,
-            &[issue(1)],
+            &listed,
             IssueMonitorCandidateSource::Live,
             root.path(),
             "2026-10-06T00:01:00Z",
         );
         assert!(summary.errors.is_empty(), "{:?}", summary.errors);
-        assert!(monitor.last_error.is_none(), "{:?}", monitor.last_error);
-        assert!(monitor.queued_issue_numbers().is_empty());
-        assert!(monitor.local_terminal_queue_numbers().is_empty());
-        assert!(monitor.inbox_item(1).is_none());
-        assert!(monitor
-            .prefs()
-            .terminal_queues
-            .values()
-            .any(|q| q.entries.iter().any(|e| e.number == 1)));
-        scan_issue_monitor_candidates(&mut monitor, &[matching], "2026-10-06T00:02:00Z");
-        assert_eq!(monitor.queued_issue_numbers(), vec![1]);
+        assert_eq!(stored_queue(&monitor.prefs()), vec![1, 2, 4]);
+        assert_eq!(monitor.prefs().allowed_labels, vec![" Server ", "Tools"]);
+        // A scan is committed onto the file as it was before the scan.
+        monitor.rebase_daemon_driver_prefs(&saved);
+        assert_eq!(stored_queue(&monitor.prefs()), vec![1, 2, 4]);
+
+        // From here on the labels choose nothing.
+        let settled = monitor.prefs();
+        let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), settled);
+        monitor.terminal_queue_push(&[3], "operator", "2026-10-06T00:02:00Z");
+        let relabelled = [issue(1), issue(2), issue(3)];
+        scan_issue_monitor_candidates_with_provenance(
+            &mut monitor,
+            &relabelled,
+            IssueMonitorCandidateSource::Live,
+            root.path(),
+            "2026-10-06T00:03:00Z",
+        );
+        assert_eq!(monitor.queued_issue_numbers(), vec![1, 2, 3]);
+        assert_eq!(monitor.prefs().allowed_labels, vec![" Server ", "Tools"]);
     }
 
     #[test]
-    fn label_allowlist_does_not_unbind_running_launch() {
+    fn an_issue_queued_after_the_upgrade_is_not_held_by_saved_labels() {
+        let root = tempfile::tempdir().unwrap();
+        let mut monitor = saved_label_monitor(&["Server"], &[1, 2]);
+        monitor.terminal_queue_push(&[2, 3], "pm", "2026-10-06T00:00:00Z");
+        for source in [
+            IssueMonitorCandidateSource::Cache,
+            IssueMonitorCandidateSource::Live,
+        ] {
+            scan_issue_monitor_candidates_with_provenance(
+                &mut monitor,
+                &[issue(1), issue(2), issue(3)],
+                source,
+                root.path(),
+                "2026-10-06T00:00:00Z",
+            );
+            assert_eq!(monitor.queued_issue_numbers(), vec![2, 3]);
+        }
+    }
+
+    #[test]
+    fn saved_labels_do_not_unbind_a_running_launch() {
         let running = launched_cohort(&[(4777, "project-a::agent-1343")]);
-        let mut saved = serde_json::to_value(running.prefs()).unwrap();
-        saved["allowed_labels"] = serde_json::json!(["Server"]);
-        let mut monitor = test_monitor_with_prefs(
-            IssueMonitorConfig::default(),
-            serde_json::from_value(saved).unwrap(),
-        );
+        let mut saved = running.prefs();
+        saved.allowed_labels = vec!["Server".into()];
+        let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), saved);
         scan_issue_monitor_candidates(&mut monitor, &[issue(4777)], "2026-10-06T00:00:00Z");
         assert_eq!(monitor.active_count(), 1);
         assert_eq!(
@@ -32170,32 +32228,21 @@ mod tests {
             Some("project-a::agent-1343")
         );
         assert!(monitor.queued_issue_numbers().is_empty());
-        assert!(monitor.local_terminal_queue_numbers().is_empty());
     }
 
     #[test]
-    fn label_allowlist_normalizes_and_preserves_legacy_admission() {
-        let monitor = label_allowlist_monitor(&[" Server ", "server", "", "Tools"]);
-        let saved = serde_json::to_value(monitor.prefs()).unwrap();
-        assert_eq!(
-            saved["allowed_labels"],
-            serde_json::json!(["Server", "Tools"])
-        );
-        let mut legacy = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
-        legacy.as_object_mut().unwrap().remove("allowed_labels");
-        let mut monitor = test_monitor_with_prefs(
-            IssueMonitorConfig::default(),
-            serde_json::from_value(legacy).unwrap(),
-        );
-        monitor.terminal_queue_push(&[1], "operator", "2026-10-06T00:00:00Z");
-        scan_issue_monitor_candidates(&mut monitor, &[issue(1)], "2026-10-06T00:00:00Z");
-        assert_eq!(monitor.queued_issue_numbers(), vec![1]);
+    fn prefs_without_saved_labels_have_nothing_to_review() {
+        for labels in [&[][..], &["auto-merge"][..]] {
+            let mut monitor = saved_label_monitor(labels, &[1]);
+            assert!(monitor.prefs().allowed_labels_review.is_none());
+            scan_issue_monitor_candidates(&mut monitor, &[issue(1)], "2026-10-06T00:00:00Z");
+            assert_eq!(monitor.queued_issue_numbers(), vec![1]);
+        }
     }
 
     #[test]
-    fn label_allowlist_restored_delivery_waits_for_candidate() {
-        let mut monitor = label_allowlist_monitor(&["Server"]);
-        monitor.terminal_queue_push(&[42], "operator", IDLE_NOW);
+    fn a_delivery_restored_under_label_review_waits_for_its_candidate() {
+        let mut monitor = saved_label_monitor(&["Server"], &[42]);
         let mut candidate = issue(42);
         candidate.labels.push("server".into());
         monitor.record_candidate(candidate.clone());
@@ -32209,7 +32256,7 @@ mod tests {
         assert!(restored.inbox_item(42).is_none());
         assert!(
             restored.take_pending_launch_requests().is_empty(),
-            "a restored allowlist needs candidate labels before creating a pane"
+            "a review needs the labels before creating a pane"
         );
         assert!(!restored.has_capacity_for_monitor_spawn(42, false));
         assert!(!restored.claim_launch_delivery(
@@ -32954,9 +33001,6 @@ mod tests {
                 verification_capacity: None,
                 assignment_waits: Vec::new(),
                 max_active_agents_scope: machine_max_active_scope(),
-                allowed_labels: Vec::new(),
-                label_excluded_count: 0,
-                label_excluded_issues: Vec::new(),
                 sub_issue_exclusions: Vec::new(),
                 source: IssueMonitorStatusSource::Daemon,
                 active_launches_incomplete: false,
@@ -37851,7 +37895,7 @@ mod tests {
             ..Default::default()
         };
         let mut restored = test_monitor_with_prefs(Default::default(), paused.clone());
-        restored.set_allowed_labels(vec!["backend".into()]);
+        restored.set_launch_usage_threshold_percent(70);
         assert_eq!(
             restored.prefs().update_drain,
             paused.update_drain,
@@ -45831,9 +45875,8 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_close_retires_label_excluded_terminal_membership() {
-        let mut monitor = label_allowlist_monitor(&["Server"]);
-        monitor.terminal_queue_push(&[7], "operator", "2026-09-01T00:00:00Z");
+    fn confirmed_close_retires_membership_under_label_review() {
+        let mut monitor = saved_label_monitor(&["Server"], &[7]);
         scan_issue_monitor_candidates(&mut monitor, &[issue(7)], "2026-09-01T00:00:00Z");
         assert!(monitor.label_excluded_issues.contains(&7));
         assert!(monitor
@@ -45859,8 +45902,7 @@ mod tests {
     #[test]
     fn complete_live_absence_prepares_one_durable_queue_label_cleanup() {
         let repo = tempfile::tempdir().unwrap();
-        let mut monitor = label_allowlist_monitor(&["Server"]);
-        monitor.terminal_queue_push(&[7], "operator", "2026-09-01T00:00:00Z");
+        let mut monitor = saved_label_monitor(&["Server"], &[7]);
         scan_issue_monitor_candidates(&mut monitor, &[issue(7)], "2026-09-01T00:00:00Z");
         assert!(monitor.label_excluded_issues.contains(&7));
         scan_issue_monitor_candidates_with_provenance(
@@ -55081,8 +55123,6 @@ mod tests {
         };
         let plain = issue(43);
         let mut monitor = test_monitor(IssueMonitorConfig::default());
-        monitor.set_allowed_labels(vec!["Auto-Merge".into()]);
-        assert!(monitor.allowed_labels.is_empty());
         monitor.terminal_queue_push(&[plain.number], "owner", "2026-12-15T01:00:00Z");
         assert!(!monitor.is_autonomous_two_stage_candidate(&plain));
         monitor.set_autonomous_mode(true);
@@ -56194,7 +56234,7 @@ mod tests {
 
         let mut observer = stale.clone();
         observer.terminal_queue_remove(&[1], now);
-        stale.set_allowed_labels(vec!["bug".into()]);
+        stale.set_launch_usage_threshold_percent(70);
         stale.set_autonomous_phase(1, AutonomousPhase::Implementing);
         observer.rebase_gui_observer_prefs(&stale.prefs());
         assert_eq!(

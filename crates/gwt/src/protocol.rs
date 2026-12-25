@@ -1514,11 +1514,6 @@ pub enum FrontendEvent {
         #[serde(deserialize_with = "deserialize_positive_capacity_override")]
         max_active_agents: Option<usize>,
     },
-    SetIssueMonitorAllowedLabels {
-        allowed_labels: Vec<String>,
-        #[serde(default)]
-        request_id: Option<u64>,
-    },
     /// Read the current project's label catalog; refresh explicitly bypasses its cache.
     GetRepositoryLabels {
         #[serde(default)]
@@ -3700,11 +3695,6 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
-    /// Client-scoped failure for one label save; uncertain writes can still commit.
-    IssueMonitorAllowedLabelsWriteFailed {
-        request_id: u64,
-        outcome_unknown: bool,
-    },
     RepositoryLabels {
         project_root: String,
         labels: Vec<crate::issue_cache::RepositoryLabel>,
@@ -4837,11 +4827,6 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::LatestWins,
     ),
     BackendEventPolicy::new(
-        "issue_monitor_allowed_labels_write_failed",
-        BackendEventDeliveryClass::Snapshot,
-        BackendEventBackpressurePolicy::ClientScopedSnapshot,
-    ),
-    BackendEventPolicy::new(
         "repository_labels",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -5350,9 +5335,6 @@ impl BackendEvent {
             BackendEvent::ExecutionEnvironmentError { .. } => "execution_environment_error",
             BackendEvent::IssueMonitorProfilesWriteFailed { .. } => {
                 "issue_monitor_profiles_write_failed"
-            }
-            BackendEvent::IssueMonitorAllowedLabelsWriteFailed { .. } => {
-                "issue_monitor_allowed_labels_write_failed"
             }
             BackendEvent::RepositoryLabels { .. } => "repository_labels",
             BackendEvent::IssueMonitorInbox { .. } => "issue_monitor_inbox",

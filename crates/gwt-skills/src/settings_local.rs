@@ -537,8 +537,10 @@ pub fn is_generated_hook_command(command: &str, event: &str) -> bool {
         return false;
     };
     let name = program.trim_matches('\'').rsplit(['/', '\\']).next();
-    matches!(name, Some("gwt" | "gwtd" | "gwtctl" | "gwt.exe" | "gwtd.exe"))
-        && !args.contains(['\'', '"', ';', '|', '&'])
+    matches!(
+        name,
+        Some("gwt" | "gwtd" | "gwtctl" | "gwt.exe" | "gwtd.exe")
+    ) && !args.contains(['\'', '"', ';', '|', '&'])
         && contains_gwt_hook_subcmd(invocation)
 }
 

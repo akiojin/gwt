@@ -2,7 +2,7 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 17
+version: 18
 revision: 1
 status: current
 depends_on: []
@@ -377,13 +377,14 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-4213-2: Reclaim an old error pane when the same Issue has a live successor, without closing the successor or an active execution
 - FR-4213-3: Recheck max_active against latest occupied slots when committing an acquired claim. Compensate a claim that no longer fits using exact ReleaseClaim. Expose the admission count and its constituents in status.
 - FR-4213-4: Reclaim Monitor-owned prompt-ready implementation panes with Completed/Blocked executions even after the launch binding was removed, in ordinary Monitor mode as well as autonomous opt-in. Keep current executions, foreign tabs and stale snapshots protected.
-- FR-4158-1（#4158 project-local label allow-list admission）: project-local IssueMonitorPrefs に allowed_labels を永続化する。未設定/空配列はラベル制限なし。trim・空要素除去・大小文字を無視した重複除去を行い、照合も大小文字を無視する。固定ラベル名は持たない。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- FR-4158-2: 一致しない open Issue は実効キュー/新 claim/自動補充/urgent admission から静かに除外し、needs_human に追加しない。実行中 launch の binding と active slot は保持する。hold/readiness の既存除外も維持する。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、ラベルの一致で、Monitor が実効キュー・自動補充・urgent admission の対象を自動で決める部分は置き換え。ラベルを PM が割当を決める材料として残すかどうかは未決（specs/core/scheduler.md の未決事項 3）。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
+- FR-4158-1（#4158 project-local label allow-list admission）: project-local IssueMonitorPrefs に allowed_labels を永続化する。未設定/空配列はラベル制限なし。trim・空要素除去・大小文字を無視した重複除去を行い、照合も大小文字を無視する。固定ラベル名は持たない。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）（実装から外した：2026-12-25、オーナー決定。後継は FR-4158-8）
+- FR-4158-2: 一致しない open Issue は実効キュー/新 claim/自動補充/urgent admission から静かに除外し、needs_human に追加しない。実行中 launch の binding と active slot は保持する。hold/readiness の既存除外も維持する。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、ラベルの一致で、Monitor が実効キュー・自動補充・urgent admission の対象を自動で決める部分は置き換え。ラベルを PM が割当を決める材料として残すかどうかは未決（specs/core/scheduler.md の未決事項 3）。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）（実装から外した：2026-12-25、オーナー決定。後継は FR-4158-8）
 - FR-4158-3: live snapshot の全 Issue を closure reconciliation に渡す。許可リストは fetch の母集団を切り詰めず、complete-live absence を偽造しない。
-- FR-4158-4: 明示 terminal queue の保存された選択は維持し、ラベル不一致の選択を実効 projection と launch queue から外す。次スキャンで一致すれば復帰する。未選択 Issue の投入は既存 auto-refill 設定に従う。空設定は既存キュー方式を bypass しない。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、ラベルの不一致で Monitor が選択を launch queue から外す部分と、未選択の Issue を auto-refill で投入する部分は置き換え。ラベルを PM が割当を決める材料として残すかどうかは未決（specs/core/scheduler.md の未決事項 3）。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）
-- FR-4158-5: issue.monitor.config.set と GUI から allowed_labels を追加/削除/空配列へ更新できる。GUI 専用の ON 制限は許可ラベルには適用しない。daemon/GUI の disk rebase で設定を保全する。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- FR-4158-6: GUI/agent status に allowed_labels、label_excluded_count、label_excluded_issues を同じ観測から返す。除外番号は open Issue のラベル不一致を表し、実行中 Issue の将来の再 admission 除外も含む。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- FR-4158-4: 明示 terminal queue の保存された選択は維持し、ラベル不一致の選択を実効 projection と launch queue から外す。次スキャンで一致すれば復帰する。未選択 Issue の投入は既存 auto-refill 設定に従う。空設定は既存キュー方式を bypass しない。（2026-12-10 のオーナー裁定で置き換え：割当は PM が Issue ごとに決めてスケジューラーへ積む。スケジューラーに自動割当は無く、投入待ちに入るのは PM が積んだものだけである（裁定の要点 (1)(2)）。この行のうち、ラベルの不一致で Monitor が選択を launch queue から外す部分と、未選択の Issue を auto-refill で投入する部分は置き換え。ラベルを PM が割当を決める材料として残すかどうかは未決（specs/core/scheduler.md の未決事項 3）。後継は specs/monitor/launch-resolver.md の FR-001〜FR-003 と specs/core/scheduler.md の FR-003・FR-008・FR-009・FR-059。削除せず明記して残す）（実装から外した：2026-12-25、オーナー決定。後継は FR-4158-8）
+- FR-4158-5: issue.monitor.config.set と GUI から allowed_labels を追加/削除/空配列へ更新できる。GUI 専用の ON 制限は許可ラベルには適用しない。daemon/GUI の disk rebase で設定を保全する。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）（実装から外した：2026-12-25、オーナー決定。後継は FR-4158-8）
+- FR-4158-6: GUI/agent status に allowed_labels、label_excluded_count、label_excluded_issues を同じ観測から返す。除外番号は open Issue のラベル不一致を表し、実行中 Issue の将来の再 admission 除外も含む。（廃止済み：設計正本 #7007 項目 142 の決定「許可するラベルは…廃止した」により、この行のうち「許可するラベル」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）（実装から外した：2026-12-25、オーナー決定。後継は FR-4158-8）
 - FR-4158-7: 通常 scan の live listing がラベル追加/削除を反映する。手動 issue.view refresh は不要
+- FR-4158-8（2026-12-25、オーナー決定、#7007 項目 142）: ラベルは、どの Issue を始めるかを決めない。対象のラベルの設定は、画面、`issue.monitor.config.set`、`issue.monitor.status` から外し、`allowed_labels` を渡した設定の変更は、理由を示して断る。前の版で保存した `allowed_labels` の値は、設定ファイルから消さない。更新の直前に順番に入っていた Issue のうち、保存したラベルに合わないものは、更新の後に急に始まらないよう、最初の全件の一覧（live）で順番から外し、Backlog に戻す。それまでの間は始めない。この確かめは 1 回だけで、更新の後に PM か人が順番に入れた Issue には効かない。実行中のものは止めない。
 - FR-8169-1（#8169 実装に入れない親）: open の sub-issue を持ち、機械が読める受け入れ基準の無い open Issue は、自動補充で端末の待ち行列に入れない。自動補充がすでに入れた行は、起動が始まっていなければ外す。利用者や PM が明示して積んだ行は、そのままにする。親子の関係は scan が読んだ一覧から取り、GitHub の読み取りを増やさない。本文を読めていない Issue は、基準が無いとはみなさない。除外した番号と理由は status の `terminal_queue_refill.excluded` に出す。積む指示そのものを断る規則は specs/core/scheduler.md の FR-040 が定める（自動補充は PM の割り当てに置き換わるまでの当面の方式）。（v16 で廃止、2026-12-25：自動補充を実装からも外した。根拠はオーナーの決定（2026-12-25）。後継は specs/gui/issue-kanban-queue-surface.md FR-018。削除せず明記して残す）
 - FR-8169-2（#8169 配送の状態が分からないときの起動文）: 作業ブランチと配信先の比較に失敗したときの起動文は、配信先より進んでいるとも、未配送のソースがあるとも書かない。先に取得して `git log origin/<base>..HEAD` で確かめることと、ソースのコミットがあれば verify.run、PR、マージで届けることを書き、分からない間は Issue を閉じないと書く。未配送と書くのは、比較に成功して差分があったときだけとする。（specs/monitor/issue-monitor-autonomous-mode.md FR-119 の「unknown delivery」の扱いを、起動文について具体にしたもの）
 - FR-5080-1（#5080 queue-label inbox completeness）: REST `state=open&labels=gwt-queued` の HTTP continuation を終端まで読む。一般 Issue 一覧の10ページ予算は維持し、queue label の完全集合だけを合成する。一般一覧が capped の場合は全open集合の LiveIncomplete provenance を維持する。途中失敗は部分集合をcompleteにせず、full refreshのfreshnessを進めない。
@@ -621,11 +622,12 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - AC-4184-HTTP: 短い先頭ページと後続ページを持つ一覧を full refresh / Live scan に渡し、2回の連続 scan 後も全open件数、NeedsHuman の理由、および Launched の active tracking を保持する。
 - AC-4334-1: 生成 JSON 例を env 不在・live launch の fixture で実行し、申告と解除が成功して永続化される。
 - AC-4334-2: 配信 JSON 例の env 依存を監査し、Issue #4334 AC-6 の test/clippy を検証する。
-- AC-4158-1: allowed_labels の project-local 永続化/any-of/空設定の互換性を確認する。
-- AC-4158-2: quiet exclusion、hold 優先、live closure 母集団の保持を確認する。
-- AC-4158-3: status の設定/除外件数/番号と GUI/JSON 設定更新を確認する。
-- AC-4158-4: 次スキャンの除外/復帰、実行中 binding/slot 保護、自動補充/urgent を確認する。（v16 で一部を置き換え、2026-12-25：自動補充と urgent による投入は無くなった。後継は specs/gui/issue-kanban-queue-surface.md FR-018 と specs/monitor/urgent-self-improvement-fast-lane.md FR-009）
+- AC-4158-1: allowed_labels の project-local 永続化/any-of/空設定の互換性を確認する。（実装から外した：2026-12-25、オーナー決定。後継は AC-4158-6）
+- AC-4158-2: quiet exclusion、hold 優先、live closure 母集団の保持を確認する。（実装から外した：2026-12-25、オーナー決定。後継は AC-4158-6）
+- AC-4158-3: status の設定/除外件数/番号と GUI/JSON 設定更新を確認する。（実装から外した：2026-12-25、オーナー決定。後継は AC-4158-6）
+- AC-4158-4: 次スキャンの除外/復帰、実行中 binding/slot 保護、自動補充/urgent を確認する。（v16 で一部を置き換え、2026-12-25：自動補充と urgent による投入は無くなった。後継は specs/gui/issue-kanban-queue-surface.md FR-018 と specs/monitor/urgent-self-improvement-fast-lane.md FR-009）（実装から外した：2026-12-25、オーナー決定。後継は AC-4158-6）
 - AC-4158-5: focused Rust/JS tests、fmt/Clippy と isolated checkout headed Chromium の dark/light、console/page error ゼロを確認する。
+- AC-4158-6: 前の版の順番と対象のラベルがある設定を読むと、合わない Issue は始まらず、最初の live の一覧で順番から外れる。合う Issue は順番に残る。外したことは、読み直しても、走査の前の設定の上に書き直しても戻らない。その後に積んだ Issue は、ラベルにかかわらず順番に残る。保存したラベルの値は変わらない。設定の画面にラベルの項目が無く、`allowed_labels` を渡した変更は断られる。（検証方法：`saved_labels_hold_the_old_queue_until_a_complete_live_list`、`an_issue_queued_after_the_upgrade_is_not_held_by_saved_labels`、`saved_labels_do_not_unbind_a_running_launch`、`issue_monitor_config_set_refuses_the_removed_label_setting`、frontend のテスト）
 - AC-8169-1: 受け入れ基準の無い親は、sub-issue があると分かった次の scan で自動補充の行から外れ、sub-issue と、受け入れ基準のある親は残る。保存済みの待ち行列を読み直しても戻らない。status に番号と理由が出る。明示して積むと残る。（検証方法：`issue_8169_auto_refill_skips_a_parent_without_acceptance_criteria`）（v16 で廃止、2026-12-25：自動補充を実装からも外した。根拠はオーナーの決定（2026-12-25）。後継は specs/gui/issue-kanban-queue-surface.md FR-018。削除せず明記して残す）
 - AC-8169-2: 配信先と同じ作業ブランチの起動文は、未配送のソースを主張しない。比較できないときの起動文は、進んでいると書かず、確かめる手順を書き、閉じる指示を含まない。（検証方法：`relaunch_prompt_delivers_an_ahead_owner_branch_and_closes_an_equal_one`）
 - AC-5140-1: Windowless launches release their slot after the deadline, including after scan commit and restart; claim release addresses the latest expired claim.
@@ -1049,6 +1051,7 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 
 ## 変更履歴
 
+- v18 r1（2026-12-25、#7007、オーナー決定）：意味変更。ラベルで自動の対象を決める所を外した。FR-4158-8・AC-4158-6 を足し、FR-4158-1・2・4〜6、AC-4158-1〜4 に、実装から外したことを書いた。前の版で保存した値は消さない。
 - v16 r1（2026-12-25、#8526）：意味変更。自動補充を実装から外したのに合わせ、FR-8169-1、AC-8169-1、AC-4158-4、AS-D0910-124 に廃止・置き換えを明記した。
 - v15 r1（2026-12-25、#8526）：意味変更。後の裁定と食い違っていた 2 点を合わせ、2 点を足した。PM が同居として頼んだ担当を重複に数えない（FR-197）。担当が Blocked を宣言して終えた課題を、黙って外したり数えずに起動し直したりせず、PM の割当を待たせる（FR-4446-1・FR-214・AC-8121）。途中で切れた担当の切り替えは、終わったと証明できる時だけ取り消せる（FR-8006-R2）。自動更新の設定の移行は、読めないプロジェクトを警告を残して飛ばす（FR-4271-2、#4271）。
 - v14 r1（2026-12-25、#8526）：意味変更。v12 で変えた `urgent` の扱いと合わない FR-232・FR-233 の部分に、置き換えと後継を明記した。文面は変えていない。

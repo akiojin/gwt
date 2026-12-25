@@ -4967,8 +4967,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyMachineSettings,
         applySetupChecks,
         applyIssueSettingsStatus,
-        applySettingsRepositoryLabels,
-        applySettingsLabelsFailure,
         applyExecutionEnvironments,
         applyExecutionEnvironmentError,
         applyAgentBackendsReceiveEvent,
@@ -5443,9 +5441,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
 
       const issueMonitorNotificationModel = createUiStateStore(null);
       issueMonitorNotificationModel.subscribe(event => event, event => {
-        if (event?.level === "error" && event.message?.toLowerCase().includes("allowed labels")) {
-          applySettingsLabelsFailure({ ...event, project_root: activeProjectTab()?.project_root });
-        }
         if (!event) return;
         // Issue #3922: project pages only receive their own Issues notices; host notices stay unattributed.
         const project = event.host_notice ? null : activeProjectTab();
@@ -5818,7 +5813,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             // Issue #3906 AC-12: the update CTA shows the drain progress.
             break;
           case "repository_labels":
-            applySettingsRepositoryLabels(event);
             applyRepositoryLabels(event);
             break;
           case "execution_environments":
@@ -5846,10 +5840,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
             applyExecutionEnvironmentError(event);
             failAgentEnvironmentPriority(event.message);
             executionEnvironmentsModel.update(state => ({ ...state, refusal: { message: event.message } }));
-            break;
-          case "issue_monitor_allowed_labels_write_failed":
-            applySettingsLabelsFailure(event);
-            applyKnowledgeReceiveEvent(event);
             break;
           case "issue_monitor_queue_result":
             applyIssueMonitorQueueResult(event);

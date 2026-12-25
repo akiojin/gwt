@@ -1385,9 +1385,6 @@ export function createKnowledgeKanbanSurface({
         agent_capacity: null,
         total_candidates: 0,
         autonomous_mode: false,
-        allowed_labels: [],
-        label_excluded_count: 0,
-        label_excluded_issues: [],
         quota_hold: null,
         github_budget: null,
       }}, { scheduleFrame });

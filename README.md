@@ -1112,7 +1112,7 @@ Common windows include:
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `This project` for Autonomous, Start / Stop, allowed labels, the
+  `This project` for Autonomous, Start / Stop, the
   execution environments the project uses, and its environment variables. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
@@ -1232,8 +1232,7 @@ last scan, and a linked capacity notice. The bottom strip shows the state, the q
 the agent slots, and Monitor shows what holds new work. The switches show the server-confirmed On / Off state.
 A current failure adds **Issues details**, which opens it in the notification center.
 Use **Issues settings** to open **Settings → Project → This project**.
-**How work runs** holds Start / Stop, Autonomous,
-and the allowed labels. The PM decides who takes a new Issue; the order of members
+**How work runs** holds Start / Stop and Autonomous. The PM decides who takes a new Issue; the order of members
 in **Agent roster** sets who is recommended first. Issues and Settings have independent views; moving between them
 preserves Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
@@ -1293,18 +1292,11 @@ and the shared `agent_capacity` measurement. Roster projects also report
 `max_active_last_change` records the last explicit setting change with `changed_at`
 and `source` (`gui` or `json_operation`); automatic capacity updates preserve this record.
 
-**Allowed labels** in Settings → This project offers checkboxes for the
-repository's GitHub labels, with their colors. Select one or more; an Issue needs
-any label in the saved list. The label catalog is cached; **Refresh labels** fetches
-the current list. A failed refresh displays an error and keeps the saved selection.
-A selected label deleted or renamed on GitHub is marked **Unavailable on GitHub**
-and can be unchecked. Kanban cards show up to three colored label chips and a
+Labels describe an Issue and do not decide which Issues start. A label list saved
+by an earlier version stays in the settings file and is no longer applied. Issues
+that list was holding back leave the queue at the first scan after the update, so
+nothing starts by surprise. Kanban cards show up to three colored label chips and a
 `+N` count for additional labels; hover over a chip or count to read the full names.
-Matching ignores case and surrounding whitespace. An empty list allows all labels and
-preserves the existing admission rules. Changes apply on the next scan without
-cancelling running agents. Automation can set the same list with `issue.monitor.config.set`
-and `{"allowed_labels":["agent:mac"]}`; `issue.monitor.status` reports
-`allowed_labels`, `label_excluded_count`, and `label_excluded_issues`.
 
 Open GitHub Issues remain in Backlog until the PM or a person queues them. Queue membership authorizes the monitor to consider an Issue; normal
 readiness, claim, and capacity checks still apply. `Launch now` on a row opens the
@@ -1628,9 +1620,8 @@ takes two steps:
    turns `Autonomous` on, and starts nothing if you cancel. Once the mode was
    set in a project, Start leaves it as it is. Change it with the `Autonomous`
    toggle in Project Settings.
-2. Include each issue you want handled autonomously: open the issue's detail
-   and choose `Include` under Operations → Autonomous target. This adds the
-   `auto-merge` label, which you can also add yourself.
+2. Put each issue you want handled in the queue, yourself or through the Project
+   Manager. Labels do not decide which issues start.
 
 An issue additionally qualifies only when it has machine-checkable acceptance
 criteria (an `## Acceptance Criteria` checklist in the body), the base
@@ -2159,7 +2150,7 @@ data the count is null; without policies the list is empty. This comparison does
 establish canonical WIP, a current breach or permission to act, and does not select
 or combine policies. Verification and full WIP remain missing.
 `policy.capacity.terminal_queue` preserves the supplied host queue projection order,
-repeated Issues and raw `queued_at`, after urgent ordering and label filtering.
+repeated Issues and raw `queued_at`, after urgent ordering.
 `age_seconds_at_scan` measures queue membership until the supplied Monitor scan,
 respecting RFC3339 offsets and rounding down to whole seconds. Missing, invalid or
 future timestamps leave the duration null with named missing inputs; fractions beyond

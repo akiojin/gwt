@@ -38,7 +38,6 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
       const fixture = JSON.parse(await readFile(join(CHECK_HOME, "issue-5694-isolated.json"), "utf8"));
       expect(await realpath(fixture.project_root)).toBe(await realpath(PROJECT));
       expect(fixture.repo_hash).toMatch(/^[a-zA-Z0-9_-]+$/);
-      expect(fixture.allowed_label).toMatch(/^browser-check-5694-/);
       expect(new URL(BASE).origin).toBe(new URL((await readFile(join(CHECK_HOME, "url.txt"), "utf8")).trim()).origin);
       const preferences = join(CHECK_HOME, ".gwt/projects", fixture.repo_hash, "project-state");
       const pmPath = join(preferences, "agents.json");
@@ -46,7 +45,7 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
       const readMonitor = async () => JSON.parse(await readFile(monitorPath, "utf8"));
       expect(JSON.parse(await readFile(join(CHECK_HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
       expect(await readMonitor()).toMatchObject({ enabled: false, autonomous_mode: false,
-        allowed_labels: [fixture.allowed_label], update_drain: { version: "999.0.0", automatic: false } });
+        update_drain: { version: "999.0.0", automatic: false } });
 
       const session = `issue-5694-pm-${info.project.name}`;
       // The CLI receives only this disposable PM's authority, never the owner
@@ -107,7 +106,7 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
         const controlRecoveryMs = recoveryElapsed(fixture);
         await writeFile(join(CHECK_HOME, `control-recovery-${theme}.json`), JSON.stringify({ ...fixture.recovery, elapsed_ms: controlRecoveryMs }));
         await expect.poll(readMonitor).toMatchObject({ enabled: true, autonomous_mode: true,
-          allowed_labels: [fixture.allowed_label], update_drain: { version: "999.0.0" } });
+          update_drain: { version: "999.0.0" } });
         expect(cli("issue.monitor.status")).toMatchObject({ enabled: true, autonomous_mode: true, active_launches: [] });
         await sendLiveGwtEvent(page, { kind: "list_issue_monitor" });
         await expect(monitoring).toHaveText("Running");
@@ -118,7 +117,7 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
         expect(cli("issue.monitor.config.set", { enabled: false, autonomous_mode: false }))
           .toMatchObject({ enabled: false, autonomous_mode: false });
         await expect.poll(readMonitor).toMatchObject({ enabled: false, autonomous_mode: false,
-          allowed_labels: [fixture.allowed_label], update_drain: { version: "999.0.0" } });
+          update_drain: { version: "999.0.0" } });
         expect(cli("issue.monitor.status")).toMatchObject({ enabled: false, autonomous_mode: false, active_launches: [] });
         await sendLiveGwtEvent(page, { kind: "list_issue_monitor" });
         await expect(monitoring).toHaveText("Partly running");

@@ -2966,12 +2966,6 @@ body {
   align-items: flex-start;
 }
 
-@media (max-width: 600px) {
-  .settings-label-option {
-    min-height: 44px;
-  }
-}
-
 .settings-card-error {
   padding: var(--space-2) var(--space-4);
 }
@@ -8723,9 +8717,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .issue-card-label { min-width: 0; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; border-color: var(--github-label-color, var(--color-border)); background: color-mix(in srgb, var(--github-label-color, var(--color-surface)) 18%, var(--color-surface)); color: var(--color-text); }
 .issue-card-label-overflow { flex: none; font-size: var(--type-xs); color: var(--color-text-muted); }
 .issue-card-provenance { flex: none; }
-.settings-label-options { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); max-height: 18rem; overflow-y: auto; }
-.settings-label-option { display: flex; align-items: center; gap: var(--space-1); max-width: 100%; }
-.settings-label-option .issue-card-label { max-width: 30ch; }
 
 /* Issue #6476: Settings > Phone connection. */
 .phone-connection {

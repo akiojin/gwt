@@ -34,77 +34,10 @@ test("Issue #6211: repository label choices preserve selections and bound colore
   await surface.getByRole("button", { name: "Issues settings", exact: true }).click();
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const issues = settings.locator('[data-settings-panel="issues"]');
-  const choices = issues.getByRole("group", { name: "Allowed labels", exact: true });
-  await expect(choices).toBeVisible();
-  await expect(choices.locator('input[type="text"]')).toHaveCount(0);
-  await expect(choices.getByRole("checkbox", { name: "removed", exact: true })).toBeChecked();
-  await expect(choices).toContainText("Unavailable on GitHub");
-  const bug = choices.getByRole("checkbox", { name: "bug", exact: true });
-  const enhancement = choices.getByRole("checkbox", { name: "enhancement", exact: true });
-  await page.evaluate(() => { window.__holdRepositoryLabelWrites = true; });
-  await bug.click();
-  await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
-    .filter(message => message.kind === "set_issue_monitor_allowed_labels").at(-1)?.allowed_labels))
-    .toEqual(["removed", "bug"]);
-  await expect(bug).toBeDisabled();
-  await expect(bug).not.toBeChecked();
-  // A stale status is not this write's acknowledgement. Drain two rendering
-  // frames after fixture dispatch, without wall-clock sleeps, before asserting.
-  await page.evaluate(async () => {
-    window.__replyRepositoryLabelSave("stale");
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await expect(bug).toBeDisabled();
-  await expect(enhancement).toBeDisabled();
-  await page.evaluate(() => window.__replyRepositoryLabelSave("ack"));
-  await expect(bug).toBeEnabled();
-  await expect(bug).toBeChecked();
-  await expect(bug).toBeFocused();
-
-  await enhancement.click();
-  await expect(enhancement).toBeDisabled();
-  await page.evaluate(() => window.__replyRepositoryLabelSave("reject"));
-  await expect(enhancement).toBeEnabled();
-  await expect(enhancement).not.toBeChecked();
-  await expect(bug).toBeChecked();
-  await expect(enhancement).toBeFocused();
-  await page.evaluate(() => { window.__holdRepositoryLabelWrites = false; });
-  await enhancement.click();
-  await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
-    .filter(message => message.kind === "set_issue_monitor_allowed_labels").at(-1)?.allowed_labels))
-    .toEqual(["removed", "bug", "enhancement"]);
-  await expect(enhancement).toBeEnabled();
-  await expect(enhancement).toBeChecked();
-  const refresh = issues.getByRole("button", { name: "Refresh repository labels", exact: true });
-  await choices.getByRole("checkbox", { name: "removed", exact: true }).click();
-  await expect(choices.getByRole("checkbox", { name: "removed", exact: true })).toHaveCount(0);
-  await expect(refresh).toBeFocused();
-  await refresh.click();
-  await expect(issues.getByRole("alert")).toHaveText("Label refresh unavailable");
-  await expect(refresh).toBeFocused();
-  await expect(bug).toBeChecked();
-  await expect(enhancement).toBeChecked();
-  expect(await page.evaluate(() => window.__knowledgeLoadMessages
-    .filter(message => message.kind === "get_repository_labels" && message.refresh === true))).toHaveLength(1);
-  await page.mouse.move(5, 5);
-  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await expect(issues.getByRole("switch", { name: "Autonomous", exact: true })).toBeVisible();
+  // Labels describe an Issue; the Project Manager decides what starts.
+  await expect(issues).not.toContainText(/labels/i);
   await page.screenshot({ path: info.outputPath(`repository-labels-${theme}.png`) });
-  await page.evaluate(() => window.__issueBridgeFixtureSocket.emit({
-    kind: "repository_labels", project_root: "/fixture", loaded: true, error: null,
-    labels: Array.from({ length: 240 }, (_, index) => ({ name: `Label ${index}`, color: "0075ca" })),
-  }));
-  await expect(choices.getByRole("checkbox", { name: "Label 239", exact: true })).toHaveCount(1);
-  const firstLabel = choices.getByRole("checkbox", { name: "Label 0", exact: true });
-  await firstLabel.focus();
-  expect(await choices.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
-  await choices.evaluate(element => { element.scrollTop = 150; });
-  expect(await choices.evaluate(element => element.scrollTop)).toBe(150);
-  await page.evaluate(async () => {
-    window.__issueBridgeFixtureSocket.send(JSON.stringify({ kind: "list_issue_monitor" }));
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await expect(firstLabel).toBeFocused();
-  expect(await choices.evaluate(element => element.scrollTop), "status updates preserve the catalog scroll position").toBe(150);
   expect(errors, "zero console/page errors").toEqual([]);
 });
 
@@ -2977,7 +2910,6 @@ async function installIssueBridgeBackend(
         { name: "documentation", color: "0075ca" },
         { name: "help wanted", color: "008672" },
       ];
-      let allowedLabels = shouldUseRepositoryLabels ? ["removed"] : [];
       if (shouldUseRepositoryLabels) entries.find(entry => entry.number === 3096).labels = repositoryLabels.map(label => label.name);
       const workspaceState = {
         kind: "workspace_state",
@@ -3084,21 +3016,7 @@ async function installIssueBridgeBackend(
           }
           if (message.kind === "get_repository_labels" && shouldUseRepositoryLabels) {
             this.emit({ kind: "repository_labels", project_root: "/fixture", labels: repositoryLabels,
-              loaded: true, error: message.refresh ? "Label refresh unavailable" : null });
-            return;
-          }
-          if (message.kind === "set_issue_monitor_allowed_labels" && shouldUseRepositoryLabels) {
-            const pending = message;
-            window.__replyRepositoryLabelSave = outcome => {
-              if (outcome === "reject") {
-                this.emit({ kind: "issue_monitor_allowed_labels_write_failed", request_id: pending.request_id,
-                  outcome_unknown: false });
-                return;
-              }
-              if (outcome === "ack") allowedLabels = pending.allowed_labels;
-              this.send(JSON.stringify({ kind: "list_issue_monitor" }));
-            };
-            if (!window.__holdRepositoryLabelWrites) window.__replyRepositoryLabelSave("ack");
+              loaded: true, error: null });
             return;
           }
           if (message.kind === "list_issue_monitor") {
@@ -3115,7 +3033,6 @@ async function installIssueBridgeBackend(
                     autonomous_mode: false,
                     launch_profile_source: "saved",
                     launch_profile_summary: "codex / host",
-                    allowed_labels: allowedLabels,
                     last_error:
                       "issue #3098: an execution generation already exists",
                     agent_blackout:
@@ -3131,7 +3048,6 @@ async function installIssueBridgeBackend(
                     autonomous_mode: false,
                     launch_profile_source: "saved",
                     launch_profile_summary: "codex / host",
-                    allowed_labels: allowedLabels,
                   },
             });
             return;

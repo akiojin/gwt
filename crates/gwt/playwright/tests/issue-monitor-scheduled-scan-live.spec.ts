@@ -28,10 +28,9 @@ test.describe("scheduled Issues completion (isolated live backend)", () => {
       );
       const before = await dispatchSamples();
       // Only isolated controls change. Automatic launch remains disabled and
-      // the impossible label excludes all real Issues from admission.
+      // no Issue is queued, so none can start.
       await writeFile(PREFS, JSON.stringify({
         enabled: true, launch_auto: false, max_active_agents: 1,
-        allowed_labels: ["gwt-5119-isolated-no-candidates"],
         priority_order: [], auto_apply_updates: false,
       }));
       await expect.poll(async () => {

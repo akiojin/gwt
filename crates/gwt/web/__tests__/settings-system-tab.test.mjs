@@ -626,7 +626,7 @@ test("System snapshots batch each mounted panel while local controls and autosta
   assert.equal(late.querySelector("[data-system-settings-content]").firstChild, lateNode);
   assert.deepEqual(draws, [1, 1]);
   for (const panel of panels) assert.equal(panel.querySelector('[id$="-settings-system-agent-build-jobs"]').value, "50");
-  surface.applySettingsRepositoryLabels({ project_root: "/projects/A", loaded: true, labels: [] });
+  surface.applyIssueSettingsStatus({ enabled: true }, "/projects/A");
   flush();
   assert.deepEqual(draws, [1, 1], "an unrelated store does not render System");
   const resource = body.querySelector('[id$="-settings-system-agent-resource-enabled"]');
@@ -754,14 +754,14 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
   assert.equal(sent.filter(message => message.kind === "get_autostart_status").length, 1,
     "another mount does not duplicate a pending status read");
   secondBody.remove();
-  const draft = body.querySelector('[aria-label="Allowed labels"]');
-  draft.value = "keep-my-draft";
+  const draft = body.querySelector('[data-action="monitor-limit"]');
+  draft.value = "7";
   assert.equal(surface.customAgentsModel.read().catalog.loading, true);
   sent.length = 0;
   surface.resyncSettings();
   assert.deepEqual(sent, [
     { kind: "get_project_environment_set" },
-    { kind: "list_issue_monitor" }, { kind: "get_repository_labels", refresh: false }, { kind: "get_execution_environments" },
+    { kind: "list_issue_monitor" }, { kind: "get_execution_environments" },
     { kind: "list_supported_agents" }, { kind: "get_system_settings" }, { kind: "get_machine_settings" },
     { kind: "get_update_settings" },
     { kind: "get_autostart_status" }, { kind: "list_custom_agents" },
@@ -769,8 +769,8 @@ test("Issue #5531: mounted Settings recovers all lost reads without replaying wr
     { kind: "list_agent_backends", agent: "codex" },
     { kind: "get_setup_checks" },
   ]);
-  assert.equal(body.querySelector('[aria-label="Allowed labels"]'), draft);
-  assert.equal(draft.value, "keep-my-draft");
+  assert.equal(body.querySelector('[data-action="monitor-limit"]'), draft);
+  assert.equal(draft.value, "7");
   sent.length = 0;
   body.remove();
   surface.resyncSettings();

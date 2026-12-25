@@ -247,10 +247,7 @@ fn startup_orphan_intake_prune_dispatch_returns_before_inspection_finishes() {
     )
     .expect("spawn startup recovery worker");
 
-    assert_eq!(
-        started_rx.recv().expect("worker started"),
-        repo
-    );
+    assert_eq!(started_rx.recv().expect("worker started"), repo);
     assert!(
         !worker.is_finished(),
         "startup dispatch must return while the safety inspection remains blocked"

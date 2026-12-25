@@ -220,7 +220,7 @@ test("Status bridge shares canonical Issue state with the bottom strip", async (
     fixture.__stripObserver.observe(document.getElementById("op-strip-issue-monitor"), {
       subtree: true, attributes: true, childList: true, characterData: true,
     });
-    fixture.__otherEmit({ kind: "issue_monitor_status", status: { total_candidates: 73, allowed_labels: ["ready"],
+    fixture.__otherEmit({ kind: "issue_monitor_status", status: { total_candidates: 73,
       last_scan_at: "2026-12-25T00:00:00Z" } });
   });
   await expect(page.locator('[data-metric="last-scan"]')).toHaveText("Last scan 00:00:00 UTC");

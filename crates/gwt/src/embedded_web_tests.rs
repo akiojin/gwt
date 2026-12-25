@@ -396,31 +396,6 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
 }
 
 #[test]
-fn embedded_web_issue_monitor_allowed_labels_reuses_operator_controls() {
-    let surface_js = root_js_module_source("/knowledge-kanban-surface.js");
-    let settings_js = settings_surface_js();
-    assert!(
-        settings_js.contains("set_issue_monitor_allowed_labels")
-            && settings_js.contains("allowed_labels")
-            && surface_js.contains("label_excluded_count")
-            && surface_js.contains("label_excluded_issues"),
-        "Settings must edit allowed labels while Issues retains server exclusion evidence"
-    );
-    assert!(
-        settings_js.contains(r#"labels.setAttribute("role", "group")"#)
-            && settings_js.contains(r#"checkbox.type = "checkbox""#)
-            && settings_js.contains("settings-label-options")
-            && settings_js.contains("createRepositoryLabelChip")
-            && settings_js.contains("get_repository_labels")
-            && settings_js.contains("settings-field")
-            && !settings_js.contains(r#"field(group("Target"), "Allowed labels", "text""#)
-            && !surface_js
-                .contains(r#"<details class="knowledge-monitor-labels knowledge-monitor-candidate">"#),
-        "allowed labels must use existing Operator Settings controls instead of inline Issue details"
-    );
-}
-
-#[test]
 fn embedded_web_terminal_windows_ctrl_c_copy_clears_selection() {
     let html = frontend_bundle_source();
 
