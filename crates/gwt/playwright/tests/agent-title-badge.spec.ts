@@ -145,7 +145,7 @@ test.describe("Agent title role and worktree badges", () => {
     const frameResults = [];
     for (const suspended of [false, true]) {
       const result = await page.evaluate(async ({ suspended, assignedName }) => {
-        const title = document.querySelector<HTMLElement>(".works-surface:not(.works-surface--preview) .work-row[data-window-id='agent-1'] .work-purpose")!;
+        const title = document.querySelector<HTMLElement>(".works-surface .work-row[data-window-id='agent-1'] .work-purpose")!;
         const before = title.textContent;
         const label = suspended ? "Fallback" : "Frame";
         const expected = `${label} 49`;

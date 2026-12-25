@@ -1077,7 +1077,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     // Esc goes back to the screen before and returns aria-expanded.
     await page.keyboard.press("Escape");
     await expect(drawer).toBeHidden();
-    await expect(page.locator('.split-pane[data-active="true"]')).toHaveAttribute("data-surface", "issues");
+    await expect(page.locator('.split-pane')).toHaveAttribute("data-surface", "issues");
     await expect(bell).toHaveAttribute("aria-expanded", "false");
   });
 

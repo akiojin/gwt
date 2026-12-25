@@ -346,7 +346,7 @@ export async function openLiveDedicatedPm(page: Page, name: string): Promise<str
   }
   expect(errors).toEqual([]);
   await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" } });
-  const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+  const surface = page.locator(".agents-surface");
   const pm = surface.locator(".roster-fixed-pm .roster-row");
   await expect(pm).toHaveCount(1);
   await pm.click();

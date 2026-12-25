@@ -818,14 +818,8 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(root.locator(".knowledge-detail-title")).toHaveText("First backlog issue");
   await expect(search).toHaveValue("First");
   await expect(settings).toBeHidden();
-  await page.getByRole("button", { name: "Split view", exact: true }).click();
-  const left = page.getByRole("region", { name: "Left pane", exact: true });
-  const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox", { name: "Right pane surface" }).focus();
   await chooseInNavigation(page, '#app-tools [data-surface="settings"]');
   await settings.locator('[data-settings-tab="issues"]').click();
-  await expect(left).toHaveAttribute("data-surface", "issues");
-  await expect(right).toHaveAttribute("data-surface", "settings");
   const labels = controls.getByRole("group", { name: "Allowed labels", exact: true });
   const bug = labels.getByRole("checkbox", { name: "bug", exact: true });
   const draft = labels.getByRole("checkbox", { name: "draft", exact: true });
@@ -838,14 +832,6 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await expect(bug).toBeChecked();
   await expect(draft).toBeChecked();
   await expect(draft).toBeFocused();
-  await expect(search).toHaveValue("First");
-  await expect(root.locator(".knowledge-detail-title")).toHaveText("First backlog issue");
-  await settings.locator('[data-settings-tab="system"]').click();
-  await expect(left).toHaveAttribute("data-surface", "issues");
-  await expect(root.locator(".issue-queue-board")).toBeVisible();
-  await expect(settings.locator('[data-settings-tab="system"]')).toHaveAttribute("aria-selected", "true");
-  await capture("split");
-  await page.getByRole("button", { name: "Close split", exact: true }).click();
   await page.setViewportSize({ width: 400, height: 900 });
   await chooseInNavigation(page, '.op-rail [data-surface="issues"]');
   await expect(issues).toBeVisible();
@@ -2051,13 +2037,9 @@ test("live launched state survives stale cache and retains full queue positions"
 });
 
 test("an unfocused Issue window reflects a launch while animation frames are suspended", async ({ page }, info) => {
-  await page.getByRole("button", { name: "Split view", exact: true }).click();
-  const right = page.getByRole("region", { name: "Right pane", exact: true });
-  await right.getByRole("combobox").focus();
-  await page.locator('#app-tools [data-surface="settings"]').click();
-  await right.locator(".workspace-window .titlebar").click();
-  await expect(right.locator(".workspace-window")).toHaveClass(/focused/);
-  await expect(page.locator('[data-id="tab-queue::issue-1"]')).not.toHaveClass(/focused/);
+  // The reader is on a control of the header, not in the Issue window.
+  await page.locator("#close-project-button").focus();
+  await expect(page.locator("#close-project-button")).toBeFocused();
   const elapsed = await page.evaluate(async () => {
     const scheduleFrame = window.requestAnimationFrame;
     window.requestAnimationFrame = () => 0;
@@ -2077,7 +2059,7 @@ test("an unfocused Issue window reflects a launch while animation frames are sus
   });
   expect(elapsed, 'model-to-view update without a focus or animation frame').toBeLessThanOrEqual(1000);
   await info.attach('unfocused-render-timing', {body:JSON.stringify({elapsed_ms:elapsed,limit_ms:1000}),contentType:'application/json'});
-  await expect(page.locator('[data-id="tab-queue::issue-1"]')).not.toHaveClass(/focused/);
+  await expect(page.locator("#close-project-button")).toBeFocused();
   await expect(column(page, "queued").locator('[data-issue-number="3"]')).toHaveCount(0);
 });
 

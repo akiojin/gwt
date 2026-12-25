@@ -226,17 +226,6 @@ test.describe("Agent window scrollback lifecycle", () => {
       await check("resize");
       await page.setViewportSize({ width: 1440, height: 900 });
 
-      await page.getByRole("button", { name: "Split view", exact: true }).click();
-      const right = page.getByRole("region", { name: "Right pane", exact: true });
-      if (id === "shell-1") {
-        await right.getByRole("combobox", { name: "Right pane surface" }).focus();
-        await page.locator('#app-tools [data-surface="settings"]').click();
-      } else await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-      await right.getByRole("combobox", { name: "Right pane surface" }).focus();
-      await setActiveAgentTab(page, id);
-      await check("split");
-      await page.getByRole("button", { name: "Close split", exact: true }).click();
-
       if (id !== "shell-1") {
         await page.evaluate(windowId => window.__agentScrollFixture!.remountInKanban(windowId), id);
         await expect(page.locator('.agent-kanban-root[data-board-id="scroll-kanban"]')).toBeAttached();
@@ -609,7 +598,7 @@ async function expectDragCopiesRenderedRows(page: Page, info: TestInfo, phase: s
 
 function agentTile(page: Page, windowId: string) {
   if (windowId === "shell-1") return page.locator('.workspace-window[data-id="shell-1"]');
-  return page.locator(`.works-surface:not(.works-surface--preview) .works-terminal[data-window-id='${windowId}']`);
+  return page.locator(`.works-surface .works-terminal[data-window-id='${windowId}']`);
 }
 
 /// Esc, Tab, the arrows and Ctrl+C take a row below a focused terminal on a
@@ -735,7 +724,7 @@ async function terminalScrollMetrics(page: Page, windowId: string): Promise<{
 }> {
   return page.evaluate((id) => {
     const tile = document.querySelector<HTMLElement>(id === "shell-1" ? '.workspace-window[data-id="shell-1"]'
-      : `.works-surface:not(.works-surface--preview) .works-terminal[data-window-id='${id}']`);
+      : `.works-surface .works-terminal[data-window-id='${id}']`);
     const metrics = window.__gwtTerminalTestApi?.metrics(id);
     const baseY = metrics?.baseY ?? 0;
     const rows = metrics?.rows ?? 0;
@@ -798,9 +787,9 @@ async function setActiveAgentTab(page: Page, windowId: string): Promise<void> {
     return;
   }
   await openWorks(page);
-  const back = page.locator('.works-surface:not(.works-surface--preview) .works-full:not([hidden]) [data-action="back"]');
+  const back = page.locator('.works-surface .works-full:not([hidden]) [data-action="back"]');
   if (await back.isVisible()) await back.click();
-  await page.locator(`.works-surface:not(.works-surface--preview) .work-row[data-window-id="${windowId}"] .work-open`).click();
+  await page.locator(`.works-surface .work-row[data-window-id="${windowId}"] .work-open`).click();
   await expect(agentTile(page, windowId)).toBeVisible();
 }
 

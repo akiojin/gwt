@@ -46,18 +46,10 @@ test.describe("Surface rail", () => {
     await expect(rail.locator("button")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs", "Notifications", /Search/]);
     await chooseInNavigation(page, '[data-destination="agents"]');
     await expect(page.locator('.agents-surface[data-view="ledger"]')).toBeVisible();
-    await page.locator("#split-view-button").click();
-    const selectors = page.locator(".split-pane__header select");
-    await expect(selectors).toHaveCount(2);
-    for (const picker of await selectors.all()) {
-      await expect(picker.locator("option:enabled")).toHaveText(["Themes", "Issues", "Monitor", "Agent history", "Board", "Specs"]);
-    }
-    await expect(selectors.first().locator("option:checked")).toHaveText("Choose project screen");
-    await selectors.first().selectOption("agents");
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
     await expect(page.locator('.agents-surface[data-view="project"]')).toBeVisible();
     await expect(rail.locator('[data-surface="agents"]')).toHaveAttribute("aria-pressed", "true");
     await chooseInNavigation(page, '[data-destination="environments"]');
-    await expect(selectors.first().locator("option:checked")).toHaveText("Choose project screen");
     await expect(rail.locator('[aria-pressed="true"]')).toHaveCount(0);
     expect(errors).toEqual([]);
   });
@@ -94,7 +86,6 @@ test.describe("Surface rail", () => {
       await page.evaluate(() => (window as any).__switchSurfaceProject("tab-1"));
       await expect(main).toHaveAttribute("data-surface", visibleSurface);
       await expect(main.locator(`.workspace-window[data-id='${focusedId}']`)).toBeVisible();
-      await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "false");
       await expectSurfaceOnly(page);
       await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
       await page.screenshot({ path: testInfo.outputPath(`restored-${surface}.png`) });
@@ -163,6 +154,22 @@ test.describe("Surface rail", () => {
     await expect(page.locator(".toast-alerts__item")).toHaveCount(0);
     await strip.screenshot({ path: testInfo.outputPath("status-strip-1278.png") });
     await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
+    expect(errors).toEqual([]);
+  });
+
+  test("Monitor's shell button returns to the shell that is running", async ({ page }) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page, true, false, "shell-window");
+    await page.goto(surfaceAppUrl);
+    const main = page.getByRole("region", { name: "Main pane", exact: true });
+    await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
+    await openWorks(page);
+    await expect(windowById(page, "shell-window")).toBeHidden();
+    await clearMessages(page);
+    await main.getByRole("button", { name: "Open a shell", exact: true }).click();
+    await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
+    expect((await sentMessages(page)).filter(message => message.kind === "create_window")).toEqual([]);
     expect(errors).toEqual([]);
   });
 
@@ -239,12 +246,9 @@ test.describe("Surface rail", () => {
     await expect(main).toHaveAttribute("data-surface", "works");
     await expect(main.locator('.works-full .works-terminal[data-window-id="agent-one"] .xterm')).toBeVisible();
     await expectSurfaceOnly(page);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    await page.getByRole("combobox", { name: "Right pane surface" }).selectOption("board");
     await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "issues" } })));
-    await expect(page.getByRole("region", { name: "Right pane", exact: true })).toHaveAttribute("data-surface", "settings");
-    await expect(page.getByRole("region", { name: "Right pane", exact: true }).locator(".issue-bridge-root")).toHaveCount(0);
-    await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "true");
+    await expect(main).toHaveAttribute("data-surface", "settings");
+    await expect(main.locator(".issue-bridge-root")).toHaveCount(0);
     await expectSurfaceOnly(page);
     await page.screenshot({ path: testInfo.outputPath("fixed-layout-entry-points.png") });
     expect(errors).toEqual([]);
@@ -314,7 +318,6 @@ test.describe("Surface rail", () => {
       await expect(main.locator('.workspace-window')).toHaveCount(1);
       for (const id of ["agent-one", "agent-two", "naming-window", "start-work-shell"]) await expect(windowById(page, id)).toBeHidden();
       await expectSurfaceOnly(page);
-      await expect(page.locator("#split-view-button")).toBeDisabled();
     };
     await openPm();
     await expectPm();
@@ -375,7 +378,6 @@ test.describe("Surface rail", () => {
     await expect(main.locator(".work-row")).toHaveCount(4);
     await expect(main.locator('.work-row[data-window-id="start-work-shell"]')).toHaveCount(0);
     await expect(main.locator('.work-row[data-window-id="pm-window"]')).toHaveCount(1);
-    await expect(page.locator("#split-view-button")).toBeEnabled();
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "launch_wizard_open_error", title: "Start Work", message: "Fixture opening state" }));
     await expect(page.locator("#wizard-modal")).toBeVisible();
     await expect(main).toHaveAttribute("data-surface", "works");
@@ -387,7 +389,7 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
-  test("rail surfaces fill one fixed pane and split collapses to the active live view", async ({ page }, testInfo) => {
+  test("rail surfaces fill one fixed pane and keep their live views", async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
     page.on("pageerror", (error) => errors.push(String(error)));
@@ -410,23 +412,12 @@ test.describe("Surface rail", () => {
     const mainBox = await main.boundingBox();
     expect(mainBox!.width).toBeCloseTo(areaBox!.width, 0);
     await main.locator('[data-id="board-window"]').evaluate(node => { (window as any).__singleBoardView = node; });
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const left = page.getByRole("region", { name: "Left pane", exact: true });
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await expect(left).toHaveAttribute("data-surface", "board");
-    expect(await left.locator('[data-id="board-window"]').evaluate(node => node === (window as any).__singleBoardView)).toBe(true);
-    await expect(right).toHaveAttribute("data-surface", "issues");
-    const leftBox = await left.boundingBox();
-    const rightBox = await right.boundingBox();
-    expect(leftBox!.x + leftBox!.width).toBeLessThanOrEqual(rightBox!.x);
-    expect(Math.abs(leftBox!.width - rightBox!.width)).toBeLessThan(2);
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(right).toHaveAttribute("data-active", "true");
-    await expect(left).toHaveAttribute("data-surface", "board");
-    await expect(right.locator(".work-row")).toHaveCount(3);
-    await expect(right.locator(".work-row[data-window-id='agent-one']")).toBeVisible();
-    await expect(right.locator(".work-row[data-window-id='agent-two']")).toBeVisible();
-    await expect(right.locator("[data-id='pm-window']")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Split view", exact: true })).toHaveCount(0);
+    await openWorks(page);
+    await expect(main.locator(".work-row")).toHaveCount(3);
+    await expect(main.locator(".work-row[data-window-id='agent-one']")).toBeVisible();
+    await expect(main.locator(".work-row[data-window-id='agent-two']")).toBeVisible();
+    await expect(main.locator("[data-id='pm-window']")).toHaveCount(0);
     const frameResults = [];
     for (const suspended of [false, true]) {
       const result = await page.evaluate(async suspended => {
@@ -443,11 +434,11 @@ test.describe("Surface rail", () => {
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
           for (let index = 0; index < 50; index++) {
-            (window as any).__updateSurfaceAgent("agent-one", { dynamic_title: `Split burst ${index}` }, true);
+            (window as any).__updateSurfaceAgent("agent-one", { dynamic_title: `Burst ${index}` }, true);
           }
           const beforeFlush = host.dataset.catalogVersion;
           await Promise.race([changed, new Promise<never>((_, reject) => {
-            deadline = setTimeout(() => reject(new Error("Split frame did not render within one second")), 1000);
+            deadline = setTimeout(() => reject(new Error("Surface frame did not render within one second")), 1000);
           })]);
           return { before, beforeFlush, after: host.dataset.catalogVersion, renders, elapsed: performance.now() - started };
         } finally {
@@ -456,28 +447,24 @@ test.describe("Surface rail", () => {
           window.requestAnimationFrame = originalFrame;
         }
       }, suspended);
-      expect(result.beforeFlush, "receipt leaves Split presentation unchanged until the frame").toBe(result.before);
+      expect(result.beforeFlush, "receipt leaves the presentation unchanged until the frame").toBe(result.before);
       expect(result.after).not.toBe(result.before);
-      expect(result.renders, "Split reconciles a catalog burst once").toBe(1);
+      expect(result.renders, "the host reconciles a catalog burst once").toBe(1);
       expect(result.elapsed).toBeLessThan(1000);
-      await expect(right.locator("[data-window-id='agent-one'] .work-purpose")).toContainText("Split burst 49");
+      await expect(main.locator("[data-window-id='agent-one'] .work-purpose")).toContainText("Burst 49");
       frameResults.push({ suspended, ...result });
     }
-    await testInfo.attach("Split frame results", { body: JSON.stringify(frameResults, null, 2), contentType: "application/json" });
-    // Focus selects which pane the fixed rail controls.
-    await left.getByRole("combobox", { name: "Left pane surface" }).focus();
-    await left.getByRole("combobox", { name: "Left pane surface" }).hover();
-    await expect(left.getByRole("combobox", { name: "Left pane surface" })).toBeFocused();
+    await testInfo.attach("Surface frame results", { body: JSON.stringify(frameResults, null, 2), contentType: "application/json" });
+    await clearMessages(page);
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
+    expect(await main.locator('[data-id="board-window"]').evaluate(node => node === (window as any).__singleBoardView)).toBe(true);
     await chooseInNavigation(page, ".op-rail__surface[data-surface='settings']");
-    await expect(left).toHaveAttribute("data-surface", "settings");
-    await expect(left.locator(".workspace-window[data-preset='settings']")).toBeVisible();
-    await expect(right).toHaveAttribute("data-surface", "works");
-    await expect(left.getByRole("option", { name: "Monitor", exact: true })).toHaveJSProperty("disabled", false);
+    await expect(main).toHaveAttribute("data-surface", "settings");
+    await expect(main.locator(".workspace-window[data-preset='settings']")).toBeVisible();
     await page.setViewportSize({ width: 1000, height: 800 });
-    await expect(right.locator(".work-row").first()).toBeVisible();
-    await expect(left).toHaveAttribute("data-surface", "settings");
-    const splitGeometry = await geometry();
-    for (const [id, value] of Object.entries(original)) expect(splitGeometry[id]).toEqual(value);
+    await expect(main).toHaveAttribute("data-surface", "settings");
+    const narrowGeometry = await geometry();
+    for (const [id, value] of Object.entries(original)) expect(narrowGeometry[id]).toEqual(value);
     expect(await page.locator(".workspace-tools").evaluate(rail => {
       const edge = rail.getBoundingClientRect();
       return [...rail.querySelectorAll(".op-rail__surface-label, .app-head__label")].filter(label => {
@@ -487,120 +474,9 @@ test.describe("Surface rail", () => {
         return text.left < edge.left || text.right > edge.right;
       }).map(label => label.textContent);
     }), "the narrow navigation shows every name whole").toEqual([]);
-    await page.screenshot({ path: testInfo.outputPath("split-surfaces.png") });
-    await clearMessages(page);
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
-    await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "false");
-    await expect(main).toHaveAttribute("data-surface", "settings");
-    await expect(main.locator(".workspace-window[data-preset='settings']")).toBeVisible();
     await expectSurfaceOnly(page);
     await page.screenshot({ path: testInfo.outputPath("single-surface.png") });
     expect((await sentMessages(page)).filter((message) => message.kind === "close_window")).toEqual([]);
-    expect(errors).toEqual([]);
-  });
-
-  test("the same non-Agent surfaces open as two live views with pane-local Settings labels", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("pageerror", error => errors.push(String(error)));
-    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-    await installSurfaceAssets(page);
-    await installSurfaceRailBackend(page);
-    await page.goto(surfaceAppUrl);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const left = page.getByRole("region", { name: "Left pane", exact: true });
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    for (const surface of ["board", "issues", "settings"]) {
-      for (const pane of [left, right]) {
-        const selector = pane.locator(".split-pane__header select");
-        if (surface === "settings") {
-          await selector.focus();
-          await page.locator('#app-tools [data-surface="settings"]').click();
-        } else await selector.selectOption(surface);
-      }
-      const preset = surface === "issues" ? "issue" : surface;
-      const view = `.workspace-window[data-preset='${preset}']`;
-      await expect(left.locator(view)).toBeVisible();
-      await expect(right.locator(view)).toBeVisible();
-      expect(await left.locator(view).getAttribute("data-id")).not.toBe(await right.locator(view).getAttribute("data-id"));
-      await expect(right).toHaveAttribute("data-active", "true");
-    }
-    for (const pane of [left, right]) {
-      await pane.getByRole("tab", { name: "General", exact: true }).click();
-      const language = pane.getByLabel("Output Language", { exact: true });
-      await expect(language).toBeVisible();
-      expect(await language.evaluate(node => node.closest(".split-pane")?.getAttribute("aria-label")))
-        .toBe(await pane.getAttribute("aria-label"));
-      await pane.getByRole("tab", { name: "Custom Agents", exact: true }).click();
-      await expect(pane.getByRole("tab", { name: "Custom Agents", exact: true })).toHaveAttribute("aria-selected", "true");
-    }
-    expect((await sentMessages(page)).filter(message => message.kind === "create_window").length).toBe(3);
-    for (const message of (await sentMessages(page)).filter(message => message.kind === "create_window")) {
-      expect(message).not.toHaveProperty("bounds");
-      expect(message).not.toHaveProperty("geometry");
-    }
-    const activeViewId = await right.locator(".workspace-window").getAttribute("data-id");
-    await clearMessages(page);
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
-    await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator(".workspace-window")).toHaveAttribute("data-id", activeViewId!);
-    await expectSurfaceOnly(page);
-    expect((await sentMessages(page)).filter(message => message.kind === "close_window")).toEqual([]);
-    expect(errors).toEqual([]);
-  });
-
-  test("the same work stays live in both panes and input follows the selected pane", async ({ page }, info) => {
-    const errors = captureBrowserErrors(page);
-    await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
-    await openWorks(page);
-    await page.locator('.work-row[data-window-id="agent-one"] .work-open').click();
-    await page.locator('.works-full .xterm').evaluate(node => { (window as any).__splitAgentTerminal = node; });
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const left = page.getByRole("region", { name: "Left pane", exact: true });
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(right.locator('.works-full .xterm')).toBeVisible();
-    await expect(left.locator('.works-preview-output pre')).toBeVisible();
-    await expect(left.locator("textarea")).toHaveCount(0);
-    const output = "SAME AGENT BOTH PANES";
-    await page.evaluate(text => (window as any).__surfaceRailSocket().emit({ kind: "terminal_output", id: "agent-one", data_base64: btoa(text + "\r\n") }), output);
-    await expect(left.locator('.works-preview-output pre')).toContainText(output);
-    await expect(right.locator('.works-full .xterm-rows')).toContainText(output);
-    const previousRevision = Number(await right.locator(".works-surface:not(.works-surface--preview)").getAttribute("data-catalog-version"));
-    await page.evaluate(() => {
-      (window as any).__catalogRaf = window.requestAnimationFrame; window.requestAnimationFrame = () => 0;
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-      (window as any).__updateSurfaceAgent("agent-one", { dynamic_title: "Updated agent" });
-    });
-    for (const pane of [left, right]) await expect(pane.locator('.works-full-meta, .works-full-header .works-full-meta')).toContainText("Updated agent", { timeout: 1000 });
-    await expect.poll(() => page.evaluate(() => {
-      const revisions = [...document.querySelectorAll(".works-surface, #split-surfaces")].map(node => Number((node as HTMLElement).dataset.catalogVersion));
-      return revisions.length === 3 && revisions.every(value => value > 0 && value === revisions[0]) ? revisions[0] : 0;
-    }), { timeout: 1000 }).toBeGreaterThan(previousRevision);
-    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "error" }));
-    await expect(right.locator('.works-full-meta')).toContainText("Input unavailable", { timeout: 1000 });
-    await page.evaluate(() => { window.requestAnimationFrame = (window as any).__catalogRaf; delete (document as any).visibilityState;
-      (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "running" }); });
-    await left.getByRole("combobox", { name: "Left pane surface" }).focus();
-    const input = left.locator('.works-full .xterm-helper-textarea'); await input.focus();
-    await clearMessages(page); await input.press("a");
-    await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "terminal_input")).toEqual([{ kind: "terminal_input", id: "agent-one", data: "a" }]);
-    await right.getByRole("combobox", { name: "Right pane surface" }).focus();
-    expect(await right.locator('.works-full .xterm').evaluate(node => node === (window as any).__splitAgentTerminal)).toBe(true);
-    await page.setViewportSize({ width: 1000, height: 800 });
-    await expect(left.locator('.works-preview-output pre')).toContainText(output);
-    await page.screenshot({ path: info.outputPath("same-agent-both-panes.png") });
-    await right.locator('.works-full [data-action="back"]').click();
-    await expect(left.locator('.work-row')).toHaveCount(3);
-    await right.locator('.work-row[data-window-id="agent-one"] .work-open').click();
-    await page.evaluate(() => (window as any).__removeSurfaceAgent("agent-one", { id: "agent-two", status: "error" }));
-    await expect(right.locator('.work-row[data-window-id="agent-one"]')).toHaveCount(0);
-    expect(await page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("agent-one").hasRuntime)).toBe(false);
-    await expect(right.locator('.works-overview')).toBeVisible();
-    await right.locator('.work-row[data-window-id="agent-two"] .work-open').click();
-    await expect(right.locator('.works-full-meta')).toContainText("Input unavailable");
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
-    await expect(page.locator(".works-surface--preview")).toHaveCount(0);
-    await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator('.works-full .xterm')).toBeVisible();
-    expect((await sentMessages(page)).filter(message => ["close_window", "stop_agent"].includes(message.kind || ""))).toEqual([]);
     expect(errors).toEqual([]);
   });
 
@@ -624,16 +500,12 @@ test.describe("Surface rail", () => {
     await row.focus(); await expect(row).toBeFocused();
     await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { agent_name: "Vireo" }));
     await expect(name).toHaveText("Vireo");
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(page.locator('.works-surface--preview .work-row[data-window-id="agent-one"] .work-name')).toHaveText("Vireo");
-    await expect(page.locator('.works-surface--preview .work-row[data-window-id="agent-one"] .work-purpose')).toHaveAttribute("title", `Vireo — ${purpose}`);
+    await expect(purposeNode).toHaveAttribute("title", `Vireo — ${purpose}`);
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({
       kind: "project_agent_aggregate",
       aggregate: { revision: 100, running_count: 5, block_count: 2, idle_count: 1, error_count: 0, unread: false },
     }));
-    await expect(page.locator('.works-surface--preview .works-heading [data-count="running"]')).toHaveText("5");
+    await expect(page.locator('.works-surface .works-heading [data-count="running"]')).toHaveText("5");
     await page.screenshot({ path: info.outputPath("agent-title-one-line.png") }); expect(errors).toEqual([]);
   });
 
@@ -807,23 +679,7 @@ test.describe("Surface rail", () => {
     expect((await sentMessages(page)).filter(message => ["close_window", "stop_agent"].includes(message.kind || ""))).toEqual([]); expect(errors).toEqual([]);
   });
 
-  test("opening an inactive grouped surface keeps the split open", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(String(error)));
-    page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
-    await installSurfaceAssets(page);
-    await installSurfaceRailBackend(page, true);
-    await page.goto(surfaceAppUrl);
-    await expect(windowById(page, "board-window")).toBeVisible();
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    await page.getByRole("combobox", { name: "Left pane surface" }).focus();
-    await page.locator('#app-tools [data-surface="settings"]').click();
-    await expect(page.locator("#split-surfaces")).toBeVisible();
-    await expect(page.locator(".split-pane[data-surface='settings'] [data-id='settings-grouped']")).toBeVisible();
-    expect(errors).toEqual([]);
-  });
-
-  test("two surfaces in one tab group stay visible without changing the active tab", async ({ page }) => {
+  test("opening an inactive grouped surface shows it without changing the active tab", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error)));
     page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
@@ -832,18 +688,13 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "board-window")).toBeVisible();
     await clearMessages(page);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    // Keep the other Settings view in the right pane while selecting the
-    // inactive grouped view, then show its Board peer beside it.
-    await page.getByRole("combobox", { name: "Left pane surface" }).focus();
-    await page.locator('#app-tools [data-surface="settings"]').click();
-    await page.getByRole("combobox", { name: "Right pane surface" }).selectOption("board");
+    await chooseInNavigation(page, '#app-tools [data-surface="settings"]');
     await expect(page.locator(".split-pane[data-surface='settings'] [data-id='settings-grouped']")).toBeVisible();
-    await expect(page.locator(".split-pane[data-surface='board'] [data-id='board-window']")).toBeVisible();
-    expect((await sentMessages(page)).filter((message) => message.kind === "activate_window_tab")).toEqual([]);
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
+    await expect(windowById(page, "board-window")).toBeHidden();
+    await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
     await expect(windowById(page, "settings-grouped")).toBeHidden();
     await expect(windowById(page, "board-window")).toBeVisible();
+    expect((await sentMessages(page)).filter((message) => message.kind === "activate_window_tab")).toEqual([]);
     expect(errors).toEqual([]);
   });
 

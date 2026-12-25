@@ -57,7 +57,7 @@ test("Issue #6933 Codex cache drives both pickers and warns about saved retired 
       return roster;
     };
     await page.locator('[data-destination=agents]').click();
-    const agents = page.locator('.agents-surface:not(.agents-surface--preview)');
+    const agents = page.locator('.agents-surface');
     const name = `Codex catalog ${theme}`;
     await agents.getByRole("textbox", { name: "Name for new member" }).fill(name);
     await agents.locator('.roster-capacity [data-action="add"]').click();

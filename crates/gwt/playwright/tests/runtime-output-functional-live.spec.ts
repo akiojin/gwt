@@ -38,8 +38,8 @@ test("one Agent delivers fixed output and restores its screen", async ({ page },
       await expect.poll(async () => (await receipts()).some(receipt => receipt.session === pane!.session_id),
         { timeout: 60_000 }).toBe(true);
       await openWorks(page);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
       const row = page.locator('.work-row[data-window-id="' + id + '"]');
       await expect(row.locator(".terminal-text-preview")).toBeVisible();
       await row.getByRole("button", { name: "Open terminal", exact: true }).click();
@@ -73,8 +73,8 @@ test("one Agent delivers fixed output and restores its screen", async ({ page },
       // A new WebSocket must receive a fresh authoritative PTY snapshot, not the old browser buffer.
       await page.reload();
       await openWorks(page);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
       await row.getByRole("button", { name: "Open terminal", exact: true }).click();
       await expect(tile.locator(".xterm-rows")).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);

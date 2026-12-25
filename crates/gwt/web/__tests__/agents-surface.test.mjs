@@ -98,9 +98,6 @@ test("Agents autosaves inline names while retaining native input, focus, invalid
   f.surface.selectMember("m2"); f.surface.selectMember("m1");
   assert.ok(f.surface.element.querySelector('[aria-label="Display name"]') === input);
   assert.equal(input.value, " ", "switching selection retains each member's draft");
-  const host = f.document.createElement("aside"); f.surface.setPreviewHost(host);
-  assert.equal(host.querySelector('[aria-label="Display name"]').disabled, true);
-  assert.equal(host.querySelector('input:not([disabled]), button:not([disabled])'), null);
   assert.equal(f.surface.element.querySelector('[data-action="save-name"], [data-action="edit-name"]'), null);
   f.surface.dispose();
 });
@@ -288,10 +285,6 @@ test("Agents keeps Team and Past tabs, capacity, member details, four real aggre
   assert.deepEqual([...f.surface.element.querySelectorAll(".roster-history-config")].map(node => node.textContent), [
     "Recorded name: — · Tool: — · Recorded model: —", "Recorded name: Recorded author · Tool: claude · Recorded model: recorded-model",
   ]);
-  const preview = f.document.createElement("aside"); f.surface.setPreviewHost(preview);
-  assert.equal(started(preview), started(f.surface.element));
-  assert.equal(preview.querySelector(".roster-current-config").textContent, f.surface.element.querySelector(".roster-current-config").textContent);
-  assert.deepEqual([...preview.querySelectorAll(".roster-history-config")].map(node => node.textContent), [...f.surface.element.querySelectorAll(".roster-history-config")].map(node => node.textContent));
   assert.equal(f.surface.selectMember("m2"), true);
   assert.ok(f.document.activeElement === f.surface.element.querySelector('.roster-row[data-member-id="m2"]'), "selection restores keyboard focus to the new selected row");
   assert.deepEqual([...f.surface.element.querySelectorAll(".roster-detail .roster-stat b")].map(node => node.textContent), ["Not measured", "Not measured", "Not measured", "Not measured"]);
@@ -477,8 +470,6 @@ test("Issue #7035 Agents lists slot-occupying review windows with name, target a
   assert.equal(f.opened.length, 2, "unknown activity cannot authorize the retained review button");
   assert.equal(f.surface.selectReview(currentTarget), false);
   f.activityModel.update(state => ({ ...state, count: 2 }));
-  const preview = f.document.createElement("aside"); f.surface.setPreviewHost(preview);
-  assert.equal(preview.querySelector(".roster-review button").disabled, true);
   f.activityModel.update(state => ({ ...state, count: 1, agents: state.agents.filter(agent => !agent.review_dispatch) }));
   currentOpen.click();
   assert.deepEqual(f.opened, [target, target], "a detached button cannot open a retired review");
@@ -593,11 +584,9 @@ test("Agents refuses stale plan controls and preserves plans with Refresh recove
   assert.match(f.surface.element.querySelector(".roster-plans").textContent, /Plans unavailable/);
 });
 
-test("Agents planned controls use Operator styles and stay inert in split previews", async () => {
-  const f = await fixture({ schedule: planned() }), host = f.document.createElement("aside");
-  f.document.querySelector("main").append(host); f.surface.setPreviewHost(host);
-  assert.ok(host.querySelector("select"));
-  assert.equal(host.querySelector("select:not([disabled])"), null);
+test("Agents planned controls use Operator styles", async () => {
+  const f = await fixture({ schedule: planned() });
+  assert.ok(f.surface.element.querySelector("select"));
   assert.match(styles, /\.roster-plan-controls\s*\{[^}]*flex-wrap:\s*wrap/s);
   assert.match(styles, /\.agents-surface select\s*\{[^}]*var\(--color-/s);
   assert.doesNotMatch(styles, /#[0-9a-f]{3,8}\b|rgba?\(/i);
@@ -655,14 +644,12 @@ test("Past keeps a contributor row across updates and releases the panel content
   assert.equal(panel.childElementCount, 0);
 });
 
-test("Agents batches shared updates, keeps stable member selection, and releases read-only previews", async () => {
-  const f = await fixture(); const host = f.document.createElement("aside"); f.document.querySelector("main").append(host);
-  f.surface.selectMember("m2"); f.surface.setPreviewHost(host);
+test("Agents batches shared updates, keeps stable member selection, and releases its resources", async () => {
+  const f = await fixture();
+  f.surface.selectMember("m2");
   for (let i = 0; i < 8; i++) f.rosterModel.update(state => ({ ...state, members: state.members.map(m => m.member_id === "m2" ? { ...m, name: `Member ${i}` } : m) }));
   assert.equal(f.frames.size, 1); assert.match(f.surface.element.querySelector(".roster-detail").textContent, /Two/);
   f.flush(); assert.match(f.surface.element.querySelector(".roster-detail").textContent, /Member 7/);
-  assert.match(host.textContent, /Member 7/);
-  assert.equal(host.querySelector("button:not([disabled])"), null);
   f.rosterModel.update(state => ({ ...state, error: "Read unavailable", past_complete: false })); f.flush();
   assert.deepEqual([...f.surface.element.querySelectorAll(".roster-past-kpis .roster-stat b")].map(node => node.textContent), ["—", "—", "—", "—"]);
   assert.match(f.surface.element.textContent, /Read unavailable/);
@@ -677,7 +664,7 @@ test("Agents batches shared updates, keeps stable member selection, and releases
   assert.equal(original.textContent, "Activity unavailable");
   f.surface.sync();
   const retained = notice() === original;
-  f.surface.dispose(); assert.equal(host.childNodes.length, 0); assert.equal(f.frames.size, 0);
+  f.surface.dispose(); assert.equal(f.frames.size, 0);
   assert.deepEqual({ retained, remaining: !!notice() }, { retained: true, remaining: false });
 });
 
@@ -742,9 +729,6 @@ test("Agents restores the selected member without writes during unknown hydratio
   assert.equal(restored.surface.element.querySelector('[data-member-id="m2"]').getAttribute("aria-selected"), "true");
   assert.equal(restored.surface.element.querySelector('.roster-detail h3').textContent, "Two");
   assert.deepEqual(restored.added, []);
-  const preview = restored.document.createElement("aside"); restored.surface.setPreviewHost(preview);
-  preview.querySelector('[data-member-id="m1"]').click();
-  assert.deepEqual(writes, beforeHydration, "read-only preview cannot change selection");
   restored.rosterModel.update(state => ({ ...state, revision: 4, members: [state.members[0]] })); restored.flush();
   assert.equal(restored.surface.element.querySelector('[data-member-id="m1"]').getAttribute("aria-selected"), "true");
   assert.equal(writes.at(-1), "m1", "known removal saves the existing fallback");
@@ -823,8 +807,6 @@ test("one member row shows both project assignments without granting foreign ter
   assert.deepEqual(f.opened, [], "foreign summary only navigates to its own project");
   local.click();
   assert.deepEqual(f.opened, [current], "local input still requires the exact current census");
-  const preview = f.document.createElement("aside"); f.surface.setPreviewHost(preview);
-  assert.equal(preview.querySelector('[data-assignment-project="project-b"]').disabled, true);
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member =>
     member.member_id === "m1" ? { ...member, active_assignments: summaries.slice(1) } : member) })); f.flush();
   assert.equal(row.querySelectorAll("[data-assignment-project]").length, 1);
@@ -1012,8 +994,6 @@ test("Agents registers an explicit name alone, with no tool, model or reasoning,
   assert.equal(name.value, "  Maple  ", "backend rejection retains the draft");
   name.focus(); f.rosterModel.update(state => ({ ...state, revision: state.revision + 1, error: null })); f.flush();
   assert.ok(f.surface.element.querySelector('[aria-label="Name for new member"]') === name && f.document.activeElement === name);
-  const preview = f.document.createElement("aside"); f.surface.setPreviewHost(preview);
-  assert.equal(preview.querySelector('[aria-label="Name for new member"]').disabled, true);
   assert.equal(register.disabled, false, "a rejected request can be retried");
   f.rosterModel.update(state => ({ ...state, revision: state.revision + 1,
     members: [...state.members, { member_id: "other-writer", name: "Maple", enabled: true }] })); f.flush();
@@ -1202,8 +1182,6 @@ test("Agents owns a stable project operations host and readonly preview", async 
   const f = await fixture({ pmSettingsPanel: panel });
   const host = f.surface.element.querySelector('[data-role="pm-project-operations"]');
   assert.equal(host, mount); const input = f.surface.element.querySelector('[aria-label="Display name"]');
-  const preview = f.document.createElement("aside"); f.surface.setPreviewHost(preview);
-  assert.equal(preview.querySelector('[data-role="pm-project-operations"] button').disabled, true);
   f.surface.selectMember("m2"); f.surface.selectMember("m1");
   assert.equal(f.surface.element.querySelector('[data-role="pm-project-operations"]'), host);
   assert.equal(f.surface.element.querySelector('[aria-label="Display name"]'), input);
@@ -1519,7 +1497,6 @@ test("the ledger shows and saves each member's traits and keeps the draft until 
   root.querySelector('.roster-row[data-member-id="m2"] h3').click(); f.flush();
   assert.equal(value("reasoning_level"), "", "each member has its own traits");
   assert.match(styles, /\.roster-traits textarea\s*\{[^}]*resize:\s*vertical/s);
-  assert.match(source, /querySelectorAll\("button, select, input, textarea"\)/, "a split preview keeps the personality read-only");
   f.surface.dispose();
 });
 

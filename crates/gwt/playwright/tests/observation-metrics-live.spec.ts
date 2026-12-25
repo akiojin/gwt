@@ -34,17 +34,17 @@ test("Issue #7524 displays measured verification slots and only connected Works 
     expect(measured.running).toBeGreaterThanOrEqual(0);
     expect(measured.available).toBeGreaterThanOrEqual(0);
     // C-107: the verification slots are read in Monitor, also with an empty queue.
-    const metric = page.locator(".works-surface:not(.works-surface--preview) .works-panels > .monitor-note");
+    const metric = page.locator(".works-surface .works-panels > .monitor-note");
     await expect(metric).toBeVisible();
     await expect.poll(() => page.evaluate(() => {
       const slots = ((window as any).__gwtPlaywrightMessages ?? [])
         .filter(({ payload }: any) => payload.kind === "issue_monitor_status")
         .at(-1)?.payload.status.verification_capacity;
-      return slots && document.querySelector(".works-surface:not(.works-surface--preview) .works-panels > .monitor-note")?.textContent
+      return slots && document.querySelector(".works-surface .works-panels > .monitor-note")?.textContent
         === `Verification runs on this machine: ${slots.running} of ${slots.capacity}`;
     })).toBe(true);
     await page.screenshot({ path: info.outputPath(`verification-${theme}.png`) });
-    const today = page.locator(".works-surface:not(.works-surface--preview) .works-today");
+    const today = page.locator(".works-surface .works-today");
     await expect(today).toBeVisible();
     await expect(today).toContainText("Tokens");
     await expect(today).not.toContainText("Cost");

@@ -690,7 +690,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
         await expect(row.locator(`[data-assignment-project="${firstKey}"]`)).toHaveText(/^project · #43 · Recorded (Running|Idle|Waiting)$/);
         await expect(row.locator(`[data-assignment-project="${secondKey}"]`)).toHaveText(/^project-b · #44 · Recorded (Running|Idle|Waiting)$/);
         await expect(target.locator("html")).toHaveAttribute("data-theme", theme);
-        expect(await target.locator(".agents-surface:not(.agents-surface--preview)").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+        expect(await target.locator(".agents-surface").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
       }
       await firstRow.scrollIntoViewIfNeeded();
       await expect(firstRow).toBeVisible();
@@ -766,7 +766,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
     await page.addInitScript(theme => {
       if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", theme);
     }, theme);
-    const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+    const surface = page.locator(".agents-surface");
     const name = surface.getByRole("textbox", { name: "Name for new member", exact: true });
     const register = surface.locator('.roster-capacity [data-action="add"]');
     try {
@@ -979,7 +979,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await secondPage.addInitScript(theme => {
         if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", theme);
       }, theme);
-      const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+      const surface = page.locator(".agents-surface");
       await gotoLiveGwt(page, liveGwtProjectUrl(fixture.url, firstProjectKey), { enableTestBridge: true });
       await launchCodex(page, fixture.branch);
       const initialNative = { sessionId: "", nativeId: "" };
@@ -1022,7 +1022,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await expect(surface.locator(".roster-current-role")).toHaveText("Role: Implementation");
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(fixture.url, secondProjectKey), { enableTestBridge: true });
       await chooseInNavigation(secondPage, '[data-destination=agents]');
-      const secondSurface = secondPage.locator(".agents-surface:not(.agents-surface--preview)");
+      const secondSurface = secondPage.locator(".agents-surface");
       const secondBefore = await readRoster(secondPage);
       expect(secondBefore.project_key).toBe(secondProjectKey);
       expect(secondBefore.members.some(member => member.agent_member_id === memberId)).toBe(true);
@@ -1277,13 +1277,6 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       await surface.locator(".roster-history-config").first().scrollIntoViewIfNeeded();
       expect(await surface.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
       await page.screenshot({ path: info.outputPath(`recorded-history-native-${theme}.png`) });
-      await page.setViewportSize({ width: 1280, height: 1000 });
-      await page.getByRole("button", { name: "Split view", exact: true }).click();
-      await page.getByRole("combobox", { name: "Right pane surface", exact: true }).selectOption("agents");
-      const preview = page.locator(".agents-surface--preview");
-      await page.setViewportSize({ width: 400, height: 1000 });
-      expect(await preview.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-      await page.getByRole("button", { name: "Close split", exact: true }).click();
       await page.setViewportSize({ width: 1280, height: 1000 });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       // A separate registered PM preserves the original implementation candidate and its history.
@@ -1630,7 +1623,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     await page.addInitScript(theme => {
       if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", theme);
     }, theme);
-    const surface = page.locator(".works-surface:not(.works-surface--preview)");
+    const surface = page.locator(".works-surface");
     const config = join(fixture.home, ".gwt", "config.toml");
     const restartObservations: unknown[] = [];
     let restartSession = "";
@@ -1955,7 +1948,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
     const errors = capture(page);
     const theme = info.project.name.includes("light") ? "light" : "dark";
     const main = page.getByRole("region", { name: "Main pane", exact: true });
-    const rows = main.locator(".works-surface:not(.works-surface--preview) .work-row");
+    const rows = main.locator(".works-surface .work-row");
     const captureCapacity = async (phase: string) => {
       for (const name of ["agent-capacity", "agent-settings"]) {
         const body = await readFile(join(fixture.home, ".gwt", "machine-state", `${name}.json`))
@@ -2313,8 +2306,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await openWorks(page);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
       await launchCodex(page, fixture.branch);
 
       // Initial launch: a fresh conversation whose native id gwt learns from the provider hook.
@@ -2383,8 +2376,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       };
       const row = page.locator(`.work-row[data-window-id="${firstWindow.id}"]`);
       await expect(row).toHaveCount(1);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
       await expect(row.locator(".terminal-text-preview")).toBeVisible();
       await row.getByRole("button", { name: "Open terminal", exact: true }).click();
       await expect(page.locator(`.works-full .works-terminal[data-window-id="${firstWindow.id}"] .xterm-helper-textarea`)).toBeVisible();
@@ -2437,8 +2430,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       expect(second.provider_session_id).toBe(native);
       const secondWindow = await liveCodexWindow(page, second.gwt_session_id!);
       expect(secondWindow.id).toBe(firstWindow.id);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
       await expect(row).toBeVisible();
       await row.getByRole("button", { name: "Open terminal", exact: true }).click();
       await expect(page.locator(".works-full-meta")).toContainText("Interactive");
@@ -2473,8 +2466,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       expect(third.provider_session_id).toBe(native);
       const thirdWindow = await liveCodexWindow(restored, third.gwt_session_id!);
       await expect(restored.locator(`.work-row[data-window-id="${thirdWindow.id}"]`)).toHaveCount(1);
-      if (await restored.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await restored.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await restored.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await restored.locator('.works-surface [data-action="back"]').click();
       await expect(restored.locator(`.work-row[data-window-id="${thirdWindow.id}"] .terminal-text-preview`)).toBeVisible();
       const thirdRecord = await syncedResumeId(third.gwt_session_id!);
       expect(tomlString(thirdRecord, "agent_session_id")).toBe(native);
@@ -2546,7 +2539,7 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
     await page.addInitScript(value => {
       if (location.protocol === "http:" || location.protocol === "https:") localStorage.setItem("gwt:ui:theme", value);
     }, theme);
-    const surface = page.locator(".works-surface:not(.works-surface--preview)");
+    const surface = page.locator(".works-surface");
     const rawPath = join(fixture.home, "attachment-raw.bin");
     const readyPath = join(fixture.home, "attachment-raw-ready.json");
     const file = { name: "owned-drop-4777.txt", type: "text/plain", content: "owned attachment proof 4777\n" };

@@ -333,7 +333,7 @@ test.describe("Issue queue real backend launch", () => {
     const openPlans = async (memberId: string) => {
       await chooseInNavigation(current, '.op-rail__surface[data-surface="agents"]');
       const agents = current.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface:not(.agents-surface--preview)");
+        .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       return agents.locator(".roster-plans");
     };
@@ -743,7 +743,7 @@ test.describe("Issue queue real backend launch", () => {
       };
       await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
       const agents = page.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface:not(.agents-surface--preview)");
+        .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
       const plans = agents.locator(".roster-plans");
       await plans.getByRole("button", { name: "Refresh plans", exact: true }).click();
@@ -1524,7 +1524,7 @@ request.catch(() => {});
           && entry.operation === waiting.operation)).toBe(false);
         await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
         const resumedAgents = page.getByRole("region", { name: "Main pane", exact: true })
-          .locator(".agents-surface:not(.agents-surface--preview)");
+          .locator(".agents-surface");
         await resumedAgents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
         await expect(resumedAgents.locator(".roster-switch-status")).toContainText(/cancelled|Cancelled/);
         expect((await fixture.actorEvents()).filter((entry: any) => entry.stage === "actor_failed")).toEqual([]);
@@ -2083,7 +2083,7 @@ request.catch(() => {});
       await chooseInNavigation(current, '.op-rail__surface[data-surface="agents"]');
       const main = current.getByRole("region", { name: "Main pane", exact: true });
       await expect(main).toHaveAttribute("data-surface", "agents");
-      const agents = main.locator(".agents-surface:not(.agents-surface--preview)");
+      const agents = main.locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       return agents.locator(".roster-plans");
     };
@@ -2422,8 +2422,8 @@ request.catch(() => {});
       expect(() => process.kill(launch.pid, 0)).not.toThrow();
       await info.attach(`local-live-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
       await openWorks(page);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
       const main = page.getByRole("region", { name: "Main pane", exact: true });
       await expect(main).toHaveAttribute("data-surface", "works");
       const workRow = main.locator(`.work-row[data-window-id="${agent.window_id}"]`);
@@ -2647,7 +2647,7 @@ request.catch(() => {});
       const otherLaunch = launches.find(launch => launch.gwt_session_id !== selected.assignment.session_id)!;
       await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
       const agents = page.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface:not(.agents-surface--preview)");
+        .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${automatic.agent_member_id}"]`).click();
       const plan = agents.locator('.roster-plan[data-issue-number="45"]');
       await plan.getByRole("combobox", { name: "Assign issue #45 to member", exact: true }).selectOption(selected.agent_member_id);
@@ -3203,7 +3203,7 @@ request.catch(() => {});
       expect(fixture.processAlive(other.pid)).toBe(true);
       await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
       const agents = page.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface:not(.agents-surface--preview)");
+        .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
       const progress = agents.locator(".roster-switch-status");
       const refresh = agents.getByRole("button", { name: "Refresh plans", exact: true });
@@ -3648,8 +3648,8 @@ request.catch(() => {});
       // The stopped diagnostic remains in the catalog; Works only shows live census members.
       await expect(restored.locator(`.workspace-window[data-id="${retained.id}"]`)).toHaveCount(1);
       await openWorks(restored);
-      if (await restored.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await restored.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await restored.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await restored.locator('.works-surface [data-action="back"]').click();
       await expect(restored.locator(`.work-row[data-window-id="${retained.id}"]`)).toHaveCount(0);
       await expect(restored.locator(".works-empty")).toHaveText("No local agents are active.");
       expect(await fixture.launches(), "Blocked generation must not launch another provider after restore completes").toHaveLength(1);
@@ -3824,8 +3824,8 @@ request.catch(() => {});
         { timeout: 60_000 }).toBe(true);
       const freshWindow = await agentWindow(restored, fresh.gwt_session_id!);
       await openWorks(restored);
-      if (await restored.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await restored.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+      if (await restored.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await restored.locator('.works-surface [data-action="back"]').click();
       const tile = restored.locator(`.work-row[data-window-id="${freshWindow.id}"]`);
       await expect(tile).toBeVisible();
       await tile.getByRole("button", { name: "Open terminal", exact: true }).click();

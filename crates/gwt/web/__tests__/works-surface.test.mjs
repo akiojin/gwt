@@ -310,16 +310,11 @@ test("Works retains live rows across partial catalogs without granting terminal 
   const mountCount = f.mounts.length;
   const next = { ...live[0], session_id: "next-session", runtime_incarnation: 5 };
   const previewsBeforeGap = f.previews.size;
-  const previewHost = f.document.createElement("aside"); f.document.querySelector("main").append(previewHost);
   f.activityModel.update(() => ({ agents: [next], count: 1 }));
   // Public navigation can run before the queued render has refreshed entries.
-  f.surface.setPreviewHost(previewHost);
-  assert.equal(f.previews.size, previewsBeforeGap, "full previews must consult current model authority");
   f.surface.showList();
-  f.surface.setPreviewHost(null);
-  f.surface.setPreviewHost(previewHost);
   assert.equal(f.mounts.length, mountCount, "list navigation must consult current model authority");
-  assert.equal(f.previews.size, previewsBeforeGap, "split previews must consult current model authority");
+  assert.equal(f.previews.size, previewsBeforeGap, "list previews must consult current model authority");
   assert.ok(f.runtimes.get("one").closest("[inert]"), "the selected terminal must park in its inert cache");
   f.flush();
   assert.equal(rows().length, 1, "activity-first replacement must not disappear");
@@ -627,10 +622,6 @@ test("Works reuses unchanged sparklines but redraws changed buckets and shared s
     { clears: 0, nodes: 0, mounts: 0, layouts: 0, pending: 0 }, "same data must not rebuild the SVG trees");
   const row = id => f.surface.element.querySelector(`[data-window-id="${id}"] svg`);
   const beforeOne = row("one").innerHTML, beforePm = row("pm").innerHTML;
-  const host = f.document.createElement("aside");
-  f.surface.setPreviewHost(host);
-  const preview = host.querySelector('[data-window-id="one"] svg');
-  const previewPoint = preview.querySelector("circle");
   const side = row("one").parentElement;
   const point = row("one").querySelector("circle");
   const fleet = f.surface.element.querySelector(".works-fleet svg").innerHTML;
@@ -641,16 +632,12 @@ test("Works reuses unchanged sparklines but redraws changed buckets and shared s
   assert.equal(f.surface.element.querySelector(".works-fleet svg").innerHTML, fleet, "the fleet graph is independent of the row scale");
   assert.ok(row("one").querySelector("circle") === point, "update the measured minute in place");
   assert.equal(clears, 0);
-  assert.ok(preview.querySelector("circle") === previewPoint);
-  assert.equal(preview.innerHTML, row("one").innerHTML);
   telemetry.by_window.one.tokens_per_minute[0] = null;
   f.surface.sync(false);
   assert.equal(row("one").dataset.knownCount, "29", "missing buckets remain visible as gaps");
   assert.equal(row("one").querySelectorAll("circle").length, 29);
-  assert.equal(preview.dataset.knownCount, "29");
   f.surface.dispose();
   assert.equal(f.surface.element.querySelectorAll(".work-spark").length, 0);
-  assert.equal(host.childElementCount, 0);
 });
 
 test("Works does not reclaim a terminal while its surface is hidden", async () => {
@@ -666,69 +653,17 @@ test("Works does not reclaim a terminal while its surface is hidden", async () =
   f.surface.dispose();
 });
 
-test("Works read-only split preview follows selection and releases its output subscriptions", async () => {
-  const f = await fixture(); const host = f.document.createElement("aside"); f.document.querySelector("main").append(host);
-  f.surface.setPreviewHost(host);
-  assert.equal(host.querySelectorAll(".work-row").length, 2);
-  const output = host.querySelector('[data-window-id="one"] .terminal-text-preview, [data-window-id="one"] pre');
+test("Works keeps each row's output subscription across updates and releases it on disposal", async () => {
+  const f = await fixture();
+  const output = f.surface.element.querySelector('[data-window-id="one"] pre');
   const mounts = f.previewMounts.length;
-  const board = '[data-window-id="one"] .work-board';
-  assert.equal(host.querySelector(board).hidden, true);
-  f.workProjectionModel.update(() => ({ projection: { active_works: [{ id: "work", agents: [live[0]] }] } }));
-  f.flush();
-  assert.equal(f.surface.element.querySelector(board).hidden, false);
-  assert.equal(host.querySelector(board).hidden, false);
-  for (const button of host.querySelectorAll(".work-row button")) {
-    assert.equal(button.disabled, true);
-    assert.equal(button.getAttribute("tabindex"), "-1");
-  }
-  const note = host.querySelector(".surface-readonly-note");
-  const previewOverview = host.querySelector(".works-overview");
-  const listHeading = host.querySelector(".works-heading");
-  f.summaryModel.update(() => ({ running: 5, block: 2, idle: 1, error: 0, stuck: "Waiting for review" }));
-  f.flush();
-  assert.equal(listHeading.textContent, f.surface.element.querySelector(".works-heading").textContent);
-  assert.equal(listHeading.querySelector('[data-count="block"]').parentElement.title, "Waiting for review");
   for (let index = 0; index < 3; index++) f.surface.sync();
-  assert.ok(host.querySelector(".works-overview") === previewOverview, "sync retains the preview overview");
-  assert.ok(host.querySelector(".works-heading") === listHeading);
-  assert.ok(host.querySelector('[data-window-id="one"] pre') === output,
-    "same-identity activation must retain the already displayed preview");
   f.windowCatalogModel.update(() => ({ catalog: catalog(windows.map(window =>
     window.id === "one" ? { ...window, dynamic_title: "Updated purpose" } : window), 2) })); f.flush();
-  assert.match(host.textContent, /Updated purpose/);
-  assert.ok(host.querySelector('[data-window-id="one"] pre') === output,
-    "metadata updates must preserve the subscribed output node");
+  assert.match(f.surface.element.textContent, /Updated purpose/);
+  assert.ok(f.surface.element.querySelector('[data-window-id="one"] pre') === output, "metadata updates must preserve the subscribed output node");
   assert.equal(f.previewMounts.length, mounts, "retained output must keep its existing subscription");
-  f.surface.openWork("one");
-  assert.ok(host.querySelector(".surface-readonly-note") === note, "switching retains the read-only notice");
-  assert.equal(previewOverview.querySelector(".works-list"), null, "switching releases the React list");
-  assert.equal(listHeading.childElementCount, 0, "switching to the terminal releases the list heading");
-  assert.match(host.textContent, /Read-only preview/);
-  assert.equal(host.querySelector("textarea"), null);
-  const heading = host.querySelector(".works-full-header");
-  assert.equal(heading.textContent, f.surface.element.querySelector(".works-full-header").textContent);
-  for (const button of heading.querySelectorAll("button")) {
-    assert.equal(button.disabled, true);
-    assert.equal(button.getAttribute("tabindex"), "-1");
-  }
-  const fullOutput = host.querySelector(".works-preview-output pre");
-  f.surface.sync();
-  assert.ok(host.querySelector(".works-preview-output pre") === fullOutput);
-  assert.ok(host.querySelector(".works-full-header") === heading);
-  f.surface.setPreviewHost(null); assert.equal(host.childNodes.length, 0);
-  assert.equal(heading.childElementCount, 0, "detaching the preview releases the React header");
   f.surface.dispose(); assert.equal(f.previews.size, 0);
-  let ready = false;
-  const cold = await fixture(null, catalog(windows), () => ready);
-  const coldHost = cold.document.createElement("aside"); cold.document.querySelector("main").append(coldHost);
-  cold.surface.setPreviewHost(coldHost);
-  assert.equal(coldHost.querySelectorAll("pre").length, 0);
-  ready = true; cold.surface.sync();
-  assert.match(coldHost.textContent, /one output/, "an unavailable first mount must recover for the same identity");
-  const coldHeading = coldHost.querySelector(".works-heading");
-  cold.surface.dispose(); assert.equal(cold.previews.size, 0);
-  assert.equal(coldHeading.childElementCount, 0);
 });
 
 test("Works and Agents CSS uses Operator tokens, responsive wrapping and an in-surface full view", () => {
@@ -747,8 +682,6 @@ test("Works and Agents CSS uses Operator tokens, responsive wrapping and an in-s
 
 test("a row shows the last three lines and reading them does not open its terminal", async () => {
   const f = await fixture();
-  const host = f.document.createElement("aside"); f.document.querySelector("main").append(host);
-  f.surface.setPreviewHost(host);
   assert.ok(f.previewMounts.length > 0 && f.previewMounts.every(mount => mount.lines === 3));
   f.surface.element.querySelector('.work-row[data-window-id="one"] .work-tail pre').dispatchEvent(new f.window.Event("click", { bubbles: true }));
   assert.equal(f.surface.element.querySelector(".works-full").hidden, true);

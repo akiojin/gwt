@@ -407,8 +407,8 @@ unknown).
   and the issues under each.
   **Issues** is the issue board with each issue's detail and agent output.
   **Agent history** shows assignments and plans for this project. **Board**
-  is the record of what agents, the PM, and you posted, including PM reports. **Split view** shows two of
-  these side by side, including **Works**, the list of live agent terminals.
+  is the record of what agents, the PM, and you posted, including PM reports.
+  **Monitor** lists the live agent terminals and can show them side by side.
 - **Execution environments** — the environments a project's sessions start on.
   **Accounts** lists each registered provider account with its usage, reset
   times, and limit state. **Tool management** installs and updates the tools
@@ -1235,8 +1235,8 @@ A current failure adds **Issues details**, which opens it in the notification ce
 Use **Issues settings** to open **Settings → Project → This project**.
 **How work runs** holds Start / Stop, Autonomous,
 and the allowed labels. The PM decides who takes a new Issue; the order of members
-in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
-in Split view, preserving Issue search/selection and unfinished settings edits.
+in **Agent roster** sets who is recommended first. Issues and Settings have independent views; moving between them
+preserves Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
 Machine safety limits still govern new launches, and changing registration does
@@ -2927,7 +2927,7 @@ an entry removes its copied policy on the next refresh.
 - **Themes** lists the themes of the project: GitHub Issues that have sub-issues, and the themes the PM records from your conversation on Home. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. When the PM registers a unit of work as an Issue, it goes under its theme in the same step. To put an existing Issue under a theme, or to move one that sits under the wrong theme, tell the PM. Each row shows how many issues are under the theme and how many are completed, as GitHub reports them. Select a theme to see its issues, and select an issue to open it in Issues. **Issues completed today** counts the closes gwt took in today. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - Open **Logs**, **Index**, and **Env vars** directly from their sidebar entries. Scroll the sidebar vertically when its items do not fit. Individual agent stop/restart remain available through the existing controls.
 - The project footer shows the assigned Project Manager. In the header, open **PM** for decisions or **Agent roster** for PM settings and the PM terminal.
-- **Works**, the list of agent terminals, opens in **Split view**; it is not a rail entry. It lists each local live agent once, with its latest terminal output. It shows the last three lines; open the terminal to read more. Select or scroll the output without opening a terminal. When the session identifies a single Work, select **Board** to see its posts, earlier handoffs and General messages. Use **Load earlier entries** for older posts or **All** for the whole project. Click the row background, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
+- The list of agent terminals opens from **Monitor** in the rail; **Side by side** there shows terminals next to each other. It lists each local live agent once, with its latest terminal output. It shows the last three lines; open the terminal to read more. Select or scroll the output without opening a terminal. When the session identifies a single Work, select **Board** to see its posts, earlier handoffs and General messages. Use **Load earlier entries** for older posts or **All** for the whole project. Click the row background, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
 - Use **Agent roster** to register members and edit their display names and traits. Use **Agent history** in the project rail for its assignment plans and session history.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same member starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
 - **Register** adds one member to the shared roster. Machine safety limits can lower the effective allocation.
@@ -2936,7 +2936,7 @@ an entry removes its copied policy on the next refresh.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Proficiency** chooses the model: Level 1 / 2 / 3 start Sonnet / Opus / Fable on Claude Code, and the newest Terra / Sol / Astra that Codex lists. A model saved on an execution environment is used instead. An environment that lists no model of the level is passed over, unless the agent's own list allows a downgrade there, and other tools use the model set in the tool. A higher level uses up the plan's limits faster, so choose a lower level for the agents that do not need it. When another model stands in for the requested one, **Works** and **Agent history** name both, as in `opus (instead of fable)`. gwt never answers a prompt about usage credits: the agent waits until you answer it in the terminal. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation; its Proficiency chooses the model when that profile names none. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
 - **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Execution environment** is the one the project uses for that tool now. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `issue.monitor.profiles.set`.
-- Use **Split view** to choose each pane independently; **Close split** keeps the active surface in one pane. Shells remain auxiliary terminals and do not count as members or live agents.
+- **Open a shell** in **Monitor** opens a shell, or returns to the one that is running. Shells remain auxiliary terminals and do not count as members or live agents.
 
 The project browser tab title, status bar, agent terminal list, and Agents show the same **Running**
 count from the project's agent-window status snapshot, including PM agent windows. Shells
@@ -2983,7 +2983,7 @@ setting do not return after reload or restart; the roster's Team/Past tabs remai
 ## Agent Navigation
 
 Use `Cmd/Ctrl+Shift+Right` and `Cmd/Ctrl+Shift+Left` to select current implementation
-Agents by activity while keeping the split layout. PM and auxiliary Shells are skipped.
+Agents by activity. PM and auxiliary Shells are skipped.
 The selected native terminal receives input; returning to the list keeps every session running.
 Names stay on one line, and longer purposes can be scrolled horizontally or read on hover.
 Issue settings and the Project Manager controls in Agents explain their controls on hover and keyboard focus. Registered manual Monitor launches use the member’s current global implementation defaults; automatic launches use the selected tier. Ordinary manual Work uses the launch form and the tool’s previous preferences. A new Project Manager uses its project’s saved PM profile; an unspecified value uses that route’s existing default. Saving does not change a running or restored Session.
@@ -3034,7 +3034,7 @@ falls back to system colors so accessibility is preserved.
 
 The project rail lists **Themes**, **Issues**, **Agent history**, **Board**, **Settings**,
 **Logs**, **Index**, and **Env vars**. The selected surface fills a fixed pane.
-**Split view** adds an optional second pane. The status strip remains below the
+The status strip remains below the
 content area. Reach other actions through the rail or their hotkeys.
 
 ### Accessibility

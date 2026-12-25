@@ -253,8 +253,8 @@ test.describe("Issue #5694 monitor authority (isolated live backend)", () => {
           .map((pane: any) => `${pane.id}/${pane.session_id}`).sort())
           .toEqual(windows.map(window => `${window.id.split("::").at(-1)}/${window.session_id}`).sort());
         await openWorks(page);
-        if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-          await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
+        if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+          await page.locator('.works-surface [data-action="back"]').click();
         for (const window of windows) {
           const tile = page.locator('.work-row[data-window-id="' + window.id + '"]');
           await tile.scrollIntoViewIfNeeded({ timeout: 10_000 });

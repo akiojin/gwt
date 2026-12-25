@@ -115,7 +115,6 @@ test("Issue #6476: narrow project chrome keeps Operator tokens and shared contro
   assert.match(mobile, /var\(--space-/);
   assert.doesNotMatch(mobile, /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
   assert.ok(document.querySelector(".app-side__pm > #theme-toggle-island.react-island"));
-  assert.ok(document.querySelector("#split-view-button"));
   assert.ok(document.querySelector("#close-project-button"));
 });
 
@@ -4558,8 +4557,8 @@ test("SPEC #3206: the bell and op:command toggle the hosted Notifications screen
   );
   assert.match(
     appSource,
-    /if \(notificationCenter\.isOpen\(\) && splitSurfaces\.activeSurface\(\) === "notifications"\) \{\s*\n\s*notificationCenter\.close\(\);\s*\n\s*event\.preventDefault\(\);/,
-    "Esc leaves the screen, unless another pane of a split view is in use",
+    /if \(notificationCenter\.isOpen\(\)\) \{\s*\n\s*notificationCenter\.close\(\);\s*\n\s*event\.preventDefault\(\);/,
+    "Esc leaves the screen",
   );
   assert.match(appSource, /import \{ createNotificationCenter \} from "\/notification-center\.js";/);
   assert.match(appSource, /const notificationCenter = createNotificationCenter\(\{/);

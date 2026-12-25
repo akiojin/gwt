@@ -79,61 +79,50 @@ test.describe("Issue preview placement", () => {
       .toContainText("OUTPUT FOR THE MONITOR");
   });
 
-  test("Works shows inline agents while the Issue preview stays read-only", async ({ page }, info) => {
+  test("the Issue preview stays read-only while Monitor takes input for the same agent", async ({ page }, info) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssueOutput(page);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(right.locator(".work-row")).toHaveCount(3);
     const preview = page.locator(".issue-preview .terminal-text-preview");
+    const inputs = () => page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length);
     await expect(preview).toBeVisible(); await expect(page.locator(".issue-preview-mode")).toHaveText("Read-only preview");
-    await page.evaluate(() => window.__emitAgentOutput("SIMULTANEOUS LIVE OUTPUT"));
-    await expect(preview).toContainText("SIMULTANEOUS LIVE OUTPUT");
-    await expect(right.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail > pre')).toContainText("SIMULTANEOUS LIVE OUTPUT");
-    await right.locator('.work-row[data-window-id="tab-issue::agent-preview-2"] .work-open').click();
-    await page.evaluate(() => window.__emitAgentOutput("HIDDEN AGENT LIVE PREVIEW"));
-    await expect(preview).toContainText("HIDDEN AGENT LIVE PREVIEW");
+    await page.evaluate(() => window.__emitAgentOutput("ISSUE LIVE OUTPUT"));
+    await expect(preview).toContainText("ISSUE LIVE OUTPUT");
     await preview.click(); await page.keyboard.type("preview cannot send");
-    expect(await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input"))).toEqual([]);
-    await right.locator('.works-full [data-action="back"]').click();
-    await right.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-open').click();
+    expect(await inputs()).toBe(0);
+    await page.screenshot({ path: info.outputPath("issue-preview-read-only.png") });
+
+    await openWorks(page);
+    const works = page.locator(".works-surface");
+    await expect(works.locator(".work-row")).toHaveCount(3);
+    await expect(works.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail > pre')).toContainText("ISSUE LIVE OUTPUT");
+    await works.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-open').click();
     await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview").isReady)).toBe(true);
     await expect.poll(() => page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview").readOnly)).toBe(false);
-    await right.locator('.works-full .xterm-helper-textarea').focus(); await page.keyboard.type("x");
-    await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length)).toBeGreaterThan(0);
-    await page.screenshot({ path: info.outputPath("works-with-preview.png") });
-    await page.locator(".surface-knowledge [data-issue-view='split']").click();
-    await expect(right.locator('.works-terminal .xterm')).toHaveCount(3);
-    await expect(page.locator(".issue-split-pair .terminal-text-preview")).toHaveCount(3);
-    await page.locator(".surface-knowledge [data-issue-view='list']").click(); await openIssueOutput(page);
-    await page.getByRole("combobox", { name: "Left pane surface" }).focus();
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
-    await expect(preview).toBeVisible();
+    await works.locator('.works-full .xterm-helper-textarea').focus(); await page.keyboard.type("x");
+    await expect.poll(inputs).toBeGreaterThan(0);
+    await page.evaluate(() => window.__emitAgentOutput("WHILE MONITOR IS OPEN"));
+
+    await openIssueOutput(page);
+    await expect(preview).toContainText("WHILE MONITOR IS OPEN");
     await expect(page.locator(".issue-preview-mode")).toHaveText("Read-only preview");
-    const inputCount = await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length);
+    const inputCount = await inputs();
     await preview.click(); await page.keyboard.type("preview remains read only");
-    expect(await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input").length)).toBe(inputCount);
+    expect(await inputs()).toBe(inputCount);
     await page.evaluate(() => window.__emitAgentOutput("RESTORED READ ONLY"));
     await expect(page.locator(".issue-preview")).toContainText("RESTORED READ ONLY");
   });
 
-  test("a new agent outside the selected fullscreen work updates its visible Issue preview", async ({ page }) => {
+  test("a replacement agent updates the visible Issue preview and its Monitor row", async ({ page }) => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssueOutput(page);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await right.locator('.work-row[data-window-id="tab-issue::agent-preview-2"] .work-open').click();
     await page.evaluate(() => {
       window.__patchWindow("tab-issue::agent-preview", { id: "tab-issue::new-agent", session_id: "new-session", title: "New preview agent", agent_name: "Dune", purpose_title: "New preview agent" });
       window.__patchLiveAgent("tab-issue::agent-preview", { window_id: "tab-issue::new-agent", session_id: "new-session", runtime_incarnation: 2 });
     });
-    await expect(right.locator('.work-row[data-window-id="tab-issue::new-agent"] .work-name')).toHaveText("Dune");
     await page.evaluate(() => window.__emitAgentOutput("NEW AGENT LIVE PREVIEW", "tab-issue::new-agent"));
     await expect(page.locator(".issue-preview .terminal-text-preview")).toContainText("NEW AGENT LIVE PREVIEW");
-    await expect(right.locator('.works-full-name')).toHaveText("Birch");
-    await expect(right.locator('.works-terminal[data-window-id="tab-issue::new-agent"]')).toBeHidden();
+    await openWorks(page);
+    await expect(page.locator('.work-row[data-window-id="tab-issue::new-agent"] .work-name')).toHaveText("Dune");
   });
 
   // 受け入れシナリオ 1 / FR-004.
