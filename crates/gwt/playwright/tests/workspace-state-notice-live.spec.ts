@@ -68,7 +68,7 @@ test.describe("Workspace state diagnostics", () => {
       await control.focus();
       await control.hover();
       const burst = await page.evaluate(async () => {
-        const island = document.querySelector("#app > .react-island")!;
+        const island = document.querySelector("#app > .react-island:not(#op-hotkeys)")!;
         const focused = document.activeElement;
         let renders = 0;
         const observer = new MutationObserver(records => {

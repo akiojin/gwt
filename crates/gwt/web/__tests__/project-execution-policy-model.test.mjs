@@ -17,8 +17,11 @@ test('Project readiness works on HTTP origins without randomUUID', () => {
     if (descriptor) Object.defineProperty(crypto, 'randomUUID', descriptor); else delete crypto.randomUUID;
   }
 });
-import { createProjectExecutionPolicyModel, createProjectViewReadiness, mountProjectExecutionStatus } from '../project-execution-policy-model.js';
+import { createProjectExecutionPolicyModel, createProjectViewReadiness, projectExecutionStatus } from '../project-execution-policy-model.js';
+import { createProjectAutonomyControl } from '../project-autonomy.js';
 const key = '0123456789abcdef';
+const mountStatus = (host, model, options) => host.appendChild(createProjectAutonomyControl({
+  document: host.ownerDocument, send() {}, execution: projectExecutionStatus(model, options) }).element);
 const status = (overrides = {}) => ({ project_key: key, generation: 2, revision: 4, choice: 'continue',
   effective_state: 'running', start_reason: 'user_continue', observed_at: '2026-11-03T10:00:00Z', view_set_revision: 6, degraded: false, ...overrides });
 test('policy snapshots reject foreign projects and stale generation or revision', () => {
@@ -40,8 +43,8 @@ test('shared projection shows missing observations as unknown and preserves save
   const { document } = parseHTML('<html><body><div id="hub"></div><div id="pm"></div></body></html>');
   const policy = createProjectExecutionPolicyModel(key);
   const hub = document.getElementById('hub'), pm = document.getElementById('pm');
-  mountProjectExecutionStatus(hub, policy.model, { projectTitle: 'Alpha' });
-  mountProjectExecutionStatus(pm, policy.model, { projectTitle: 'Alpha' });
+  mountStatus(hub, policy.model, { projectTitle: 'Alpha' });
+  mountStatus(pm, policy.model, { projectTitle: 'Alpha' });
   assert.match(hub.textContent, /unknown/i);
   policy.applyStatus(status());
   assert.equal(hub.textContent, pm.textContent);
@@ -105,7 +108,7 @@ test('a fresh connection accepts a restarted backend incarnation without losing 
 test('project status explains stale observations until a healthy snapshot arrives', () => {
   const { document } = parseHTML('<html><body></body></html>');
   const policy = createProjectExecutionPolicyModel(key);
-  mountProjectExecutionStatus(document.body, policy.model);
+  mountStatus(document.body, policy.model);
   policy.applyStatus(status());
   policy.connectionLost();
   assert.match(document.body.textContent, /Connection lost.*out of date.*Reload/);
