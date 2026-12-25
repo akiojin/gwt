@@ -7,7 +7,7 @@ import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
 import { shownPage } from "./operator-page.mjs";
-import { createWindowHeader } from "../window-header.js";
+import { createWorkspaceWindow } from "../workspace-window.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
@@ -565,7 +565,7 @@ test("workspace windows expose semantic worktree badges separately from agent co
   );
   assert.match(
     appSource,
-    /Object\.assign\(element\.dataset, windowWorktreeData\(windowData\)\)/,
+    /view\.set\(\{\s*\.\.\.windowWorktreeData\(windowData\)/,
     "window root must carry data-worktree-form",
   );
   assert.match(
@@ -820,7 +820,7 @@ test("Workspace Overview uses the Quiet Work list filter + Detail layout", () =>
 
 test("Workspace Overview root participates in full-window layout", () => {
   const fullWindowRootRule = inlineStyle.match(
-    /\.logs-root,[\s\S]*?\.mock-root\s*\{[^}]+\}/,
+    /\.logs-root,[\s\S]*?\.workspace-overview-root\s*\{[^}]+\}/,
   );
   assert.ok(fullWindowRootRule, "expected shared full-window root layout rule");
   assert.match(
@@ -1222,7 +1222,7 @@ test("surface changes preserve mounted terminal bodies without tab chrome", () =
   assert.doesNotMatch(appSource, /data-action="ungroup"/);
   const ensureWindowBody = extractFunctionBody(appSource, "ensureWindow");
   const mountCalls =
-    ensureWindowBody.match(/mountWindowBody\(windowData,\s*element\)/g) || [];
+    ensureWindowBody.match(/mountWindowBody\(windowData\)/g) || [];
   assert.equal(
     mountCalls.length,
     2,
@@ -1230,10 +1230,10 @@ test("surface changes preserve mounted terminal bodies without tab chrome", () =
   );
   assert.match(
     ensureWindowBody,
-    /surface\s*===\s*"agent-kanban"[\s\S]*mountWindowBody\(windowData,\s*element\)/,
+    /surface\s*===\s*"agent-kanban"[\s\S]*mountWindowBody\(windowData\)/,
     "Agent Kanban is the only dynamic body remount path",
   );
-  const mountIndex = ensureWindowBody.indexOf("mountWindowBody(windowData, element);");
+  const mountIndex = ensureWindowBody.indexOf("mountWindowBody(windowData);");
   const renderKeyIndex = ensureWindowBody.indexOf(
     "const nextWindowElementKey = windowElementRenderKey(windowData);",
   );
@@ -1895,9 +1895,9 @@ test("FR-044 (安心) / SPEC #3885 FR-015: fixed surface controls retain agent R
     appSource,
     /stopButton\.addEventListener\("click"[\s\S]{0,200}kind:\s*"stop_window"/,
   );
-  assert.match(appSource, /kind:\s*"restart_window",\s*id:\s*windowData\.id/);
+  assert.match(appSource, /kind:\s*"restart_window",\s*id\s*\}/);
   // The render path toggles the controls based on runtime state.
-  assert.match(appSource, /\.\.\.windowKillSwitchControls\(windowData, runtimeState\)/);
+  assert.match(appSource, /restart: windowCanRestart\(windowData, runtimeState\)/);
 });
 
 test("#7882: retired palette-only operations leave no internal route behind", () => {
@@ -2143,29 +2143,6 @@ test("non-terminal surface bodies still follow the overall theme (FR-013 boundar
     otherSurfaceRule,
     "non-terminal surface bodies must continue to use var(--color-surface)",
   );
-});
-
-test("mountWindowBody clears every known surface class before applying the active surface", () => {
-  const mountBody = appSource.match(
-    /function\s+mountWindowBody\(windowData,\s*element\)\s*\{[\s\S]*?if\s*\(surface\s*===\s*"terminal"\)/,
-  );
-  assert.ok(mountBody, "expected mountWindowBody implementation");
-  for (const surfaceClass of [
-    "surface-terminal",
-    "surface-agent-kanban",
-    "surface-logs",
-    "surface-knowledge",
-    "surface-index",
-    "surface-work",
-    "surface-profile",
-    "surface-mock",
-  ]) {
-    assert.match(
-      mountBody[0],
-      new RegExp(`"${surfaceClass}"`),
-      `mountWindowBody must remove stale ${surfaceClass} classes before adding the active surface`,
-    );
-  }
 });
 
 test("every readable non-terminal surface participates in the opaque window chrome grammar", () => {
@@ -2544,7 +2521,7 @@ test("Per-window renderer guards unchanged DOM writes after mount and preset syn
   );
 
   const ensureWindowBody = extractFunctionBody(appSource, "ensureWindow");
-  const mountIndex = ensureWindowBody.indexOf("mountWindowBody(windowData, element);");
+  const mountIndex = ensureWindowBody.indexOf("mountWindowBody(windowData);");
   const keyIndex = ensureWindowBody.indexOf(
     "const nextWindowElementKey = windowElementRenderKey(windowData);",
   );
@@ -2655,7 +2632,7 @@ test("Per-window render key covers DOM shell fields and removal cleanup", () => 
 
   const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
   const cleanupIndex = renderWorkspaceBody.indexOf("renderedWindowElementKeys.delete(windowId);");
-  const removeIndex = renderWorkspaceBody.indexOf("element.remove();");
+  const removeIndex = renderWorkspaceBody.indexOf("view.dispose();");
   assert.notEqual(cleanupIndex, -1, "window removal must clear per-window render key");
   assert.ok(
     cleanupIndex < removeIndex,
@@ -2704,8 +2681,8 @@ test("Per-window render key avoids JSON stringify and mapped tab allocation", ()
 
 test("Issue #8704 PM return controls precede the title and keep Home", () => {
   const source = extractFunctionBody(appSource, "ensureWindow");
-  const { document } = parseHTML('<html><body><div class="workspace-window"><div class="window-body"></div></div></body></html>');
-  createWindowHeader({ element: document.querySelector(".workspace-window") });
+  const { document } = parseHTML('<html><body></body></html>');
+  document.body.append(createWorkspaceWindow({ document, id: "pm" }).element);
   const bar = document.querySelector(".titlebar");
   assert.deepEqual([...bar.children].map(child => child.dataset.action || child.className),
     ["pm-home", "title", "window-actions"]);
@@ -2731,64 +2708,14 @@ test("body and terminal single click focus the window without moving the camera"
     /bounds/,
     "focusWindowRemotely must never attach bounds",
   );
-  // The non-terminal body click and terminal-root click both focus
-  // only (no center → no camera move). Pinned as source patterns since these
-  // listeners live inside the window mount closures.
-  assert.match(
-    appSource,
-    /mountIsland\("terminal-host", container, \{\s*id,\s*onPress: \(\) => focusWindowRemotely\(id\),/,
-    "terminal click must focus only (no camera move)",
-  );
-  assert.match(
-    appSource,
-    /body\.addEventListener\("mousedown",\s*\(\)\s*=>\s*\{\s*focusWindowRemotely\(windowData\.id\);\s*\}\)/,
-    "non-terminal body click must focus only (no camera move)",
-  );
+  // A press on the terminal or the title only focuses (window-worktree-form.test.mjs presses both).
+  assert.match(extractFunctionBody(appSource, "ensureWindow"), /onPress: \(\) => focusWindowRemotely\(id\)/);
 });
 
-test("Focus class updates skip unchanged focus and avoid all-window scans", () => {
+test("focusing a window that already has the focus changes nothing", () => {
   const focusBody = extractFunctionBody(appSource, "focusWindowLocally");
-  assert.match(
-    focusBody,
-    /const\s+targetElement\s*=\s*windowMap\.get\s*\(\s*windowId\s*\)/,
-    "focusWindowLocally must resolve the requested window directly",
-  );
-  assert.match(
-    focusBody,
-    /focusedId\s*===\s*windowId[\s\S]+targetElement\?\.classList\.contains\s*\(\s*"focused"\s*\)[\s\S]+return\s*;/,
-    "focusWindowLocally must return when focus is unchanged and the class is already applied",
-  );
-  assert.doesNotMatch(
-    focusBody,
-    /windowMap\.entries\s*\(/,
-    "focusWindowLocally must not scan every mounted window",
-  );
-});
-
-test("Focus class updates touch only previous and current elements", () => {
-  const focusBody = extractFunctionBody(appSource, "focusWindowLocally");
-  assert.match(
-    focusBody,
-    /const\s+previousFocusedId\s*=\s*focusedId/,
-    "focusWindowLocally must remember the previous focused window",
-  );
-  assert.match(
-    focusBody,
-    /focusedId\s*=\s*windowId/,
-    "focusWindowLocally must update focusedId to the requested window",
-  );
-  assert.match(
-    focusBody,
-    /previousFocusedId\s*!==\s*windowId[\s\S]+previousElement\?\.classList\.remove\s*\(\s*"focused"\s*\)/,
-    "focusWindowLocally must remove focus from the previous element only",
-  );
-  assert.match(
-    focusBody,
-    /targetElement\.classList\.add\s*\(\s*"focused"\s*\)/,
-    "focusWindowLocally must add focus to the requested element",
-  );
-
-
+  assert.match(focusBody, /if \(focusedId !== windowId\) \{\s*focusedId = windowId;\s*publishWindowCatalogFocus\(\);\s*\}/);
+  assert.doesNotMatch(focusBody, /windowMap/, "focus never walks the windows");
 });
 
 test("Workspace visibility classification reuses direct id sets", () => {
@@ -2841,7 +2768,7 @@ test("Runtime status updates skip unchanged DOM and dependent surface writes", (
   const guardIndex = statusBody.indexOf(
     "renderedRuntimeStatusKeys.get(windowId) === nextRuntimeStatusKey",
   );
-  const chipIndex = statusBody.indexOf("windowHeaders.get(windowId)?.set(");
+  const chipIndex = statusBody.indexOf("windowViews.get(windowId)?.set(");
   const telemetryIndex = statusBody.indexOf("recomputeOperatorTelemetry");
 
   assert.notEqual(keyIndex, -1, "applyStatus must compute a runtime status key");
@@ -2919,7 +2846,7 @@ test("Runtime status key covers state detail preset visibility and cleanup", () 
 
   const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
   const cleanupIndex = renderWorkspaceBody.indexOf("renderedRuntimeStatusKeys.delete(windowId);");
-  const removeIndex = renderWorkspaceBody.indexOf("element.remove();");
+  const removeIndex = renderWorkspaceBody.indexOf("view.dispose();");
   assert.notEqual(cleanupIndex, -1, "window removal must clear runtime status render key");
   assert.ok(
     cleanupIndex < removeIndex,

@@ -28,7 +28,7 @@ export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageMod
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
-import { WindowHeader } from "../surfaces/WindowHeader.jsx";
+import { WorkspaceWindow } from "../surfaces/WorkspaceWindow.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
@@ -38,6 +38,7 @@ import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+export { createWindowElement } from "../hosts/window-element.js";
 export { parkLiveView, showLiveView } from "../hosts/live-view.js";
 export { createToastRegion, createIslandContainer, createDetachedIslandContainer, placeIslandContainer, removeIslandContainer } from "../hosts/island-container.js";
 import { WorkspaceStateNotice } from "../surfaces/WorkspaceStateNotice.jsx";
@@ -49,7 +50,6 @@ import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { IssueWindow } from "../surfaces/IssueWindow.jsx";
-import { IssueWindowHeader } from "../surfaces/IssueWindowHeader.jsx";
 import { NewIssue } from "../surfaces/NewIssue.jsx";
 import { HotkeyReference } from "../surfaces/HotkeyReference.jsx";
 import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
@@ -95,10 +95,9 @@ const islands = Object.freeze({
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
   "issue-window": IssueWindow,
-  "issue-window-header": IssueWindowHeader,
   "new-issue": NewIssue,
   "hotkey-reference": HotkeyReference,
-  "window-header": WindowHeader,
+  "workspace-window": WorkspaceWindow,
   "status-strip": StatusStrip,
   "hub-notices": HubNotices,
   "hub-projects": HubProjects,

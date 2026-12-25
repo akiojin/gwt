@@ -98,7 +98,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createGithubApps } from "/github-apps.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
-      import { createIslandContainer, mountIsland, removeIslandContainer, setPageIcon } from "/react/islands.js";
+      import { mountIsland, setPageIcon } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
@@ -189,7 +189,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         windowWorktreeData,
         windowWorktreeForm,
       } from "/window-worktree-form.js";
-      import { createWindowHeader } from "/window-header.js";
+      import { createWorkspaceWindow } from "/workspace-window.js";
 
       // SPEC-2356 Operator Design System — boot the chrome shell as soon as the
       // module loads so the theme toggle, hotkey overlay,
@@ -355,7 +355,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         },
       });
       const windowMap = new Map();
-      const windowHeaders = new Map();
+      const windowViews = new Map();
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
       let readIssueThemes;
@@ -375,7 +375,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const settingsNavigationModel = createUiStateStore({});
       const renderedIssueWindowHeaderKeys = new Map();
       // The Issue header above an agent's terminal, by window id.
-      const issueWindowHeaders = new Map();
       // SPEC-3064 Phase 3 (E6d): knowledgeBridgeStateMap and the knowledge
       // request-id state moved to /knowledge-kanban-surface.js.
       let startupAutoResumeReadySent = false;
@@ -2854,15 +2853,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }
             // SPEC-2356 — Living Telemetry: project the runtime state onto a stable
             // `data-agent-state` attribute the components.css layer animates.
-            element.dataset.agentState = mapAgentTelemetryState(runtimeState);
             recomputeOperatorTelemetry();
             const label = windowRuntimeLabel(runtimeState);
             const runtimeDescription = windowRuntimeDescription(runtimeState, windowData?.preset);
             const statusTitle = effectiveDetail
               ? `${runtimeDescription}: ${effectiveDetail}`
               : runtimeDescription;
-            windowHeaders.get(windowId)?.set({
-              ...windowKillSwitchControls(windowData, runtimeState),
+            windowViews.get(windowId)?.set({
+              agentState: mapAgentTelemetryState(runtimeState),
+              restart: windowCanRestart(windowData, runtimeState),
               status: { state: runtimeState, label, title: statusTitle, shown: shouldShowRuntimeStatus(windowData),
                 name: statusTitle === label ? statusTitle : `${label}: ${statusTitle}` },
             });
@@ -2874,30 +2873,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // shows RESTART; a live one shows STOP. Non-agent windows hide both.
       const STOPPED_RUNTIME_STATES = new Set(["stopped", "exited", "error"]);
 
-      function windowKillSwitchControls(windowData, runtimeState) {
-        // SPEC #3885 FR-015: the Issue controls exist exactly when the window is
-        // the Agents view of an Issue — the same condition that gives it an
-        // Issue header. FR-013's bare terminal shows neither.
-        const isAgentWindow = shouldShowRuntimeStatus(windowData) && !windowData.is_pm && windowData.preset !== "shell";
-        return { openIssue: Boolean(issueWindowHeaderModelFor(windowData)), restart: isAgentWindow && STOPPED_RUNTIME_STATES.has(runtimeState) };
+      function windowCanRestart(windowData, runtimeState) {
+        return shouldShowRuntimeStatus(windowData) && !windowData.is_pm && windowData.preset !== "shell" && STOPPED_RUNTIME_STATES.has(runtimeState);
       }
 
       function focusWindowLocally(windowId) {
         splitSurfaces?.focusWindow(windowId);
         openDeferredTerminal(windowId);
-        const targetElement = windowMap.get(windowId);
-        if (focusedId === windowId && targetElement?.classList.contains("focused")) {
-          return;
-        }
-        const previousFocusedId = focusedId;
-        focusedId = windowId;
-        publishWindowCatalogFocus();
-        if (previousFocusedId && previousFocusedId !== windowId) {
-          const previousElement = windowMap.get(previousFocusedId);
-          previousElement?.classList.remove("focused");
-        }
-        if (targetElement) {
-          targetElement.classList.add("focused");
+        if (focusedId !== windowId) {
+          focusedId = windowId;
+          publishWindowCatalogFocus();
         }
         syncSurfaceRail();
       }
@@ -3566,79 +3551,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return;
         }
         runtime.snapshotWriteCoordinator.start();
-      }
-
-      function mockContentForPreset(preset) {
-        switch (preset) {
-          case "settings":
-            return {
-              heading: "Environment",
-              rows: [
-                ["Theme", "Operator"],
-                ["Agents", "Claude / Codex"],
-                ["Transport", "Local server"],
-              ],
-            };
-          case "logs":
-            return {
-              heading: "Recent Events",
-              rows: [
-                ["Work", "synced"],
-                ["Transport", "connected"],
-                ["Surfaces", "ready"],
-              ],
-            };
-          case "issue":
-          case "spec":
-            return {
-              heading: "Issue Bridge",
-              rows: [
-                ["Cache", "repo-scoped"],
-                ["Refresh", "gwt-managed"],
-                ["Launch", "issue context"],
-              ],
-            };
-          default:
-            return {
-              heading: "Work",
-              rows: [
-                ["Surfaces", "ready"],
-                ["Windows", "tabbed"],
-                ["Transport", "shared"],
-              ],
-            };
-        }
-      }
-
-      function makeEl(tag, options = {}, children = []) {
-        const el = document.createElement(tag);
-        if (options.className) el.className = options.className;
-        if (options.text != null) el.textContent = String(options.text);
-        if (options.attrs) {
-          for (const [k, v] of Object.entries(options.attrs)) {
-            if (v == null) continue;
-            el.setAttribute(k, String(v));
-          }
-        }
-        if (options.dataset) {
-          for (const [k, v] of Object.entries(options.dataset)) {
-            if (v == null) continue;
-            el.dataset[k] = String(v);
-          }
-        }
-        for (const child of children) {
-          if (child == null) continue;
-          if (typeof child === "string") {
-            el.appendChild(document.createTextNode(child));
-          } else {
-            el.appendChild(child);
-          }
-        }
-        return el;
-      }
-
-      function clearChildren(el) {
-        while (el.firstChild) el.removeChild(el.firstChild);
       }
 
       // SPEC-3064 Phase 3 (E6e): environment variable sets (their model, the
@@ -4345,37 +4257,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
       }
 
-      function syncIssueWindowHeader(windowData, element) {
-        const body = element.querySelector(".window-body");
-        if (!body) return;
-        const model = issueWindowHeaderModelFor(windowData);
-        // SPEC #3885 FR-015: the titlebar's Issue controls appear on exactly the
-        // windows that carry the header, so they follow placement changes
-        // (Windowize / return to list) and not just runtime status events.
-        windowHeaders.get(windowData.id)?.set({ openIssue: Boolean(model) });
-        // The terminal fills the body absolutely; the class tells the stylesheet to
-        // leave the header's band free rather than letting the two overlap.
-        element.classList.toggle("has-issue-header", Boolean(model));
-        const shown = issueWindowHeaders.get(windowData.id);
-        const props = { view: model, onAction: action => runIssueWindowHeaderAction(action, windowData) };
-        if (model && shown?.container.parentElement === body) {
-          shown.island.update(props);
-          return;
-        }
-        removeIssueWindowHeader(windowData.id);
-        if (!model) return;
-        const container = createIslandContainer(body, body.firstChild);
-        issueWindowHeaders.set(windowData.id, { container, island: mountIsland("issue-window-header", container, props) });
-      }
-
-      function removeIssueWindowHeader(windowId) {
-        const shown = issueWindowHeaders.get(windowId);
-        if (!shown) return;
-        issueWindowHeaders.delete(windowId);
-        shown.island.unmount();
-        removeIslandContainer(shown.container);
-      }
-
       function issueWindowHeaderRenderKey(windowData) {
         const model = issueWindowHeaderModelFor(windowData);
         if (!model) return "";
@@ -4424,36 +4305,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
       window.setInterval(requestVisiblePmReports, 5000);
 
-      const terminalBodies = new WeakMap();
-      function disposeTerminalBody(body) {
-        const mounted = terminalBodies.get(body);
-        if (!mounted) return;
-        terminalBodies.delete(body);
-        mounted.island.unmount();
-        removeIslandContainer(mounted.container);
-      }
-
-      function mountWindowBody(windowData, element) {
-        const body = element.querySelector(".window-body");
+      function mountWindowBody(windowData) {
+        const view = windowViews.get(windowData.id);
         const surface = presetSurface(windowData.preset);
-        disposeTerminalBody(body);
-        if (surface !== "agent-kanban") {
-          agentKanbanSurface.dispose(body);
-          body.innerHTML = "";
-        }
+        if (surface !== "agent-kanban" && view.body()) agentKanbanSurface.dispose(view.body());
         deferredTerminalSessions.delete(windowData.id);
-        element.classList.remove(
-          "surface-terminal",
-          "surface-agent-kanban",
-          "surface-logs",
-          "surface-knowledge",
-          "surface-settings",
-          "surface-index",
-          "surface-work",
-          "surface-profile",
-          "surface-mock",
-        );
-        element.classList.add(`surface-${surface}`);
+        view.set({ surface, preset: windowData.preset, issue: surface === "terminal" ? issueWindowHeaderModelFor(windowData) : null });
+        const body = view.body();
 
         if (surface === "agent-kanban") {
           agentKanbanSurface.mount(body, windowData);
@@ -4462,23 +4320,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
         if (surface === "terminal") {
           const { id } = windowData;
-          const container = createIslandContainer(body);
-          let terminalRoot = null;
-          terminalBodies.set(body, { container, island: mountIsland("terminal-host", container, {
-            id,
-            onPress: () => focusWindowRemotely(id),
-            onSelect: () => terminalMap.get(id)?.terminal.focus(),
-            open: (_id, root) => { terminalRoot = root; },
-          }) });
           // SPEC-3671 FR-004: a contained window's terminal belongs to the
           // surface that hosts it (Agent Kanban card / Issue preview pane), not to
           // this inactive surface body. Mounting it here would steal the live terminal
           // away from the visible host.
-          if (splitSurfaces?.containsWindow(id)) mountWindowTerminal(windowData, terminalRoot);
+          if (splitSurfaces?.containsWindow(id)) mountWindowTerminal(windowData, view.terminalRoot());
           else if (!isContainedPlacement(windowData)) deferredTerminalSessions.set(id, windowData.session_id);
-          // SPEC #3885 FR-011: an Issue-bound agent gets its Issue header above the
-          // terminal it already owns; the terminal itself stays interactive.
-          syncIssueWindowHeader(windowData, element);
           return;
         }
 
@@ -4509,38 +4356,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return;
         }
 
-        if (windowData.preset === "settings") {
-          renderSettingsWindow(body, windowData);
-          return;
-        }
-
-        const mock = mockContentForPreset(windowData.preset);
-        body.innerHTML = `
-          <div class="mock-root">
-            <div class="mock-toolbar">
-              <div class="mock-heading">${mock.heading}</div>
-              <span class="mock-chip">${windowData.title}</span>
-            </div>
-            <div class="mock-scroll"></div>
-          </div>
-        `;
-        const scroll = body.querySelector(".mock-scroll");
-        // Body interaction focuses the existing live terminal.
-        body.addEventListener("mousedown", () => {
-          focusWindowRemotely(windowData.id);
-        });
-        for (const [label, value] of mock.rows) {
-          const section = document.createElement("div");
-          section.className = "mock-section";
-          section.innerHTML = `
-            <div class="mock-label">${label}</div>
-            <div class="mock-row">
-              <span>${value}</span>
-              <span class="mock-chip">ready</span>
-            </div>
-          `;
-          scroll.appendChild(section);
-        }
+        if (windowData.preset === "settings") renderSettingsWindow(body, windowData);
       }
 
       const projectEnvironmentSetsModel = createUiStateStore({});
@@ -4617,38 +4433,35 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
 
       function ensureWindow(windowData) {
-        let element = windowMap.get(windowData.id);
-        if (!element) {
-          element = document.createElement("div");
-          element.className = "workspace-window";
-          element.dataset.id = windowData.id;
-          element.innerHTML = '<div class="window-body"></div>';
-          splitSurfaces.park(element);
-          windowMap.set(windowData.id, element);
-          windowHeaders.set(windowData.id, createWindowHeader({ element,
+        const { id } = windowData;
+        let view = windowViews.get(id);
+        if (!view) {
+          view = createWorkspaceWindow({ document, id,
+            onTerminalSelect: () => terminalMap.get(id)?.terminal.focus(),
+            onIssueAction: action => runIssueWindowHeaderAction(action, workspaceWindowById(id) || windowData),
             onHome: () => window.location.assign(HUB_URL_PATH),
             // SPEC-2356 Anshin Addendum (FR-044): RESTART relaunches the same
             // preset in place. Stopping an agent is offered only from the Issue
             // row's ⋯ menu (SPEC #3885 FR-015, user ruling 2026-09-03), so one
             // stray click here cannot halt a run.
             onRestart: () => {
-              const current = workspaceWindowById(windowData.id);
-              if (current && !current.is_pm && current.preset !== "shell") {
-                send({ kind: "restart_window", id: windowData.id });
-              }
+              const current = workspaceWindowById(id);
+              if (current && !current.is_pm && current.preset !== "shell") send({ kind: "restart_window", id });
             },
             onOpenIssue: () => runIssueWindowHeaderAction(
               "open-issue",
-              workspaceWindowById(windowData.id) || windowData,
+              workspaceWindowById(id) || windowData,
             ),
-            onPress: () => focusWindowRemotely(windowData.id),
-          }));
+            onPress: () => focusWindowRemotely(id),
+          });
+          windowViews.set(id, view);
+          windowMap.set(id, view.element);
+          splitSurfaces.park(view.element);
         }
 
         const surface = presetSurface(windowData.preset);
-        if (!element.dataset.preset || element.dataset.preset !== windowData.preset) {
-          element.dataset.preset = windowData.preset;
-          mountWindowBody(windowData, element);
+        if (view.preset() !== windowData.preset) {
+          mountWindowBody(windowData);
           if (surface === "agent-kanban") {
             renderedAgentKanbanBodyKeys.set(
               windowData.id,
@@ -4658,7 +4471,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         } else if (surface === "agent-kanban") {
           const nextAgentKanbanBodyKey = agentKanbanBodyRenderKey(windowData);
           if (renderedAgentKanbanBodyKeys.get(windowData.id) !== nextAgentKanbanBodyKey) {
-            mountWindowBody(windowData, element);
+            mountWindowBody(windowData);
             renderedAgentKanbanBodyKeys.set(windowData.id, nextAgentKanbanBodyKey);
           }
         }
@@ -4671,7 +4484,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // run again. Reclaim the live terminal into this window's own body.
         if (surface === "terminal" && taskTerminalId !== windowData.id && (splitSurfaces?.containsWindow(windowData.id)
             || !isContainedPlacement(windowData) && !deferredTerminalSessions.has(windowData.id))) {
-          const terminalRoot = element.querySelector(".window-body .terminal-root");
+          const terminalRoot = view.terminalRoot();
           if (
             terminalRoot &&
             terminalMap.get(windowData.id)?.terminalContainer !== terminalRoot &&
@@ -4687,7 +4500,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           const nextIssueWindowHeaderKey = issueWindowHeaderRenderKey(windowData);
           if (renderedIssueWindowHeaderKeys.get(windowData.id) !== nextIssueWindowHeaderKey) {
             renderedIssueWindowHeaderKeys.set(windowData.id, nextIssueWindowHeaderKey);
-            syncIssueWindowHeader(windowData, element);
+            view.set({ issue: issueWindowHeaderModelFor(windowData) });
           }
         }
         // SPEC-3671 FR-007: keep the Issue preview pane in step with workspace
@@ -4706,23 +4519,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return;
         }
 
-        Object.assign(element.dataset, windowWorktreeData(windowData));
-        windowHeaders.get(windowData.id).set({
+        view.set({
+          ...windowWorktreeData(windowData),
           title: windowDisplayTitle(windowData), tooltip: windowTitleTooltip(windowData), role: windowRoleBadgeLabel(windowData),
           worktree: shouldShowWindowWorktreeBadge(windowData) ? windowWorktreeBadgeView(windowData) : null, home: Boolean(windowData.is_pm),
+          // SPEC-3431 FR-020: the resident PM gets its own chrome (left accent
+          // bar + filled role badge) so it never reads as just another agent.
+          pm: windowData.is_pm ? "true" : null, agentColor: windowData.agent_color,
         });
-        // SPEC-3431 FR-020: the resident PM gets its own chrome (left accent
-        // bar + filled role badge) so it never reads as just another agent.
-        if (windowData.is_pm) {
-          element.dataset.pm = "true";
-        } else {
-          delete element.dataset.pm;
-        }
-        if (windowData.agent_color) {
-          element.dataset.agentColor = windowData.agent_color;
-        } else {
-          delete element.dataset.agentColor;
-        }
         const status = windowRuntimeStateMap.has(windowData.id)
           ? windowRuntimeStateMap.get(windowData.id) : windowData.status;
         applyStatus(windowData.id, status, detailMap.get(windowData.id));
@@ -4830,7 +4634,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
                       return next;
                     });
                     renderedIssueWindowHeaderKeys.delete(windowId);
-                    removeIssueWindowHeader(windowId);
                     disposeProfileWindow(windowId);
                     logStateMap.get(windowId)?.logsIsland?.unmount();
                     logStateMap.delete(windowId);
@@ -4839,13 +4642,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
                     workspaceOverviewSurface.deleteState(windowId);
                     clearBranchCleanupForWindow(windowId);
 
-                    agentKanbanSurface.dispose(element.querySelector(".window-body"));
-                    disposeTerminalBody(element.querySelector(".window-body"));
-                    disposeSettingsBody(element.querySelector(".window-body"));
-                    element.remove();
+                    const view = windowViews.get(windowId);
+                    agentKanbanSurface.dispose(view.body());
+                    disposeSettingsBody(view.body());
                     windowMap.delete(windowId);
-                    windowHeaders.get(windowId)?.dispose();
-                    windowHeaders.delete(windowId);
+                    windowViews.delete(windowId);
+                    view.dispose();
                   });
 
                   // Detect project-window reveal transitions so the visible terminal

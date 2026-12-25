@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseHTML } from "linkedom";
-import { createWindowHeader } from "../window-header.js";
+import { createWorkspaceWindow } from "../workspace-window.js";
 
 import {
   shouldShowWindowWorktreeBadge,
@@ -87,11 +87,12 @@ test("unknown worktree form is visible for restored agents but not ordinary pane
 });
 
 function header(handlers = {}) {
-  const { document, window } = parseHTML('<html><body><div class="workspace-window"><div class="window-body"></div></div></body></html>');
+  const { document, window } = parseHTML("<html><body></body></html>");
   globalThis.window ??= window;
   globalThis.document ??= document;
-  const element = document.querySelector(".workspace-window");
-  return { element, window, model: createWindowHeader({ element, ...handlers }), find: selector => element.querySelector(`.titlebar ${selector}`) };
+  const model = createWorkspaceWindow({ document, id: "agent-1", ...handlers });
+  document.body.append(model.element);
+  return { element: model.element, window, model, find: selector => model.element.querySelector(`.titlebar ${selector}`) };
 }
 
 test("a window carries its worktree form, and its badge says it in words", () => {
@@ -115,13 +116,15 @@ test("the header sits above the body, shows the state in words, and offers only 
   const calls = [];
   const { element, window, model, find } = header(Object.fromEntries(["Home", "Agents", "Restart", "OpenIssue", "Press"]
     .map(name => [`on${name}`, () => calls.push(name)])));
+  model.set({ preset: "logs", surface: "logs" });
   assert.equal(element.lastElementChild.className, "window-body");
   const press = selector => {
     find(selector).dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
     find(selector).dispatchEvent(new window.Event("click", { bubbles: true }));
   };
   for (const action of ["pm-home", "restart", "open-issue"]) assert.equal(find(`[data-action="${action}"]`).hidden, true, action);
-  model.set({ title: "<b>Fix</b> login", tooltip: "Fix login · the whole purpose", role: "Codex", restart: true, openIssue: true,
+  model.set({ title: "<b>Fix</b> login", tooltip: "Fix login · the whole purpose", role: "Codex", restart: true,
+    issue: { issueNumber: 7, title: "Fix login", primary: { key: "error", label: "Error", tone: "danger" }, secondary: [], actions: [] },
     status: { state: "error", label: "Error", title: "Stopped by an error: disk full", name: "Error: Stopped by an error: disk full", shown: true } });
   assert.deepEqual([find(".title-text").textContent, find(".title-text").title, find(".title-text b")], ["<b>Fix</b> login", "Fix login · the whole purpose", null]);
   const chip = find(".status-chip");
@@ -133,8 +136,36 @@ test("the header sits above the body, shows the state in words, and offers only 
   assert.deepEqual(calls, ["Restart", "OpenIssue"], "a control does not also choose the window");
   press(".title-text");
   assert.equal(calls.at(-1), "Press");
+  model.set({ preset: "agent", surface: "terminal" });
+  model.terminalRoot().dispatchEvent(new window.Event("mousedown", { bubbles: true }));
+  assert.deepEqual(calls.slice(-2), ["Press", "Press"], "a press on the terminal chooses the window too");
   model.set({ role: "", home: true, status: { ...{ state: "running", label: "Running" }, shown: false } });
   assert.deepEqual([find(".window-role-badge").hidden, find(".status-chip").hidden, find('[data-action="pm-home"]').hidden], [true, true, false]);
   model.dispose();
   assert.equal(element.querySelector(".titlebar"), null);
+});
+
+test("a window's element says what it shows, and keeps its body until it changes what it is", () => {
+  const { element, model } = header();
+  assert.equal(element.dataset.id, "agent-1");
+  model.set({ preset: "agent", surface: "terminal", pm: "true", agentState: "running", agentColor: "codex", ...windowWorktreeData({ preset: "agent", agent_id: "codex", lane_kind: "intake" }) });
+  assert.equal(element.className, "workspace-window surface-terminal");
+  assert.deepEqual({ ...element.dataset }, { id: "agent-1", preset: "agent", pm: "true", agentState: "running", agentColor: "codex",
+    worktreeForm: "ephemeral", worktreeLabel: "Ephemeral", worktreeSymbol: "Ø" });
+  const body = model.body(), terminal = model.terminalRoot();
+  assert.ok(terminal.parentElement === body && body.className === "window-body");
+  const issue = { issueNumber: 7, title: "Fix login", primary: { key: "running", label: "Running", tone: "active" }, secondary: [], actions: [{ action: "open-issue", label: "Open Issue", aria: "Open Issue #7" }] };
+  model.set({ issue, title: "Fix login", pm: null, agentColor: null });
+  assert.ok(model.body() === body && model.terminalRoot() === terminal && terminal.isConnected, "the terminal stays where it is");
+  assert.equal(body.firstElementChild.className, "issue-window-header");
+  assert.equal(element.className, "workspace-window surface-terminal has-issue-header");
+  assert.deepEqual([element.dataset.pm, element.dataset.agentColor], [undefined, undefined]);
+  assert.equal(element.querySelector('[data-action="open-issue"].icon-button').hidden, false);
+  model.set({ issue: null });
+  assert.equal(element.querySelector(".issue-window-header"), null);
+  assert.ok(model.terminalRoot() === terminal && terminal.isConnected);
+  model.set({ preset: "settings", surface: "settings" });
+  assert.ok(model.body() !== body && !body.isConnected && model.body().childElementCount === 0, "another screen gets an empty body");
+  model.dispose();
+  assert.equal(element.isConnected, false);
 });

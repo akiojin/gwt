@@ -136,7 +136,7 @@ const ROOT_MODULES = new Set([
   // state helpers.
   "protocol-enums.js",
   // SPEC-3245 — shared semantic worktree form presentation helpers.
-  "window-header.js",
+  "workspace-window.js",
   "window-worktree-form.js",
   "window-runtime-state.js",
   // SPEC #2780 — Release Notes window opened from #app-version label.

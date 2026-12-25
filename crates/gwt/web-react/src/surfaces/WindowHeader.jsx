@@ -1,10 +1,6 @@
-import { useStoreSelector } from "../store/useStoreSelector.js";
-
-const selectState = state => state;
-
 // The name, the state and the controls above what a window shows.
-export function WindowHeader({ store, onHome, onRestart, onOpenIssue, onPress }) {
-  const { title, tooltip, worktree, role, status, home, restart, openIssue } = useStoreSelector(store, selectState);
+export function WindowHeader({ view, onHome, onRestart, onOpenIssue, onPress }) {
+  const { title, tooltip, worktree, role, status, home, restart, issue } = view;
   const pressed = run => event => { event.stopPropagation(); run(); };
   return (
     <div className="titlebar" onPointerDown={event => { if (!event.target.closest("button")) onPress(); }}>
@@ -23,7 +19,7 @@ export function WindowHeader({ store, onHome, onRestart, onOpenIssue, onPress })
       </div>
       <div className="window-actions">
         <button type="button" className="icon-button" data-action="restart" aria-label="Restart agent" title="Restart agent" hidden={!restart} onClick={pressed(onRestart)}>↻</button>
-        <button type="button" className="icon-button" data-action="open-issue" aria-label="Open Issue" title="Open Issue" hidden={!openIssue} onClick={pressed(onOpenIssue)}>⧉</button>
+        <button type="button" className="icon-button" data-action="open-issue" aria-label="Open Issue" title="Open Issue" hidden={!issue} onClick={pressed(onOpenIssue)}>⧉</button>
       </div>
     </div>
   );
