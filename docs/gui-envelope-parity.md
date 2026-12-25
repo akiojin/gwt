@@ -88,7 +88,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RestartWindow` | 後回し | — | 現在のウィンドウと出力履歴を保って保存済みペインを再開する。 |
 | `TerminalInput` | 一部対応 | `pane.send` | 自分のペインに一行を送信できる。GUI の対話的な端末入力はキー入力や改行をそのまま扱う。 |
 | `LoadPmConversation` | 読み取り | — | 正規 PM ペインに結び付く会話の履歴を表示用に読む。 |
-| `LoadHomeConversation` | 読み取り | — | ホームの会話に出す、開いている各プロジェクトの判断キューを読む。 |
+| `LoadHomeConversation` | 読み取り | — | ホームの会話に出す、開いている各プロジェクトの判断キューを読む。プロジェクトを指定すると、そのプロジェクトだけを読む。 |
 | `LoadDecisionCounts` | 読み取り | — | プロジェクト画面のヘッダーとステータスバーに出す、開いている各プロジェクトの判断キューの待ち件数を読む。 |
 | `HomePmSend` | 後回し | — | ホームからプロジェクトを指定して、そのプロジェクトの登録済み PM ペインへ文を送る。宛先のセッションはホストが解決する。プロジェクトの指定が無ければ、利用者の発言として記録し、全体の PM へ渡す。 |
 | `GetFirstRunSetup` | 読み取り | — | 初回セットアップに出す、登録済みのツール、台帳のエージェント、PM の指名、セットアップの要否を読む。`refresh` は導入済みツールを検出し直す。 |
@@ -159,6 +159,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ListResumableAgents` | 読み取り | — | ワークスペースの再開候補と過去の会話を列挙する。 |
 | `ResumeWorkspaceAgent` | 一部対応 | `execution.continue` | Work の Execution 継続に対応する。個別の Session と会話の指定は GUI の再開経路で扱う。 |
 | `LoadSessionHistory` | 読み取り | — | 終わった担当の記録、会話、最後の端末の出力を表示用に読む。 |
+| `LoadSessionWork` | 読み取り | — | セッションの会話で、1 行に畳んだ作業の中身を表示用に読む。 |
 | `ContinueSession` | 一部対応 | `execution.continue` | 課題につながる担当は Execution の継続に対応する。書いた文を最初の入力として渡すのは GUI の経路だけである。 |
 | `ContinueWork` | 対応 | `execution.continue` | Work ID で作業中の Execution を開始または復旧する。 |
 | `ResumeBranchLatestAgent` | 一部対応 | `execution.continue` | Work の Execution 継続に対応する。GUI はブランチから最新の Session を選ぶ。 |
@@ -182,6 +183,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetExecutionEnvironments` | 読み取り | — | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。 |
 | `AddPoolAccount` | 人だけ | — | 追加アカウントを登録してブラウザ専用のサインインターミナルを開く（Issue #7842）。 |
 | `SignInPoolAccount` | 人だけ | — | 既存アカウントのサインインターミナルを開く（Issue #7842）。 |
+| `SaveApiKeyAccount` | 人だけ | — | Anthropic か OpenAI の API キーを確かめ、OS のキーチェーンに保存してアカウントを足す。使った分の支払いに本人が同意する操作なので、人の画面操作に限る。入力値は操作ログから除外する。 |
 | `SaveCopilotAccount` | 人だけ | — | 認証主体を確認して Copilot の PAT を macOS Keychain に保存する。入力値は操作ログから除外する（Issue #7842）。 |
 | `MovePoolAccount` | 後回し | — | 同じプロバイダー内でアカウントの優先順を変更する（Issue #7842）。 |
 | `UsePoolAccount` | 後回し | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
@@ -205,7 +207,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetPmExecutionEnvironments` | 後回し | — | この端末の PM 専用の実行環境リストを優先度順で保存する。空のリストは保存側で拒否する。アプリ設定からの操作に限る（Issue #7732）。 |
 | `SetAgentExecutionEnvironments` | 後回し | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |
 | `SetIssueMonitorMaxActiveAgents` | 対応 | `scheduler.config.set` | Issues の同時稼働エージェント上限を変更する。 |
-| `SetIssueMonitorAllowedLabels` | 対応 | `scheduler.config.set` | Issues の対象ラベルを変更する。 |
 | `GetRepositoryLabels` | 対応 | `repository.labels` | Issues の設定候補としてリポジトリのラベルを取得する。 |
 | `ReorderIssueMonitorIssues` | 対応 | `scheduler.priority.set` | Issues の優先順を一括で更新する。 |
 | `IssueMonitorQueuePush` | 対応 | `scheduler.queue.push` | 明示した Issue をキューに登録する。 |
@@ -256,7 +257,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateBoardOauthPort` | 人だけ | — | 次回起動時にバインドするホストの OAuth コールバックポートを変更する。 |
 | `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティングを確認する。 |
 | `UpdateProjectBoardConfig` | 対応 | `board.config.set` | プロジェクト個別の Board 設定を変更する。envelope は既存の承認契約を使う。 |
-| `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語と Works の表示行数は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
+| `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
 | `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |
 | `GetMachineSettings` | 対応 | `settings.machine.read` | 端末で使うシェル、設定の保存先、常時計測の現在値を取得する。 |
 | `Team` | 人だけ | — | プロジェクトの設定の「Team」。ほかの人の作業、受け渡し、相談を読み、進み具合を見せるかと、PM どうしの相談を止めるかを変える。読むのは `pm.team_work` と `pm.team_question` でもできる（specs/core/team-work-on-github.md）。 |

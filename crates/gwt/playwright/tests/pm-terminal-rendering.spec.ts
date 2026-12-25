@@ -413,13 +413,11 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
     grids.push({ phase: `revealed-${width}`, ...await metrics(page) });
   }
 
-  // PM is a single-pane surface. Split a peer surface, then return through the
-  // real rail entry and assert that the same terminal retains its state.
+  // Visit another surface, then return through the real entry and assert that
+  // the same terminal retains its state.
   await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
-  await page.locator("#split-view-button").click();
-  await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "true");
+  await expect(pm).toBeHidden();
   await openPmTerminal(page);
-  await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "false");
   await expectGridConverged(page);
   await expect.poll(async () => (await text(page)).trim()).toBe("HEADER\nCURRENT");
 
@@ -517,7 +515,7 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("pm-terminal").outputPending)).toBe(false);
   await openWorks(page);
   await page.locator('.work-row[data-window-id="cold-retention"] .work-open').click();
-  await expect(page.locator('.works-surface:not(.works-surface--preview) .works-terminal[data-window-id="cold-retention"]')).toBeVisible();
+  await expect(page.locator('.works-surface .works-terminal[data-window-id="cold-retention"]')).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
   await expect.poll(() => page.evaluate(() => (window as any).__pmTerminalFixture.sent
     .some((entry: any) => entry.kind === "frontend_ready"))).toBe(true);
@@ -586,6 +584,10 @@ test("Issue #9188 the terminal keeps its scroll, selection, focus and half-typed
   await page.mouse.down();
   await page.mouse.move(box.x + 120, box.y + box.height / 2 + 40, { steps: 6 });
   await page.mouse.up();
+  // The drag copies its text in the next frame, and without the clipboard API
+  // that takes the focus away for a moment. A draft begun before it is
+  // committed there, and the committed text clears the selection.
+  await settle(page);
   await expect(pm.locator(".xterm-selection div").first()).toBeVisible();
   await expect(pm.locator(".xterm-helper-textarea")).toBeFocused();
   const cdp = await page.context().newCDPSession(page);
@@ -658,7 +660,6 @@ async function settle(page: Page): Promise<void> {
 async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void> {
   await page.addInitScript(() => {
     (window as any).__gwtPlaywrightTestBridge = true;
-    sessionStorage.setItem("gwt:ui:briefing", "1");
     let socket: FixtureWebSocket;
     let connections = 0;
     const windows = [
@@ -811,10 +812,9 @@ test("real PTY receives one input and converges with the visible terminal grid",
       const shell = page.locator(`.workspace-window[data-id="${id}"]`);
       const showShell = async () => {
         if (!await shell.isVisible()) {
-          await page.locator("#split-view-button").click();
-          await expect(shell).toBeVisible();
-          await page.locator(".split-pane").filter({ has: shell }).locator(".split-pane__header").click();
-          await page.locator("#split-view-button").click();
+          // Monitor's button returns to the shell that is still running.
+          await openWorks(page);
+          await page.locator('.works-surface [data-action="open-shell"]').click();
         }
         await expect(shell).toBeVisible();
       };
@@ -844,18 +844,12 @@ test("real PTY receives one input and converges with the visible terminal grid",
       await grid("initial-1920x1080");
       await page.setViewportSize({ width: 960, height: 800 });
       await grid("resized-960x800");
-      await page.locator("#split-view-button").click();
-      await page.locator('.split-pane[data-surface="board"] .split-pane__header').click();
-      await page.locator("#split-view-button").click();
+      await chooseInNavigation(page, '.op-rail__surface[data-surface="board"]');
       await expect(shell).toBeHidden();
       await page.setViewportSize({ width: 1280, height: 900 });
       await showShell();
       expect(await shell.evaluate((element, original) => element === original, originalShell)).toBe(true);
       await grid("hidden-resize-reveal");
-      await page.locator("#split-view-button").click();
-      await grid("split");
-      await page.locator("#split-view-button").click();
-      await grid("single");
       await shell.locator(".xterm-helper-textarea").focus();
       await page.keyboard.type("/model");
       await sendLiveGwtEvent(page, { kind: "terminal_input", id, data: "\x04" });
@@ -875,7 +869,6 @@ test("real PTY receives one input and converges with the visible terminal grid",
       if (id) {
         await sendLiveGwtEvent(page, { kind: "terminal_input", id, data: "\x03" });
         await openWorks(page);
-        if (await page.locator("#split-surfaces").getAttribute("data-split") === "true") await page.locator("#split-view-button").click();
         await sendLiveGwtEvent(page, { kind: "close_window", id });
       }
     }
@@ -1065,7 +1058,7 @@ exit 67
     await page.setViewportSize({ width: 400, height: 1000 });
     await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
     await chooseInNavigation(page, '[data-destination=agents]');
-    const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+    const surface = page.locator(".agents-surface");
     await openLiveDedicatedPm(page, "Owned Codex PM");
     const detail = surface.locator(".roster-detail");
     const pmSettings = async () => ({
@@ -1250,7 +1243,7 @@ exit 67
       works.open("works");
     }, id);
     diagnosticPhase = "hidden";
-    await expect(page.locator('.works-surface:not(.works-surface--preview)')).toBeVisible();
+    await expect(page.locator('.works-surface')).toBeVisible();
     await expect.poll(async () => {
       expect(unexpectedTool, "unexpected native tool call").toBe(false);
       if (monitorError) throw monitorError;
@@ -1394,7 +1387,7 @@ exit 67
     expect(reentryMetrics.viewportY).toBe(reading.viewportY);
     expect((await logicalBuffer()).lines.slice(0, history.length)).toEqual(history);
     await openWorks(page);
-    const row = page.locator('.works-surface:not(.works-surface--preview) .work-row').filter({ hasText: "Owned Codex PM" });
+    const row = page.locator('.works-surface .work-row').filter({ hasText: "Owned Codex PM" });
     await row.getByRole("button", { name: "Open terminal" }).click();
     await expect(page.locator(".works-full")).toBeVisible();
     // A real resize lets the native TUI clear and redraw its width-dependent
@@ -1542,11 +1535,11 @@ test("ready Works terminal follows model header layout while native hidden", asy
     await expect.poll(() => nativePage.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
     await nativePage.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   }, async reason => {
-    const selector = '.works-surface:not(.works-surface--preview) .works-terminal[data-window-id="cold-retention"]';
+    const selector = '.works-surface .works-terminal[data-window-id="cold-retention"]';
     const host = document.querySelector(selector)!, xterm = host.querySelector(".xterm");
     const capture = () => ({ ...(window as any).__gwtTerminalTestApi.metrics("cold-retention"),
       hostHeight: host.getBoundingClientRect().height, screenHeight: host.querySelector(".xterm-screen")!.getBoundingClientRect().height,
-      header: document.querySelector('.works-surface:not(.works-surface--preview) .works-full-header')!.textContent,
+      header: document.querySelector('.works-surface .works-full-header')!.textContent,
       sameHost: document.querySelector(selector) === host, sameXterm: host.querySelector(".xterm") === xterm,
       hidden: document.hidden, focused: document.hasFocus(),
       published: (window as any).__pmTerminalFixture.sent.filter((event: any) => event.kind === "update_terminal_grid" && event.id === "cold-retention").at(-1) });

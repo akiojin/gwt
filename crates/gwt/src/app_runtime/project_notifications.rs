@@ -175,6 +175,7 @@ impl AppRuntime {
     ) -> (Vec<OutboundEvent>, Vec<PendingNativeNotification>) {
         self.retain_notification_projects();
         let mut events = self.refresh_project_aggregates();
+        events.extend(self.side_list_change());
         let mut native = Vec::new();
         let mut settings = None;
         for intent in self.notification_coordinator.drain_intents() {

@@ -31,28 +31,26 @@ function Counts({ summary }) {
 const VIEWS = [["now", "Now"], ["split", "Side by side"], ["history", "Agent history"], ["results", "Results"]];
 
 // Results stay out of the switch until the host can read them (AC-127).
-function ViewSwitch({ view, onView, hasResults, readOnly }) {
+function ViewSwitch({ view, onView, hasResults }) {
   return (
     <div className="works-views" role="group" aria-label="Monitor view">
       {VIEWS.filter(([id]) => id !== "results" || hasResults).map(([id, label]) => (
-        <button key={id} type="button" data-view={id} aria-pressed={view === id} disabled={readOnly}
-          tabIndex={readOnly ? -1 : undefined} onClick={() => onView(id)}>{label}</button>
+        <button key={id} type="button" data-view={id} aria-pressed={view === id} onClick={() => onView(id)}>{label}</button>
       ))}
     </div>
   );
 }
 
-function OverviewHeading({ summary, previewHost, view = "now", onView = () => {}, hasResults = false, onOpenShell }) {
-  const heading = readOnly => (
+function OverviewHeading({ summary, view = "now", onView = () => {}, hasResults = false, onOpenShell }) {
+  return (
     <>
       <h2>Monitor</h2>
-      <ViewSwitch view={view} onView={onView} hasResults={hasResults} readOnly={readOnly} />
-      {onOpenShell && !readOnly && <button type="button" className="wizard-button is-compact works-shell" data-action="open-shell"
+      <ViewSwitch view={view} onView={onView} hasResults={hasResults} />
+      {onOpenShell && <button type="button" className="wizard-button is-compact works-shell" data-action="open-shell"
         title="Open a terminal in this project without an agent" onClick={onOpenShell}>Open a shell</button>}
       <Counts summary={summary} />
     </>
   );
-  return <>{heading(false)}{previewHost && createPortal(heading(true), previewHost)}</>;
 }
 
 function LiveHeading({ store, ...props }) {
@@ -60,7 +58,7 @@ function LiveHeading({ store, ...props }) {
   return <OverviewHeading {...props} summary={summary} />;
 }
 
-function WorkName({ name, memberId, identity, memberLink, pm, onSelect, buttonProps }) {
+function WorkName({ name, memberId, identity, memberLink, pm, onSelect }) {
   if (name == null) return null;
   const props = {
     className: memberLink ? "work-member work-name" : "work-name",
@@ -70,7 +68,7 @@ function WorkName({ name, memberId, identity, memberLink, pm, onSelect, buttonPr
   return (
     <>
       {onSelect ? (
-        <button key={identity || memberId} {...props} type="button" {...buttonProps} aria-label={`View ${name} in Agents`}
+        <button key={identity || memberId} {...props} type="button" aria-label={`View ${name} in Agents`}
           onClick={event => { event.stopPropagation(); onSelect(); }}>{name}</button>
       ) : <span {...props}>{name}</span>}
       {pm && <span className="window-role-badge">PM</span>}
@@ -83,12 +81,11 @@ function WorkName({ name, memberId, identity, memberLink, pm, onSelect, buttonPr
 const TOUCH_KEYS = [["Esc", "\u001b"], ["Tab", "\t"], ["↑", "\u001b[A"], ["↓", "\u001b[B"], ["Ctrl+C", "\u0003"]];
 const KEY_NAMES = { "↑": "Up", "↓": "Down" };
 
-export function WorkTerminalHeader({ previewHost, detailsHost, keysHost, questionHost, ...props }) {
+export function WorkTerminalHeader({ detailsHost, keysHost, questionHost, ...props }) {
   const { details, question, onAnswer, onKey, available } = props;
   return (
     <>
       <TerminalControls {...props} />
-      {previewHost && createPortal(<TerminalControls {...props} readOnly />, previewHost)}
       {questionHost && createPortal(question ? (
         <>
           <span className="works-full-question-text">{question}</span>
@@ -103,7 +100,7 @@ export function WorkTerminalHeader({ previewHost, detailsHost, keysHost, questio
             ))}
             {props.onCopy && <button type="button" onClick={props.onCopy}>Copy</button>}
             {props.onAttach && <button type="button" disabled={!available} onClick={props.onAttach}>Attach</button>}
-            {props.session && <SessionControl key={props.session.key} {...props.session} buttonProps={{}} />}
+            {props.session && <SessionControl key={props.session.key} {...props.session} />}
           </div>
           <SessionFacts {...details} />
           <SessionActions {...details} terminalOpen />
@@ -119,19 +116,18 @@ export function WorkTerminalHeader({ previewHost, detailsHost, keysHost, questio
   );
 }
 
-function TerminalControls({ readOnly, onBack, onStep, nameProps, avatar, issue, purpose, state, status, elapsed,
+function TerminalControls({ onBack, onStep, nameProps, avatar, issue, purpose, state, status, elapsed,
   provider, model, available, input, cache, output, context, reason, session, facts = [], position, siblings = [],
   detailsOpen, onDetails, onCopy, onAttach }) {
-  const buttonProps = readOnly ? { disabled: true, tabIndex: -1 } : {};
   return (
     <>
-      <button {...buttonProps} type="button" data-action="back" aria-label="← Back to Monitor" onClick={onBack}>←<span className="works-full-back-label"> Back to Monitor</span></button>
+      <button type="button" data-action="back" aria-label="← Back to Monitor" onClick={onBack}>←<span className="works-full-back-label"> Back to Monitor</span></button>
       {nameProps && <AgentAvatar {...avatar} />}
       <span className="works-full-meta">
         {nameProps && <b className="works-full-title" title={purpose}>{`${issue} · ${purpose}`}</b>}
         {nameProps && <span className="works-full-state-line"><span className="works-full-separator">{" · "}</span>{`${state} · ${elapsed} · ${provider} / ${model} · ${available ? "Interactive" : "Input unavailable"}`}</span>}
       </span>
-      <span className="works-full-name"><WorkName {...nameProps} buttonProps={buttonProps} /></span>
+      <span className="works-full-name"><WorkName {...nameProps} /></span>
       <span className="works-full-usage">
         {nameProps && [...facts, `Context ${context}`, `${input} input / ${cache} cache / ${output} output`].join(" · ")}
       </span>
@@ -139,21 +135,21 @@ function TerminalControls({ readOnly, onBack, onStep, nameProps, avatar, issue, 
       {siblings.length > 0 && (
         <span className="works-full-siblings" role="group" aria-label={`Agents on ${issue}`}>
           {siblings.map(sibling => (
-            <button {...buttonProps} key={sibling.id} type="button" data-sibling={sibling.id} aria-current={sibling.current || undefined}
+            <button key={sibling.id} type="button" data-sibling={sibling.id} aria-current={sibling.current || undefined}
               onClick={sibling.onOpen}><AgentAvatar {...sibling.avatar} />{sibling.name}</button>
           ))}
         </span>
       )}
-      {onCopy && <button {...buttonProps} type="button" data-action="copy-output" title="Copy the selected text, or the lines on screen" onClick={onCopy}>Copy</button>}
-      {onAttach && <button {...buttonProps} type="button" data-action="attach-files" disabled={buttonProps.disabled || !available}
+      {onCopy && <button type="button" data-action="copy-output" title="Copy the selected text, or the lines on screen" onClick={onCopy}>Copy</button>}
+      {onAttach && <button type="button" data-action="attach-files" disabled={!available}
         title={available ? "Attach files to this agent" : "Files can be attached while the terminal takes input"} onClick={onAttach}>Attach</button>}
-      {onDetails && <button {...buttonProps} type="button" data-action="details" aria-expanded={Boolean(detailsOpen)} onClick={onDetails}>Details</button>}
-      {session && <SessionControl key={session.key} {...session} buttonProps={buttonProps} />}
+      {onDetails && <button type="button" data-action="details" aria-expanded={Boolean(detailsOpen)} onClick={onDetails}>Details</button>}
+      {session && <SessionControl key={session.key} {...session} />}
       {reason && <span className="works-full-reason">{reason}</span>}
       <span className="works-full-step">
-        <button {...buttonProps} type="button" data-action="previous" aria-label="Previous work" onClick={() => onStep(-1)}>↑</button>
+        <button type="button" data-action="previous" aria-label="Previous work" onClick={() => onStep(-1)}>↑</button>
         {position && <span className="works-full-position">{position}</span>}
-        <button {...buttonProps} type="button" data-action="next" aria-label="Next work" onClick={() => onStep(1)}>↓</button>
+        <button type="button" data-action="next" aria-label="Next work" onClick={() => onStep(1)}>↓</button>
       </span>
     </>
   );
@@ -162,41 +158,40 @@ function TerminalControls({ readOnly, onBack, onStep, nameProps, avatar, issue, 
 // Stops or resumes the agent whose terminal is open. A stop asks once, so a
 // stray click cannot halt a run (#3885 FR-015); a control that cannot be used
 // stays in place and says why.
-function SessionControl({ kind, name, issue, disabledReason, onRun, buttonProps }) {
+function SessionControl({ kind, name, issue, disabledReason, onRun }) {
   const [hold, setHold] = useState(true);
   const [confirming, setConfirming] = useState(false);
   if (kind === "resume") {
-    return <button {...buttonProps} type="button" data-action="resume" title={`Continue ${name}'s saved conversation in this window`}
+    return <button type="button" data-action="resume" title={`Continue ${name}'s saved conversation in this window`}
       onClick={onRun}>Resume</button>;
   }
   if (!confirming) {
-    return <button {...buttonProps} type="button" data-action="stop" disabled={buttonProps.disabled || Boolean(disabledReason)}
+    return <button type="button" data-action="stop" disabled={Boolean(disabledReason)}
       title={disabledReason || "The output stays, and the work can be resumed later"} onClick={() => setConfirming(true)}>Stop<span className="works-full-wide"> agent…</span></button>;
   }
   return (
     <span className="works-full-confirm" role="group" aria-label={`Stop ${name}?`}>
       <span>Stop {name}? The output stays, and the work can be resumed.</span>
-      {issue && <label className="works-full-hold"><input type="checkbox" checked={hold} disabled={Boolean(buttonProps.disabled)}
+      {issue && <label className="works-full-hold"><input type="checkbox" checked={hold}
         onChange={event => setHold(event.target.checked)} />Take #{issue} out of the queue, so it does not start again by itself</label>}
-      <button {...buttonProps} type="button" data-action="stop-cancel" autoFocus onClick={() => setConfirming(false)}>Keep running</button>
-      <button {...buttonProps} type="button" className="wizard-button destructive" data-action="stop-confirm"
+      <button type="button" data-action="stop-cancel" autoFocus onClick={() => setConfirming(false)}>Keep running</button>
+      <button type="button" className="wizard-button destructive" data-action="stop-confirm"
         onClick={() => { setConfirming(false); onRun(Boolean(issue && hold)); }}>Stop agent</button>
     </span>
   );
 }
 
-function WorkIdentity({ row, readOnly }) {
-  const buttonProps = readOnly ? { disabled: true, tabIndex: -1 } : {};
+function WorkIdentity({ row }) {
   return (
     <>
-      <div className="work-name-host"><WorkName {...row.nameProps} buttonProps={buttonProps} /></div>
+      <div className="work-name-host"><WorkName {...row.nameProps} /></div>
       <span className="work-purpose" title={row.title}>{row.purpose}</span>
       <span className="work-identity">{row.identity}</span>
       {row.reason && <span className="work-reason" title={row.reason}>{row.reason}</span>}
-      <button type="button" className="work-open" disabled={!row.ready} {...buttonProps} onClick={row.onOpen}>
+      <button type="button" className="work-open" disabled={!row.ready} onClick={row.onOpen}>
         {row.ready ? "Open terminal" : "Syncing terminal…"}
       </button>
-      <button type="button" className="work-board" hidden={!row.hasBoard} {...buttonProps} onClick={row.onBoard}>Board</button>
+      <button type="button" className="work-board" hidden={!row.hasBoard} onClick={row.onBoard}>Board</button>
     </>
   );
 }
@@ -244,8 +239,8 @@ function WorkStats({ row }) {
   );
 }
 
-function WorkRow({ row, readOnly = false }) {
-  const actions = readOnly ? {} : {
+function WorkRow({ row }) {
+  const actions = {
     ref: row.rowRef,
     onClick(event) {
       if (!event.target.closest("button, a, .work-tail")) row.onSelect();
@@ -260,13 +255,13 @@ function WorkRow({ row, readOnly = false }) {
     },
   };
   return (
-    <article {...actions} className="work-row" role="listitem" tabIndex={readOnly ? -1 : 0} data-window-id={row.id}
-      data-state={row.status} data-pm={row.pm || undefined} data-selected={(!readOnly && row.selected) || undefined}
+    <article {...actions} className="work-row" role="listitem" tabIndex={0} data-window-id={row.id}
+      data-state={row.status} data-pm={row.pm || undefined} data-selected={row.selected || undefined}
       aria-disabled={!row.ready} aria-label={row.label}>
       <div className="work-stripe" aria-hidden="true" />
       <div className="work-body">
         <AgentAvatar {...row.avatar} />
-        <div className="work-who"><WorkIdentity row={row} readOnly={readOnly} /></div>
+        <div className="work-who"><WorkIdentity row={row} /></div>
         <div className="work-tail" />
         <div className="work-side"><WorkStatus row={row} /></div>
         <div className="work-stats"><WorkStats row={row} /></div>
@@ -276,36 +271,36 @@ function WorkRow({ row, readOnly = false }) {
 }
 
 // Agents that share an issue stand together under its number and title.
-function Rows({ rows, readOnly = false }) {
+function Rows({ rows }) {
   return rows.map(row => (
-    <Fragment key={readOnly ? row.previewKey : row.rowKey}>
+    <Fragment key={row.rowKey}>
       {row.group ? (
         <div className="works-group" role="none">
           <b>#{row.group.number}</b><span>{row.group.title}</span><span className="works-group-count">{row.group.count} agents</span>
         </div>
       ) : null}
-      <WorkRow row={row} readOnly={readOnly} />
+      <WorkRow row={row} />
     </Fragment>
   ));
 }
 
-export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavailable, previewList, previewHost, previewKey, onOpenIssues,
+export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavailable, onOpenIssues,
   view, onView, hasResults, onOpenShell, holdsHost, detail, detailHost, panels, panelsHost }) {
-  const emptyNote = (interactive) => (
+  const emptyNote = (
     <p className="works-empty" hidden={rows.length > 0}>
       {unavailable ? "Local agent activity is unavailable." : "No local agents are active."}
-      {!unavailable && interactive && onOpenIssues ? (
+      {!unavailable && onOpenIssues ? (
         <> Agents start on queued issues while the project runs. <button type="button" className="text-button" data-action="open-issues" onClick={onOpenIssues}>Open Issues</button></>
       ) : null}
     </p>
   );
-  const heading = { previewHost: previewList?.heading, view, onView, hasResults, onOpenShell };
+  const heading = { view, onView, hasResults, onOpenShell };
   return (
     <>
       {summaryModel
         ? <LiveHeading store={summaryModel} {...heading} />
         : <OverviewHeading {...heading} />}
-      {emptyHost && createPortal(emptyNote(true), emptyHost)}
+      {emptyHost && createPortal(emptyNote, emptyHost)}
       {detailHost && createPortal(detail ? (
         <>
           <header className="works-detail-heading">
@@ -320,25 +315,6 @@ export function WorksOverview({ summaryModel, rows = [], list, emptyHost, unavai
       ) : null, detailHost)}
       {holdsHost && createPortal(<StartHolds holds={panels?.holds} />, holdsHost)}
       {panelsHost && panels && createPortal(<IssuePanels {...panels} />, panelsHost)}
-      {previewHost && createPortal(
-        <>
-          <p className="surface-readonly-note">Read-only preview · Select this pane to interact</p>
-          {previewKey && (
-            <>
-              <header className="works-full-header" />
-              <div key={previewKey} className="works-preview-output" />
-            </>
-          )}
-        </>,
-        previewHost
-      )}
-      {previewList && createPortal(
-        <>
-          <div className="works-list" role="list" aria-label="Current agent works"><Rows rows={rows} readOnly /></div>
-          <div className="works-empty-host">{emptyNote(false)}</div>
-        </>,
-        previewList.overview
-      )}
       {list && createPortal(<Rows rows={rows} />, list)}
     </>
   );

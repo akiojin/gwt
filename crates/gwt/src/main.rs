@@ -2479,6 +2479,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
@@ -3401,7 +3402,11 @@ mod tests {
             assert_eq!(drawn_row(line), inside, "row {line}");
             assert_eq!(drawn_column(line), inside, "column {line}");
         }
-        assert_eq!(alpha(&normal, 12, 10), 0, "the app-icon plate is not filled");
+        assert_eq!(
+            alpha(&normal, 12, 10),
+            0,
+            "the app-icon plate is not filled"
+        );
         // The badge is a disc with the mark and a surrounding gap cut out.
         assert_eq!(alpha(&error, 26, 24), 0, "exclamation mark");
         assert_eq!(alpha(&error, 23, 27), 255, "disc");
@@ -3655,6 +3660,7 @@ mod tests {
                 request_id: 1,
                 history: Default::default(),
                 all_before: None,
+                project_key: None,
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::HomePmSend {
@@ -4198,9 +4204,6 @@ mod tests {
             agent_capacity: Default::default(),
             max_active_agents_override: Some(1),
             max_active_last_change: None,
-            allowed_labels: Vec::new(),
-            label_excluded_count: 0,
-            label_excluded_issues: Vec::new(),
             enabled: true,
             state: "idle".to_string(),
             queue_len: 1,
@@ -5870,6 +5873,7 @@ mod tests {
             project_picker: Default::default(),
             project_route: Default::default(),
             project_aggregates: Default::default(),
+            sent_side_list: None,
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             recent_projects: Vec::new(),

@@ -4004,7 +4004,6 @@ enum IssueMonitorControl {
     },
     ConfigSet {
         expected_config_token: Option<String>,
-        allowed_labels: Option<Vec<String>>,
         enabled: Option<bool>,
         autonomous_mode: Option<bool>,
         max_active_agents: Option<usize>,
@@ -4819,7 +4818,6 @@ fn try_apply_issue_monitor_control(
             .map(|_| true),
         IssueMonitorControl::ConfigSet {
             expected_config_token: _,
-            allowed_labels,
             enabled,
             autonomous_mode,
             max_active_agents,
@@ -4834,8 +4832,7 @@ fn try_apply_issue_monitor_control(
                 || max_active_agents.is_some_and(|size| {
                     crate::agent_names::validate_requested_roster_size(size).is_err()
                 })
-                || (allowed_labels.is_none()
-                    && enabled.is_none()
+                || (enabled.is_none()
                     && autonomous_mode.is_none()
                     && max_active_agents.is_none()
                     && !max_active_auto
@@ -4846,9 +4843,6 @@ fn try_apply_issue_monitor_control(
                 return None;
             }
             let mut candidate = monitor.clone();
-            if let Some(allowed_labels) = allowed_labels {
-                candidate.set_allowed_labels(allowed_labels);
-            }
             if let Some(launch_agent) = launch_agent.as_deref() {
                 // Issue #3923 AC-5: a switch without a saved profile has
                 // nothing to switch; refuse the whole control unapplied.
@@ -6429,7 +6423,6 @@ mod profiles_patch_contract_tests {
             // refuses the whole request, so neither part may survive.
             IssueMonitorControl::ConfigSet {
                 expected_config_token: None,
-                allowed_labels: None,
                 enabled: Some(false),
                 autonomous_mode: None,
                 max_active_agents: Some(0),
@@ -8056,10 +8049,6 @@ fn decode_issue_monitor_control_in_repo(
                 if config.contains_key("auto_apply_updates") {
                     return None;
                 }
-                let allowed_labels = match config.get("allowed_labels") {
-                    None | Some(serde_json::Value::Null) => None,
-                    Some(value) => Some(serde_json::from_value::<Vec<String>>(value.clone()).ok()?),
-                };
                 let enabled = match config.get("enabled") {
                     None | Some(serde_json::Value::Null) => None,
                     Some(value) => Some(value.as_bool()?),
@@ -8115,8 +8104,7 @@ fn decode_issue_monitor_control_in_repo(
                     || max_active_agents.is_some_and(|size| {
                         crate::agent_names::validate_requested_roster_size(size).is_err()
                     })
-                    || (allowed_labels.is_none()
-                        && enabled.is_none()
+                    || (enabled.is_none()
                         && autonomous_mode.is_none()
                         && max_active_agents.is_none()
                         && !max_active_auto
@@ -8128,7 +8116,6 @@ fn decode_issue_monitor_control_in_repo(
                 }
                 return Some(IssueMonitorControl::ConfigSet {
                     expected_config_token,
-                    allowed_labels,
                     enabled,
                     autonomous_mode,
                     max_active_agents,
@@ -17541,7 +17528,7 @@ exit 0
                 serde_json::json!({"config_set_if_matches": {
                     "expected_config_token": initial.config_token(),
                     "max_active_agents": 10,
-                    "allowed_labels": ["guarded-a"],
+                    "auto_close_merged_issues": true,
                 }}),
                 std::process::id() + 1,
             ),
@@ -17604,8 +17591,10 @@ exit 0
             Some(3)
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&a).unwrap().allowed_labels,
-            vec!["guarded-a"]
+            crate::load_issue_monitor_prefs(&a)
+                .unwrap()
+                .auto_close_merged_issues,
+            Some(true)
         );
         let before = fs::read(crate::machine_agent_settings::path()).unwrap();
         let mut divergent = first;
@@ -20588,53 +20577,6 @@ exit 0
     }
 
     #[test]
-    fn issue_monitor_config_set_allowed_labels_commits_atomically() {
-        let _prefs_budget = pin_prefs_hang_guard();
-        let temp = TempDir::new().expect("tempdir");
-        let prefs_path = temp.path().join("issue-monitor.json");
-        let initial = crate::IssueMonitorPrefs {
-            enabled: true,
-            autonomous_mode: true,
-            ..crate::IssueMonitorPrefs::default()
-        };
-        crate::save_issue_monitor_prefs(&prefs_path, &initial).expect("seed prefs");
-        let mut monitor = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), initial);
-        for (labels, expected) in [
-            (
-                serde_json::json!(["Server", "backend"]),
-                serde_json::json!(["Server", "backend"]),
-            ),
-            (
-                serde_json::json!([" Server ", "server", "", "Tools"]),
-                serde_json::json!(["Server", "Tools"]),
-            ),
-            (serde_json::json!([]), serde_json::json!([])),
-        ] {
-            let payload = crate::runtime_daemon_events::issue_monitor_payload(
-                "control",
-                serde_json::json!({"config_set": {"allowed_labels": labels}}),
-                std::process::id() + 1,
-            );
-            let control = decode_issue_monitor_control(payload).expect("allowed labels control");
-            assert!(super::apply_issue_monitor_control_with_disk_migration(
-                &prefs_path,
-                &mut monitor,
-                control
-            ));
-            let saved = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
-            assert!(saved.enabled && saved.autonomous_mode);
-            let saved = serde_json::to_value(saved).expect("serialize prefs");
-            assert_eq!(
-                saved
-                    .get("allowed_labels")
-                    .cloned()
-                    .unwrap_or(serde_json::json!([])),
-                expected
-            );
-        }
-    }
-
-    #[test]
     fn issue_monitor_config_set_decodes_and_commits_atomically() {
         let home = TempDir::new().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
@@ -20655,7 +20597,6 @@ exit 0
             control,
             IssueMonitorControl::ConfigSet {
                 expected_config_token: None,
-                allowed_labels: None,
                 enabled: Some(false),
                 autonomous_mode: Some(false),
                 max_active_agents: Some(4),
@@ -20678,7 +20619,6 @@ exit 0
             raise_control,
             IssueMonitorControl::ConfigSet {
                 expected_config_token: None,
-                allowed_labels: None,
                 enabled: None,
                 autonomous_mode: None,
                 max_active_agents: None,
@@ -20799,11 +20739,11 @@ exit 0
         })))
         .is_none());
         assert!(decode_issue_monitor_control(payload(serde_json::json!({
-            "max_active_mode":"manual", "allowed_labels":[],
+            "max_active_mode":"manual",
         })))
         .is_none());
         let control = decode_issue_monitor_control(payload(serde_json::json!({
-            "max_active_mode":"manual", "max_active_agents":7, "allowed_labels":[],
+            "max_active_mode":"manual", "max_active_agents":7,
         })))
         .expect("explicit Manual with its numeric limit");
         assert!(apply_issue_monitor_control(&mut monitor, control));
@@ -20830,7 +20770,6 @@ exit 0
             control,
             IssueMonitorControl::ConfigSet {
                 expected_config_token: None,
-                allowed_labels: None,
                 enabled: None,
                 autonomous_mode: None,
                 max_active_agents: None,
@@ -21070,7 +21009,6 @@ exit 0
             control,
             IssueMonitorControl::ConfigSet {
                 expected_config_token: None,
-                allowed_labels: None,
                 enabled: None,
                 autonomous_mode: None,
                 max_active_agents: None,
@@ -21331,7 +21269,6 @@ exit 0
             &mut monitor,
             IssueMonitorControl::ConfigSet {
                 expected_config_token: None,
-                allowed_labels: None,
                 enabled: Some(false),
                 autonomous_mode: Some(false),
                 max_active_agents: Some(4),
@@ -29167,12 +29104,17 @@ exit 1
         let _prefs_budget = pin_prefs_hang_guard();
         let temp = TempDir::new().expect("tempdir");
         let prefs_path = temp.path().join("issue-monitor.json");
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+        // The queue an earlier version left, together with its saved labels.
+        let mut earlier = test_monitor(crate::IssueMonitorConfig::default());
+        earlier.terminal_queue_push(&[42, 43, 44, 45, 46, 48], "test", &now);
         let mut monitor = test_monitor_with_prefs(
             crate::IssueMonitorConfig::default(),
             crate::IssueMonitorPrefs {
                 autonomous_mode: true,
                 max_active_agents: 6,
                 allowed_labels: vec!["server".into()],
+                terminal_queues: earlier.prefs().terminal_queues,
                 max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
                 queued_launch_session_strategies: std::collections::BTreeMap::from([
                     (42, crate::IssueMonitorLaunchSessionStrategy::FreshRequired),
@@ -29184,7 +29126,6 @@ exit 1
             },
         );
         monitor.set_source_repository(Some(("akiojin", "gwt")));
-        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         let mut candidates = Vec::new();
         for number in [42, 43, 44, 45, 46, 48] {
             let mut issue = sample_issue_monitor_issue(number);
@@ -29195,7 +29136,6 @@ exit 1
                 issue.body.as_deref().unwrap_or_default()
             ));
             issue.readiness = crate::IssueMonitorReadiness::ReadyWithOpenTasks;
-            monitor.terminal_queue_push(&[number], "test", &now);
             monitor.record_candidate(issue.clone());
             monitor.record_attempt(number);
             monitor.set_autonomous_phase(number, crate::AutonomousPhase::Implementing);
@@ -29339,8 +29279,6 @@ exit 1
             |_| false
         ));
         let status = label_cached.agent_status_at(&now);
-        assert_eq!(status.allowed_labels, vec!["server"]);
-        assert!(status.label_excluded_issues.contains(&48));
         assert!(status
             .inbox
             .iter()
@@ -29349,7 +29287,7 @@ exit 1
             .exclusion_reason
             .as_deref()
             .unwrap()
-            .contains("allowed labels"));
+            .contains("an earlier version saved"));
         assert_eq!(
             label_cached.prefs().pending_launch_deliveries,
             held.pending_launch_deliveries
@@ -29500,7 +29438,7 @@ exit 1
             .exclusion_reason
             .as_deref()
             .unwrap()
-            .contains("allowed labels"));
+            .contains("an earlier version saved"));
         assert_eq!(persisted.pending_effects.iter().filter(|effect| matches!(
             &effect.payload, crate::IssueMonitorEffectPayload::ReleaseClaim { issue_number: 48, claim_id, owner }
                 if claim_id == "claim-48" && owner == "owner"
@@ -29650,14 +29588,15 @@ exit 1
         ));
         let mut restored = test_monitor_with_prefs(crate::IssueMonitorConfig::default(), persisted);
         restored.set_source_repository(Some(("akiojin", "gwt")));
-        let mut allowed = candidates[5].clone();
-        allowed.labels.push("server".into());
-        restored.record_candidate(allowed);
+        assert!(!restored.local_terminal_queue_numbers().contains(&48));
+        // Queued again, it starts whatever its labels are.
+        restored.terminal_queue_push(&[48], "operator", &now);
+        restored.record_candidate(candidates[5].clone());
         assert!(restored.apply_confirmed_claim(
             48,
-            "allowed-claim",
+            "requeued-claim",
             "owner",
-            "allowed-effect",
+            "requeued-effect",
             &now
         ));
         assert_eq!(restored.attempt_count(48), 1);

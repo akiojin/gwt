@@ -129,22 +129,18 @@ test("AC-23: the toolbar is two bands and no summary/settings/quick/error/status
   assert.ok(toolbar.querySelector('[data-action="refresh-knowledge"]'), "↻ sits in band 1");
 });
 
-test("AC-23: the Issues summary carries only status, counts and frequent controls", async (t) => {
+test("AC-23: the Issues bar carries only its frequent controls", async (t) => {
   const { body, surface } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   const bar = body.querySelector(".knowledge-monitor-bar");
-  const pill = bar.querySelector(".knowledge-monitor-pill");
+  const details = bar.querySelector('[data-action="monitor-diagnostics"]');
 
-  assert.equal(pill.textContent, "Stopped");
+  assert.equal(bar.querySelector(".knowledge-monitor-status"), null, "the numbers are in the bottom strip and Monitor");
   // Issue #7728 AC-2: no Start/Stop here; monitoring follows the project stop/start.
   assert.equal(bar.querySelector('[data-action="monitor-toggle"]'), null);
   assert.equal(bar.querySelector('[data-role="monitor-state"]').textContent, "Not assigning");
 
   surface.applyIssueMonitorStatus(STATUS);
-  assert.equal(pill.textContent, "Running");
-  assert.equal(pill.dataset.tone, "active");
-  assert.equal(bar.querySelector('[data-metric="active"]').textContent, "Active —", "no runtime census has been received");
-  assert.equal(bar.querySelector('[data-metric="queue"]').textContent, "Queue 3");
   assert.equal(bar.querySelector('[data-role="monitor-state"]').textContent, "Assigning");
   assert.ok(bar.querySelector('[data-action="monitor-autonomous"][role="switch"]'));
   for (const selector of [".knowledge-monitor-max-active", '[data-action="monitor-auto-apply"]', ".knowledge-monitor-labels", ".knowledge-monitor-pool"]) {
@@ -155,13 +151,11 @@ test("AC-23: the Issues summary carries only status, counts and frequent control
     ...STATUS,
     quota_hold: { provider: "codex", reset_at: "2026-09-04T09:30:00Z" },
   });
-  assert.equal(pill.textContent, "Waiting · Hold");
-  assert.match(pill.title, /Provider codex/);
-  assert.match(pill.title, /Reset 2026-09-04T09:30:00Z/);
+  assert.equal(details.hidden, true, "a hold is no failure");
 
   surface.applyIssueMonitorStatus({ ...STATUS, enabled: false, state: "disabled" });
-  assert.equal(pill.textContent, "Stopped");
-  assert.equal(pill.title, "");
+  assert.equal(details.hidden, true);
+  assert.equal(bar.querySelector('[data-role="monitor-state"]').textContent, "Not assigning");
 });
 
 test("AC-23: labelled settings holds the settings copy and the held fallback in its tooltip", async (t) => {
@@ -204,21 +198,21 @@ test("AC-23: ↻ carries the cached count and the refreshed time in its tooltip"
   assert.match(refresh.title, /Refreshed \d{2}:\d{2}/);
 });
 
-test("Issue #5321: four states distinguish current failures, waiting and stopped history", async (t) => {
+test("Issue #5321: only a current failure is offered; waiting and stopped history are not", async (t) => {
   const { body, surface, reported } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const pill = body.querySelector(".knowledge-monitor-pill");
-  for (const [status, label, tone] of [
-    [{ enabled: false, state: "disabled", last_error: "old error", agent_blackout: "old blackout" }, "Stopped", "idle"],
-    [{ state: "idle", active_count: 0, queue_len: 0, last_error: "old error" }, "Waiting · Empty", "idle"],
-    [{ active_count: 2 }, "Waiting · Full", "idle"],
-    [{ state: "quota_hold", quota_hold: { provider: "codex", reset_at: "2099-01-01T00:00:00Z" }, agent_blackout: "held provider" }, "Waiting · Hold", "idle"],
-    [{ state: "active", last_error: "old issue failure" }, "Running", "active"],
-    [{ state: "error", last_error: "scan failed" }, "⚠ Error", "blocked"],
+  const details = body.querySelector('[data-action="monitor-diagnostics"]');
+  for (const [status, key] of [
+    [{ enabled: false, state: "disabled", last_error: "old error", agent_blackout: "old blackout" }, ""],
+    [{ state: "idle", active_count: 0, queue_len: 0, last_error: "old error" }, ""],
+    [{ active_count: 2 }, ""],
+    [{ state: "quota_hold", quota_hold: { provider: "codex", reset_at: "2099-01-01T00:00:00Z" }, agent_blackout: "held provider" }, ""],
+    [{ state: "active", last_error: "old issue failure" }, ""],
+    [{ state: "error", last_error: "scan failed" }, monitorDiagnostic({ message: "scan failed" }).key],
   ]) {
     surface.applyIssueMonitorStatus({ ...STATUS, agent_blackout: null, last_error: null, quota_hold: null, ...status });
-    assert.equal(pill.textContent, label);
-    assert.equal(pill.dataset.tone, tone);
+    assert.equal(details.dataset.notificationKey, key);
+    assert.equal(details.hidden, !key);
   }
   assert.ok(reported.some(item => item.details === "old error"), "history remains in notifications");
 });
@@ -274,22 +268,20 @@ test("AC-24: + New opens a modal-primitive popover that registers and launches",
 
 // --- T-034 / AC-24 ---------------------------------------------------------
 
-test("AC-24: a monitor error links the pill to its center item without adding a row", async (t) => {
+test("AC-24: a monitor error offers its center item without adding a row", async (t) => {
   const { body, surface, reported } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   const root = body.querySelector(".issue-bridge-root");
   const childCount = root.childElementCount;
-  const pill = body.querySelector(".knowledge-monitor-pill");
+  const details = body.querySelector('[data-action="monitor-diagnostics"]');
 
   surface.applyIssueMonitorStatus({
     ...STATUS,
     state: "error",
     last_error: "issue #3785: scan failed\nstack line",
   });
-  assert.equal(pill.textContent, "⚠ Error");
-  assert.equal(pill.dataset.tone, "blocked");
-  assert.equal(pill.title, "Details in notifications");
-  assert.equal(pill.dataset.notificationKey, monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key);
+  assert.equal(details.hidden, false);
+  assert.equal(details.dataset.notificationKey, monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key);
   assert.equal(root.childElementCount, childCount, "no row is added to the toolbar");
   assert.deepEqual(reported.at(-1), {
     key: monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key,
@@ -299,16 +291,15 @@ test("AC-24: a monitor error links the pill to its center item without adding a 
   });
 });
 
-test("AC-24: a fleet outage is announced through the pill and the center, not a banner row", async (t) => {
+test("AC-24: a fleet outage is announced through the button and the center, not a banner row", async (t) => {
   const { body, surface, reported, resolved } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const pill = body.querySelector(".knowledge-monitor-pill");
+  const details = body.querySelector('[data-action="monitor-diagnostics"]');
   const outage = "No implementation agent has been running for 1800s while 9 issue(s) were runnable";
 
   surface.applyIssueMonitorStatus({ ...STATUS, agent_blackout: outage });
-  assert.equal(pill.textContent, "⚠ Error");
-  assert.equal(pill.title, "Details in notifications");
-  assert.equal(pill.dataset.notificationKey, "issue-monitor:agent_blackout");
+  assert.equal(details.hidden, false);
+  assert.equal(details.dataset.notificationKey, "issue-monitor:agent_blackout");
   assert.deepEqual(reported.at(-1), {
     key: "issue-monitor:agent_blackout",
     title: "Issues",
@@ -317,7 +308,7 @@ test("AC-24: a fleet outage is announced through the pill and the center, not a 
   });
 
   surface.applyIssueMonitorStatus(STATUS);
-  assert.equal(pill.textContent, "Running");
+  assert.equal(details.hidden, true);
   assert.ok(resolved.includes("issue-monitor:agent_blackout"));
 });
 
@@ -693,7 +684,7 @@ test("Issue #5321: responsive preview reuses the shared nonmodal dialog primitiv
   assert.equal(pane.getAttribute("aria-modal"), "false");
   assert.ok(pane.getAttribute("aria-label"));
   const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
-  const block = css.split("/* Issue #5321: compact summary and selection preview. */")[1]?.split("/* /Issue #5321 */")[0];
+  const block = css.split("/* Issue #5321: selection preview. */")[1]?.split("/* /Issue #5321 */")[0];
   assert.ok(block);
   assert.match(block, /@container/);
   assert.match(block, /@container[^}]+\.issue-bridge-root\[data-view-mode="list"\]/, "only the list uses the narrow overlay; Split keeps its two panes");
@@ -761,18 +752,12 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   assert.match(popup.textContent, /launch order/i, "focus exposes the same explanation as hover");
   assert.equal(sent.length, before, "reading explanations sends no control messages");
   for (const selector of [
-    '.knowledge-monitor-pill', '[data-metric="active"]', '[data-metric="queue"]',
     '[data-action="monitor-settings"]', '[data-role="monitor-state"]',
     '[data-action="close-issue-preview"]', '.issue-detail-provenance',
   ]) {
     assert.ok(root.querySelector(selector)?.getAttribute("aria-description"), `${selector} has an accessible explanation`);
   }
   const select = root.querySelector('.knowledge-row[data-issue-number="11"] .knowledge-row-select');
-  const pill = root.querySelector('.knowledge-monitor-pill');
-  assert.equal(pill.tagName, "SPAN", "read-only status remains keyboard reachable for its explanation");
-  assert.equal(pill.getAttribute("aria-disabled"), "true", "no notification action is available");
-  pill.click();
-  assert.equal(sent.length, before, "an unavailable notification action sends no control messages");
   assert.match(select.getAttribute("aria-description"), /earlier version of gwt/i);
   assert.equal(select.querySelectorAll('[tabindex="0"]').length, 0, "no extra tab stops inside a button");
   event(heading, "focusout");
@@ -992,8 +977,8 @@ test("Issues list bursts render once while controls and notifications stay synch
   assert.equal(before.status.queue_len, 0, "previous snapshots remain immutable");
   assert.ok(reported.some(error => error.details === "Transient error"), "transient errors are not coalesced away");
   assert.ok(resolved.includes(monitorDiagnostic({ message: "Transient error" }).key), "error recovery stays synchronous");
-  assert.equal(body.querySelector('[data-metric="queue"]').textContent, "Queue 49", "independent controls stay current");
-  assert.equal(body.querySelector('[data-metric="active"]').textContent, "Active —", "inbox updates cannot prove local child liveness");
+  assert.equal(surface.issueMonitorModel.read().counts.queue, 49, "the shared counts stay current");
+  assert.equal(body.querySelector('[data-role="monitor-state"]').textContent, "Not assigning", "independent controls stay current");
   body.querySelector('[data-action="monitor-autonomous"]').click();
   assert.ok(sent.some(message => message.kind === "set_issue_monitor_autonomous_mode"));
   assert.equal(renders, 0, "Issues receipts wait for the shared frame before rendering the list");

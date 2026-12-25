@@ -154,7 +154,7 @@ async function assertIssuesLayout(page: Page): Promise<void> {
     expect(row.top).toBeGreaterThanOrEqual(visible!.y);
     expect(row.bottom).toBeLessThanOrEqual(visible!.y + visible!.height);
   }
-  for (const name of ["Autonomous", "Allowed labels"]) {
+  for (const name of ["Autonomous"]) {
     await controls.getByLabel(name, { exact: true }).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
     await expect(controls.getByLabel(name, { exact: true })).toBeInViewport({ ratio: 1 });
   }
@@ -236,8 +236,6 @@ test.describe("Issue #5322 Settings", () => {
         const issuesB = panel(pageB, "issues");
         await expect(autonomous(pageB)).not.toBeChecked();
         await expect(issuesB.getByLabel("Max active", { exact: true })).toHaveCount(0);
-        await expect(issuesB.getByRole("group", { name: "Allowed labels", exact: true })
-          .getByRole("checkbox", { name: "project-b", exact: true })).toBeChecked();
 
         // AC-1/2: opening an existing Settings window selects, focuses and
         // reveals This project. The Issues gear uses the same route.
@@ -292,15 +290,9 @@ test.describe("Issue #5322 Settings", () => {
         await autonomous(page).click();
         await expect.poll(async () => (await readPreferences(a)).autonomous_mode).toBe(true);
         await expect(autonomous(page)).toBeFocused();
-        const labels = issues.getByRole("group", { name: "Allowed labels", exact: true });
-        await expect(labels.getByRole("checkbox", { name: "auto-merge", exact: true })).toHaveCount(0);
-        await labels.getByRole("checkbox", { name: "bug", exact: true }).click();
-        await expect(labels.getByRole("checkbox", { name: "bug", exact: true })).toBeEnabled();
-        await expect.poll(async () => (await readPreferences(a)).allowed_labels).toEqual(["bug"]);
+        await expect(issues).not.toContainText(/labels/i);
         await expect(autonomous(pageB)).not.toBeChecked();
         await expect(issuesB.getByLabel("Max active", { exact: true })).toHaveCount(0);
-        await expect(issuesB.getByRole("group", { name: "Allowed labels", exact: true })
-          .getByRole("checkbox", { name: "project-b", exact: true })).toBeChecked();
 
         // Issue #4777 AC-CAND1: neither project offers launch candidates here.
         for (const execution of [issues, issuesB]) {
@@ -389,17 +381,13 @@ test.describe("Issue #5322 Settings", () => {
         await openSettings(page, "issues");
         await expect(autonomous(page)).toBeChecked();
         await expect(issues.getByLabel("Max active", { exact: true })).toHaveCount(0);
-        await expect(labels.getByRole("checkbox", { name: "auto-merge", exact: true })).toHaveCount(0);
-        await expect(labels.getByRole("checkbox", { name: "bug", exact: true })).toBeChecked();
         await expect(issues.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-state]')).toHaveText("Stopped");
         await openSettings(pageB, "issues");
         await expect(autonomous(pageB)).not.toBeChecked();
         await expect(issuesB.getByLabel("Max active", { exact: true })).toHaveCount(0);
-        await expect(issuesB.getByRole("group", { name: "Allowed labels", exact: true })
-          .getByRole("checkbox", { name: "project-b", exact: true })).toBeChecked();
         const finalA = await readPreferences(a), finalB = await readPreferences(b);
         expect(finalA.launch_profiles, "opening Settings leaves the saved launch profiles alone").toEqual(originalA.launch_profiles);
-        for (const key of ["enabled", "autonomous_mode", "max_active_agents", "max_active_agents_mode", "allowed_labels", "launch_profiles"]) {
+        for (const key of ["enabled", "autonomous_mode", "max_active_agents", "max_active_agents_mode", "launch_profiles"]) {
           expect(finalB[key], `Project B preserves ${key}`).toEqual(originalB[key]);
         }
         expect(capacitySnapshot(finalA)).toEqual(capacitySnapshot(originalA));

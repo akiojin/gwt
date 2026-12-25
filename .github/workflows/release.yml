@@ -193,7 +193,9 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: gwt-${{ matrix.platform }}
+          # Named after the build settings below: an existing cache is never
+          # rewritten, so new settings need a new name.
+          key: gwt-symbols-${{ matrix.platform }}
         continue-on-error: true
       # Issue #4191 AC-2: keyed on scripts/ci-apt.sh, which owns the package
       # list, so a changed set is never served the previous archive.
@@ -226,10 +228,47 @@ jobs:
       # minutes instead of 57 on macOS. The formal release keeps the profile in
       # Cargo.toml. The numbers are in docs/build-profiles.md.
       - name: Build gwt bundle binaries
+        shell: bash
         env:
           CARGO_PROFILE_RELEASE_LTO: ${{ needs.create-tag.outputs.prerelease == 'true' && 'thin' || 'fat' }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.create-tag.outputs.prerelease == 'true' && '16' || '1' }}
-        run: cargo build --release -p gwt --target ${{ matrix.target }} --bin gwt --bin gwtd
+          # The next step takes the symbols out of the binaries and keeps them.
+          # Only a PDB needs line tables to name our functions; they make the
+          # build longer, and fat LTO with them needs all a runner's memory.
+          CARGO_PROFILE_RELEASE_STRIP: none
+          CARGO_PROFILE_RELEASE_DEBUG: ${{ runner.os == 'Windows' && 'line-tables-only' || 'none' }}
+        # With fat LTO each binary is one large unit of 7 GB or more, so the two
+        # do not fit a 16 GB runner together.
+        run: |
+          build() { cargo build --release -p gwt --target ${{ matrix.target }} "$@"; }
+          if [ "$CARGO_PROFILE_RELEASE_LTO" = fat ]; then
+            build --bin gwtd
+            build --bin gwt
+          else
+            build --bin gwt --bin gwtd
+          fi
+      # release-flow FR-I04-1: what ships holds no symbols; the symbols of every
+      # release are kept under the build IDs of its binaries. The artifact name
+      # must not start with gwt-, or the release would publish it.
+      - name: Take the symbols out of the binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/release_symbols.py \
+            --bin-dir "target/${{ matrix.target }}/release" --out symbols \
+            --version "$RELEASE_VERSION" --platform "${{ matrix.platform }}" gwt gwtd
+          tar -czf "symbols-${{ matrix.platform }}.tar.gz" symbols
+          ls -l "symbols-${{ matrix.platform }}.tar.gz"
+      - name: Keep the symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: symbols-${{ matrix.platform }}
+          path: symbols-${{ matrix.platform }}.tar.gz
+          compression-level: 0
+          # 90 days is the longest GitHub keeps an artifact. The next candidate
+          # replaces one within hours, and a set is several hundred MB.
+          retention-days: ${{ needs.create-tag.outputs.prerelease == 'true' && 14 || 90 }}
+          if-no-files-found: error
       # Nothing else runs the files that ship. The Intel macOS build has no
       # runner of its own architecture here; on Windows gwt has no console.
       - name: Check the version the binaries report

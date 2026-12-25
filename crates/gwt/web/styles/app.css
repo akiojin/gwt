@@ -1526,21 +1526,6 @@ body {
   padding-block: var(--space-1);
 }
 
-.knowledge-monitor-pill {
-  cursor: default;
-}
-
-.knowledge-monitor-metric {
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-}
-
-.knowledge-monitor-metric {
-  color: var(--color-text-strong);
-  white-space: nowrap;
-}
-
 .knowledge-monitor-bar [data-action="monitor-settings"] {
   margin-left: auto;
 }
@@ -1566,14 +1551,6 @@ body {
 
 .knowledge-notification-badge[hidden] {
   display: none;
-}
-
-.knowledge-monitor-pill:not(:disabled) {
-  cursor: pointer;
-}
-
-.knowledge-monitor-pill:disabled {
-  opacity: 1;
 }
 
 .knowledge-notification-badge:focus-visible {
@@ -1603,6 +1580,27 @@ body {
   color: var(--color-text);
   font-family: var(--font-body);
   font-size: var(--type-sm);
+}
+
+.knowledge-subtask-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.knowledge-subtask-form label {
+  display: grid;
+  flex: 1 1 200px;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+.knowledge-subtask-form .issue-new-title {
+  width: 100%;
+  min-width: 0;
 }
 
 .issue-new-check {
@@ -2842,12 +2840,6 @@ body {
 .settings-row-stacked .settings-row-control {
   flex-direction: column;
   align-items: flex-start;
-}
-
-@media (max-width: 600px) {
-  .settings-label-option {
-    min-height: 44px;
-  }
 }
 
 .settings-card-error {
@@ -6767,8 +6759,7 @@ a.gwt-hub__project:hover,
   text-decoration: none;
 }
 
-/* #4499: queue-first Issue board; status and controls remain separate. */
-.knowledge-monitor-status,
+/* #4499: queue-first Issue board. */
 .knowledge-monitor-controls {
   display: flex;
   align-items: center;
@@ -6776,7 +6767,6 @@ a.gwt-hub__project:hover,
   gap: var(--space-2);
 }
 .knowledge-monitor-controls { flex: 0 0 auto; }
-.knowledge-monitor-status { padding-right: var(--space-3); border-right: 1px solid var(--color-border); }
 /* FR-046: one list; the headings part it by what each issue waits for. */
 .issue-queue-board { display: flex; flex-direction: column; }
 .issue-queue-column { min-width: 0; border: 1px solid transparent; padding: 0; }
@@ -6847,28 +6837,6 @@ a.gwt-hub__project:hover,
   line-height: 1;
 }
 .issue-agent-avatar img { width: 100%; height: 100%; object-fit: cover; }
-/* FR-034: the recent output of a running issue shows while its row is pointed at. */
-.issue-card-output { min-width: 0; color: var(--color-text); padding: 0; }
-.issue-card-output-label { color: var(--color-text-muted); font-size: var(--type-xs); }
-.issue-card-output-screen { position: relative; display: none; grid-column: 1 / -1; }
-.knowledge-row:is(:hover, :focus-within) .issue-card-output-screen { display: block; }
-.issue-card-output-screen::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  height: 12px;
-  background: linear-gradient(to bottom, transparent, var(--color-surface));
-  pointer-events: none;
-}
-.issue-card-output-text {
-  margin: 0;
-  max-height: 56px;
-  overflow: hidden;
-  white-space: pre;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  line-height: 16px;
-}
 .issue-bridge-root .workspace-toolbar-main { grid-template-columns: minmax(100px, 320px) max-content minmax(0, 1fr); align-items: center; }
 .issue-bridge-root .knowledge-heading { display: none; }
 .issue-bridge-root .knowledge-search { width: 100%; }
@@ -6912,9 +6880,9 @@ a.gwt-hub__project:hover,
 
 .issue-bridge-root[data-preview-hidden="true"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
 .issue-bridge-root[data-preview-hidden="true"] .knowledge-detail-pane { display: none; }
-/* Issue #5321: compact summary and selection preview. */
+/* Issue #5321: selection preview. */
 .issue-bridge-root { container-type: inline-size; }
-/* Issue 4499 AC-M1: status, actions, then filters in DOM and visual order. */
+/* Issue 4499 AC-M1: actions, then filters in DOM and visual order. */
 .issue-bridge-root .knowledge-monitor-bar {
   display: flex;
   flex-direction: column;
@@ -6923,37 +6891,7 @@ a.gwt-hub__project:hover,
   gap: var(--space-2);
   overflow-x: auto;
 }
-.issue-bridge-root .knowledge-monitor-status {
-  flex-wrap: nowrap;
-  align-items: start;
-  gap: var(--space-5);
-  padding: 0 0 var(--space-2);
-  border: 0;
-  border-bottom: 1px solid var(--color-border);
-}
-.issue-monitor-stat { display: grid; gap: var(--space-1); flex: 0 0 auto; }
-.issue-monitor-stat-label {
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-}
-.issue-monitor-stat .knowledge-monitor-metric { font-variant-numeric: tabular-nums; }
-.issue-monitor-stat-value { display: inline-flex; align-items: baseline; gap: var(--space-2); }
-.issue-monitor-census { color: var(--color-text-muted); font-size: var(--type-xs); }
-.issue-monitor-stat .knowledge-monitor-pill { cursor: default; padding: 0; border: 0; background: none; justify-self: start; }
-.issue-monitor-stat .knowledge-monitor-pill::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: var(--space-1);
-  background: var(--color-state-idle);
-  border-radius: var(--radius-pill);
-}
-.issue-monitor-stat .knowledge-monitor-pill[data-tone="active"]::before { background: var(--color-state-success); }
-.issue-monitor-stat .knowledge-monitor-pill[data-tone="blocked"]::before { background: var(--color-state-blocked); }
-.issue-bridge-root .knowledge-monitor-controls { flex-wrap: nowrap; margin: 0; }
+/* The row wraps: beside the buttons of a phone the usage line had one word of width. */
 .issue-bridge-root .knowledge-monitor-bar [data-action="monitor-settings"] { margin-left: 0; }
 .issue-monitor-limit { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); white-space: nowrap; }
 .issue-monitor-limit input { width: 6ch; min-height: 30px; padding: var(--space-1); border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-text); font-family: var(--font-mono); }
@@ -6980,9 +6918,6 @@ a.gwt-hub__project:hover,
 .issue-card-updated { color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 .issue-backlog-more { width: 100%; }
 .issue-queue-column > .knowledge-empty { margin: var(--space-2) var(--space-3); padding: var(--space-3); border: 1px dashed var(--color-border-strong); }
-.issue-queue-column[data-drop-state="accept"] { border-color: var(--color-state-active); background: color-mix(in oklab, var(--color-state-active) 8%, var(--color-surface-elevated)); }
-.issue-queue-column[data-drop-state="reject"] { border-color: var(--color-state-blocked); background: color-mix(in oklab, var(--color-state-blocked) 8%, var(--color-surface-elevated)); }
-.issue-queue-column-notice { margin-block: var(--space-2); padding: var(--space-2); border: 1px solid var(--color-state-blocked); border-left-width: 3px; color: var(--color-text); font-size: var(--type-xs); }
 .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(320px, 34%); }
 .issue-bridge-root[data-preview-hidden="true"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
 .issue-bridge-root .knowledge-list-pane { grid-area: 1 / 1; }
@@ -7297,9 +7232,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial__card .gwt-initial__lead { margin-top: var(--space-1); color: var(--color-text-muted); }
 .gwt-initial__card .gwt-initial__notice { margin-top: var(--space-4); padding: var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); }
 .gwt-initial__card .gwt-initial__note { margin-top: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.7; text-wrap: pretty; }
-.gwt-initial__consent { display: flex; align-items: flex-start; gap: var(--space-3); margin-top: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-md); cursor: pointer; }
-.gwt-initial__consent > span { display: flex; flex-direction: column; gap: var(--space-0-5); }
-.gwt-initial__consent > span > span { color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-initial__error { color: var(--color-state-blocked); }
 .gwt-initial__card .gwt-initial__group { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); margin: var(--space-5) 0 var(--space-2); font-size: var(--type-xs); font-weight: 600; }
 .gwt-initial__group span { color: var(--color-text-muted); font-weight: 400; }
@@ -7308,6 +7240,9 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial__row { display: flex; align-items: center; gap: var(--space-3); min-height: 48px; padding: var(--space-3) var(--space-4); }
 .gwt-initial__text { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .gwt-initial__text b { font-weight: 600; }
+/* The buttons make room before a tool's name breaks inside a word. */
+.gwt-initial__check .gwt-initial__text { min-width: min-content; }
+.gwt-initial__check .gwt-initial__text b { overflow-wrap: break-word; }
 .gwt-initial__text span { color: var(--color-text-muted); font-size: var(--type-xs); }
 [data-setup-person] .gwt-initial__text span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .gwt-initial__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
@@ -7325,6 +7260,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-agent-editor__field { display: flex; flex-direction: column; gap: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
 :is(.gwt-initial__identity, .gwt-agent-editor__field) :is(input, textarea) { width: 100%; box-sizing: border-box; min-height: 36px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-canvas); color: var(--color-text); font: 400 var(--type-sm) var(--font-body); }
 .gwt-initial__identity button { justify-self: start; }
+.gwt-initial__identity [data-setup-key-save] { align-self: end; }
 .gwt-initial__nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-top: var(--space-6); }
 .gwt-initial__nav p { flex: 1 1 200px; color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-initial__nav [data-setup-back] { margin-right: auto; }
@@ -8303,9 +8239,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .issue-card-label { min-width: 0; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; border-color: var(--github-label-color, var(--color-border)); background: color-mix(in srgb, var(--github-label-color, var(--color-surface)) 18%, var(--color-surface)); color: var(--color-text); }
 .issue-card-label-overflow { flex: none; font-size: var(--type-xs); color: var(--color-text-muted); }
 .issue-card-provenance { flex: none; }
-.settings-label-options { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); max-height: 18rem; overflow-y: auto; }
-.settings-label-option { display: flex; align-items: center; gap: var(--space-1); max-width: 100%; }
-.settings-label-option .issue-card-label { max-width: 30ch; }
 
 /* Issue #6476: Settings > Phone connection. */
 .phone-connection {

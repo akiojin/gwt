@@ -115,9 +115,9 @@ export function IssuePanels({ failures = [], ended = [], idle = [], next = [], w
               {item.reason && <small>{item.reason}</small>}
             </li>
           ))}</ol>
-          {verification && <small className="monitor-note">Verification runs on this machine: {verification.running} of {verification.capacity}</small>}
         </section>
       )}
+      {verification && <small className="monitor-note">Verification runs on this machine: {verification.running} of {verification.capacity}</small>}
     </>
   );
 }

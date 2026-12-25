@@ -84,17 +84,17 @@ test.describe("background receive backpressure (Issue #5531)", () => {
         { polling: 100, timeout: 10_000 });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await openWorks(page);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
-      const works = page.locator('.works-surface:not(.works-surface--preview) .work-row');
+      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
+        await page.locator('.works-surface [data-action="back"]').click();
+      const works = page.locator('.works-surface .work-row');
       await expect(works).toHaveCount(8);
       for (const id of paneIds) {
-        const row = page.locator(`.works-surface:not(.works-surface--preview) .work-row[data-window-id="${id}"]`);
+        const row = page.locator(`.works-surface .work-row[data-window-id="${id}"]`);
         const preview = row.locator(".terminal-text-preview");
         await expect(preview).toBeVisible();
         await expect(preview).toContainText(snapshotText(0, id));
         expect((await preview.innerText()).trim().split("\n").length).toBeLessThanOrEqual(3);
-        await expect(page.locator(`.works-surface:not(.works-surface--preview) .work-runtime-cache[inert][data-window-id="${id}"] .xterm-helper-textarea`)).toBeAttached();
+        await expect(page.locator(`.works-surface .work-runtime-cache[inert][data-window-id="${id}"] .xterm-helper-textarea`)).toBeAttached();
       }
       await expect.poll(() => terminalTexts(page)).toEqual(paneIds.map(id => snapshotText(0, id)));
       console.log(`${label}/${theme}: eight terminal snapshots rendered`);
@@ -187,7 +187,7 @@ test.describe("background receive backpressure (Issue #5531)", () => {
         // Echo after snapshots so replacement cannot erase a successful echo.
         recoveryStage = "input_focus";
         await measuredEvaluate(cdp, id => {
-          const row = document.querySelector<HTMLElement>(`.works-surface:not(.works-surface--preview) .work-row[data-window-id="${id}"]`);
+          const row = document.querySelector<HTMLElement>(`.works-surface .work-row[data-window-id="${id}"]`);
           const open = row?.querySelector<HTMLButtonElement>(".work-open");
           if (!open) throw new Error("the exact live work is missing");
           open.click();

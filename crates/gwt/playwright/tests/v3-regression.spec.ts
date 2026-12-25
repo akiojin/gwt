@@ -215,12 +215,10 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       const bodyFont = await project.locator('body').evaluate(body => getComputedStyle(body).fontFamily);
       await expect(project.locator('.op-status-strip')).toHaveCSS('font-family', bodyFont);
       const surface = await project.locator('.app-head').evaluate(header => getComputedStyle(header).backgroundColor);
-      for (const name of ['Split view', 'Close Project']) {
-        const button = project.getByRole('button', { name, exact: true });
-        await expect(button).toHaveCSS('background-color', surface);
-        await expect(button).toHaveCSS('font-family', bodyFont);
-        await expect(button).toHaveCSS('text-transform', 'none');
-      }
+      const closeProject = project.getByRole('button', { name: 'Close Project', exact: true });
+      await expect(closeProject).toHaveCSS('background-color', surface);
+      await expect(closeProject).toHaveCSS('font-family', bodyFont);
+      await expect(closeProject).toHaveCSS('text-transform', 'none');
 
       // Header destinations on the project page.
       const navigation = project.locator('.workspace-tools');

@@ -705,7 +705,7 @@ export function createTerminalAttachments({
 
       function attachmentWindowIdFromElement(element) {
         const full = element?.closest?.(".works-full");
-        if (full && !full.hidden && !full.closest(".works-surface--preview")) {
+        if (full && !full.hidden) {
           return full.querySelector(".works-terminal[data-window-id]")?.dataset.windowId || null;
         }
         return element?.closest?.(".workspace-window")?.dataset?.id || null;

@@ -158,7 +158,7 @@ try {
       await writeFile(preferenceFile, JSON.stringify({ enabled: false, autonomous_mode: false,
         max_active_agents: members.length, max_active_agents_mode: "manual", priority_order: [],
         agent_roster: { schema_version: 1, revision: 1, members },
-        allowed_labels: name === "A" ? ["auto-merge"] : ["project-b"], launch_profiles: profiles, launch_profile: profiles[0] }));
+        launch_profiles: profiles, launch_profile: profiles[0] }));
       // browser-check-agent-seed-end
       backend.projects.push({ root: project, preferences: preferenceFile, hash });
       await writeFile(join(project, ".codex/hooks.json"), "{}");

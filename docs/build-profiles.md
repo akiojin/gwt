@@ -109,6 +109,38 @@ workload. These workloads give no reason to expect a different result on a
 candidate than on the formal release.
 Compressed, `gwtd` is 23.6 MB instead of 22.3 MB on Linux.
 
+### Symbols of a release
+
+`release.yml` builds without stripping and takes the symbols out afterwards
+(`docs/release-symbols.md`). Building for that was measured on GitHub-hosted
+runners without a cache on 2026-12-25. "Memory" is the largest rustc process;
+the Linux runner has 15.7 GB. The two binaries were built one after the other
+on Linux with fat LTO, and together otherwise.
+
+| Runner | LTO | Line tables | Build | Memory |
+| --- | --- | --- | ---: | ---: |
+| Linux x86_64 | thin | no | 16:13 | |
+| Linux x86_64 | thin | yes | 14:18 | |
+| Windows x86_64 | thin | no | 31:06 | |
+| Windows x86_64 | thin | yes | 25:48 | |
+| macOS arm64, `gwtd` only | thin | no | 17:28 and 14:37 | |
+| macOS arm64, `gwtd` only | thin | yes | 19:43 | |
+| Linux x86_64 | fat | no | 26:22 | 8.4 GB |
+| Linux x86_64 | fat | workspace crates only | 26:37 | 13.4 GB |
+| Linux x86_64 | fat | yes | 29:08 | 14.7 GB |
+
+The three macOS builds ran on one machine in the order no, yes, no. The other
+rows are one machine each, and machines differ by more than the line tables
+cost. On macOS, whose jobs decide how long a candidate takes, they cost about
+a quarter. With fat LTO and both binaries at once they ended the Linux build:
+the runner was shut down.
+
+A build without line tables still names every function on macOS and Linux, so
+`release.yml` leaves them out there. A PDB names our functions only with them.
+The formal release builds one binary after the other: each takes 7 GB or more
+to link, and both at once leave a runner no room. What ships is stripped and
+has the same size either way.
+
 ## CI observation and reproduction
 
 Linux Build and Windows Check compare profile/configuration changes using

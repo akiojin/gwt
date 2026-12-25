@@ -220,14 +220,14 @@ test.describe("Issues machine capacity (live backend)", () => {
       const notice = page.locator('.notification-center__item[data-error-key="issue-monitor:capacity"]');
       const details = notice.locator(".notification-center__details");
       const diagnostic = details.locator(".notification-center__details-content");
-      const pill = surface.locator(".knowledge-monitor-pill");
+      const failure = surface.locator('[data-action="monitor-diagnostics"]');
       await expect(summary).toHaveText("Capacity pending · Details");
       await expect(summary).toHaveAttribute("data-tone", "info");
       await expect(surface).not.toContainText(/inventory_complete|own_pm|\/Users\//);
       await expect(surface.locator(".knowledge-monitor-capacity-warning, .knowledge-monitor-capacity")).toHaveCount(0);
       await expect(notice).toHaveCount(1);
       await expect(drawer).toBeHidden();
-      await expect(pill).toHaveText("Waiting · Empty");
+      await expect(failure).toBeHidden();
       const metrics = await summary.evaluate(element => {
         const style = getComputedStyle(element);
         const probe = document.createElement("span");
@@ -277,7 +277,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await expect(diagnostic).toContainText("Machine live: 9");
       await expect(bell).toHaveAttribute("data-unread", "0");
       await apply({ ...status, state: "error", last_error: "GitHub scan failed" });
-      await expect(pill).toHaveText("⚠ Error");
+      await expect(failure).toBeVisible();
       await expect(surface).not.toContainText("GitHub scan failed");
       await surface.locator('[data-action="monitor-diagnostics"]').click();
       const currentError = page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "GitHub scan failed" });
@@ -285,7 +285,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await expect(currentError).toContainText("GitHub scan failed");
       await page.locator("#op-notifications-button").click();
       await apply(status);
-      await expect(pill).toHaveText("Waiting · Empty");
+      await expect(failure).toBeHidden();
       await expect(currentError).toHaveAttribute("data-resolved", "true");
       await apply({ ...status, agent_capacity: { ...status.agent_capacity,
         measurement_complete: true, machine_budget: 2, recommended_worker_limit: 1, limiting_constraint: "cpu,ram,disk" } });
