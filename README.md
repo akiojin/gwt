@@ -1941,6 +1941,24 @@ unreadable Task store, create a Task or grant instruction or execution authority
 The PM reads pending sources before using existing `decompose` or
 `classify_non_task`; questions are not execution Tasks.
 
+Request Tasks can be shared between your own machines. It is off by default.
+Create an empty private repository (any git remote only you can read works) and
+write the same address on every machine in `~/.gwt/config.toml`:
+
+```toml
+[task_sharing]
+remote = "https://github.com/<you>/<private-repository>.git"
+```
+
+Each machine then sends the title, purpose, completion conditions, state,
+assignee and Issue numbers of its Request Tasks, at most once a minute and only
+after a change. What you originally wrote and the change history stay on the
+machine. A GitHub repository is used only while GitHub confirms that it is
+private. The PM reads the others with `selector:{kind:"shared"}` and asks for a
+change with `pm.request_tasks.request_change`; the machine that holds the Task
+applies it once, or refuses it if the Task has changed since it was read.
+`pm.request_tasks.sync` exchanges immediately.
+
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
 Task, even if the source is marked `standing`. The language
