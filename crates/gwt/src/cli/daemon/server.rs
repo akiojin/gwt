@@ -3931,10 +3931,6 @@ enum IssueMonitorControl {
         issue_number: u64,
         position: usize,
     },
-    TerminalQueueAutoRefill {
-        enabled: bool,
-        limit: usize,
-    },
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::issue_monitor::ProjectExecutionEnvironment>),
     TierSet {
@@ -5256,10 +5252,6 @@ fn apply_routine_issue_monitor_control(
             issue_number,
             position,
         } => monitor.terminal_queue_move(issue_number, position, &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()),
-        IssueMonitorControl::TerminalQueueAutoRefill { enabled, limit } => {
-            monitor.set_terminal_queue_auto_refill(enabled, limit);
-            true
-        }
         IssueMonitorControl::ExecutionEnvironments(list) => {
             monitor.set_execution_environments(list);
             true
@@ -8457,12 +8449,6 @@ fn decode_issue_monitor_control_in_repo(
                 return Some(IssueMonitorControl::TerminalQueueMove {
                     issue_number: move_entry.get("issue_number")?.as_u64()?,
                     position: usize::try_from(move_entry.get("position")?.as_u64()?).ok()?,
-                });
-            }
-            if let Some(refill) = payload.get("terminal_queue_auto_refill") {
-                return Some(IssueMonitorControl::TerminalQueueAutoRefill {
-                    enabled: refill.get("enabled")?.as_bool()?,
-                    limit: usize::try_from(refill.get("limit")?.as_u64()?).ok()?,
                 });
             }
             if let Some(list) = payload.get("execution_environments") {
@@ -19923,20 +19909,23 @@ exit 0
 
     #[test]
     fn kanban_queue_controls_decode() {
-        for payload in [
-            serde_json::json!({"terminal_queue_move":{"issue_number":42,"position":0}}),
-            serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}),
-        ] {
-            assert!(
-                decode_issue_monitor_control(crate::runtime_daemon_events::issue_monitor_payload(
-                    "control",
-                    payload,
-                    std::process::id() + 1,
-                ))
+        let decoded = |payload| {
+            decode_issue_monitor_control(crate::runtime_daemon_events::issue_monitor_payload(
+                "control",
+                payload,
+                std::process::id() + 1,
+            ))
+        };
+        assert!(
+            decoded(serde_json::json!({"terminal_queue_move":{"issue_number":42,"position":0}}))
                 .is_some(),
-                "Kanban control reaches daemon"
-            );
-        }
+            "Kanban control reaches daemon"
+        );
+        assert!(
+            decoded(serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}))
+                .is_none(),
+            "an earlier window cannot turn the removed refill on"
+        );
     }
 
     #[test]

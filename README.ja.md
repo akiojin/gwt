@@ -1034,7 +1034,7 @@ signal で停止できます。
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
   アプリ全体とプロジェクトごとの設定は区別して表示します。`Issues execution settings` では
-  Autonomous、Monitoring、キュー補充、許可ラベルを編集できます。
+  Autonomous、Monitoring、許可ラベルを編集できます。
   新しい Issue の担当は PM が決めます。**Agent roster** の並び順は、PM に示す推奨候補の順に使います。
   Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
   `System > Auto-apply updates` は全プロジェクト共通で、開いて
@@ -1117,7 +1117,7 @@ Active / Done の 4 列で表示します。各行の実行状態と操作はそ
 Backlog から Queued へドラッグすると実行対象に追加され、逆方向でキューから外れます。
 Queued 内では順序を変更でき、複数選択の移動は 1 回のキュー操作で送信されます。
 Active と Done は実行ライフサイクルに従うため、ドラッグでは変更できません。
-Queued には `auto-refill` などの追加元も表示されます。
+Queued には追加元も表示されます。
 
 このホストの自動起動キューから除外するには、Issue を Backlog に移動します。
 `hold` ラベルはキューへの追加・準備状態・依存関係・起動に影響しません。
@@ -1125,7 +1125,7 @@ Queued には `auto-refill` などの追加元も表示されます。
 行には **Needs triage** と除外理由を表示します。
 
 保守用の `issue.monitor.queue.remove` に `all_terminals:true` を指定すると、このマシンの
-project store に保存された全端末のキューから `numbers` を外し、自動補充の手動除外も記録します。
+project store に保存された全端末のキューから `numbers` を外し、外したことを記録します。
 省略時はこのホストだけが対象です。別マシンの独立した project store は変更しません。
 
 macOS では CLI と Monitor が `scutil --get LocalHostName` をホスト ID として使用し、
@@ -1151,17 +1151,16 @@ Active バッジは PM を含むエージェント人数を数え、Issue 数と
 
 検索と Kanban / Split の切り替えは同じ行に並びます。要約帯には Running（稼働中）、
 Waiting（Full / Hold / Empty）、Stopped（停止）、Error の状態、Active / Queue の件数、
-容量通知へのリンク、隣り合う Auto-refill と Autonomous、Start / Stop、**Issues settings** を表示します。
+容量通知へのリンク、Autonomous、Start / Stop、**Issues settings** を表示します。
 スイッチの On / Off はサーバーで確定した状態を示します。現在の障害だけを赤く表示し、
 エラーの詳細と履歴は通知センターで確認できます。**Issues settings** から **Settings → Project → Issues execution settings** を開き、
-**Launch control（起動制御）**で Autonomous・Monitoring、**Refill（補充）**で Auto-refill と上限、
+**Launch control（起動制御）**で Autonomous・Monitoring、
 **Target（対象）**で Allowed labels を設定します。担当は PM が決め、推奨候補の順は **Agent roster** の並び順で変えます。
 Issues と Settings は独立した面で、Split view で並べても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 メンバーは **Agent roster** で登録します。Project settings では名簿人数や機械上限を変更しません。
 新規起動には引き続き機械の安全上限を適用し、登録の変更で実行中のエージェントを停止しません。
-Auto-refill は**既定で OFF**です。
-有効にすると、条件を満たす open Issue を設定したキュー上限まで自動補充します。
+キューに入れるのは PM か人の操作だけです。
 空のキューから新しい作業は起動せず、実行中の作業は継続します。
 
 Kanban は既定で全幅です。カードを選ぶとプレビューが開き、**Issue / Output** で
@@ -1213,8 +1212,7 @@ machine 上限を Auto に戻すには **Agent limit** の隣の **Auto** ボタ
 `issue.monitor.status` は `allowed_labels`、`label_excluded_count`、
 `label_excluded_issues` を返します。
 
-open な GitHub Issue は、明示的な追加、有効な Auto-refill、または `urgent` ラベルによる投入
-まで Backlog に留まります。キューへの所属は Monitor の実行候補になる条件であり、
+open な GitHub Issue は、PM か人が追加するまで Backlog に留まります。キューへの所属は Monitor の実行候補になる条件であり、
 準備状態・claim・同時実行数のチェックは引き続き適用されます。行の `Launch now` は
 起動フローを開き、起動時に `work/issue-N` のブランチ/worktree を作成して
 `gwt-execute #N` でエージェントを開始します。起動失敗は Issue 行に残ります。
@@ -1238,24 +1236,18 @@ live な launch の停止では、pane が消えていても、その host に�
 なります。自分の pane を閉じる場合は、呼び出した agent が終了する前に
 `close requested` を返します。
 
-`urgent` は誰でも付与できます。実行候補の urgent Issue は Auto-refill が無効でも
-自動投入されますが、明示的なキュー削除は優先されます。既定では付与順に最大2件が
-先頭群へ入り、保存済みの通常順序と `max_active` は変わりません。
-`issue.monitor.queue.urgent_limit` の `limit` で上限を変更できます（`0` は先頭群への昇格だけを無効化）。
-変更前に `issue.monitor.status` の `saved_config` と `config_token` を読み、
-その token を `expected_config_token` として渡します。保存観測値には
-`urgent_queue_limit` を含みます。不一致なら設定を保存せず、status を再読して変更を再評価します。
-応答は従来のキュー項目を保持し、同じ保存 snapshot の `saved_config` と `config_token` を含みます。
-guard 省略時は従来の挙動を保ちます。この値比較は ABA 履歴を検知しません。
-超過分は通常順序に従います。`issue.monitor.queue.demote` の `number` で指定した Issue は
-永続的に通常優先度へ戻り、scan・再起動後も urgent ラベルより降格が優先されます。
+`urgent` は誰でも付与できます。付けてもキューには入らず、順番も変わりません。
+まだキューに無い urgent Issue は `issue.monitor.queue.list` と `issue.monitor.status` の
+`urgent_waiting_for_pm` に出るので、PM が担当と順番を決めます。
+`issue.monitor.queue.demote` の `number` で指定した Issue は
+急ぎの一覧から外れ、scan・再起動後も urgent ラベルより優先されます。場所は変わりません。
 降格前に `issue.monitor.queue.list` を読み、`urgent_queue_token` を
-`expected_urgent_queue_token` として渡します。保存された urgent 上限・付与情報・降格を
+`expected_urgent_queue_token` として渡します。保存された付与情報・降格を
 比較対象とし、通常のキュー順序と runtime は含みません。不一致なら設定を変更せず、
 list を再読して降格を再評価します。成功応答のキュー項目と新 token は同じ保存 snapshot を表します。
 guard 省略時は従来互換で、`null`・空文字・異なる型は拒否します。
 この値比較は ABA 履歴や他の control 操作を保護しません。
-カードと詳細では urgent・上限超過・降格を区別し、`issue.monitor.queue.list` と
+カードと詳細では urgent・降格を区別し、`issue.monitor.queue.list` と
 `issue.monitor.status` からも理由と観測済みの GitHub ラベル付与者・時刻を確認できます。
 未取得の履歴は不明として表示します。
 
@@ -1274,13 +1266,6 @@ move/remove の前に現在端末の list を読み、その配列を `expected_
 不一致なら設定を変更せず拒否するため、list を再読して変更を再判断し、成功後も読み戻します。
 明示的な `[]` は保存キューが空の場合だけ一致し、`null` は拒否します。省略時は従来互換です。
 比較対象はキュー順の値であり、途中の変更履歴、urgent metadata、優先順だけの変更、他の設定変更は検出しません。
-`issue.monitor.queue.auto_refill` は自動補充の有効化と上限を設定します。
-変更前に `issue.monitor.status` の `saved_config` と `config_token` を読み、
-その token を `expected_config_token` として渡します。保存観測値には
-`terminal_queue_auto_refill` と `terminal_queue_auto_refill_limit` を含みます。
-不一致なら設定を変更せず拒否するため、status を再読して変更を再判断します。
-成功応答の保存観測値と新 token も読み戻して確認します。省略時は従来互換で、
-`null`・空文字・異なる型は拒否します。途中の変更履歴や他の control 操作は保護しません。
 `issue.monitor.launch_now` は対象を端末キューの先頭へ明示的に追加し、scan を要求します。
 併せて現在端末の `issue.monitor.queue.list` から保存済み `queue_order` を読み、
 `launch_now`（または `launch-now`）に `expected_queue_order` として渡します。

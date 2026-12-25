@@ -4,12 +4,6 @@
 
 use super::*;
 
-fn default_urgent_limit() -> usize {
-    // Saved by earlier versions, which kept a bounded urgent head. The value is
-    // still stored and reported, but orders nothing.
-    2
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueMonitorUrgentGrant {
     pub label_present: bool,
@@ -22,31 +16,22 @@ pub struct IssueMonitorUrgentGrant {
     pub assigned_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueMonitorUrgentQueue {
-    #[serde(default = "default_urgent_limit")]
-    pub limit: usize,
+    /// Saved by earlier versions, which kept a bounded urgent head. Kept as
+    /// saved and read by nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
     #[serde(default)]
     pub grants: BTreeMap<u64, IssueMonitorUrgentGrant>,
     #[serde(default)]
     pub demoted: BTreeSet<u64>,
 }
 
-impl Default for IssueMonitorUrgentQueue {
-    fn default() -> Self {
-        Self {
-            limit: default_urgent_limit(),
-            grants: BTreeMap::new(),
-            demoted: BTreeSet::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IssueMonitorUrgentQueueProjection {
     pub entries: Vec<IssueMonitorTerminalQueueEntry>,
     pub last_seen_at: Option<String>,
-    pub urgent_limit: usize,
     /// Queued Issues whose `urgent` label the PM has not put aside.
     pub urgent_count: usize,
     /// Open Issues with the label that the PM has neither queued nor put aside.
@@ -116,7 +101,6 @@ impl IssueMonitorUrgentQueue {
         IssueMonitorUrgentQueueProjection {
             entries,
             last_seen_at: queue.last_seen_at.clone(),
-            urgent_limit: self.limit,
             urgent_count,
             urgent_waiting_for_pm: self
                 .grants

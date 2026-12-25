@@ -79,11 +79,6 @@ async function openSettings(page: Page, section: string): Promise<void> {
   await expect(panel(page, section)).toBeVisible();
 }
 
-async function editNumber(control: Locator, value: string): Promise<void> {
-  await control.fill(value);
-  await control.press("Tab");
-}
-
 async function toggleMonitor(page: Page, enabled: boolean): Promise<void> {
   const before = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
   // Issue #7728: the one project stop/start drives Issues assignment.
@@ -145,10 +140,10 @@ async function assertIssuesLayout(page: Page): Promise<void> {
   const narrow = page.viewportSize()!.width <= 400;
   const controls = panel(page, "issues").locator("[data-settings-issues-controls]");
   await controls.scrollIntoViewIfNeeded();
-  await expect(controls.locator("legend")).toHaveText(["Launch control", "Refill", "Target"]);
+  await expect(controls.locator("legend")).toHaveText(["Launch control", "Target"]);
   await expect(controls.locator(":scope > :first-child")).toContainText("Project settings");
   const rows = controls.locator(".settings-field");
-  await expect(rows).toHaveCount(4);
+  await expect(rows).toHaveCount(2);
   const bounds = await rows.evaluateAll(elements => elements.map(element => {
     const row = element.getBoundingClientRect();
     const label = element.firstElementChild!.getBoundingClientRect();
@@ -168,7 +163,7 @@ async function assertIssuesLayout(page: Page): Promise<void> {
     expect(row.top).toBeGreaterThanOrEqual(visible!.y);
     expect(row.bottom).toBeLessThanOrEqual(visible!.y + visible!.height);
   }
-  for (const name of ["Autonomous", "Auto-refill", "Refill limit", "Allowed labels"]) {
+  for (const name of ["Autonomous", "Allowed labels"]) {
     if (narrow) await controls.getByLabel(name, { exact: true }).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
     await expect(controls.getByLabel(name, { exact: true })).toBeInViewport({ ratio: 1 });
   }
@@ -306,10 +301,6 @@ test.describe("Issue #5322 Settings", () => {
         await autonomous(page).click();
         await expect.poll(async () => (await readPreferences(a)).autonomous_mode).toBe(true);
         await expect(autonomous(page)).toBeFocused();
-        await issues.getByRole("checkbox", { name: "Auto-refill", exact: true }).check();
-        await expect.poll(async () => (await readPreferences(a)).terminal_queue_auto_refill).toBe(true);
-        await editNumber(issues.getByLabel("Refill limit", { exact: true }), "5");
-        await expect.poll(async () => (await readPreferences(a)).terminal_queue_auto_refill_limit).toBe(5);
         const labels = issues.getByRole("group", { name: "Allowed labels", exact: true });
         await expect(labels.getByRole("checkbox", { name: "auto-merge", exact: true })).toHaveCount(0);
         await labels.getByRole("checkbox", { name: "bug", exact: true }).click();
@@ -407,8 +398,6 @@ test.describe("Issue #5322 Settings", () => {
         await openSettings(page, "issues");
         await expect(autonomous(page)).toBeChecked();
         await expect(issues.getByLabel("Max active", { exact: true })).toHaveCount(0);
-        await expect(issues.getByRole("checkbox", { name: "Auto-refill", exact: true })).toBeChecked();
-        await expect(issues.getByLabel("Refill limit", { exact: true })).toHaveValue("5");
         await expect(labels.getByRole("checkbox", { name: "auto-merge", exact: true })).toHaveCount(0);
         await expect(labels.getByRole("checkbox", { name: "bug", exact: true })).toBeChecked();
         await expect(issues.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-state]')).toHaveText("Stopped");
@@ -419,7 +408,7 @@ test.describe("Issue #5322 Settings", () => {
           .getByRole("checkbox", { name: "project-b", exact: true })).toBeChecked();
         const finalA = await readPreferences(a), finalB = await readPreferences(b);
         expect(finalA.launch_profiles, "opening Settings leaves the saved launch profiles alone").toEqual(originalA.launch_profiles);
-        for (const key of ["enabled", "autonomous_mode", "max_active_agents", "max_active_agents_mode", "terminal_queue_auto_refill", "terminal_queue_auto_refill_limit", "allowed_labels", "launch_profiles"]) {
+        for (const key of ["enabled", "autonomous_mode", "max_active_agents", "max_active_agents_mode", "allowed_labels", "launch_profiles"]) {
           expect(finalB[key], `Project B preserves ${key}`).toEqual(originalB[key]);
         }
         expect(capacitySnapshot(finalA)).toEqual(capacitySnapshot(originalA));
