@@ -52,3 +52,28 @@ test("a finished upload is left alone", async (t) => {
   t.mock.timers.tick(120_000);
   assert.equal(request.aborted, undefined);
 });
+
+test("a page kept open over a gwt restart asks for the new token once and still uploads", async (t) => {
+  const requests = uploadFixture(t);
+  let tokens = 0;
+  globalThis.fetch = async () => { tokens += 1; return { ok: true, json: async () => ({ token: `new-${tokens}` }) }; };
+  const upload = uploadAttachmentFile({ name: "small.txt", size: 1 });
+  await settle();
+  Object.assign(requests[0], { status: 401, response: "" });
+  requests[0].onload();
+  await settle();
+  assert.equal(requests.length, 2, "the refused upload is sent again with the new token");
+  Object.assign(requests[1], { status: 200, response: { upload_id: "two" } });
+  requests[1].onload();
+  assert.deepEqual(await upload, { upload_id: "two" });
+
+  const refused = uploadAttachmentFile({ name: "small.txt", size: 1 });
+  refused.catch(() => {});
+  await settle();
+  for (const request of requests.slice(2)) { Object.assign(request, { status: 401, response: "" }); request.onload(); }
+  await settle();
+  Object.assign(requests[3], { status: 401, response: "" });
+  requests[3].onload();
+  await assert.rejects(refused, /HTTP 401/);
+  assert.equal(requests.length, 4, "a second refusal ends the upload");
+});
