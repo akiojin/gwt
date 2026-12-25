@@ -28,17 +28,10 @@ const indexSurfaceSource = readFileSync(
   resolve(here, "../project-index-search-surface.js"),
   "utf8",
 );
-// SPEC-3064 Phase 3 (E4): the Settings window renderer, the settings:open
-// dispatch listener, and requestFullIndexStatusRefresh moved into the
-// extracted settings surface module.
-const settingsSurfaceSource = readFileSync(
-  resolve(here, "../settings-surface.js"),
-  "utf8",
-);
 
 const surfaceWindow = readFileSync(resolve(here, "../../web-react/src/surfaces/SearchWindow.jsx"), "utf8");
 
-async function indexHealthFixture(t, onSettings = () => {}, scheduleFrame, saved = {}) {
+async function indexHealthFixture(t, scheduleFrame, saved = {}) {
   const source = indexSurfaceSource.replace(/from "\/(.*?)"/g,
     (_, name) => `from "${new URL(`../${name}`, import.meta.url).href}"`);
   const { createProjectIndexSearchSurface } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
@@ -61,8 +54,6 @@ async function indexHealthFixture(t, onSettings = () => {}, scheduleFrame, saved
     requestKnowledgeDetail: (_, kind, number) => opened.push(`${kind}:${number}`),
     send: message => sent.push(message), sendWindowFocus: () => {}, focusWindowLocally: () => {},
     activeProjectTab: () => ({ project_root: activeRoot }),
-    renderIndexPanelInAllSettingsWindows: onSettings,
-    requestFullIndexStatusRefresh: () => sent.push({ kind: 'refresh_index_status' }),
     notify: notice => notices.push(notice.message),
     storage: () => ({ getItem: key => saved[key] ?? null, setItem: (key, value) => { saved[key] = value; } }),
     scheduleFrame: scheduleFrame || (callback => { frames.add(callback); return () => frames.delete(callback); }),
@@ -108,13 +99,8 @@ const status = (change = {}) => ({ state: 'ready', scopes: { ...readyScopes(), .
 const row = scope => `.index-panel-row[data-scope="${scope}"]`;
 
 test("Index health commits an immutable project snapshot and ignores unrelated project updates", async t => {
-  let settingsRenders = 0;
-  let settingsSnapshot;
   const frames = [];
-  const { controller, text, body, activateProject, click } = await indexHealthFixture(t, () => {
-    settingsRenders += 1;
-    settingsSnapshot = controller.getIndexStatus('/repo');
-  }, callback => { frames.push(callback); return () => {}; });
+  const { controller, text, body, activateProject, click } = await indexHealthFixture(t, callback => { frames.push(callback); return () => {}; });
   assert.match(text('.index-search-health-summary'), /Checking/);
   const payload = { state: 'ready', scopes: { issues: { healthy: true, document_count: 12 } } };
   controller.setIndexStatus('/repo', payload);
@@ -122,34 +108,31 @@ test("Index health commits an immutable project snapshot and ignores unrelated p
   assert.ok(Object.isFrozen(committed.scopes.issues));
   payload.scopes.issues.document_count = 99;
   assert.equal(committed.scopes.issues.document_count, 12);
-  assert.equal(settingsRenders, 0, 'model commits must not render before the frame');
-  assert.match(text('.index-search-health-summary'), /Checking/);
+  assert.match(text('.index-search-health-summary'), /Checking/, 'model commits must not render before the frame');
   for (let count = 13; count <= 50; count += 1) {
     controller.setIndexStatus('/repo', { state: 'ready', scopes: { issues: { healthy: true, document_count: count } } });
   }
   const latest = controller.getIndexStatus('/repo');
   controller.setIndexStatus('/other', { state: 'error' });
-  assert.equal(frames.length, 1, 'both views share one pending frame despite unrelated trailing status');
+  assert.equal(frames.length, 1, 'one pending frame despite unrelated trailing status');
   frames.shift()();
-  assert.ok(settingsSnapshot === latest, 'Settings pulls the latest committed snapshot');
   assert.match(text('.index-search-health-summary'), /1\/9 ready/);
   assert.equal(text(`${row('issues')} .index-panel-count`), '50');
   click('[data-action="open-index-health"]');
   assert.match(text("tr[data-scope='issues']"), /50 docs/);
   click('[data-action="close-index-health"]');
   controller.setIndexStatus('/other', { state: 'error' });
-  assert.equal(settingsRenders, 1);
   assert.ok(controller.getIndexStatus('/repo') === latest);
   activateProject('/other');
   const other = body.innerHTML;
   controller.setIndexStatus('/repo', { state: 'repair_required' });
   while (frames.length) frames.shift()();
-  assert.equal(settingsRenders, 1, 'switching projects must not turn an unrelated update into a redraw');
-  assert.equal(body.innerHTML, other);
+  assert.equal(body.innerHTML, other, 'switching projects must not turn an unrelated update into a redraw');
   activateProject('/repo');
+  const back = body.innerHTML;
   controller.setIndexStatus('/other', { state: 'ready' });
   while (frames.length) frames.shift()();
-  assert.equal(settingsRenders, 1, 'returning to a project must not revive its old render eligibility');
+  assert.equal(body.innerHTML, back, 'returning to a project must not revive its old render eligibility');
 });
 
 test("Index search renders committed responses, recovers lost reads and clears closed-window subscriptions", async t => {
@@ -228,7 +211,7 @@ test("Index search isolates window selectors and cancels pending searches on clo
 
 test("Index responses share one frame, and the results on screen are the ones a person acts on", async t => {
   const frames = new Set();
-  const { controller, document, body: first, sent, opened, submit, text, answer, click, press } = await indexHealthFixture(t, () => {},
+  const { controller, document, body: first, sent, opened, submit, text, answer, click, press } = await indexHealthFixture(t,
     callback => { frames.add(callback); return () => frames.delete(callback); });
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
   const second = document.createElement('div');
@@ -487,16 +470,6 @@ test("the table by worktree shows documents and the last repair, and rebuilds ev
   ]);
 });
 
-test("Index health still renders a committed snapshot when another view fails", async t => {
-  const frames = [];
-  const { controller, text } = await indexHealthFixture(t, () => { throw new Error('settings failed'); },
-    callback => { frames.push(callback); return () => {}; });
-  controller.setIndexStatus('/repo', { state: 'ready', scopes: { issues: { healthy: true } } });
-  assert.throws(() => frames.shift()(), /settings failed/);
-  assert.match(text('.index-search-health-summary'), /1\/9 ready/);
-  assert.equal(controller.getIndexStatus('/repo').scopes.issues.healthy, true);
-});
-
 test("project-bar Index badge has been withdrawn (SPEC-1939 Phase 13)", () => {
   const { document } = parseHTML(indexHtml);
   assert.equal(
@@ -537,29 +510,9 @@ test("project tab state cues no longer wire Project Index health", () => {
   );
 });
 
-test("settings target=index opens the dedicated Index window", () => {
-  assert.ok(
-    !settingsSurfaceSource.includes('buildSettingsTab("index"'),
-    "Settings must not expose an Index tab",
-  );
-  assert.ok(
-    !settingsSurfaceSource.includes('dataset.settingsPanel = "index"'),
-    "Settings must not mount an Index panel",
-  );
-  assert.ok(
-    settingsSurfaceSource.includes('if (target === "index")') &&
-      settingsSurfaceSource.includes('focusOrSpawnPreset("index");'),
-    "settings:open target=index must spawn the dedicated Index window",
-  );
-});
-
 test("Index window exposes semantic search and health refresh contract", () => {
   assert.ok(
-    settingsSurfaceSource.includes("function requestFullIndexStatusRefresh()"),
-    "expected a dedicated full index status refresh helper",
-  );
-  assert.ok(
-    settingsSurfaceSource.includes('send({ kind: "refresh_index_status", project_root: activeProjectRoot })'),
+    indexSurfaceSource.includes('send({ kind: "refresh_index_status", project_root: projectRoot })'),
     "Index window Health tab must request the expensive all-worktree status on demand",
   );
   assert.ok(
