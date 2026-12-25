@@ -49,6 +49,19 @@ fn read(relative: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 
+/// A second start overwrites the PID that cleanup stops, so the first process
+/// would outlive the script.
+#[test]
+fn browser_check_scripts_start_one_keepalive_connection() {
+    for script in [
+        "scripts/verify-issue-3287.sh",
+        "scripts/verify-issue-5023.sh",
+    ] {
+        let starts = read(script).matches("CHECK_KEEPALIVE_PID=$!").count();
+        assert_eq!(starts, 1, "{script} must own exactly one connection");
+    }
+}
+
 fn test_workflow() -> Value {
     serde_yaml::from_str(&read(TEST_WORKFLOW)).expect("test.yml must be valid YAML")
 }
