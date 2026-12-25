@@ -7,6 +7,7 @@ import { parseHTML } from "linkedom";
 
 import {
   parseFrontendRoute,
+  projectSessionUrlPath,
   projectUrlPath,
   renderRouteNotFound,
   routeWebSocketUrl,
@@ -44,6 +45,14 @@ test("project URLs are built only from canonical keys", () => {
   assert.equal(projectUrlPath("fedcba9876543210"), "/p/fedcba9876543210");
   assert.throws(() => projectUrlPath("/Users/me/repo"));
   assert.throws(() => projectUrlPath(""));
+});
+
+test("a session link names the Issue and the exact window or Session it opens", () => {
+  const key = "fedcba9876543210";
+  assert.equal(projectSessionUrlPath(key, { issue: 12, window: "w-1" }), `/p/${key}?issue=12&window=w-1`);
+  assert.equal(projectSessionUrlPath(key, { issue: 44, session: "s&1" }), `/p/${key}?issue=44&session=s%261`);
+  assert.equal(projectSessionUrlPath(key, { issue: null, session: null }), `/p/${key}`);
+  assert.throws(() => projectSessionUrlPath("/Users/me/repo", { issue: 1 }));
 });
 
 test("the WebSocket scope comes from the route, never from query or fragment", () => {
