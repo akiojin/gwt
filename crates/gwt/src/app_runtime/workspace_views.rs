@@ -4699,6 +4699,13 @@ fn agent_roster_view(
     )
 }
 
+fn roster_project_name(root: Option<&Path>) -> String {
+    root.and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or("Unknown project")
+        .to_string()
+}
+
 fn agent_roster_assignment_view(
     context: &ProjectContext,
     member_id: &str,
@@ -4742,11 +4749,7 @@ fn agent_roster_assignment_view(
         .or_else(|| {
             (project_key == context.project_key.as_str()).then_some(context.project_root.as_path())
         });
-    let project_name = root
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or("Unknown project")
-        .to_string();
+    let project_name = roster_project_name(root);
     let state = match session.map(|session| session.status) {
         Some(gwt_agent::AgentStatus::Running) => "Recorded Running",
         Some(gwt_agent::AgentStatus::Idle) => "Recorded Idle",
@@ -4923,6 +4926,14 @@ fn agent_roster_view_from_snapshot(
         })
         .collect::<std::io::Result<_>>()?;
     let project_key = context.project_key.as_str();
+    // Issue #4777 AC-HO2: a folder whose remote changed keeps the Sessions
+    // recorded before, whose issue numbers belong to the earlier repository.
+    let other_repository = |session: &gwt_agent::Session| {
+        session.repo_hash.as_deref().is_some_and(|recorded| {
+            recorded != project_key
+                && repo_hash.as_ref().map(gwt_core::repo_hash::RepoHash::as_str) != Some(recorded)
+        })
+    };
     let sessions_by_id: HashMap<_, _> = sessions
         .iter()
         .map(|&session| (session.id.as_str(), session))
@@ -4999,6 +5010,7 @@ fn agent_roster_view_from_snapshot(
             reasoning: session.reasoning_level.clone(),
             environment: environment.map(|environment| environment.name.clone()),
             issue_number: session.linked_issue_number,
+            other_repository: other_repository(session),
             title,
             result: Some(format!("{:?}", session.status)),
             started_at: session.created_at.to_rfc3339(),
@@ -5027,7 +5039,13 @@ fn agent_roster_view_from_snapshot(
             let latest = assigned.first();
             let issues: BTreeSet<_> = assigned
                 .iter()
-                .filter_map(|session| session.linked_issue_number)
+                .filter_map(|session| {
+                    let recorded = session
+                        .repo_hash
+                        .as_deref()
+                        .filter(|_| other_repository(session));
+                    Some((recorded, session.linked_issue_number?))
+                })
                 .collect();
             let saved_manual_profile =
                 gwt::agent_registry::member_profile(prefs, &member.agent_member_id);
@@ -5109,6 +5127,7 @@ fn agent_roster_view_from_snapshot(
                 name: name.clone(),
                 kind: kind.to_string(),
                 issue_numbers: Vec::new(),
+                other_repository_issue_numbers: Vec::new(),
                 first_posted_at: Some(entry.created_at.to_rfc3339()),
                 last_posted_at: Some(entry.created_at.to_rfc3339()),
                 post_count: past_complete.then_some(0),
@@ -5131,17 +5150,22 @@ fn agent_roster_view_from_snapshot(
         {
             contributor.last_posted_at = Some(stamp);
         }
+        let numbers = if session.is_some_and(|session| other_repository(session)) {
+            &mut contributor.other_repository_issue_numbers
+        } else {
+            &mut contributor.issue_numbers
+        };
         for issue in entry
             .related_owners
             .iter()
             .filter_map(|owner| owner.parse::<u64>().ok())
             .chain(session.and_then(|session| session.linked_issue_number))
         {
-            if !contributor.issue_numbers.contains(&issue) {
-                contributor.issue_numbers.push(issue);
+            if !numbers.contains(&issue) {
+                numbers.push(issue);
             }
         }
-        contributor.issue_numbers.sort_unstable();
+        numbers.sort_unstable();
     }
     // The Session ledger also proves contributions that never posted to Board.
     // Stable member ids aggregate current records; legacy Sessions stay separate.
@@ -5169,14 +5193,20 @@ fn agent_roster_view_from_snapshot(
                 }
                 .into(),
                 issue_numbers: Vec::new(),
+                other_repository_issue_numbers: Vec::new(),
                 first_posted_at: Some(session.created_at.to_rfc3339()),
                 last_posted_at: Some(session.updated_at.to_rfc3339()),
                 post_count: past_complete.then_some(0),
             });
         if let Some(issue) = session.linked_issue_number {
-            if !contributor.issue_numbers.contains(&issue) {
-                contributor.issue_numbers.push(issue);
-                contributor.issue_numbers.sort_unstable();
+            let numbers = if other_repository(session) {
+                &mut contributor.other_repository_issue_numbers
+            } else {
+                &mut contributor.issue_numbers
+            };
+            if !numbers.contains(&issue) {
+                numbers.push(issue);
+                numbers.sort_unstable();
             }
         }
     }
@@ -5228,6 +5258,11 @@ fn agent_roster_view_from_snapshot(
     Ok(gwt::AgentRosterView {
         tuning_choices: None,
         project_key: context.project_key.to_string(),
+        project_name: roster_project_name(Some(&context.project_root)),
+        repository: gwt::issue_monitor_worker::configured_github_owner_and_repo(
+            &context.project_root,
+        )
+        .map(|(owner, repo)| format!("{owner}/{repo}")),
         revision: roster.revision,
         revision_decimal: roster.revision.to_string(),
         members,
@@ -8082,6 +8117,92 @@ mod bounded_cache_merge_tests {
         let unknown = history(unregistered);
         assert!(unknown["reasoning"].is_null());
         assert!(unknown["environment"].is_null());
+    }
+
+    // Issue #4777 AC-HO1/AC-HO2: a history belongs to a named project and
+    // repository. A folder whose remote changed keeps its earlier sessions,
+    // whose issue numbers are not this repository's.
+    #[test]
+    fn roster_history_names_its_repository_and_separates_another_ones_issues() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("Alpha");
+        std::fs::create_dir_all(&root).unwrap();
+        let context = || ProjectContext {
+            tab_id: "project-tab".into(),
+            project_key: gwt_core::paths::project_scope_hash(&root),
+            generation: 1,
+            project_root: root.clone(),
+        };
+        let roster: gwt::agent_names::AgentRoster = serde_json::from_value(serde_json::json!({"schema_version":1,"revision":1,"members":[{
+            "agent_member_id":"member-1","agent_id":"codex","name":"One","enabled":true,"created_at":"2026-10-25T00:00:00Z"
+        }]})).unwrap();
+        let prefs = gwt::IssueMonitorPrefs {
+            agent_roster: Some(roster),
+            ..Default::default()
+        };
+        let view = |sessions: &[Arc<gwt_agent::Session>]| {
+            serde_json::to_value(
+                fixture_roster_view(
+                    &context(),
+                    &prefs,
+                    sessions,
+                    &[],
+                    true,
+                    &gwt_core::paths::gwt_sessions_dir(),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        // Without a readable GitHub remote the repository stays unknown.
+        let unknown = view(&[]);
+        assert_eq!(unknown["project_name"], "Alpha");
+        assert!(unknown["repository"].is_null());
+
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "https://github.com/acme/alpha.git"],
+        ] {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let mut own = gwt_agent::Session::new(&root, "own", gwt_agent::AgentId::Codex);
+        own.id = "own".into();
+        own.agent_member_id = Some("member-1".into());
+        own.agent_name = Some("One".into());
+        own.linked_issue_number = Some(42);
+        let mut earlier = own.clone();
+        earlier.id = "earlier".into();
+        earlier.repo_hash = Some(
+            gwt_core::repo_hash::compute_repo_hash("https://github.com/acme/before.git")
+                .to_string(),
+        );
+        let view = view(&[Arc::new(own), Arc::new(earlier)]);
+        assert_eq!(view["repository"], "acme/alpha");
+        let member = &view["members"][0];
+        assert_eq!(member["issue_count"], 2, "#42 in each repository");
+        let other = |id: &str| {
+            member["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["session_id"] == id)
+                .unwrap()["other_repository"]
+                .clone()
+        };
+        assert_eq!(other("own"), false);
+        assert_eq!(other("earlier"), true);
+        let past = &view["past_contributors"][0];
+        assert_eq!(past["issue_numbers"], serde_json::json!([42]));
+        assert_eq!(
+            past["other_repository_issue_numbers"],
+            serde_json::json!([42])
+        );
     }
 
     #[test]
