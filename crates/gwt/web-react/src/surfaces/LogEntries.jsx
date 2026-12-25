@@ -1,77 +1,110 @@
 import { memo } from "react";
 
-function severityLabel(entry) {
-  return String(entry.severity || "info").toUpperCase();
+const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
+const SCOPES = [["project", "Project logs"], ["global", "gwt logs"]];
+const KINDS = ["gh", "git", "docker", "agent", "runner"];
+
+const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const full = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "long" });
+
+function logTimeLabel(value, now = new Date()) {
+  const date = new Date(value || NaN);
+  if (Number.isNaN(date.getTime())) return value || "";
+  const time = clock.format(date);
+  return date.toDateString() === now.toDateString() ? time : `${day.format(date)} ${time}`;
 }
 
-const LogRow = memo(function LogRow({ entry, selected, severity, time, onSelect }) {
+const severityLabel = entry => String(entry.severity || "info").toUpperCase();
+const hasFields = entry => Object.keys(entry.fields || {}).length > 0;
+const exitCode = entry => Number(entry.fields?.exit_code) || null;
+
+// FR-018: only what this screen already shows.
+function logRecordText(entry) {
+  return [`${entry.timestamp || ""} ${severityLabel(entry)} ${entry.source || "gwt"}`.trim(), entry.message, entry.detail,
+    hasFields(entry) && JSON.stringify(entry.fields, null, 2)].filter(Boolean).join("\n");
+}
+
+// FR-017: what a finished external command was, and how long it took.
+function commandLabel({ fields }) {
+  const seconds = Number(fields?.duration_ms) / 1000;
+  return [fields?.label, seconds >= 0 && `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s`].filter(Boolean).join(" · ");
+}
+
+function CopyButton({ entry, copied, onCopy }) {
+  return <button type="button" className="text-button logs-copy-button" onClick={() => onCopy(entry, logRecordText(entry))}>
+    <span aria-live="polite">{copied === undefined ? "Copy diagnostics" : copied ? "Copied" : "Could not copy"}</span>
+  </button>;
+}
+
+function LogDetail({ entry }) {
+  const date = new Date(entry.timestamp || NaN);
+  return <div className="logs-entry-more">
+    {!Number.isNaN(date.getTime()) && <time className="logs-detail-meta" dateTime={entry.timestamp}>{full.format(date)}</time>}
+    {entry.detail && <pre className="logs-detail-block">{entry.detail}</pre>}
+    {hasFields(entry) && <pre className="logs-detail-block">{JSON.stringify(entry.fields, null, 2)}</pre>}
+  </div>;
+}
+
+const LogRow = memo(function LogRow({ entry, open, severity, copied, onSelect, onCopy }) {
+  const code = exitCode(entry);
+  const command = commandLabel(entry);
+  const exit = code !== null && <span className="logs-exit-code">{`Exit code ${code}`}</span>;
   return (
-    <button type="button" className={selected ? "logs-entry selected" : "logs-entry"}
-      aria-current={selected ? "true" : undefined} onClick={() => onSelect(entry)}>
-      <div className="logs-entry-header">
-        <span className={`logs-severity-chip ${severity}`}>{severityLabel(entry)}</span>
+    <div className={`logs-entry ${severity}${open ? " selected" : ""}`} data-log-id={entry.id}>
+      <button type="button" className="logs-entry-main" aria-expanded={open} onClick={() => onSelect(entry)}>
+        <span className="logs-entry-time">{logTimeLabel(entry.timestamp)}</span>
+        <span className="logs-severity">{severityLabel(entry)}</span>
         <span className="logs-entry-source">{entry.source || "gwt"}</span>
-        <span className="logs-entry-time">{time}</span>
-      </div>
-      <div className="logs-entry-message">{entry.message || "(empty log event)"}</div>
-      {entry.detail && <div className="logs-entry-detail">{entry.detail}</div>}
-    </button>
+        <span className="logs-entry-text">
+          <span className="logs-entry-message">{entry.message || "(empty log event)"}</span>
+          {command && <span className="logs-entry-command">{command}</span>}
+          {severity !== "error" && exit}
+        </span>
+      </button>
+      {open && <LogDetail entry={entry} />}
+      {(open || severity === "error") && <div className="logs-entry-actions">
+        {severity === "error" && exit}
+        {onCopy && <CopyButton entry={entry} copied={copied} onCopy={onCopy} />}
+      </div>}
+    </div>
   );
 });
 
-function LogDetail({ entry, timestampLabel }) {
-  if (!entry) {
-    return <div className="logs-empty workspace-empty-state">Select a log entry to inspect details.</div>;
-  }
-  return (
-    <>
-      <div className="mock-label">Log detail</div>
-      <div className="logs-detail-message">{entry.message || "(empty log event)"}</div>
-      <div className="logs-detail-meta">
-        {severityLabel(entry)} · {entry.source || "gwt"} · {timestampLabel(entry.timestamp)}
-      </div>
-      {entry.detail && <pre className="logs-detail-block">{entry.detail}</pre>}
-      {Object.keys(entry.fields || {}).length > 0 && (
-        <pre className="logs-detail-block">{JSON.stringify(entry.fields, null, 2)}</pre>
-      )}
-    </>
-  );
+function Choice({ name, label, options, value, counts, onChange }) {
+  return <div className={`logs-choice logs-${name}`} role="group" aria-label={label}>
+    {options.map(([id, text]) => <button type="button" key={id} {...{ [`data-log-${name}`]: id }}
+      aria-pressed={value === id} onClick={() => onChange(id)}>
+      {text}{counts && <> <span className="logs-count">{counts[id]}</span></>}
+    </button>)}
+  </div>;
 }
 
-function LogEntries({ entries, selectedEntry, loading, normalizeSeverity, timestampLabel, onSelect }) {
-  return (
-    <>
-      <div className="logs-timeline">
-        {!loading && entries.length === 0 && (
-          <div className="logs-empty workspace-empty-state">No log entries match.</div>
-        )}
-        {entries.map(entry => (
-          <LogRow key={entry.id} entry={entry} selected={selectedEntry?.id === entry.id}
-            severity={normalizeSeverity(entry.severity)} time={timestampLabel(entry.timestamp)}
-            onSelect={onSelect} />
-        ))}
-      </div>
-      <div className="logs-detail-pane">
-        <LogDetail entry={selectedEntry} timestampLabel={timestampLabel} />
-      </div>
-    </>
-  );
+function Empty({ filtered, onClearFilters }) {
+  return <div className="logs-empty">
+    <h3>{filtered ? "No matching records" : "No records yet"}</h3>
+    <p>{filtered ? "No record fits the chosen level, process and text." : "What gwt and the agents do appears here."}</p>
+    {filtered && <button type="button" className="wizard-button" onClick={onClearFilters}>Clear filters</button>}
+  </div>;
 }
 
 export function LogsWindow({
-  entries, total, loading, error, unreadAlerts, scope, severity, processKind, query,
-  onRefresh, onUnread, onScope, onSeverity, onProcessKind, onQuery, onFocusWindow, ...entryProps
+  entries, total, loading, error, unreadAlerts, scope, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
+  onRefresh, onUnread, onScope, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy,
 }) {
   return (
     <div className="logs-root" onMouseDown={onFocusWindow}>
-      <div className="workspace-toolbar is-stacked">
-        <div className="workspace-toolbar-main">
-          <div className="knowledge-heading">Structured logs</div>
-          <div className={error ? "logs-status error" : loading ? "logs-status info" : "logs-status"}>
-            {error || (loading ? "Loading logs..." : `${entries.length} visible / ${total} total`)}
-          </div>
-        </div>
-        <div className="workspace-toolbar-actions">
+      <div className="logs-filter-bar">
+        <Choice name="scope" label="Log source" options={SCOPES} value={scope} onChange={onScope} />
+        <Choice name="level" label="Level" options={LEVELS} value={severity} counts={levelCounts} onChange={onSeverity} />
+        <select className="logs-process-kind-select settings-select" aria-label="Process" value={processKind}
+          onChange={event => onProcessKind(event.target.value)}>
+          <option value="">All processes</option>
+          {KINDS.map(kind => <option key={kind} value={kind}>{kind}</option>)}
+        </select>
+        <input className="logs-search-input" type="search" value={query} aria-label="Filter by text"
+          onInput={event => onQuery(event.target.value)} placeholder="Filter message, source, or fields" />
+        <div className="logs-tools">
           <button className="text-button logs-unread-button" type="button"
             hidden={unreadAlerts === 0} onClick={onUnread}>
             {unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`}
@@ -79,46 +112,21 @@ export function LogsWindow({
           <button className="icon-button" data-action="refresh-logs" aria-label="Refresh logs" onClick={onRefresh}>↻</button>
         </div>
       </div>
-      <div className="logs-filter-bar">
-        <label className="logs-filter-field">
-          <span>Scope</span>
-          <select className="logs-scope-select" value={scope}
-            onChange={event => onScope(event.target.value)}>
-            <option value="project">Project</option>
-            <option value="global">Global</option>
-          </select>
-        </label>
-        <label className="logs-filter-field">
-          <span>Severity</span>
-          <select className="logs-severity-select" value={severity}
-            onChange={event => onSeverity(event.target.value)}>
-            <option value="debug">Debug+</option>
-            <option value="info">Info+</option>
-            <option value="warn">Warn+</option>
-            <option value="error">Error</option>
-          </select>
-        </label>
-        <label className="logs-filter-field">
-          <span>Process</span>
-          <select className="logs-process-kind-select" value={processKind}
-            onChange={event => onProcessKind(event.target.value)}>
-            <option value="">All</option>
-            <option value="gh">gh</option>
-            <option value="git">git</option>
-            <option value="docker">docker</option>
-            <option value="agent">agent</option>
-            <option value="runner">runner</option>
-          </select>
-        </label>
-        <label className="logs-filter-field">
-          <span>Search</span>
-          <input className="logs-search-input" type="search" value={query}
-            onInput={event => onQuery(event.target.value)} placeholder="Filter message, source, or fields" />
-        </label>
-      </div>
-      <div className="logs-layout workspace-split">
-        <LogEntries entries={entries} loading={loading} {...entryProps} />
-      </div>
+      {error && <div className="logs-status error" role="alert">{error}</div>}
+      <section className="logs-timeline" aria-label="Log records">
+        {!loading && !error && entries.length === 0 && <Empty filtered={total > 0} onClearFilters={onClearFilters} />}
+        {entries.map(entry => (
+          <LogRow key={entry.id} entry={entry} open={selectedEntryId === entry.id}
+            severity={normalizeSeverity(entry.severity)}
+            copied={copyResult?.id === entry.id ? copyResult.done : undefined} onSelect={onSelect} onCopy={onCopy} />
+        ))}
+      </section>
+      <footer className="logs-foot">
+        {!error && <span className={loading ? "logs-status info" : "logs-status"} role="status">
+          {loading ? "Loading logs..." : `${entries.length} visible / ${total} total`}
+        </span>}
+        <span>Newest 1,000 of today (UTC). Records are deleted after 7 days.</span>
+      </footer>
     </div>
   );
 }

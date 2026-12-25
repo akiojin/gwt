@@ -42,9 +42,14 @@ export function surfaceForWindow(windowData) {
   return surfaceForPreset(windowData?.preset);
 }
 
-export function applySurfaceSelection(document, surface) {
+// `preset` is the window that is showing: Search, Logs and Env vars have an
+// entry of their own, which is marked instead of the surface that hosts them.
+export function applySurfaceSelection(document, surface, preset = null) {
+  const own = [...document.querySelectorAll(".workspace-tools [data-window-preset]")];
+  const marked = own.find(item => item.dataset.windowPreset === preset);
+  for (const item of own) item.setAttribute("aria-pressed", String(item === marked));
   for (const item of document.querySelectorAll(".workspace-tools [data-surface]")) {
-    item.setAttribute("aria-pressed", item.dataset.surface === surface ? "true" : "false");
+    item.setAttribute("aria-pressed", String(!marked && item.dataset.surface === surface));
   }
 }
 

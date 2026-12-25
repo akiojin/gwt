@@ -95,7 +95,7 @@ export function boardEntryOriginActionLabel(entry, activeAgents = []) {
   const live = (activeAgents || []).some(
     (agent) => String(agent?.session_id || "").trim() === sessionId && agent?.window_id,
   );
-  return live ? "Focus Agent" : "Resume Agent";
+  return live ? "Open work" : "Resume agent";
 }
 
 export function boardEntryPreview(entry) {
@@ -161,6 +161,8 @@ export function visibleBoardEntries(state, selfKeys = []) {
 
 export function applyBoardMentionNotificationFocus(state, entryId) {
   state.audienceFilter = "all";
+  state.typeFilter = "";
+  state.laneKey = null;
   state.forYouUnread = 0;
   state.focusEntryId = entryId || null;
   state.pendingFocusScroll = Boolean(entryId);
@@ -211,6 +213,8 @@ function makeLane(key, byId) {
       lifecycle: "",
       isDone: false,
       latestAt: "",
+      issueNumbers: [],
+      branch: "",
       entries: [],
     };
   }
@@ -221,7 +225,9 @@ function makeLane(key, byId) {
     isGeneral: false,
     label: laneLabelFor(workspace, key),
     lifecycle,
-    isDone: lifecycle === "done" || lifecycle === "archived",
+    isDone: ["done", "archived", "discarded"].includes(lifecycle),
+    issueNumbers: workspace?.issueNumbers || [],
+    branch: nonEmptyString(workspace?.branch) || "",
     latestAt: "",
     entries: [],
   };
@@ -275,3 +281,120 @@ export function groupBoardLanes(entries, options = {}) {
 }
 
 export { GENERAL_LANE_KEY };
+
+// --- SPEC board-window FR-038..FR-044: one timeline of threads ---------------
+
+// FR-039: the nine stored kinds read as three post types. A post written here
+// is stored as the kind on the right.
+export const BOARD_POST_TYPES = Object.freeze([
+  { id: "question", label: "Question", plural: "Questions", kind: "question" },
+  { id: "finding", label: "Finding", plural: "Findings", kind: "impact" },
+  { id: "report", label: "Report", plural: "Reports", kind: "status" },
+].map(Object.freeze));
+
+export function boardPostType(entry) {
+  const kind = String(entry?.kind || "").toLowerCase();
+  if (kind === "question" || kind === "request") return "question";
+  if (kind === "impact" || kind === "decision") return "finding";
+  return "report";
+}
+
+// Replies sit under the post that opened the thread, whatever they answered
+// (depth 1). A reply whose parent is not loaded opens a thread of its own.
+// A thread that did not change keeps its identity, so it is not drawn again.
+export function groupBoardThreads(entries, previous = []) {
+  const byId = new Map();
+  const rootOf = new Map();
+  for (const entry of entries || []) byId.set(entry.id, entry);
+  const findRoot = (entry) => {
+    const path = [];
+    let current = entry;
+    while (!rootOf.has(current.id)) {
+      path.push(current.id);
+      const parent = current.parent_id && byId.get(current.parent_id);
+      if (!parent || path.includes(parent.id)) break;
+      current = parent;
+    }
+    const root = rootOf.get(current.id) || current;
+    for (const id of path) rootOf.set(id, root);
+    return root;
+  };
+  const threads = new Map();
+  for (const entry of entries || []) {
+    const root = findRoot(entry);
+    if (!threads.has(root.id)) threads.set(root.id, { id: root.id, root, replies: [] });
+    if (entry !== root) threads.get(root.id).replies.push(entry);
+  }
+  const before = new Map(previous.map((thread) => [thread.id, thread]));
+  // A thread takes its opening post's place, also when a reply carries an
+  // earlier clock and was read first.
+  const ordered = [...threads.values()];
+  if (ordered.some((thread) => thread.replies.length > 0)) {
+    const place = new Map((entries || []).map((entry, index) => [entry.id, index]));
+    ordered.sort((left, right) => place.get(left.id) - place.get(right.id));
+  }
+  return ordered.map((thread) => {
+    const old = before.get(thread.id);
+    return old && old.root === thread.root && old.replies.length === thread.replies.length
+      && old.replies.every((entry, index) => entry === thread.replies[index]) ? old : thread;
+  });
+}
+
+const threadEntries = (thread) => [thread.root, ...thread.replies];
+
+// FR-041: every Work that has threads, for the list beside the timeline. The
+// thread belongs to the Work of its opening post.
+export function boardWorks(threads, { workspaces = [], unread = new Map() } = {}) {
+  const byRoot = new Map(threads.map((thread) => [thread.id, thread]));
+  const works = groupBoardLanes(threads.map((thread) => thread.root), { workspaces, entriesSorted: true })
+    .map((lane) => {
+      const own = lane.entries.map((root) => byRoot.get(root.id));
+      const entries = own.flatMap(threadEntries);
+      return {
+        key: lane.key,
+        label: lane.isGeneral ? "Everyone" : lane.label,
+        isGeneral: lane.isGeneral,
+        isDone: lane.isDone,
+        issueNumbers: lane.issueNumbers,
+        branch: lane.branch,
+        threads: own,
+        count: entries.length,
+        unread: entries.filter((entry) => unread.get(entry.id)).length,
+        latestAt: entries.reduce((latest, entry) => {
+          const at = String(entry.updated_at || entry.created_at || "");
+          return at > latest ? at : latest;
+        }, ""),
+      };
+    });
+  return works.sort((left, right) => Number(left.isDone) - Number(right.isDone)
+    || Number(right.unread > 0) - Number(left.unread > 0)
+    || (right.latestAt > left.latestAt ? 1 : right.latestAt < left.latestAt ? -1 : 0));
+}
+
+// The name a post shows for its Work: the issue when there is exactly one.
+export function boardWorkName(work) {
+  return work?.issueNumbers?.length === 1 ? `#${work.issueNumbers[0]}` : work?.label || "";
+}
+
+// FR-040: a thread shows when one of its posts is addressed to this view; its
+// type is the type of the post that opened it.
+export function visibleBoardThreads(threads, state, { works = [], selfKeys = [] } = {}) {
+  if (state?.laneKey) return works.find((work) => work.key === state.laneKey)?.threads || [];
+  // A reply to everyone does not bring another Work's thread into this one.
+  const shown = state?.audienceFilter === "all" ? threads : threads.filter((thread) =>
+    visibleBoardEntries({ ...state, entries: threadEntries(thread).filter((entry) => entry === thread.root
+      || state.audienceFilter === "for_you" || entry.audience?.length > 0) }, selfKeys).length > 0);
+  return state?.typeFilter ? shown.filter((thread) => boardPostType(thread.root) === state.typeFilter) : shown;
+}
+
+// Whom a post names besides you. Its Work and "everyone" are shown on their own.
+export function boardEntryRecipients(entry) {
+  return boardEntryAudienceLabels({ ...entry, audience: [] })
+    .filter((label) => label !== "For you" && label !== "Broadcast");
+}
+
+// FR-044: the quote a question to the PM starts from.
+export function boardConsultText(entry) {
+  const type = BOARD_POST_TYPES.find((item) => item.id === boardPostType(entry)).label.toLowerCase();
+  return `About the Board ${type} from ${boardEntryAuthorLabel(entry)} \u201c${String(entry?.title || "").trim() || boardEntryPreview(entry)}\u201d:\n`;
+}

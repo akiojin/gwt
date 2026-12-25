@@ -97,7 +97,8 @@ test("Issue #7523: recovery failure explains impact and next action without Debu
   await expect(page.locator(".toast-alerts__item").filter({ hasText: "Resize failed" })).toContainText("Reopen the window");
   await page.getByRole("button", { name: /Notifications/ }).click();
   const details = page.locator(".notification-center__details").filter({ hasText: "background process connection is interrupted" });
-  await details.locator("summary").click();
+  await page.locator(".notification-center__item").filter({ has: details }).getByRole("button", { name: "Show details" }).click();
+  await expect(details).toBeVisible();
   await expect(details).toContainText(operation.message);
   await expect(details).not.toContainText("Some(");
   await testInfo.attach("recovery-failure", { body: await page.screenshot(), contentType: "image/png" });

@@ -262,6 +262,23 @@ pub const TABLE: &[HostOperation] = &[
         effect: "Changes where Board posts are written. Slack and Teams send them outside this machine.",
     },
     read(
+        "settings.notifications.read",
+        "GetNotificationSettings",
+        Reach::Machine,
+        &[],
+        &["notification_settings"],
+    ),
+    HostOperation {
+        name: "settings.notifications.set",
+        event: "UpdateNotificationSettings",
+        access: Access::Confirm,
+        reach: Reach::Machine,
+        params: &["settings"],
+        replies: &["notification_settings"],
+        snapshot: Some("settings.notifications.read"),
+        effect: "Changes which notices reach you as notifications of this machine, and when they stay quiet.",
+    },
+    read(
         "settings.system.read",
         "GetSystemSettings",
         Reach::Machine,
@@ -535,6 +552,17 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         }
         "settings.agent_resource.set" if !params.contains_key("agent_resource") => {
             return Err("agent_resource is required".into())
+        }
+        // The event replaces every value, and a missing one would fall back to
+        // its default instead of staying as it is.
+        "settings.notifications.set" => {
+            let settings = params.get("settings").and_then(Value::as_object);
+            if !["decision", "report", "info", "sound", "quiet_hours"]
+                .iter()
+                .all(|key| settings.is_some_and(|settings| settings.contains_key(*key)))
+            {
+                return Err("settings must name decision, report, info, sound and quiet_hours; read settings.notifications.read first".into());
+            }
         }
         "settings.board_provider.set" => {
             crate::system_settings::validate_board_provider(text(params, "board_provider")?)
@@ -943,6 +971,9 @@ mod tests {
             "settings.agent_resource.set" => json!({"agent_resource":{
                 "enabled":true,"preset":"custom","priority":"idle","build_jobs":2}}),
             "settings.board_provider.set" => json!({"board_provider":"local"}),
+            "settings.notifications.set" => json!({"settings":{
+                "decision":true,"report":false,"info":false,"sound":true,
+                "quiet_hours":{"enabled":true,"start":"22:00","end":"07:00"}}}),
             "settings.system.set" => json!({"works_preview_lines":5}),
             "update.apply_when_idle" | "update.download" | "update.download.cancel" => {
                 json!({"version":"9.190.0"})
@@ -1045,6 +1076,10 @@ mod tests {
             ("pm.loop_interval.set", json!({"loop_interval_secs":1})),
             ("pm.theme.delete", json!({"number":0})),
             ("project.environment_set.set", json!({})),
+            (
+                "settings.notifications.set",
+                json!({"settings":{"report":false}}),
+            ),
             ("settings.system.set", json!({})),
             (
                 "settings.system.set",

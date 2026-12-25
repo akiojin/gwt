@@ -5,7 +5,7 @@ layout plus SPEC-2805 Memory):
 
 | Scope | Content | Lifecycle |
 |-------|---------|-----------|
-| SPECs | GitHub Issue cache (`~/.gwt/cache/issues/`) | Populated by JSON operation `issue.spec.pull` or gwt GUI startup sync |
+| SPECs | `specs/**/*.md` with front matter; SPEC Issues from the GitHub Issue cache (`~/.gwt/cache/issues/`) where no file replaced them | Files are read at search time; the cache is populated by JSON operation `issue.spec.pull` or gwt GUI startup sync |
 | Issues | GitHub Issues (all states) | gwt GUI startup async refresh (TTL 15 min) + auto-build on first search |
 | Files | Project implementation files (excludes skill assets, SPEC trees, snapshots) | Per-worktree watcher (gwt GUI) + auto-build on first search |
 | Project docs | Project documentation files | Per-worktree watcher (gwt GUI) + auto-build on first search |
@@ -88,7 +88,7 @@ JSON
 | JSON parameter | Scope |
 |----------------|-------|
 | omit `params.scopes` | All scopes merged (same default as the GUI search window) |
-| `"scopes":["specs"]` | SPEC Issues only |
+| `"scopes":["specs"]` | Specifications only |
 | `"scopes":["issues"]` | Plain GitHub Issues only (excludes SPEC) |
 | `"scopes":["files"]` | Implementation files only |
 | `"scopes":["files_docs"]` | Project docs only |

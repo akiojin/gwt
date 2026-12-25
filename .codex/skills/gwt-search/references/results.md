@@ -11,6 +11,10 @@
 - `target` is a kind-tagged locator (`issue`, `spec`, `memory`, `discussion`,
   `board`, `file`, `report`) for follow-up reads with JSON operations such as
   `issue.spec.read`, file paths, or memory headings.
+- A specification kept in the repository has `"target": {"kind": "spec_file",
+  "id": ..., "path": "specs/...", "issue_numbers": [...]}`: read that file, not
+  the Issues it was written from. Found by its exact words, it has no
+  `distance`; `kind: "spec"` remains for a SPEC Issue without a file.
 - Reports include `report_id`, `created_at`, `report_type` (`digest` or `qa`),
   `source_kind` (the original report kind), `question`, `body`, and
   `issue_numbers` in their target. The subtitle shows kind, date, and related

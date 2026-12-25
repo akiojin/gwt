@@ -62,6 +62,7 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
     ("settings.agent_resource.set", true),
     ("settings.autostart.set", true),
     ("settings.board_provider.set", true),
+    ("settings.notifications.set", true),
     ("settings.system.set", false),
     ("update.apply_when_idle", true),
     ("update.auto_apply.cancel", false),

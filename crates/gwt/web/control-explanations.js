@@ -1,6 +1,10 @@
 // SPEC-4777: shared hover and keyboard explanations over the existing
 // Operator popover shell. Surface models retain ownership of their controls.
 
+// Every switch that turns Autonomous on says this next to it (SPEC
+// bug-report-sheet FR-014).
+export const AUTOMATIC_REPORTS_NOTE = "While this is on, reports about problems in gwt itself are sent to its developers without asking you. Anyone can read them on GitHub. They hold only the gwt version, the OS and fixed categories, never your text, names or files.";
+
 export function setControlExplanation(node, text, key, focusable = true) {
   node.dataset.issueExplanation = text;
   node.setAttribute("aria-description", text);

@@ -2391,6 +2391,12 @@ setting. Restore policy or report a recognized operation to recover a withheld
 report; never add raw details to bypass the safe schema.
 An uncertain delivery is retained for inspection and is not automatically resent.
 
+**Report a bug** in the left navigation is where you write a report yourself. It
+shows the masked title and body exactly as they will appear on `akiojin/gwt`, and
+sends nothing until you press **Send this report**, in Manual and Autonomous mode
+alike. **History** lists your own, agents' and automatic reports. A report whose
+arrival is unknown can be looked up on GitHub before you send it again.
+
 Reports are evidence for PM triage. A confirmed bug is linked to a separate,
 curated repair Issue; the raw report cannot launch an agent directly. Feature
 requests and ambiguous reports await the repository owner's adoption decision,
@@ -3005,8 +3011,10 @@ content stays on the Dark Operator palette with larger developer-readable font
 metrics, while the terminal window chrome follows the overall theme.
 Quiet Work UI surfaces such as Workspace Overview and Release Notes avoid
 status-board layouts, bespoke fixed overlays, and display-font body copy:
-Workspace Overview uses a List + Detail work surface, and Release Notes uses the
-shared app-global window chrome. These guardrails are covered by SPEC-2356 and
+Workspace Overview uses a List + Detail work surface, and Release Notes is part of
+the `gwt updates` screen, opened from the version label at the bottom of the
+window: the version in use, the state of its update and what changed in every
+release. These guardrails are covered by SPEC-2356 and
 the frontend UI contract tests.
 `prefers-reduced-motion: reduce`
 disables the Living Telemetry pulse rim, status strip ticking, and Mission

@@ -42,13 +42,16 @@ const COPY = {
     projects: { label: "Projects", title: "Projects" },
     agents: { label: "Agent roster", title: "Agent roster: members, their order and Project Manager on this device" },
     environments: { label: "Environments", title: "Execution environments: accounts, usage and limits" },
+    updates: { label: "gwt updates", title: "gwt updates: the version in use, its updates and what changed" },
+    bug: { label: "Report a bug", title: "Report a bug in gwt: you see everything before it is sent" },
     settings: { label: "Settings", title: "Settings: agents, concurrency limit, and theme" },
     home: { label: "Home", title: "Home: talk with the Project Manager" },
     themes: { label: "Themes", title: "Themes: groups of issues and how far each has come" },
     issues: { label: "Issues", title: "Issues: what is waiting, running and done" },
     works: { label: "Monitor", title: "Monitor: the agents at work now, their output, and why one is waiting" },
     board: { label: "Board", title: "Board: reports, requests, and blockers posted between agents" },
-    index: { label: "Index", title: "Index: search indexed project content" },
+    specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },
+    index: { label: "Search", title: "Search: find issues, specs, conversations and files in this project" },
     more: { label: "More", title: "All screens" },
   },
   unavailable: {
@@ -67,17 +70,21 @@ const COPY = {
 // pages without a project's own rail.
 const DESTINATIONS = Object.freeze([
   { id: "decisions", kind: "decisions", surface: "decisions", place: "head" },
-  { id: "notifications", kind: "notifications", place: "head" },
+  { id: "notifications", kind: "notifications", surface: "notifications", place: "head" },
   { id: "home", surface: "home", place: "main", opens: "pm" },
   { id: "side-decisions", copy: "decisions", kind: "decisions", surface: "decisions", place: "main", opens: "decisions" },
   { id: "themes", surface: "themes", place: "project" },
   { id: "issues", surface: "issues", place: "project" },
   { id: "works", surface: "works", place: "project" },
   { id: "board", surface: "board", place: "project" },
+  { id: "specs", surface: "specs", place: "project" },
+  { id: "side-notifications", copy: "notifications", surface: "notifications", place: "project", opens: "notifications" },
   { id: "index", surface: "index", place: "project" },
   { id: "projects", surface: "projects", place: "machine" },
   { id: "environments", surface: "environments", place: "machine" },
   { id: "agents", surface: "agents", place: "machine" },
+  { id: "updates", surface: "updates", place: "machine" },
+  { id: "bug", place: "machine" },
   { id: "settings", surface: "settings", place: "page-machine" },
   { id: "pm", kind: "pm", surface: "home", place: "pm" },
   { id: "tab-home", copy: "home", surface: "home", place: "tabs", opens: "pm" },
@@ -86,6 +93,9 @@ const DESTINATIONS = Object.freeze([
   { id: "tab-works", copy: "works", surface: "works", place: "tabs", opens: "works" },
   { id: "tab-more", copy: "more", kind: "more", place: "tabs", opens: "more" },
 ]);
+
+// On a phone every screen without a tab of its own is reached through More.
+const TAB_SURFACES = DESTINATIONS.filter(({ place, surface }) => place === "tabs" && surface).map(({ surface }) => surface);
 
 const BADGE_MAX = 99;
 
@@ -141,7 +151,7 @@ function chromeView(state, handlers) {
     } else if (destination.kind === "notifications") {
       const unread = countOf(state.unread);
       const decisions = countOf(state.unreadDecisions);
-      // The notification drawer and its tests address the entry by this id.
+      // The notification screen and its tests address the entry by this id.
       view.elementId = "op-notifications-button";
       view.controls = "notification-center";
       view.expanded = Boolean(state.notificationsOpen);
@@ -155,6 +165,7 @@ function chromeView(state, handlers) {
       }
     } else if (destination.kind === "more") {
       view.expanded = Boolean(state.navigationOpen);
+      view.current = Boolean(state.surface) && ![...TAB_SURFACES, "pm"].includes(state.surface);
     }
     return view;
   });

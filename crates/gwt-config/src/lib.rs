@@ -13,6 +13,7 @@ pub mod error;
 pub mod github_budget_config;
 pub mod home;
 pub mod locale;
+pub mod notifications_config;
 pub mod profile;
 pub mod settings;
 pub mod task_sharing_config;
@@ -36,6 +37,7 @@ pub use github_budget_config::GitHubBudgetConfig;
 pub use locale::{
     detect_user_locale, detect_user_locale_from, detect_user_locale_from_env_and_system,
 };
+pub use notifications_config::{NotificationsConfig, QuietHours};
 pub use profile::{Profile, ProfilesConfig};
 pub use settings::{PerfBudgetOverrides, PerfConfig, ServerConfig, Settings};
 pub use task_sharing_config::TaskSharingConfig;

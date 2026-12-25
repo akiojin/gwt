@@ -1271,6 +1271,7 @@ fn issue_monitor_has_launch_profile(project_root: &Path) -> bool {
 }
 mod project_notifications;
 mod project_route;
+mod project_specs;
 mod project_tabs;
 mod pty_io;
 mod runtime_events;
@@ -12277,6 +12278,38 @@ impl AppRuntime {
         Vec::new()
     }
 
+    /// GitHub and the receipts are read off the event loop (SPEC
+    /// bug-report-sheet); every request gets exactly one answer.
+    fn spawn_bug_report(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        request_id: u64,
+        request: gwt::cli::user_report::BugReportRequest,
+    ) -> Vec<OutboundEvent> {
+        let proxy = self.proxy.for_project(context.clone());
+        let project_root = context.project_root.clone();
+        let worker_client = client_id.clone();
+        let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let reply = gwt::cli::user_report::answer(&project_root, request);
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                worker_client,
+                BackendEvent::BugReport { request_id, reply },
+            )]));
+        }) else {
+            return Vec::new();
+        };
+        vec![OutboundEvent::reply(
+            client_id,
+            BackendEvent::BugReport {
+                request_id,
+                reply: gwt::cli::user_report::BugReportReply::Failed {
+                    reason: format!("gwt could not start this work: {error}"),
+                },
+            },
+        )]
+    }
+
     fn spawn_agent_backend_connection_probe(
         &mut self,
         client_id: ClientId,
@@ -12741,6 +12774,15 @@ impl AppRuntime {
                     self.update_settings_event(None),
                 )]
             }
+            FrontendEvent::BugReport { request_id, .. } => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::BugReport {
+                    request_id,
+                    reply: gwt::cli::user_report::BugReportReply::Failed {
+                        reason: "Open a project to report a bug.".into(),
+                    },
+                },
+            )],
             FrontendEvent::GetHookDoctor { request_id, .. }
             | FrontendEvent::UpdateUserHooks { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
@@ -12752,6 +12794,12 @@ impl AppRuntime {
                 },
             )],
             FrontendEvent::GetSystemSettings => self.system_settings_get_events(client_id),
+            FrontendEvent::GetNotificationSettings => {
+                project_notifications::settings_events(client_id, None)
+            }
+            FrontendEvent::UpdateNotificationSettings { settings } => {
+                project_notifications::settings_events(client_id, Some(settings))
+            }
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)
@@ -13073,6 +13121,10 @@ impl AppRuntime {
                     focused,
                     notification_permission,
                 );
+                Vec::new()
+            }
+            FrontendEvent::NativeNotificationPermission { ask } => {
+                self.native_notification_permission_events(context, &client_id, ask);
                 Vec::new()
             }
             FrontendEvent::FrontendReady => {
@@ -14167,6 +14219,9 @@ impl AppRuntime {
             FrontendEvent::LoadThemes { request_id } => {
                 self.theme_events(client_id, context, request_id, None)
             }
+            FrontendEvent::LoadSpecs { request_id, spec } => {
+                self.project_spec_events(client_id, context, request_id, spec)
+            }
             FrontendEvent::LoadLandedMetric { request_id } => {
                 self.landed_metric_events(context, request_id)
             }
@@ -14213,10 +14268,20 @@ impl AppRuntime {
             FrontendEvent::GetHookDoctor { request_id, repair } => {
                 self.spawn_hook_doctor(context, client_id, request_id, repair, None)
             }
+            FrontendEvent::BugReport {
+                request_id,
+                request,
+            } => self.spawn_bug_report(context, client_id, request_id, request),
             FrontendEvent::UpdateUserHooks { request_id, change } => {
                 self.spawn_hook_doctor(context, client_id, request_id, false, Some(change))
             }
             FrontendEvent::GetSystemSettings => self.system_settings_get_events(client_id),
+            FrontendEvent::GetNotificationSettings => {
+                project_notifications::settings_events(client_id, None)
+            }
+            FrontendEvent::UpdateNotificationSettings { settings } => {
+                project_notifications::settings_events(client_id, Some(settings))
+            }
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)

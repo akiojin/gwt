@@ -180,6 +180,14 @@ pub enum IndexSearchTarget {
     Spec {
         spec_id: u64,
     },
+    /// A specification kept as a file of the repository.
+    SpecFile {
+        id: String,
+        path: String,
+        /// SPEC Issues it was written from; empty when it never had one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        issue_numbers: Vec<u64>,
+    },
     Memory {
         heading: String,
         date: String,
@@ -195,9 +203,15 @@ pub enum IndexSearchTarget {
     },
     Work {
         work_id: String,
+        /// The Issue this work belongs to: a work opens as its Issue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue_number: Option<u64>,
     },
     Report {
         report_id: String,
+        /// Board post that records this report; user instructions have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board_entry_id: Option<String>,
         created_at: String,
         report_type: String,
         source_kind: String,
@@ -224,6 +238,10 @@ pub struct IndexSearchResult {
     pub matched_terms: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_terms: Vec<String>,
+    /// Text around the match, for the search window only: the command line
+    /// output drops it so an agent's search does not grow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
     pub target: IndexSearchTarget,
 }
 
@@ -494,6 +512,17 @@ pub enum FrontendEvent {
         visible: bool,
         focused: bool,
         notification_permission: crate::project_notifications::NotificationPermission,
+    },
+    /// project-per-browser-tab FR-039: this computer's own notification
+    /// permission. `ask` is set only by the user's press.
+    NativeNotificationPermission {
+        ask: bool,
+    },
+    /// notification-toast-center FR-031: replies with
+    /// [`BackendEvent::NotificationSettings`].
+    GetNotificationSettings,
+    UpdateNotificationSettings {
+        settings: gwt_config::NotificationsConfig,
     },
     RetryWorkspaceStateLoad,
     ProjectAggregateAck {
@@ -793,6 +822,13 @@ pub enum FrontendEvent {
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
         request_id: u64,
+    },
+    /// SPEC specs-screen: read this project's spec files, or one of them in
+    /// full when `spec` names it.
+    LoadSpecs {
+        request_id: u64,
+        #[serde(default)]
+        spec: Option<String>,
     },
     /// Read the current project's bounded landed-PR observation.
     LoadLandedMetric {
@@ -1253,6 +1289,12 @@ pub enum FrontendEvent {
     UpdateUserHooks {
         request_id: u64,
         change: crate::user_hooks::UserHookChange,
+    },
+    /// SPEC bug-report-sheet: write, review and follow up one's own report.
+    BugReport {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::cli::user_report::BugReportRequest,
     },
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
@@ -3057,6 +3099,16 @@ pub enum BackendEvent {
     },
     ProjectNotification {
         notification: crate::project_notifications::NotificationIntent,
+        /// Show it without a sound (notification-toast-center FR-031).
+        silent: bool,
+    },
+    NativeNotificationPermission {
+        state: crate::native_notification_permission::NativePermissionState,
+    },
+    /// The saved settings, with the reason when an update was not saved.
+    NotificationSettings {
+        settings: gwt_config::NotificationsConfig,
+        error: Option<String>,
     },
     OrphanDaemonResult {
         message: String,
@@ -3427,6 +3479,22 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
+    /// The list, one spec in full, or why it could not be read.
+    Specs {
+        request_id: u64,
+        view: Box<crate::project_specs::SpecsView>,
+    },
+    SpecDetail {
+        request_id: u64,
+        view: Box<crate::project_specs::SpecDetailView>,
+    },
+    SpecsError {
+        request_id: u64,
+        message: String,
+        /// The spec that was asked for is not in the commit that was read.
+        missing: bool,
+    },
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
@@ -3630,12 +3698,18 @@ pub enum BackendEvent {
         results: Vec<IndexSearchResult>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         suggestions: Vec<IndexSearchResult>,
+        /// Requested scopes this search could not read, so an empty result is
+        /// told apart from a missing index (search-window FR-007).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unavailable_scopes: Vec<String>,
     },
     ProjectIndexSearchError {
         id: String,
         query: String,
         request_id: u64,
         message: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unavailable_scopes: Vec<String>,
     },
     /// SPEC-2359 US-80: result of a Start Work duplicate-work advisory query.
     /// An empty `results` vector means "no strong match" — the advisory panel
@@ -4025,6 +4099,12 @@ pub enum BackendEvent {
         report: Option<serde_json::Value>,
         error: Option<String>,
     },
+    /// The one answer to a [`FrontendEvent::BugReport`].
+    BugReport {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: crate::cli::user_report::BugReportReply,
+    },
     /// SPEC-1933 US-4: response to [`FrontendEvent::GetSystemSettings`].
     /// Carries the raw global `[ai].language` value from `~/.gwt/config.toml`
     /// (`auto` / `en` / `ja`). The frontend mirrors this value into the
@@ -4095,6 +4175,9 @@ pub enum BackendEvent {
         signed_in: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// The GitHub Discussions this local Board is copied to, when it is.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        discussion: Option<BoardDiscussionView>,
     },
     /// SPEC-1933 US-4: confirmation that
     /// [`FrontendEvent::UpdateSystemSettings`] persisted successfully.
@@ -4292,6 +4375,21 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
+        "specs",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "spec_detail",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "specs_error",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "first_run_setup",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4357,6 +4455,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         "project_agent_aggregate",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
+        "native_notification_permission",
+        BackendEventDeliveryClass::EphemeralStatus,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
+        "notification_settings",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "project_notification",
@@ -4929,6 +5037,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
+        "bug_report",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
         "system_settings",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4997,6 +5110,8 @@ impl BackendEvent {
             BackendEvent::ProjectOwnerHealth { .. } => "project_owner_health",
             BackendEvent::ProjectAgentAggregate { .. } => "project_agent_aggregate",
             BackendEvent::ProjectNotification { .. } => "project_notification",
+            BackendEvent::NativeNotificationPermission { .. } => "native_notification_permission",
+            BackendEvent::NotificationSettings { .. } => "notification_settings",
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
@@ -5048,6 +5163,9 @@ impl BackendEvent {
             BackendEvent::IssueMonitorProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
             BackendEvent::ThemeError { .. } => "theme_error",
+            BackendEvent::Specs { .. } => "specs",
+            BackendEvent::SpecDetail { .. } => "spec_detail",
+            BackendEvent::SpecsError { .. } => "specs_error",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::GithubApps { .. } => "github_apps",
@@ -5146,6 +5264,7 @@ impl BackendEvent {
             BackendEvent::MigrationError { .. } => "migration_error",
             BackendEvent::UpdateSettings { .. } => "update_settings",
             BackendEvent::HookDoctor { .. } => "hook_doctor",
+            BackendEvent::BugReport { .. } => "bug_report",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
@@ -5165,6 +5284,18 @@ impl BackendEvent {
         backend_event_policy(self.event_kind())
             .expect("BackendEvent variant must be present in BACKEND_EVENT_POLICIES")
     }
+}
+
+/// Where shareable Board posts are copied, and why the last copy did not reach
+/// GitHub (board-window FR-047). Read from the saved copy state only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BoardDiscussionView {
+    pub repository: String,
+    /// `signed_out` / `permission` / `disabled` / `rate_limit` / `network` / `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Stable machine-readable error code on [`BackendEvent::CustomAgentError`].
@@ -7285,10 +7416,12 @@ mod tests {
         // SPEC-2359 US-80: advisory results locate a prior Work by work_id.
         let target = IndexSearchTarget::Work {
             work_id: "work-feature-auth-abc123".to_string(),
+            issue_number: Some(2359),
         };
         let value = serde_json::to_value(&target).unwrap();
         assert_eq!(value["kind"], "work");
         assert_eq!(value["work_id"], "work-feature-auth-abc123");
+        assert_eq!(value["issue_number"], 2359);
         let parsed: IndexSearchTarget = serde_json::from_value(value).unwrap();
         assert_eq!(parsed, target);
     }
@@ -7308,6 +7441,7 @@ mod tests {
                 match_mode: Some(IndexSearchMatchMode::AllTerms),
                 matched_terms: vec!["Board".to_string(), "search".to_string()],
                 missing_terms: Vec::new(),
+                excerpt: None,
                 target: IndexSearchTarget::Board {
                     entry_id: "board-1".to_string(),
                 },
@@ -7321,14 +7455,17 @@ mod tests {
                 match_mode: Some(IndexSearchMatchMode::AllTerms),
                 matched_terms: vec!["Board".to_string()],
                 missing_terms: vec!["search".to_string()],
+                excerpt: None,
                 target: IndexSearchTarget::Board {
                     entry_id: "board-2".to_string(),
                 },
             }],
+            unavailable_scopes: vec!["files".to_string()],
         };
 
         let value = serde_json::to_value(&event).expect("serialize event");
         assert_eq!(value["kind"], "project_index_search_results");
+        assert_eq!(value["unavailable_scopes"][0], "files");
         assert_eq!(value["results"][0]["scope"], "board");
         assert_eq!(value["results"][0]["match_mode"], "all_terms");
         assert_eq!(value["results"][0]["matched_terms"][0], "Board");
@@ -8412,6 +8549,7 @@ mod tests {
             resolved_channel: Some("C-A".to_string()),
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
+            discussion: None,
         };
         let value = serde_json::to_value(&event).expect("serialize");
         assert_eq!(value["kind"], "project_board_config");
