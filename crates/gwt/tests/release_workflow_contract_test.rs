@@ -236,6 +236,44 @@ fn the_release_is_created_only_after_every_build_succeeded() {
     );
 }
 
+/// Issue #9158 / #9159: the lists are made before anything is published, so a
+/// failure stops the release, and they do not hide a missing build.
+#[test]
+fn a_release_lists_its_specs_and_its_shipped_parts() {
+    let workflow = release_workflow();
+    let upload = workflow.split("\n  upload-release:\n").nth(1).unwrap();
+    let order = [
+        "actions/download-artifact@",
+        "node scripts/release_spec_evidence.mjs --tag \"$TAG_NAME\"",
+        "node scripts/release_sbom.mjs --version \"$VERSION\"",
+        "- name: Publish GitHub Release",
+        "No release assets were downloaded",
+        "ASSETS+=(lists/gwt-spec-evidence.json lists/gwt-sbom.cdx.json)",
+        "$(cat spec-notes.txt)",
+        "gh release create",
+    ]
+    .map(|part| {
+        upload
+            .find(part)
+            .unwrap_or_else(|| panic!("missing: {part}"))
+    });
+    assert!(order.is_sorted(), "out of order: {order:?}");
+}
+
+/// The built files are run once before they ship, and must report the version
+/// they were stamped with.
+#[test]
+fn the_built_binaries_report_the_release_version() {
+    let workflow = release_workflow();
+    let build = release_job(&workflow, "build-gwt");
+    let compiled = build.find("run: cargo build --release").unwrap();
+    let checked = build
+        .find("- name: Check the version the binaries report")
+        .expect("build-gwt must run the binaries it built");
+    let packed = build.find("- name: Prepare artifact").unwrap();
+    assert!(compiled < checked && checked < packed);
+}
+
 /// The candidate is built from develop, whose Cargo.toml carries the last
 /// formal version. Every build job must stamp the candidate version, or the
 /// binary reports the old version and never sees the next candidate as newer.
@@ -249,7 +287,7 @@ fn every_build_job_builds_the_candidate_version_or_skips() {
             body.contains("if: needs.create-tag.outputs.tag_name != ''"),
             "{job} must skip when the push publishes no candidate"
         );
-        if job == "build-dmg" {
+        if job != "build-gwt" {
             // Packages the binaries build-gwt stamped; pinned below.
             continue;
         }
@@ -311,6 +349,21 @@ fn the_dmg_job_packages_the_binaries_build_gwt_built() {
             "build-gwt must upload {archive} for the DMG job"
         );
     }
+}
+
+/// The MSI carries the same files as the portable Windows archive.
+#[test]
+fn the_msi_job_packages_the_binaries_build_gwt_built() {
+    let workflow = release_workflow();
+    let msi = release_job(&workflow, "build-msi");
+    assert!(msi.contains("needs: [create-tag, build-gwt]"));
+    assert!(
+        !msi.contains("cargo build"),
+        "build-msi must not compile the binaries a second time"
+    );
+    assert!(msi.contains("name: gwt-windows-x86_64.zip\n"));
+    assert!(release_job(&workflow, "build-gwt").contains("archive_name: gwt-windows-x86_64.zip\n"));
+    assert!(msi.contains("-DestinationPath bin\n") && msi.contains("-bindpath gwt=bin\n"));
 }
 
 /// A candidate closes no report and is not a formal release: the merge guard

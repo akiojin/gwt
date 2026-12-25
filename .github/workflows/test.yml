@@ -224,6 +224,10 @@ jobs:
     # Six slices keep fixture execution serial on each isolated runner.
     strategy:
       fail-fast: false
+      # A release candidate waits an hour for its macOS builds. Three shards at
+      # a time finish well inside that and leave three runners to the pull
+      # requests, which queued up to 12 minutes behind it (2026-12-25).
+      max-parallel: 3
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     concurrency:
@@ -1546,7 +1550,7 @@ jobs:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
       - name: Run verification reporter regressions
-        run: node --test crates/gwt/src/cli/verification_record/headed_e2e_reporter.test.cjs scripts/coverage-summary.test.mjs
+        run: node --test crates/gwt/src/cli/verification_record/headed_e2e_reporter.test.cjs scripts/coverage-summary.test.mjs scripts/measure-startup.test.mjs
       # SPEC #6943 AC-2: the committed React bundle must match a fresh,
       # lockfile-pinned build of crates/gwt/web-react.
       - name: Check React bundle freshness and run React tests

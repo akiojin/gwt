@@ -5369,6 +5369,7 @@ def _publish_generation(
     after_publish=None,
     delta_of: Optional[str] = None,
     issue_membership: Optional[Dict[str, str]] = None,
+    source_is_empty: bool = False,
 ) -> Dict[str, Any]:
     """Atomically publish `staging` as the new active generation (FR-390).
 
@@ -5388,8 +5389,9 @@ def _publish_generation(
     publish is doubly destructive — it promotes the empty generation *and*
     runs the lazy-migration cleanup that drops the legacy in-place store — and
     it emptied `specs` (500 -> 0) and `board` (51 -> 0) in production. A scope
-    that is legitimately empty (no active store yet, or an active store that
-    is already empty) still publishes.
+    that is legitimately empty (no active store yet, an active store that is
+    already empty, or `source_is_empty`: the source was read and holds nothing
+    to index) still publishes.
     """
     gen_root = generations_root(db_path)
     generation_name = f"gen-{int(time.time() * 1000)}-{os.getpid()}"
@@ -5400,7 +5402,7 @@ def _publish_generation(
                 return {"ok": False, "error_code": "INDEX_INCOMPATIBLE", "scope": scope,
                         "error": "unsupported Issue writer contract; existing generation preserved"}
             previous = _read_active_pointer(db_path)
-            if document_count == 0:
+            if document_count == 0 and not source_is_empty:
                 active_documents = _active_store_document_count(db_path, scope)
                 if active_documents:
                     return {
@@ -6674,7 +6676,8 @@ def _cached_issue_source(repo_hash: str, kind: str, load: Callable[[], Any]) -> 
 def _issue_cache_source_snapshot(repo_hash: str) -> Dict[str, Any]:
     def load() -> Dict[str, Any]:
         records = _load_issue_records(repo_hash)
-        return {"fingerprint": _record_source_fingerprint(records), "document_count": len(records)}
+        return {"fingerprint": _record_source_fingerprint(records), "document_count": len(records),
+                "all_closed": _issue_source_is_all_closed(repo_hash, records)}
 
     source = _cached_issue_source(repo_hash, "issues", load)
     refresh_meta = _issue_cache_refresh_meta(repo_hash)
@@ -6684,17 +6687,31 @@ def _issue_cache_source_snapshot(repo_hash: str) -> Dict[str, Any]:
     }
 
 
+def _issue_is_closed(state: Any) -> bool:
+    return str(state or "").strip().casefold() == "closed"
+
+
+def _issue_source_is_all_closed(repo_hash: str, records: Sequence[Dict[str, Any]]) -> bool:
+    """No record is left because every cached Issue is closed, not because the
+    cache is missing or unreadable."""
+    return not records and bool(_load_cached_issue_metadata(repo_hash))
+
+
 def _record_source_fingerprint(records: Sequence[Dict[str, Any]]) -> str:
     raw = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 
 def _load_issue_records(repo_hash: str) -> List[Dict[str, Any]]:
-    """Store ordinary Issues once and SPECs only as full section chunks."""
+    """Store open ordinary Issues once and SPECs only as full section chunks.
+
+    Closed ordinary Issues only ever grow in number and stay out (FR-435). A
+    closed SPEC Issue stays: its vector places its `specs/` file (FR-440).
+    """
     def load() -> List[Dict[str, Any]]:
         records = []
         for issue in _load_cached_issue_documents(repo_hash):
-            if _is_spec_issue(issue["body"]):
+            if _is_spec_issue(issue["body"]) or _issue_is_closed(issue["state"]):
                 continue
             records.append({
                 "id": str(issue["number"]),
@@ -8903,6 +8920,13 @@ def _search_complete_records(
     return sorted(items, key=lambda item: item["distance"])
 
 
+def _closed_issue_numbers(repo_hash: str, scope: str) -> frozenset:
+    if scope != "issues":
+        return frozenset()
+    return frozenset(number for _, number, meta in _load_cached_issue_metadata(repo_hash)
+                     if _issue_is_closed(meta.get("state")))
+
+
 def _query_active_layers(
     db_path: Path,
     scope: str,
@@ -8910,8 +8934,11 @@ def _query_active_layers(
     fetch_n: int,
     query_embedding: Optional[List[float]] = None,
     strict_n: int = 0,
+    closed_issues: frozenset = frozenset(),
 ) -> tuple[List[Dict[str, Any]], int]:
     """Query every active layer and merge by distance. Caller holds a lock.
+
+    `closed_issues` are left out even while the index still trails the cache.
 
     With `strict_n`, records that hold every query term are added even when
     they lie beyond the nearest `fetch_n`, until that many can be shown.
@@ -8931,7 +8958,8 @@ def _query_active_layers(
                 raise ValueError("missing Issue generation member")
             kind = "spec" if scope == "specs" else "issue"
             eligible = {record_id: record for record_id, record in verified.items()
-                        if record["metadata"].get("record_kind") == kind}
+                        if record["metadata"].get("record_kind") == kind
+                        and not (kind == "issue" and record["metadata"].get("number") in closed_issues)}
             if len(eligible) <= fetch_n:
                 items = _search_complete_records(collection, eligible, query, query_embedding)
             else:
@@ -9211,7 +9239,7 @@ def _issue_status_v2(
             repair_required = True
             source_drift = True
 
-    if healthy and document_count == 0:
+    if healthy and document_count == 0 and not source.get("all_closed"):
         reason = "empty_corpus"
         healthy = False
         repair_required = True
@@ -9325,6 +9353,7 @@ def _index_issues_v2_locked(
         source_revision = None
     source = {"fingerprint": _record_source_fingerprint(records),
               "document_count": len(records),
+              "all_closed": _issue_source_is_all_closed(repo_hash, records),
               "cache_refresh_at": _issue_cache_refresh_meta(repo_hash).get("last_full_refresh")}
     fingerprint = source["fingerprint"]
     previous_failure = _read_issue_repair(db_path)
@@ -9353,7 +9382,7 @@ def _index_issues_v2_locked(
                 return {"ok": True, "skipped": True, "scope": "issues",
                         "mode": meta.get("mode", "full"),
                         "ttl_remaining_seconds": int(ttl_minutes * 60 - age)}
-    if not records and not allow_empty:
+    if not records and not allow_empty and not source["all_closed"]:
         return _issue_build_failure(db_path, fingerprint, mode, "EMPTY_CORPUS", 0, 0)
     old_entries = read_manifest(db_path, scope="issues")
     # Reuse only a self-consistent previous generation; source drift is expected.
@@ -9540,6 +9569,7 @@ def _index_issues_v2_locked(
                     **({"source_content_fingerprint": source_content_fingerprint}
                        if source_content_fingerprint is not None else {}),
                     "source_document_count": source["document_count"],
+                    **({"source_all_closed": True} if source["all_closed"] else {}),
                     "source_cache_refresh_at": source.get("cache_refresh_at"),
                 },
             )
@@ -9563,6 +9593,7 @@ def _index_issues_v2_locked(
             document_count=len(records),
             after_publish=_commit_issue_meta,
             issue_membership=members,
+            source_is_empty=source["all_closed"],
         )
         if publication_error is not None:
             raise publication_error
@@ -10228,6 +10259,7 @@ def action_search_v2(
         items, collection_count = _query_active_layers(
             db_path, scope, query, fetch_n,
             strict_n=n_results if match_mode == "all_terms" else 0,
+            closed_issues=_closed_issue_numbers(repo_hash, scope),
         )
     if scope == "specs":
         items = _spec_file_items(project_root, items, query, match_mode)
@@ -10969,6 +11001,7 @@ def _search_scope_collection(
         items, _ = _query_active_layers(
             db_path, scope, query, fetch_n, query_embedding=query_embedding,
             strict_n=n_results if match_mode == "all_terms" else 0,
+            closed_issues=_closed_issue_numbers(repo_hash, scope),
         )
     if scope == "specs":
         items = _spec_file_items(project_root, items, query, match_mode)

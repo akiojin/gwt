@@ -12,9 +12,14 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
     localStorage.setItem("gwt:ui:theme", theme);
     const sent: any[] = [];
     (window as any).__sent = sent;
+    const tool = (name: string, more = {}) => ({ name, sign_in: "terminal", runs_work: true, ...more });
     const checks = [
-      { id: "claude", state: "ready", account: "dev@example.com" },
-      { id: "codex", state: "missing", reason: "not_signed_in" },
+      { id: "claude", state: "ready", account: "dev@example.com",
+        tool: tool("Claude Code", { accounts: ["dev@example.com", "team@example.com"], add_account: "new" }) },
+      { id: "codex", state: "missing", reason: "not_signed_in", tool: tool("Codex") },
+      { id: "hermes", state: "missing", reason: "not_installed", tool: tool("Hermes Agent", { install: {
+        command: "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive",
+        source: "hermesagent.com", also_installs: "Python and Node.js", may_edit_shell_startup: true } }) },
       { id: "github", state: "ready", account: "example-dev" },
       { id: "git", state: "ready", account: "Example", email: "dev@example.com" },
     ];
@@ -88,7 +93,16 @@ test.describe("The first setup in two steps", () => {
     const setup = page.locator("[data-initial-setup]");
     await expect(setup.getByRole("heading", { level: 2, name: "Everything is ready" })).toBeVisible();
     await expect(page.locator(".app-head")).toBeHidden();
+    await expect(setup.getByText("dev@example.com, team@example.com")).toBeVisible();
+    await expect(setup.getByRole("button", { name: "Add account: Claude Code" })).toBeVisible();
     await picture(page, info, "setup-connect");
+    // tools-and-accounts FR-012: what installing does comes before it starts.
+    await setup.getByRole("button", { name: "Install: Hermes Agent" }).click();
+    await expect(setup.getByText(/It also installs Python and Node\.js/)).toBeVisible();
+    await expect(setup.getByRole("button", { name: "Install now: Hermes Agent" })).toBeVisible();
+    await picture(page, info, "setup-install");
+    const installs = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "maintain_supported_agent"));
+    expect(installs).toEqual([]);
     await setup.getByRole("button", { name: "Next" }).click();
     await expect(setup.getByRole("heading", { level: 2 })).toBeFocused();
     await picture(page, info, "setup-crew");
