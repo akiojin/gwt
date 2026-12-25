@@ -1167,16 +1167,6 @@ body {
 
 /* SPEC-2008 FR-034: shared layout primitives. Surface-specific classes
    compose alongside these primitives and only declare deltas. */
-.workspace-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
-}
-
 .workspace-scroll {
   flex: 1;
   min-height: 0;
@@ -1208,23 +1198,6 @@ body {
   content: " ⌟";
   color: var(--color-border-strong);
   font-family: var(--font-mono);
-}
-
-.workspace-toolbar.is-stacked {
-  align-items: flex-start;
-}
-
-.workspace-toolbar-main {
-  min-width: 0;
-  flex: 1;
-  display: grid;
-  gap: 8px;
-}
-
-.workspace-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 /* Where this project's Board is kept. It only says so; nothing here is set. */
@@ -1346,29 +1319,6 @@ body {
 .knowledge-search:focus {
   outline: none;
   border-color: var(--color-focus-ring);
-}
-
-.knowledge-status {
-  display: none;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--color-border);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-}
-
-.knowledge-status.visible {
-  display: block;
-}
-
-.knowledge-status.info {
-  background: color-mix(in oklab, var(--color-accent) 12%, transparent);
-  color: var(--color-accent);
-}
-
-.knowledge-status.error {
-  background: color-mix(in oklab, var(--color-state-blocked) 12%, transparent);
-  color: var(--color-state-blocked);
 }
 
 .knowledge-split {
@@ -1811,7 +1761,6 @@ body {
 }
 
 .knowledge-chip,
-.knowledge-state-chip,
 .knowledge-monitor-chip {
   padding: 4px 8px;
   border-radius: var(--radius-pill);
@@ -1848,22 +1797,6 @@ body {
 .knowledge-chip {
   background: color-mix(in oklab, var(--agent-codex) 18%, transparent);
   color: var(--agent-codex);
-}
-
-.knowledge-state-chip.open {
-  background: color-mix(in oklab, var(--color-state-active) 18%, transparent);
-  color: var(--color-state-active);
-}
-
-.knowledge-state-chip.closed {
-  background: color-mix(in oklab, var(--color-text-muted) 18%, transparent);
-  color: var(--color-text-muted);
-}
-
-.knowledge-state-chip.unavailable,
-.knowledge-state-chip.idle {
-  background: color-mix(in oklab, var(--agent-claude) 18%, transparent);
-  color: var(--agent-claude);
 }
 
 .knowledge-detail-empty,
@@ -2139,13 +2072,6 @@ body {
   flex-wrap: wrap;
 }
 
-.knowledge-label-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
 .knowledge-detail-scroll {
   flex: 1;
   min-height: 0;
@@ -2182,8 +2108,7 @@ body {
   overflow-wrap: anywhere;
 }
 
-.knowledge-section-body.knowledge-markdown-body,
-.kanban-drawer-section-body.knowledge-markdown-body {
+.knowledge-section-body.knowledge-markdown-body {
   white-space: normal;
 }
 
@@ -4272,7 +4197,7 @@ summary.profile-group-title:focus-visible {
   border-radius: var(--radius-md);
   color: var(--color-text);
   background: var(--color-surface-elevated);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--shadow-2);
   font-family: var(--font-body);
   font-size: var(--type-sm);
 }
@@ -4282,7 +4207,7 @@ summary.profile-group-title:focus-visible {
 }
 
 .attachment-progress[data-state="error"] {
-  border-color: var(--color-danger);
+  border-color: var(--color-state-blocked);
 }
 
 .attachment-progress__row {
@@ -4298,6 +4223,12 @@ summary.profile-group-title:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A failure says what to do next, so its message is never cut off. */
+.attachment-progress[data-state="error"] .attachment-progress__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .attachment-progress__track {
@@ -4316,7 +4247,7 @@ summary.profile-group-title:focus-visible {
 }
 
 .attachment-progress[data-state="error"] .attachment-progress__bar {
-  background: var(--color-danger);
+  background: var(--color-state-blocked);
 }
 
 .logs-root { display: flex; flex-direction: column; min-width: 0; container-type: inline-size; }
@@ -4481,6 +4412,10 @@ summary.profile-group-title:focus-visible {
   .logs-process-kind-select,
   .logs-search-input { min-width: 44px; min-height: 44px; }
   .logs-entry-main { min-height: 44px; }
+  /* On a short phone the controls would take the whole screen: the messages
+     keep room for a few lines, and the screen scrolls to reach them. */
+  .logs-root { overflow-y: auto; }
+  .logs-timeline { flex-shrink: 0; min-height: 240px; }
   /* A smaller font makes iOS zoom the page when the field takes focus. */
   .logs-search-input { font-size: var(--type-md); }
 }
@@ -5539,7 +5474,7 @@ summary.profile-group-title:focus-visible {
   padding: 10px 12px;
   border: 1px solid var(--color-border);
   border-radius: 4px;
-  background: var(--color-surface-raised, var(--color-surface));
+  background: var(--color-surface);
 }
 
 .launch-agent-setup__title {
@@ -5561,7 +5496,7 @@ summary.profile-group-title:focus-visible {
   padding: 10px 12px;
   border: 1px solid var(--color-border);
   border-radius: 4px;
-  background: var(--color-surface-raised, var(--color-surface));
+  background: var(--color-surface);
 }
 
 .launch-environment__title,
@@ -5683,7 +5618,7 @@ summary.profile-group-title:focus-visible {
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-mono);
   color: var(--color-text-strong);
-  background: var(--color-surface-raised, var(--color-surface));
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: 4px;
   padding: 8px 10px;
@@ -6532,6 +6467,8 @@ a.gwt-hub__project:hover,
 }
 /* On a phone the detail takes the whole list area; its close button leads back. */
 @container (max-width: 600px) {
+  .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
+  .issue-bridge-root .modal-shell.issue-preview-shell { grid-area: 1 / 1; width: 100%; z-index: 1; }
   .issue-bridge-root[data-view-mode="list"] .modal-shell.issue-preview-shell { width: 100%; }
 }
 /* /Issue #5321 */
@@ -6726,7 +6663,7 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 }
 .project-autonomy__state[data-state="running"] { color: var(--color-state-active); }
 .project-autonomy__state[data-state="stop_pending"] {
-  color: var(--color-state-needs);
+  color: var(--color-state-needs-input);
   white-space: normal;
   overflow-wrap: anywhere;
 }

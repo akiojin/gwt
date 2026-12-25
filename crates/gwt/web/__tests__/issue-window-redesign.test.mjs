@@ -11,11 +11,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
-import { importKnowledgeSurface, openTasksMenu } from "./knowledge-surface-module.mjs";
+import { openTasksMenu } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "t" });
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function entry(number, monitorState, extra = {}) {
   return {
@@ -215,6 +215,21 @@ test("AC-24: + New opens a modal-primitive popover that registers and launches",
     title: "Plain register",
     launch: false,
   });
+
+  surface.applyIssueRegistrationResult({ level: "error", message: "Issue registration failed", issue_number: null });
+  body.querySelector('[data-action="issue-new"]').click();
+  assert.equal(title.value, "Plain register", "a refused registration gives the title back");
+  dialog.querySelector('[data-action="issue-new-register"]').click();
+  surface.applyIssueRegistrationResult({ level: "info", message: "Issue registered", issue_number: 12 });
+  body.querySelector('[data-action="issue-new"]').click();
+  assert.equal(title.value, "", "a registered title is not offered again");
+
+  title.value = "Slow refusal";
+  dialog.querySelector('[data-action="issue-new-register"]').click();
+  body.querySelector('[data-action="issue-new"]').click();
+  assert.equal(title.value, "");
+  surface.applyIssueRegistrationResult({ level: "error", message: "Issue registration failed", issue_number: null });
+  assert.equal(title.value, "Slow refusal", "a refusal that arrives later still gives the title back");
 });
 
 // --- T-034 / AC-24 ---------------------------------------------------------
@@ -477,8 +492,8 @@ test("AC-25: the detail pane renders in FR-023 order ", async (t) => {
 
   const sections = [...pane.querySelectorAll(".issue-detail-body details.knowledge-section")];
   assert.equal(sections.length, 2);
-  assert.equal(sections[0].open, true, "the summary section is expanded");
-  assert.equal(sections[1].open, false, "other sections are folded to their heading");
+  assert.equal(sections[0].hasAttribute("open"), true, "the summary section is expanded");
+  assert.equal(sections[1].hasAttribute("open"), false, "other sections are folded to their heading");
 
   order[3].querySelector('[data-action="move-to-top"]').click();
   assert.deepEqual(sent.at(-1), {

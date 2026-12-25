@@ -18,12 +18,11 @@ import {
   createActiveWorkProjectionModel,
   formatLifecycleStateLabel,
 } from "../issue-other-surface.js";
-import { importKnowledgeSurface } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
-const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "work-row-test" });
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function knowledgeEntry(number, refs = []) {
   return {

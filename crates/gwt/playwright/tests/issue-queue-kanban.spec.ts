@@ -355,16 +355,17 @@ async function titleMetrics(title: Locator) {
   // Re-resolve it instead of accepting zero geometry from the detached node.
   await expect.poll(async () => {
     metrics = await title.evaluate(element => {
-      if (!element.isConnected || element.clientWidth === 0
+      // The title is inline text, which has no client size of its own.
+      const { width, height } = element.getBoundingClientRect();
+      if (!element.isConnected || width === 0
         || getComputedStyle(element).visibility !== "visible") return null;
       const oneLine = element.cloneNode(false) as HTMLElement;
       oneLine.textContent = "M";
-      Object.assign(oneLine.style, { position: "absolute", visibility: "hidden", width: `${element.clientWidth}px`, height: "auto" });
+      Object.assign(oneLine.style, { position: "absolute", visibility: "hidden", width: `${width}px`, height: "auto" });
       element.parentElement!.appendChild(oneLine);
       const lineHeight = oneLine.getBoundingClientRect().height;
       oneLine.remove();
-      return { height: element.getBoundingClientRect().height, lineHeight,
-        fits: element.scrollHeight <= element.clientHeight && element.scrollWidth <= element.clientWidth };
+      return { height, lineHeight, fits: element.scrollHeight <= element.clientHeight && element.scrollWidth <= element.clientWidth };
     });
     return metrics !== null && metrics.height > 0 && metrics.lineHeight > 0;
   }, { message: "the current visible title has measurable geometry" }).toBe(true);
@@ -695,8 +696,9 @@ test("T24 Issues and Settings keep independent hosts, inputs and preview at 1280
   await row(page, 1).locator(".knowledge-row-select").click();
   await expect(root.locator(".knowledge-detail-title")).toHaveText("First backlog issue");
   const search = root.locator(".knowledge-search");
-  await root.locator('[data-action="monitor-settings"]').click();
+  await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
   await expect(settings).toBeVisible();
+  await settings.locator('[data-settings-tab="issues"]').click();
   await expect(settingsTool).toHaveAttribute("aria-current", "page");
   await expect(settings.locator(".issue-bridge-root, .tasks-screen, .knowledge-detail-pane")).toHaveCount(0);
   await expect(settings.locator('[data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
@@ -1226,8 +1228,8 @@ test("a workspace reply during a press keeps the pressed row, and closing the de
   await expect(select).toBeFocused();
 });
 
-// SPEC issue-window-sole-work-surface FR-057..FR-061.
-// SPEC issue-window-sole-work-surface FR-063, FR-064 (AC-058, AC-059).
+// SPEC issue-window-sole-work-surface FR-059..FR-063.
+// SPEC issue-window-sole-work-surface FR-065, FR-066 (AC-060, AC-061).
 test("finished tasks and results are read when they are chosen and fit every width", async ({ page }, info) => {
   await reportPm(page, false);
   const screen = page.locator(".tasks-screen");

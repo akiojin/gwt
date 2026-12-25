@@ -51,6 +51,7 @@ import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { ExecutionEnvironments } from "../surfaces/ExecutionEnvironments.jsx";
 import { AppFooter, AppFooterPm, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs, ProjectScreens } from "../surfaces/AppChrome.jsx";
 import { PmExecutionEnvironments, ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
+import { IssueDetail } from "../surfaces/IssueDetail.jsx";
 import { HomePlaces } from "../surfaces/HomePlaces.jsx";
 import { ProjectAgents } from "../surfaces/ProjectAgents.jsx";
 import { ProjectSpecs } from "../surfaces/ProjectSpecs.jsx";
@@ -88,6 +89,7 @@ const islands = Object.freeze({
   "index-settings": IndexSettings,
   "search-window": SearchWindow,
   "profile-window": ProfileWindow,
+  "issue-detail": IssueDetail,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
   "terminal-text-preview": TerminalTextPreview,

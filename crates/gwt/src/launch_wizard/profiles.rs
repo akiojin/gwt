@@ -40,34 +40,36 @@ pub fn previous_launch_profile_from_sessions(
 pub fn previous_launch_profiles_from_sessions(
     sessions: &[gwt_agent::Session],
 ) -> LaunchWizardPreviousProfiles {
-    let mut latest_by_agent: HashMap<String, gwt_agent::Session> = HashMap::new();
-    let mut default_agent_id = None;
-    let mut latest_session = None::<gwt_agent::Session>;
+    let mut latest_by_agent: HashMap<&str, &gwt_agent::Session> = HashMap::new();
+    let mut latest_session = None::<&gwt_agent::Session>;
 
     for session in sessions {
-        let agent_id = session.agent_id.command().to_string();
+        let agent_id = session.agent_id.command();
         if latest_by_agent
-            .get(&agent_id)
+            .get(agent_id)
             .is_none_or(|existing| launch_profile_session_cmp(session, existing).is_gt())
         {
-            latest_by_agent.insert(agent_id.clone(), session.clone());
+            latest_by_agent.insert(agent_id, session);
         }
         if latest_session
-            .as_ref()
             .is_none_or(|existing| launch_profile_session_cmp(session, existing).is_gt())
         {
-            default_agent_id = Some(agent_id);
-            latest_session = Some(session.clone());
+            latest_session = Some(session);
         }
     }
 
     let by_agent = latest_by_agent
         .into_iter()
-        .map(|(agent_id, session)| (agent_id, previous_profile_from_session(session)))
+        .map(|(agent_id, session)| {
+            (
+                agent_id.to_string(),
+                previous_profile_from_session(session.clone()),
+            )
+        })
         .collect();
 
     LaunchWizardPreviousProfiles {
-        default_agent_id,
+        default_agent_id: latest_session.map(|session| session.agent_id.command().to_string()),
         by_agent,
         repo_local: None,
     }

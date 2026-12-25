@@ -1619,8 +1619,11 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         connection.addEventListener("close", () => {
           if (hubSocket !== connection) return;
-          clearPickerPending();
-          projectChat?.connectionLost();
+          // A clone the page has given up on must not start on the next connection.
+          pendingHubMessages.splice(0, pendingHubMessages.length,
+            ...pendingHubMessages.filter(({ kind }) => kind !== "clone_project_start"));
+          hubConnectionLost();
+            projectChat?.connectionLost();
           if (socket === connection) handleSocketClose();
           if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
           hubReconnectTimer = null;
@@ -2792,7 +2795,8 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         }
         counts.running_inline = Math.min(counts.running_inline, counts.running);
         const activeWorks = activeWorkItemsFromProjection();
-        if (activeWorks.length > 0) counts.branches = activeWorks.length;
+        // Zero is a count too; only an unread list leaves the cell as it is.
+        if (activeWorkProjection) counts.branches = activeWorks.length;
         applyOperatorTelemetryCounts(counts);
       }
 
@@ -3947,13 +3951,12 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         knowledgeDetailRequestMatches,
         renderKnowledgeBridge,
         renderAllKnowledgeBridgeWindows,
-        writeKanbanHideDonePreference,
-        closeKanbanDrawer,
         mountKnowledgeWindow,
         applyKnowledgeReceiveEvent,
         applyIssueMonitorQueueResult,
         applyKnowledgeCacheRevision,
         applyIssueMonitorStatus: applyKnowledgeIssueMonitorStatus,
+        applyIssueRegistrationResult,
         applyRepositoryLabels,
         applyIssueMonitorInbox: applyKnowledgeIssueMonitorInbox,
         applyPmDecisions,
@@ -4034,8 +4037,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           window.location.assign(`${HUB_URL_PATH}?${new URLSearchParams({ project: activeProjectKey() })}`);
         },
         openTheme: number => {
-          projectThemes.openTheme(number);
+          // The screen first: a heading on a hidden one cannot take the focus.
           openSurface("themes");
+          projectThemes.openTheme(number);
         },
         specsForIssue: number => {
           // The first Issue detail of this page asks for the list, once.
@@ -4595,7 +4599,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         applyCloneProjectReceiveEvent,
         applyPickerReceiveEvent,
         applyProjectOpenReceiveEvent,
-        clearPickerPending,
+        hubConnectionLost,
         applyMigrationReceiveEvent,
         handleMigrationModalEscape,
         installProjectShellChrome,
@@ -5202,6 +5206,7 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
                     boardStateMap.get(windowId)?.worksIsland?.unmount();
                     boardStateMap.get(windowId)?.timelineIsland?.unmount();
                     boardStateMap.get(windowId)?.composerIsland?.unmount();
+                    boardStateMap.get(windowId)?.frameIsland?.unmount();
                     boardStateMap.delete(windowId);
                     logStateMap.get(windowId)?.logsIsland?.unmount();
                     logStateMap.delete(windowId);
@@ -5413,6 +5418,9 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         const id = notificationCenter.record({ kind: "issue-monitor", category: event?.notice_category, ...notice, identity: monitorNoticeIdentity(event?.message) });
         announceMonitorNotice(id, notice);
       });
+      issueMonitorNotificationModel.subscribe(event => event, event => {
+        if (event) applyIssueRegistrationResult(event);
+      });
 
       // SPEC-2356 Anshin Addendum (FR-040): the always-on, in-app counterpart.
       const agentAttentionToaster = createAgentAttentionToaster({
@@ -5477,7 +5485,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         renderAgentBackendsPanel,
         renderAgentBackendsPanelInAllSettingsWindows,
         setSettingsStatus,
-        persistKanbanHideDone: writeKanbanHideDonePreference,
       });
 
       const frontendUnits = Object.freeze({
@@ -6142,22 +6149,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
           closeBranchCleanupModal();
         }
       });
-      // SPEC-2017 US-9 — wire the Kanban Drawer close affordances:
-      // the explicit × button and the backdrop click both close the
-      // modal. The Esc handler is registered globally a few blocks
-      // below.
-      const kanbanDrawerCloseButton = document.getElementById(
-        "kanban-drawer-close",
-      );
-      if (kanbanDrawerCloseButton) {
-        kanbanDrawerCloseButton.addEventListener("click", closeKanbanDrawer);
-      }
-      const kanbanDrawerBackdrop = document.getElementById(
-        "kanban-drawer-backdrop",
-      );
-      if (kanbanDrawerBackdrop) {
-        kanbanDrawerBackdrop.addEventListener("click", closeKanbanDrawer);
-      }
       function setWorksHost(host) {
         if (worksHost === host) return;
         worksHost = host;
@@ -6824,14 +6815,6 @@ import { createAgentActivityModel, createAgentRosterModel, createMemberTuningMod
         // SPEC #3206 — Esc leaves the Notifications screen.
         if (notificationCenter.isOpen()) {
           notificationCenter.close();
-          event.preventDefault();
-          return;
-        }
-        // SPEC-2017 US-9 — Esc dismisses the Kanban Drawer. Checked
-        // through the shared modal Escape path.
-        const kanbanDrawer = document.getElementById("kanban-drawer");
-        if (kanbanDrawer && kanbanDrawer.dataset.open === "true") {
-          closeKanbanDrawer();
           event.preventDefault();
           return;
         }

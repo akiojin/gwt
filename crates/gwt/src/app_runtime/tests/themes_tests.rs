@@ -130,7 +130,7 @@ fn themes_screen_reads_themes_and_what_was_completed_today() {
     assert_eq!(themes[0]["issues"][1]["state"], "closed");
 }
 
-// issue-window-sole-work-surface FR-063: the records are read when asked, off
+// issue-window-sole-work-surface FR-065: the records are read when asked, off
 // the event loop, and the titles come from the project's Issue cache.
 #[test]
 fn finished_work_is_read_from_the_records_with_its_titles() {

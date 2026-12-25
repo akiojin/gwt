@@ -1105,7 +1105,7 @@ test("Knowledge list completions retain shared rendering and reject receiver byp
     assert.deepEqual(findings, []);
   }
   for (const bypass of ['document.body.textContent = event.kind;',
-    'renderKnowledgeBoardView(event.id, windowMap.get(event.id), knowledgeBridgeStateMap.get(event.id));']) {
+    'renderIssueSplitPair(event.id, knowledgeBridgeStateMap.get(event.id), event.entries[0]);']) {
     const mutated = source.replace('case "knowledge_entries": {', `case "knowledge_entries": { ${bypass}`);
     assert.notEqual(mutated, source);
     assert.ok(local(mutated).some(finding => finding.kind.startsWith('dom-')));

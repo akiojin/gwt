@@ -648,6 +648,34 @@ async fn a_forged_moved_or_repeated_offer_is_never_answered() {
     );
 }
 
+/// A phone may lose its first connection as soon as it is paired. GitHub sends
+/// an unchanged mailbox only once, so the offer must survive that one look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offer_left_while_pairing_ends_is_answered_afterwards() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let mut phone = Phone::new(stage.code().await);
+    let mut line = stage.dial(&phone).await.unwrap();
+    let request_id = line.prove_pairing(&phone).await;
+    stage.pairing("waiting").await;
+    stage
+        .pc
+        .panel(json!({"action": "approve", "request_id": request_id}))
+        .unwrap();
+    let paired = line.next("paired").await.unwrap();
+    phone.device_id = paired["device_id"].as_str().map(str::to_owned);
+    // The code is spent and its connection not over yet.
+    let again = Line::prepare().await;
+    let offer = phone.offer(&again.offer, again.connection_id, unix_now());
+    stage.write_offer(&phone.code, &offer).await.unwrap();
+    let seen = stage.list_calls();
+    wait_for(|| stage.list_calls() > seen + 2).await;
+    assert!(stage.answered(&phone.code, again.connection_id).is_none());
+    line.authenticate(&phone).await;
+    let answer = stage.answer(&phone.code, again.connection_id).await;
+    phone.verify(&answer.unwrap(), &again);
+}
+
 async fn wait_for(met: impl Fn() -> bool) {
     // test-hygiene: allow-wall-clock-deadline Hang guard only; the awaited condition ends the loop.
     let deadline = Instant::now() + PATIENCE;

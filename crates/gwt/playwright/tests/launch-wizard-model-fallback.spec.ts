@@ -144,6 +144,28 @@ test.describe("Launch Wizard — retired model fallback notice", () => {
     expect(browserErrors).toEqual([]);
   });
 
+  test("names a saved model that is no longer offered instead of showing the first one", async ({ page }, testInfo) => {
+    const browserErrors = collectBrowserErrors(page);
+    await installEmbeddedRoutes(page);
+    await installWorkspaceFixture(page);
+    await page.goto(APP_URL);
+    await keepLaunchWizardModalVisible(page);
+    await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
+
+    await injectWizard(page, { ...CODEX_WIZARD, model_fallback_notice: null, selected_model: "gpt-5.4-mini" });
+    const modal = page.locator("#wizard-modal");
+    const model = modal.getByRole("combobox", { name: "Model", exact: true });
+    await expect(model).toHaveValue("gpt-5.4-mini");
+    await expect(model.locator("option:checked")).toHaveText("gpt-5.4-mini · unavailable");
+    await testInfo.attach(`model-not-available-${testInfo.project.name}`, {
+      body: await modal.screenshot(), contentType: "image/png",
+    });
+    await model.selectOption("gpt-6-sol");
+    await expect.poll(() => page.evaluate(() => sentWizardActions()))
+      .toContainEqual({ kind: "set_model", model: "gpt-6-sol" });
+    expect(browserErrors).toEqual([]);
+  });
+
   test("renders nothing extra when no model was dropped", async ({ page }) => {
     const browserErrors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);

@@ -535,18 +535,14 @@ test.describe("Home conversation with the Project Manager", () => {
     const link = home.getByRole("link", { name: "View all decisions" });
     await expect(link).toBeInViewport();
     await link.click();
-    await expect(home.getByRole("heading", { name: "Decisions" })).toBeVisible();
-    await expect(home.locator("[data-home-topic]")).toHaveCount(3);
-    await expect(waiting).toHaveCount(3);
-    await expect(waiting.first()).toContainText("Alpha");
-    await expect(waiting.first().locator(".gwt-home__chip--waiting")).toBeInViewport();
-    await expect(waiting.last()).toContainText("Beta");
+    await expect(home.getByRole("heading", { name: "Needs you", exact: true })).toBeVisible();
+    const cards = home.locator("[data-home-topic]");
+    await expect(cards).toHaveCount(3);
+    await expect(cards.filter({ hasText: "Alpha" }).first()).toBeInViewport();
+    await expect(cards.filter({ hasText: "Beta" }).first()).toBeVisible();
     await expect(link).toHaveCount(0);
     expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath("decisions.png") });
-    await waiting.last().locator("[data-home-defer]").click();
-    await expect(waiting.last()).toContainText("Kept waiting");
-    await expect(waiting).toHaveCount(3);
   });
 
   test("AC-2: an answer from the PM's message reaches its project and settles the topic", async ({ page }, testInfo) => {
@@ -606,6 +602,26 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(dialog).toHaveCount(0);
     await expect(resolved.locator("details")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("home-answered.png"), fullPage: true });
+    expect(errors).toEqual([]);
+  });
+
+  test("a decision is answered in words while the project's PM is stopped", async ({ page }, info) => {
+    const errors = collectBrowserErrors(page);
+    await openHome(page, themeOf(info.project.name), { ...twoProjects,
+      conversation: twoProjects.conversation.map(project => ({ ...project, pm_available: project.project_key !== alpha.project_key })) });
+    const home = page.locator("[data-home]");
+    const topics = home.locator(".gwt-home__timeline > [data-home-topic]");
+    await topics.filter({ hasText: "Approve the plan for the refresh?" }).getByRole("button", { name: "Reply to this topic" }).click();
+    await home.getByRole("textbox", { name: "Message to the Project Manager" }).fill("Start it on Monday");
+    await expect(home.locator(".gwt-home__composer-status")).not.toContainText("No Project Manager");
+    await expect(home.locator("[data-home-send]")).toBeEnabled();
+    await page.screenshot({ path: info.outputPath("home-answer-pm-stopped.png") });
+    await home.locator("[data-home-send]").click();
+    await expect(topics).toHaveCount(2);
+    const sent = await page.evaluate(() => (window as any).__homeSent);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ kind: "home_answer_decision", project_key: alpha.project_key,
+      decision_id: "d-old", answer: "Start it on Monday" });
     expect(errors).toEqual([]);
   });
 

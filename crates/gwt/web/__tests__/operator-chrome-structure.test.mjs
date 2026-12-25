@@ -308,7 +308,7 @@ test("SPEC #5016 AC-HS1: Status Strip renders the server summary, never a census
   ];
   let summary = { running: 4, block: 3, idle: 2, error: 1 };
   let counts, activeWorks = [{ active_agents: 9 }];
-  const dependencies = { window: { __operatorShell: { applyTelemetryCounts() {} } },
+  const dependencies = { activeWorkProjection: {}, window: { __operatorShell: { applyTelemetryCounts() {} } },
     agentActivityModel: { read: () => activity },
     windowCatalogModel: { read: () => ({ catalog: { appState: { tabs: [
       { id: "active", project_key: "this-project", workspace: { windows } },
@@ -333,7 +333,10 @@ test("SPEC #5016 AC-HS1: Status Strip renders the server summary, never a census
   activity = { count: null, agents: [] }; recompute();
   assert.equal(counts.waiting, 1, "an unavailable census does not hide the server summary");
   activeWorks = []; recompute();
-  assert.equal(Object.hasOwn(counts, "branches"), false, "catalog refresh preserves independent branch inventory");
+  assert.equal(counts.branches, 0, "the last finished work leaves no old number behind");
+  Function(...Object.keys(dependencies), extractFunctionBody(appSource, "recomputeOperatorTelemetry"))(
+    ...Object.values({ ...dependencies, activeWorkProjection: null }));
+  assert.equal(Object.hasOwn(counts, "branches"), false, "before the work list is read, the count stays unknown");
   assert.doesNotMatch(extractFunctionBody(appSource, "recomputeOperatorTelemetry"), /counts\[state\]\s*\+=/,
     "the strip must not count agent states itself");
 });
@@ -2139,42 +2142,12 @@ test("Launch wizard renders start methods as direct actions", () => {
 });
 
 test("Selected list rows mark active item with aria-current", () => {
-  // Same pattern as project tabs (PR #2455): list-style buttons with a
-  // selected state need aria-current to announce which row is active.
-  // Coverage: knowledge-row, profile-row, logs-entry.
-  // The set/remove pair is required so a previously-selected row
-  // doesn't retain the marker after the user picks a different row.
-  for (const desc of [
-    "knowledge",
-    "profile",
-    "logs entry",
-  ]) {
-    // Each list iterates over its rows and conditionally sets
-    // aria-current="true" on the selected one. We assert both the
-    // setAttribute and removeAttribute calls exist somewhere in app.js.
-    // The descriptive label is just for the failure message.
+  // A list of buttons with a selected one says which it is, and only that one
+  // carries the mark: React drops the attribute when the value is undefined.
+  for (const surface of ["TasksScreen", "FinishedWork", "ProfileWindow", "RepositoryScreen", "ProjectSpecs"]) {
+    const source = readFileSync(resolve(here, `../../web-react/src/surfaces/${surface}.jsx`), "utf8");
+    assert.match(source, /aria-current=\{[^}]*\? "true" : undefined\}/, surface);
   }
-  // Count occurrences: knowledge split pairs, profile, logs, file-tree, plus the
-  // project-tabs case from PR #2455. SPEC-3064 Phase 3 (E6): per-window
-  // surfaces extracted from app.js count too.
-  const rowSurfacesSource = [
-    appAndProjectTabsSource,
-    boardLogsSurfaceSource,
-    knowledgeKanbanSurfaceSource,
-    profileWindowSource,
-  ].join("\n");
-  const setMatches =
-    rowSurfacesSource.match(/setAttribute\("aria-current",\s*"(true|page)"\)/g) || [];
-  const removeMatches =
-    rowSurfacesSource.match(/removeAttribute\("aria-current"\)/g) || [];
-  assert.ok(
-    setMatches.length >= 4,
-    `expected >= 4 aria-current set calls (project tab + 3 row types; the Tasks rows are React), got ${setMatches.length}`,
-  );
-  assert.ok(
-    removeMatches.length >= 3,
-    `expected >= 3 aria-current remove calls (the environment set list is rebuilt instead), got ${removeMatches.length}`,
-  );
 });
 
 
@@ -4192,4 +4165,12 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);
   }
   assert.match(document.getElementById("op-strip-issue-monitor").getAttribute("title"), /starts agents on queued Issues automatically/);
+});
+
+test("a failed attachment's message wraps instead of being cut off", () => {
+  const rule = inlineStyle.match(
+    /\.attachment-progress\[data-state="error"\] \.attachment-progress__label \{([^}]*)\}/,
+  )?.[1] || "";
+  assert.match(rule, /white-space:\s*normal/);
+  assert.match(rule, /overflow-wrap:\s*anywhere/);
 });

@@ -12,12 +12,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createAgentActivityModel } from "../agent-activity-model.js";
-import { importKnowledgeSurface } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
-const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "preview-test" });
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function knowledgeEntry(number) {
   return {
@@ -78,6 +77,7 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
   const windowized = [];
   const stateSince = new Map();
   let windows = [issueWindow, ...workspaceWindows];
+  let monitorOpen = false;
   const activity = createAgentActivityModel("fixture");
   activity.applyAgentActivitySnapshot({ project_key: "fixture", host_id: "host", observed_at: new Date().toISOString(),
     agents: workspaceWindows.map(target => ({ window_id: target.id, session_id: target.session_id ?? `session-${target.id}`,
@@ -102,6 +102,7 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
     focusOrSpawnPreset() {},
     openIssueLaunchWizard() {},
     launchPending: {},
+    isAgentsSurfaceMounted: () => monitorOpen,
     createTerminalRuntime: (id, root, options) => {
       terminalMounts.push({ id, root, options });
       return { id };
@@ -128,6 +129,7 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
     window,
     windowized,
     stateSince,
+    setMonitorOpen: (open) => { monitorOpen = open; surface.renderKnowledgeBridge("win-1"); },
     setWindows: (next) => {
       windows = [issueWindow, ...next];
     },
@@ -270,7 +272,8 @@ test("Issue #5396: list reloads and identical details retain the preview DOM", a
   fixture.surface.applyKnowledgeReceiveEvent({ ...completion,
     detail: { ...completion.detail, sections: [{ title: "Description", body: "Changed body" }] },
   });
-  assert.ok(pane.querySelector(".knowledge-section") !== section, "changed content still renders");
+  assert.match(pane.querySelector(".knowledge-section-body").textContent, /Changed body/, "changed content still renders");
+  assert.equal(section.open, false, "and it stays folded, as the person left it");
   const error = { kind: "knowledge_error", id: request.id, knowledge_kind: "issue",
     request_id: request.request_id, message: "Detail unavailable" };
   fixture.surface.applyKnowledgeReceiveEvent(error);
@@ -504,4 +507,28 @@ test("queue output explains queued and completed issues without agents", async (
 test("the hidden preview gives the Issues list the full width", () => {
   const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
   assert.match(css, /\[data-preview-hidden="true"\] \.issue-list-shell\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
+});
+
+test("the preview takes the terminal back once the Monitor that borrowed it is closed", async t => {
+  const { body, load, surface, terminalMounts, setMonitorOpen } = await makeFixture({ workspaceWindows: [previewWindow("agent-1", 3671)] });
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  applyEntries(surface, load, [knowledgeEntry(3671)], 3671);
+  body.querySelector('[data-issue-detail-view="output"]').click();
+  assert.equal(terminalMounts.length, 1);
+  setMonitorOpen(true);
+  surface.renderKnowledgeBridge("win-1");
+  assert.equal(terminalMounts.length, 1, "an open Monitor keeps the terminal");
+  setMonitorOpen(false);
+  assert.equal(terminalMounts.length, 2);
+  assert.equal(terminalMounts[1].root, body.querySelector(".issue-preview .terminal-root"));
+  surface.renderKnowledgeBridge("win-1");
+  assert.equal(terminalMounts.length, 2, "and it is not taken again on every update");
+});
+
+test("a first load that takes long says so in the list", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { body, surface } = await makeFixture();
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  t.mock.timers.tick(5_000);
+  assert.match(body.querySelector('.tasks-screen > .task-note[role="status"]').textContent, /taking longer than usual/);
 });

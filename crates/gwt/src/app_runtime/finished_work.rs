@@ -1,5 +1,5 @@
 //! What finished in a project and how, for the Tasks screen
-//! (issue-window-sole-work-surface FR-063, FR-064). The records are read only
+//! (issue-window-sole-work-surface FR-065, FR-066). The records are read only
 //! when the screen asks, off the event loop.
 
 use super::*;

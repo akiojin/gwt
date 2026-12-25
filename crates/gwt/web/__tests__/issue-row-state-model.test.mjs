@@ -17,14 +17,14 @@ import {
   attentionForWorkspace,
   formatLifecycleStateLabel,
 } from "../issue-other-surface.js";
-import { importKnowledgeSurface, openTasksMenu } from "./knowledge-surface-module.mjs";
+import { openTasksMenu } from "./knowledge-surface-module.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
 const tokensCss = readFileSync(resolve(here, "../styles/tokens.css"), "utf8");
 const typographyCss = readFileSync(resolve(here, "../styles/typography.css"), "utf8");
 
-const importSurfaceModule = () => importKnowledgeSurface(new URL("../knowledge-kanban-surface.js", import.meta.url), { operationId: "row-test" });
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 test("pending SessionStart diagnosis uses the existing row reason without changing launch state", async () => {
   const { issueRowStateModel } = await importSurfaceModule();

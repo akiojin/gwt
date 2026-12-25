@@ -268,7 +268,16 @@ test("clone progress batches frames while drafts and modal actions stay synchron
   nextQuery.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
   assert.equal(dialogEl.querySelector('.clone-project-search-row button').disabled, false, 'clearing the query settles the lost search');
   dialogEl.querySelector('.clone-project-search-row button').click();
+  controller.applyCloneProjectReceiveEvent({ kind: 'clone_project_progress', message: 'Receiving objects' });
   controller.closeCloneProjectModal();
+  flush();
+  assert.equal(modalEl.classList.contains('open'), true, 'a running clone keeps its window');
+  controller.hubConnectionLost();
+  flush();
+  assert.match(dialogEl.textContent, /Connection lost while cloning/);
+  controller.closeCloneProjectModal();
+  flush();
+  assert.equal(modalEl.classList.contains('open'), false, 'a clone whose answer was lost can be closed');
   const closedSends = sent.length;
   controller.resyncCloneProjectSearch();
   assert.equal(sent.length, closedSends, 'closed search is not replayed');
