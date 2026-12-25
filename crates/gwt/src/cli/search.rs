@@ -132,6 +132,7 @@ pub fn run<E: CliEnv>(
         // No watcher exists on the CLI path: the search state machine joins
         // the coordinated repair and waits before failing (Phase 70 FR-388).
         true,
+        crate::index_search::RepairHost::DetachedWorker,
     ) {
         Ok(outcome) => outcome,
         Err(crate::index_search::IndexSearchAttemptError::Public(
@@ -903,11 +904,49 @@ mod tests {
         let missing_payload = r#"{"ok": true, "scopes": {"issues": {"state": "missing"}}}"#;
         let _missing_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_PAYLOAD", missing_payload);
         let mut out = String::new();
-        let mut not_ready = command;
+        let mut not_ready = command.clone();
         not_ready.json = true;
         let code = run(&mut env, not_ready, &mut out).expect("not-ready returns typed exit");
         assert_eq!(code, 75, "{out}");
         assert!(out.contains("INDEX_NOT_READY"), "{out}");
+
+        // The rebuild outlives this process, so it goes to a worker, once.
+        let missing_payload = r#"{"ok": true, "scopes": {"board": {"state": "missing"}}}"#;
+        let _missing_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_PAYLOAD", missing_payload);
+        for _ in 0..2 {
+            let mut out = String::new();
+            let mut not_ready = command.clone();
+            not_ready.scopes = vec![IndexSearchScope::Board];
+            not_ready.json = true;
+            assert_eq!(run(&mut env, not_ready, &mut out).expect("typed exit"), 75);
+            assert!(out.contains("\"rebuilding_scopes\":[\"board\"]"), "{out}");
+        }
+        let handed_over =
+            crate::cli::index::DETACHED_OPERATIONS.with(|operations| operations.take());
+        let [(marker, envelope)] = handed_over
+            .iter()
+            .filter(|(marker, _)| marker.ends_with("=board"))
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("one worker for two searches: {handed_over:?}");
+        };
+        assert!(envelope.contains("index.rebuild"), "{envelope}");
+        let ran = |action: &str| {
+            std::fs::read_to_string(&runner_log)
+                .unwrap_or_default()
+                .lines()
+                .any(|line| line.contains(action) && line.contains("--qos background"))
+        };
+        assert!(!ran("--action index-board"), "this process must not rebuild");
+        let (key, value) = marker.split_once('=').expect("worker marker");
+        let _worker = ScopedEnvOverride::set(key, value);
+        let mut out = String::new();
+        let rebuild = crate::cli::index::IndexCommand::Rebuild {
+            scope: crate::cli::index::IndexScope::Board,
+        };
+        let code = crate::cli::index::run(&mut env, rebuild, &mut out).expect("worker runs");
+        assert_eq!(code, 0, "{out}");
+        assert!(ran("--action index-board"), "the worker runs the rebuild");
 
         // The stale refresh queued in the background must actually run the
         // issues rebuild (single-flight against the fake runner) before the

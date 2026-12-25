@@ -35,6 +35,11 @@ const REPAIR_COLLECTION: &str = "issues";
 /// both halves of one repair name the same job.
 const REPAIR_JOB_ID_ENV: &str = "GWT_INDEX_REPAIR_JOB_ID";
 
+/// Marks an `index.rebuild` that a one-shot `search` handed over, as
+/// `<scope>` or `<scope>@<worktree hash>`. It runs as the background repair
+/// that search would have run itself, not as a manual rebuild.
+const SEARCH_REPAIR_ENV: &str = "GWT_INDEX_SEARCH_REPAIR";
+
 /// SPEC-1942 command model for `index.*` JSON operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IndexCommand {
@@ -134,13 +139,28 @@ pub fn run<E: CliEnv>(
         IndexCommand::Repair { wait } => run_repair(env, wait, out),
         IndexCommand::Cancel => {
             let context = resolve_index_context(env.repo_path())?;
+            let repo_hash = context.repo_hash.as_str();
             let scope_dir = gwt_core::index::paths::gwt_index_root()
-                .join(context.repo_hash.as_str())
+                .join(repo_hash)
                 .join("issues");
+            // The request also stops later rebuilds until `index.repair`, so
+            // it is recorded only when there is a rebuild to stop.
+            if !crate::index_status_projection::issue_build_is_active(&scope_dir)
+                && !crate::index_worker::rebuild_job_is_live(
+                    repo_hash,
+                    crate::index_worker::IndexRebuildScope::Issues,
+                    None,
+                )
+            {
+                out.push_str("issues: no rebuild is running; nothing was cancelled\n");
+                return Ok(0);
+            }
             std::fs::create_dir_all(&scope_dir)
                 .and_then(|()| std::fs::write(scope_dir.join("cancel-requested"), b""))
                 .map_err(|err| SpecOpsError::from(ApiError::Unexpected(err.to_string())))?;
-            out.push_str("issues: cancellation requested\n");
+            out.push_str(
+                "issues: cancellation requested; rebuilds stay stopped until index.repair\n",
+            );
             Ok(0)
         }
     }
@@ -179,6 +199,17 @@ fn run_rebuild<E: CliEnv>(
     repair: bool,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
+    if let Some(target) = gwt_core::env::var(SEARCH_REPAIR_ENV).ok() {
+        return Ok(
+            match crate::index_search::run_handed_over_repair(env.repo_path(), &target) {
+                Ok(()) => 0,
+                Err(error) => {
+                    out.push_str(&format!("{target}: error\n{error}\n"));
+                    1
+                }
+            },
+        );
+    }
     let context = resolve_index_context(env.repo_path())?;
     let report = gwt_core::runtime::ensure_project_index_runtime().map_err(runtime_error)?;
     out.push_str(&format!(
@@ -358,13 +389,71 @@ fn probe_repair_status(context: &IndexContext) -> Result<serde_json::Value, Stri
 /// job — admission, heavy lease, the ten-minute runner — runs there instead of
 /// holding the caller's process silent for its entire duration (Issue #4435).
 fn submit_detached_repair(context: &IndexContext, job: &str) -> Result<(), String> {
+    spawn_detached_operation(
+        &context.project_root,
+        (REPAIR_JOB_ID_ENV, job),
+        r#"{"schema_version":1,"operation":"index.repair","params":{"scope":"issues","wait":true}}"#,
+    )
+}
+
+/// Hand a rebuild that a one-shot search needs to a detached copy of this
+/// binary, because the search exits before its own threads could finish it.
+pub(crate) fn submit_detached_rebuild(
+    project_root: &std::path::Path,
+    scope: &str,
+    worktree_hash: Option<&str>,
+) -> Result<(), String> {
+    let target = match worktree_hash {
+        Some(hash) => format!("{scope}@{hash}"),
+        None => scope.to_string(),
+    };
+    let envelope = serde_json::json!({
+        "schema_version": 1,
+        "operation": "index.rebuild",
+        "params": {"scope": scope},
+    });
+    spawn_detached_operation(
+        project_root,
+        (SEARCH_REPAIR_ENV, &target),
+        &envelope.to_string(),
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The current executable is the test binary here, so tests record what
+    /// would have been started.
+    pub(crate) static DETACHED_OPERATIONS: std::cell::RefCell<Vec<(String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn spawn_detached_operation(
+    _project_root: &std::path::Path,
+    (key, value): (&str, &str),
+    envelope: &str,
+) -> Result<(), String> {
+    DETACHED_OPERATIONS.with(|operations| {
+        operations
+            .borrow_mut()
+            .push((format!("{key}={value}"), envelope.to_string()))
+    });
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn spawn_detached_operation(
+    project_root: &std::path::Path,
+    (key, value): (&str, &str),
+    envelope: &str,
+) -> Result<(), String> {
     use std::io::Write as _;
     use std::process::Stdio;
 
     let exe = std::env::current_exe().map_err(|err| format!("current executable: {err}"))?;
     let mut child = gwt_core::process::hidden_command(exe)
-        .current_dir(&context.project_root)
-        .env(REPAIR_JOB_ID_ENV, job)
+        .current_dir(project_root)
+        .env(key, value)
         .stdin(Stdio::piped())
         // The worker outlives this process; inheriting the caller's pipes
         // would keep them open and make a capturing caller block on a job it
@@ -378,9 +467,7 @@ fn submit_detached_repair(context: &IndexContext, job: &str) -> Result<(), Strin
         .take()
         .ok_or_else(|| "the repair worker exposed no stdin".to_string())?;
     stdin
-        .write_all(
-            br#"{"schema_version":1,"operation":"index.repair","params":{"scope":"issues","wait":true}}"#,
-        )
+        .write_all(envelope.as_bytes())
         .map_err(|err| format!("could not hand the envelope to the repair worker: {err}"))?;
     Ok(())
 }
@@ -453,20 +540,43 @@ mod tests {
         let context = resolve_index_context(&repo).unwrap();
         let mut env = crate::cli::env::TestEnv::new(tmp.path().join("cache"));
         env.repo_path = repo;
-        let mut out = String::new();
-        assert_eq!(
-            run(
-                &mut env,
-                parse(&s(&["cancel", "--scope", "issues"])).unwrap(),
-                &mut out
-            )
-            .unwrap(),
-            0
-        );
-        assert!(gwt_core::index::paths::gwt_index_root()
+        let issues = gwt_core::index::paths::gwt_index_root()
             .join(context.repo_hash.as_str())
-            .join("issues/cancel-requested")
-            .exists());
+            .join("issues");
+        let marker = issues.join("cancel-requested");
+        let mut cancel = || {
+            let mut out = String::new();
+            let command = parse(&s(&["cancel", "--scope", "issues"])).unwrap();
+            assert_eq!(run(&mut env, command, &mut out).unwrap(), 0);
+            out
+        };
+
+        // With nothing to stop, the request must not stop later rebuilds.
+        assert!(cancel().contains("no rebuild is running"));
+        assert!(!marker.exists());
+
+        // A rebuild that still waits for its turn holds only the job.
+        let coordinator = gwt_core::index_coordinator::IndexCoordinator::open_default().unwrap();
+        let job = coordinator
+            .request_job(
+                &gwt_core::index_coordinator::TargetKey::repo_shared(
+                    context.repo_hash.as_str(),
+                    "issues",
+                ),
+                gwt_core::index_coordinator::JobPriority::Background,
+                std::time::Duration::from_secs(5),
+            )
+            .unwrap();
+        assert!(cancel().contains("until index.repair"));
+        assert!(marker.exists());
+        drop(job);
+
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir_all(issues.join("build")).unwrap();
+        let build = std::fs::File::create(issues.join("build/.lock")).unwrap();
+        fs2::FileExt::lock_exclusive(&build).unwrap();
+        cancel();
+        assert!(marker.exists());
         assert!(!context.python.exists());
     }
 

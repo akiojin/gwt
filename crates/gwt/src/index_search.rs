@@ -287,8 +287,19 @@ pub fn search_project_index(
         selected_worktree_hash,
         match_mode,
         auto_build,
+        RepairHost::ThisProcess,
     )
     .map_err(IndexSearchAttemptError::into_public)
+}
+
+/// Where a search runs the rebuild of a missing or damaged scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepairHost {
+    /// On a thread of a process that stays.
+    ThisProcess,
+    /// In a detached worker: `search` exits once it has answered, and a
+    /// rebuild on its own thread would end with it.
+    DetachedWorker,
 }
 
 pub(crate) fn search_project_index_attempt(
@@ -298,6 +309,7 @@ pub(crate) fn search_project_index_attempt(
     selected_worktree_hash: Option<&str>,
     match_mode: IndexSearchMatchMode,
     auto_build: bool,
+    repair_host: RepairHost,
 ) -> Result<ProjectIndexSearchOutcome, IndexSearchAttemptError> {
     let query = query.trim();
     if query.is_empty() {
@@ -430,7 +442,7 @@ pub(crate) fn search_project_index_attempt(
         // (GUI, watcher owns builds) the typed retryable error returns
         // promptly while the repair proceeds in the background.
         let mut rebuilding =
-            queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref());
+            queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref(), repair_host);
         if !auto_build {
             return Err(not_ready_error(&broken, 0, &rebuilding).into());
         }
@@ -496,7 +508,8 @@ pub(crate) fn search_project_index_attempt(
                 }
                 Err(error) => return Err(error),
             }
-            rebuilding = queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref());
+            rebuilding =
+                queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref(), repair_host);
         }
     }
     let payload = payload.ok_or_else(|| {
@@ -513,7 +526,12 @@ pub(crate) fn search_project_index_attempt(
         .map(|scope| (scope.scope.clone(), scope.reason.clone()))
         .collect();
     if !repairable.is_empty() {
-        let _ = queue_scope_rebuilds(project_root, &repairable, worktree_hash_arg.as_deref());
+        let _ = queue_scope_rebuilds(
+            project_root,
+            &repairable,
+            worktree_hash_arg.as_deref(),
+            repair_host,
+        );
     }
 
     // FR-387 stale-while-revalidate: verified results return immediately;
@@ -538,7 +556,14 @@ pub(crate) fn search_project_index_attempt(
             .iter()
             .map(|scope| (scope.clone(), "stale".to_string()))
             .collect();
-        let _ = queue_scope_rebuilds(project_root, &stale_pairs, worktree_hash_arg.as_deref());
+        // Every Issue write makes `issues` stale, so a stale scope starts no
+        // worker of its own; the running gwt polls the same sources.
+        let _ = queue_scope_rebuilds(
+            project_root,
+            &stale_pairs,
+            worktree_hash_arg.as_deref(),
+            RepairHost::ThisProcess,
+        );
         true
     };
 
@@ -992,6 +1017,7 @@ fn queue_scope_rebuilds(
     project_root: &Path,
     scopes: &[(String, String)],
     worktree_hash: Option<&str>,
+    host: RepairHost,
 ) -> Vec<String> {
     let mut rebuilding = Vec::new();
     let repair_repo_root = crate::index_worker::resolve_project_index_repo_root(project_root)
@@ -1021,6 +1047,12 @@ fn queue_scope_rebuilds(
             scope: scope_label.clone(),
             worktree_hash: worktree.clone(),
         };
+        if host == RepairHost::DetachedWorker
+            && hand_over_repair(&project_root, &key, rebuild_scope)
+        {
+            rebuilding.push(scope_label);
+            continue;
+        }
         let job_label = scope_label.clone();
         let spawned = spawn_tracked_repair_with(
             key.clone(),
@@ -1052,6 +1084,54 @@ fn queue_scope_rebuilds(
         }
     }
     rebuilding
+}
+
+static HANDED_OVER_REPAIRS: OnceLock<Mutex<HashSet<RepairKey>>> = OnceLock::new();
+
+/// Leave one rebuild to a detached worker. A rebuild that is already running
+/// anywhere on the host is not started twice, so repeated searches cannot pile
+/// up workers. `false` when no worker could be started.
+fn hand_over_repair(
+    project_root: &Path,
+    key: &RepairKey,
+    scope: crate::index_worker::IndexRebuildScope,
+) -> bool {
+    let mut handed_over = HANDED_OVER_REPAIRS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let worktree_hash = key.worktree_hash.as_deref();
+    if handed_over.contains(key)
+        || crate::index_worker::detect_repo_hash(&key.repo_root).is_some_and(|repo_hash| {
+            crate::index_worker::rebuild_job_is_live(repo_hash.as_str(), scope, worktree_hash)
+        })
+    {
+        return true;
+    }
+    match crate::cli::index::submit_detached_rebuild(project_root, &key.scope, worktree_hash) {
+        Ok(()) => {
+            handed_over.insert(key.clone());
+            true
+        }
+        Err(error) => {
+            tracing::warn!(target: "gwt::index", scope = %key.scope, %error,
+                "search repair worker could not start; repairing in this process");
+            false
+        }
+    }
+}
+
+/// The worker side of [`hand_over_repair`]: `<scope>` or `<scope>@<worktree hash>`.
+pub(crate) fn run_handed_over_repair(project_root: &Path, target: &str) -> Result<(), String> {
+    let (name, worktree_hash) = match target.split_once('@') {
+        Some((name, hash)) => (name, Some(hash)),
+        None => (target, None),
+    };
+    let scope = rebuild_scope_for_name(name).ok_or_else(|| format!("unknown scope {name}"))?;
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        Instant::now() + Duration::from_millis(search_repair_budget_ms()),
+    );
+    crate::index_worker::default_rebuild_runner(project_root, scope, worktree_hash)
 }
 
 /// Per-scope sub-payload of a batch response; falls back to the merged
@@ -1876,8 +1956,9 @@ fn board_result(
         return None;
     }
     let entry_id = value_str(item.get("entry_id"))?;
-    let title = value_str(item.get("title_summary"))
-        .filter(|value| !value.is_empty())
+    let title = ["title", "title_summary"]
+        .into_iter()
+        .find_map(|field| value_str(item.get(field)).filter(|value| !value.is_empty()))
         .or_else(|| value_str(item.get("body_preview")))
         .unwrap_or_else(|| "Board entry".to_string());
     let kind = value_str(item.get("kind")).unwrap_or_else(|| "board".to_string());
@@ -3665,6 +3746,7 @@ mod tests {
             None,
             IndexSearchMatchMode::Semantic,
             false,
+            RepairHost::ThisProcess,
         )
         .expect_err("a hanging git context probe must not escape the attempt deadline");
 
@@ -3696,6 +3778,7 @@ mod tests {
             None,
             IndexSearchMatchMode::Semantic,
             false,
+            RepairHost::ThisProcess,
         )
         .expect_err("git spawn failure must be retryable infrastructure failure");
 
