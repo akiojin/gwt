@@ -1332,13 +1332,15 @@ export function createBoardLogsSurface({
             const addedEntry = incomingEntries.some(
               (entry) => Boolean(entry.id) && !existingEntryIds.has(entry.id),
             );
-            const addressedEntry = incomingEntries.find(
-              (entry) =>
-                Boolean(entry.id) &&
-                !existingEntryIds.has(entry.id) &&
-                boardEntryMentionsSelf(entry),
-            );
             const newestAt = String(state.entries.at(-1)?.created_at || "");
+            // FR-043: news came after the newest post this window had, and
+            // nobody is told about their own post.
+            const isNews = (entry) => state.loaded && Boolean(entry.id) && !existingEntryIds.has(entry.id)
+              && String(entry.created_at || "") > newestAt
+              && String(entry.author_kind || "").toLowerCase() !== "user";
+            const addressedEntry = incomingEntries.find(
+              (entry) => isNews(entry) && boardEntryMentionsSelf(entry),
+            );
             const pendingSubmit = state.pendingSubmit;
             const postedEntry = pendingSubmit
               && incomingEntries.find((entry) => {
@@ -1353,7 +1355,11 @@ export function createBoardLogsSurface({
             const unconfirmedSubmit = pendingSubmit?.recovering && !completedSubmit;
             // Preserve the requested cursor until its page arrives. Evicting it
             // for a live push would leave a hole between history and this window.
-            if (state.loadingOlder && addedEntry) state.hasNewerEntries = true;
+            // While there is room, the new posts simply join the window.
+            const addedCount = incomingEntries.filter((entry) => !existingEntryIds.has(entry.id)).length;
+            if (state.loadingOlder && addedEntry && state.entries.length + addedCount > maxBoardEntries) {
+              state.hasNewerEntries = true;
+            }
             const acceptedEntries = state.hasNewerEntries && !state.resetToLatest
               ? incomingEntries.filter((entry) => existingEntryIds.has(entry.id))
               : incomingEntries;
@@ -1369,9 +1375,7 @@ export function createBoardLogsSurface({
             // A new thread at the bottom that is being followed is on screen.
             const onScreen = globalThis.document?.visibilityState !== "hidden"
               && windowMap.get(event.id)?.querySelector(".board-timeline-scroll")?.clientHeight > 0;
-            for (const entry of state.loaded ? incomingEntries : []) {
-              if (!entry.id || existingEntryIds.has(entry.id) || !(String(entry.created_at || "") > newestAt)
-                || String(entry.author_kind || "").toLowerCase() === "user") continue;
+            for (const entry of incomingEntries.filter(isNews)) {
               const followed = onScreen && state.shouldFollowBoardBottom && !entry.parent_id
                 && visibleBoardThreads([{ id: entry.id, root: entry, replies: [] }], state).length > 0;
               if (!followed) state.unread.set(entry.id, true);

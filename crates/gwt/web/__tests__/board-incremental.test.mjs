@@ -333,3 +333,26 @@ test("the post types you choose are stored as their kinds, and a hidden post ret
   assert.equal(state.typeFilter, "");
   assert.equal(state.composerBody, "");
 });
+
+test("only a new reply from someone else is announced as a reply for you", () => {
+  const forYou = { mentions: [{ target_kind: "user", target: "you" }] };
+  const { state, receive, notifications } = fixture();
+  receive([{ ...entry("2"), ...forYou }], true);
+  assert.equal(notifications.length, 0, "a reply that was already there is not news");
+  receive([{ ...entry("3"), ...forYou, author_kind: "user" }]);
+  receive([{ ...entry("1"), ...forYou }]);
+  assert.equal(notifications.length, 0, "neither your own reply nor an older one is news");
+  receive([{ ...entry("4"), ...forYou, author_kind: "agent" }]);
+  assert.equal(notifications.length, 1);
+  assert.equal(state.forYouUnread, 1);
+});
+
+test("a post that arrives while older posts load joins the window when there is room", () => {
+  const { surface, state, receive } = fixture();
+  receive([longRunEntry(1000)], true);
+  surface.requestOlderBoardEntries("board");
+  receive([longRunEntry(1001)]);
+  surface.applyBoardLogsReceiveEvent({ kind: "board_history_page", id: "board", entries: [longRunEntry(999)], has_more_before: false });
+  assert.deepEqual(state.entries.map(({ id }) => id), ["post-999", "post-1000", "post-1001"]);
+  assert.equal(state.hasNewerEntries, false);
+});
