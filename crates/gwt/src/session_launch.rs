@@ -188,15 +188,13 @@ pub fn launch_config_to_go_on(
     stay_on_model_server(&mut config, session);
     // Retained records keep their original bytes. A proven migration alias
     // also identifies Sessions that predate the member-ID field.
-    let member_id = crate::agent_names::registered_session_member_id(session)
-        .map_err(|error| {
+    let member_id =
+        crate::agent_names::registered_session_member_id(session).unwrap_or_else(|error| {
             tracing::warn!(session_id = %session.id, %error,
-                "restored Agent identity could not be resolved")
-        })
-        .ok()
-        .flatten()
-        // Keep an unresolved recorded ID so reservation fails closed.
-        .or_else(|| session.agent_member_id.clone());
+                "restored Agent identity could not be resolved");
+            // Keep an unresolved recorded ID so reservation fails closed.
+            session.agent_member_id.clone()
+        });
     if let Some(member_id) = member_id {
         config
             .env_vars
@@ -358,7 +356,7 @@ pub enum GithubWriterRole {
 }
 
 /// Enough of a session ID to find the session.
-fn short_session(id: &str) -> String {
+pub(crate) fn short_session(id: &str) -> String {
     id.chars().take(8).collect()
 }
 

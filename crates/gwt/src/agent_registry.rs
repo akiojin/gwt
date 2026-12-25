@@ -4691,6 +4691,38 @@ impl SessionMemberSnapshot {
         Ok(matches.into_iter().next())
     }
 
+    /// Whose session this is, for readers that go on without a registration
+    /// (work-slots FR-020 and FR-021). A record that cannot be read, or that
+    /// names two members at once, stays a failure.
+    pub fn session_member(&self, session: &gwt_agent::Session) -> io::Result<SessionMember> {
+        if self.is_unregistered(session)? {
+            return Ok(SessionMember::Unregistered);
+        }
+        Ok(match self.resolve_session(session)? {
+            Some(id) => SessionMember::Registered(id),
+            None => SessionMember::Unrecorded,
+        })
+    }
+
+    fn is_unregistered(&self, session: &gwt_agent::Session) -> io::Result<bool> {
+        let (Some(id), Some(registry)) = (session.agent_member_id.as_deref(), &self.registry)
+        else {
+            return Ok(false);
+        };
+        if registry.phase != RegistryPhase::Active {
+            return Ok(false);
+        }
+        let source = session_source(session)?;
+        let known = |source: &Source| source.aliases.contains_key(id);
+        Ok(!registry.sources.get(source.as_str()).is_some_and(known)
+            && !registry.roster.as_ref().is_some_and(|roster| {
+                roster
+                    .members
+                    .iter()
+                    .any(|member| member.agent_member_id == id)
+            }))
+    }
+
     pub fn resolve_session(&self, session: &gwt_agent::Session) -> io::Result<Option<String>> {
         if session.agent_member_id.is_none() {
             if let Some(registry) = self
@@ -4719,21 +4751,35 @@ impl SessionMemberSnapshot {
                 }
             }
         }
-        let source = if let Some(key) = session.repo_hash.as_deref() {
-            ProjectKey::parse(key).map_err(|error| invalid(error.to_string()))?
-        } else {
-            gwt_core::paths::project_scope_hash(
-                session
-                    .project_state_root
-                    .as_deref()
-                    .unwrap_or(&session.worktree_path),
-            )
-        };
+        let source = session_source(session)?;
         match session.agent_member_id.as_deref() {
             Some(id) => self.resolve_member_id(&source, id).map(Some),
             None => self.legacy_session_member_id(&source, &session.id),
         }
     }
+}
+
+/// The project a session was recorded in.
+fn session_source(session: &gwt_agent::Session) -> io::Result<ProjectKey> {
+    match session.repo_hash.as_deref() {
+        Some(key) => ProjectKey::parse(key).map_err(|error| invalid(error.to_string())),
+        None => Ok(gwt_core::paths::project_scope_hash(
+            session
+                .project_state_root
+                .as_deref()
+                .unwrap_or(&session.worktree_path),
+        )),
+    }
+}
+
+/// Whose session a record is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionMember {
+    Registered(String),
+    /// The recorded id is not registered here any more.
+    Unregistered,
+    /// The session predates member ids.
+    Unrecorded,
 }
 
 fn bind_project_profiles(registry: &Registry, key: &str, prefs: &mut IssueMonitorPrefs) {

@@ -12467,7 +12467,8 @@ impl AppRuntime {
             FrontendEvent::GithubApps {
                 action,
                 project_key,
-            } => self.github_apps_events(&client_id, None, project_key, action),
+                person,
+            } => self.github_apps_events(&client_id, None, project_key, person, action),
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
@@ -12577,6 +12578,7 @@ impl AppRuntime {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
@@ -13124,10 +13126,11 @@ impl AppRuntime {
                     )]
                 }
             }
-            FrontendEvent::GithubApps { action, .. } => self.github_apps_events(
+            FrontendEvent::GithubApps { action, person, .. } => self.github_apps_events(
                 &client_id,
                 Some(context.project_root.clone()),
                 Some(context.project_key.to_string()),
+                person,
                 action,
             ),
             FrontendEvent::AgentSchedule { action } => {
@@ -14107,6 +14110,7 @@ impl AppRuntime {
             | FrontendEvent::AddPoolAccount { .. }
             | FrontendEvent::SignInPoolAccount { .. }
             | FrontendEvent::SaveCopilotAccount { .. }
+            | FrontendEvent::SaveApiKeyAccount { .. }
             | FrontendEvent::MovePoolAccount { .. }
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }

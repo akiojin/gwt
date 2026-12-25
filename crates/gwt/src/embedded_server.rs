@@ -354,8 +354,8 @@ impl EmbeddedServer {
             // SPEC-2963 Phase 5: OAuth redirect target for remote Board provider
             // sign-in. Completes the flow against the process-global session store.
             .route("/oauth/callback", get(oauth_callback_handler))
-            // github-identity-separation FR-033/FR-035: the setup of an
-            // agent's GitHub App leaves for GitHub here and returns here.
+            // github-identity-separation FR-033/FR-035: the setup of
+            // gwt's GitHub App leaves for GitHub here and returns here.
             .route(gwt::github_apps::web::NEW_PATH, get(github_app_new_handler))
             .route(
                 gwt::github_apps::web::CREATED_PATH,
@@ -364,6 +364,14 @@ impl EmbeddedServer {
             .route(
                 gwt::github_apps::web::INSTALLED_PATH,
                 get(github_app_installed_handler),
+            )
+            .route(
+                gwt::github_apps::web::KEY_PATH,
+                get(github_app_key_form_handler)
+                    .post(github_app_key_handler)
+                    .layer(axum::extract::DefaultBodyLimit::max(
+                        gwt::github_apps::web::MAX_KEY_FORM_BYTES,
+                    )),
             )
             .route(
                 "/internal/attachment-upload-token",
@@ -694,6 +702,9 @@ fn github_app_response(reply: gwt::github_apps::web::Reply) -> Response {
         )
             .into_response(),
         Reply::Redirect(url) => axum::response::Redirect::to(&url).into_response(),
+        Reply::Answer { error } => {
+            axum::Json(serde_json::json!({ "error": error })).into_response()
+        }
     };
     for (name, value) in [
         ("referrer-policy", "no-referrer"),
@@ -737,6 +748,35 @@ async fn github_app_created_handler(
     let host = host_header(&headers);
     github_app_blocking(move || {
         gwt::github_apps::web::created(peer, host.as_deref(), query.state, query.code, |request| {
+            gwt::github_apps::worker::call(&request)
+        })
+    })
+    .await
+}
+
+async fn github_app_key_form_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<GithubAppQuery>,
+) -> Response {
+    github_app_response(gwt::github_apps::web::key_form(
+        peer,
+        host_header(&headers).as_deref(),
+        query.ticket.as_deref(),
+    ))
+}
+
+async fn github_app_key_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let host = host_header(&headers);
+    github_app_blocking(move || {
+        let content_type = headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
+        gwt::github_apps::web::key_sent(peer, host.as_deref(), content_type, &body, |request| {
             gwt::github_apps::worker::call(&request)
         })
     })
@@ -6806,9 +6846,12 @@ mod tests {
             record_id: "record".into(),
             action: "https://github.com/settings/apps/new".into(),
             state: "one-time-value".into(),
-            manifest: serde_json::json!({ "name": "sage-gwt" }),
+            manifest: serde_json::json!({ "name": "gwt-octo" }),
+            repository: None,
         };
         let path = gwt::github_apps::web::open(form).expect("open form");
+        let key_path =
+            gwt::github_apps::web::open_key("octo/tool", None, None).expect("open key form");
         for (path, expected) in [
             (
                 path.as_str(),
@@ -6817,6 +6860,8 @@ mod tests {
             ("/github-app/new?ticket=other", "no longer valid"),
             ("/github-app/created", "returned without the App"),
             ("/github-app/installed", "asked GitHub"),
+            (key_path.as_str(), "name=\"app_id\""),
+            ("/github-app/key?ticket=other", "no longer valid"),
         ] {
             let address = format!("{}{path}", server.url().trim_end_matches('/'));
             let response = runtime.block_on(reqwest::get(address)).expect("setup page");
@@ -6826,7 +6871,7 @@ mod tests {
             assert!(response.headers()["content-security-policy"]
                 .to_str()
                 .expect("policy")
-                .contains("form-action https://github.com"));
+                .contains("form-action 'self' https://github.com"));
             let html = runtime.block_on(response.text()).expect("page");
             assert!(html.contains(expected), "{path}: {html}");
         }

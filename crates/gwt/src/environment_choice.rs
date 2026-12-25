@@ -174,6 +174,8 @@ pub(crate) struct ProjectManagerPlace {
     pub account: Option<String>,
     /// `None` where nothing reports what is left.
     pub room: Option<Room>,
+    /// Its use is billed, on top of any plan.
+    pub billed: bool,
 }
 
 /// Where the conversation of the Project Manager is.
@@ -209,6 +211,8 @@ pub(crate) fn has_room_for_a_reply(place: &ProjectManagerPlace) -> bool {
 ///   contract of the same tool first, then on the next tool in the order.
 /// - Without such a place it stays until almost nothing is left, and then
 ///   takes the one with the most room. One that does not say comes last.
+/// - From a place that is billed it goes back as soon as a plan has at least
+///   half left, unless the person put the billed one first.
 /// - Where every place is used up, it waits for the limit that resets first.
 pub(crate) fn choose_for_project_manager<'a>(
     places: &'a [ProjectManagerPlace],
@@ -256,7 +260,18 @@ pub(crate) fn choose_for_project_manager<'a>(
             None => here != Some(*place),
         })
         .collect();
-    others.sort_by_key(|place| here.is_none_or(|here| here.tool != place.tool));
+    others.sort_by_key(|place| {
+        let another_tool = here.is_none_or(|here| here.tool != place.tool);
+        (place.billed, another_tool)
+    });
+    if kept.is_some_and(|kept| kept.billed && places.first() != Some(kept)) {
+        let plan = others.iter().find(|place| {
+            !place.billed && left(place).is_some_and(|left| left >= PROJECT_MANAGER_MOVES_TO)
+        });
+        if plan.is_some() {
+            return plan.copied();
+        }
+    }
     if let Some(here) = here {
         let left_here = if lowered { Some(0.0) } else { left(here) };
         let Some(left_here) = left_here.filter(|left| *left < PROJECT_MANAGER_LOOKS_AT) else {
@@ -408,6 +423,7 @@ mod tests {
                 let (tool, account) = named(name);
                 ProjectManagerPlace {
                     tool,
+                    billed: account.as_deref() == Some("key"),
                     account,
                     room: left.map(|left| Room {
                         left,
@@ -494,6 +510,50 @@ mod tests {
         assert_eq!(
             goes_on(&at(3.0, 30.0, 12.0), None).as_deref(),
             Some("codex")
+        );
+    }
+
+    /// An API key does its part only while no plan has room.
+    #[test]
+    fn the_project_manager_uses_an_api_key_only_until_a_plan_has_room_again() {
+        let at = |plan: f32| {
+            contracts(&[
+                ("claude/a", Some(plan)),
+                ("claude/key", None),
+                ("codex", None),
+            ])
+        };
+        let plan = runs("claude/a");
+        let key = runs("claude/key");
+        assert_eq!(goes_on(&at(10.0), Some(&plan)).as_deref(), Some("claude/a"));
+        assert_eq!(
+            goes_on(&at(4.0), Some(&plan)).as_deref(),
+            Some("codex"),
+            "another plan comes before the key"
+        );
+        let only = |plan: f32| at(plan)[..2].to_vec();
+        assert_eq!(
+            goes_on(&only(4.0), Some(&plan)).as_deref(),
+            Some("claude/key")
+        );
+        assert_eq!(
+            goes_on(&only(40.0), Some(&key)).as_deref(),
+            Some("claude/key")
+        );
+        assert_eq!(
+            goes_on(&only(50.0), Some(&key)).as_deref(),
+            Some("claude/a")
+        );
+        let mut first = only(100.0);
+        first.reverse();
+        assert_eq!(
+            goes_on(&first, Some(&key)).as_deref(),
+            Some("claude/key"),
+            "the person put it first"
+        );
+        assert_eq!(
+            goes_on(&contracts(&[("claude", None), ("claude/key", None)]), None).as_deref(),
+            Some("claude")
         );
     }
 
