@@ -155,11 +155,11 @@ function Section({ section, selected, actions }) {
         </button>
         {section.progress ? (
           <>
-            <span className="task-progress"><span className="task-progress__bar"><i style={{ width: `${section.progress.percent}%` }} /></span>
+            <span className="task-tally"><span className="task-tally__bar"><i style={{ width: `${section.progress.percent}%` }} /></span>
               {`${section.progress.done} / ${section.progress.total}`}</span>
             <button type="button" className="wizard-button is-compact" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
           </>
-        ) : <span className="task-progress">{`${section.count} ${section.count === 1 ? "task" : "tasks"}`}</span>}
+        ) : <span className="task-tally">{`${section.count} ${section.count === 1 ? "task" : "tasks"}`}</span>}
       </div>
       {section.folded ? null : (
         <div className="task-rows" role="list" aria-label={section.title}>

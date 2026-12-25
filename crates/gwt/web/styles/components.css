@@ -1089,7 +1089,7 @@ body {
 .task-section__fold h2 { min-width: 0; font-family: inherit; font-size: var(--type-sm); font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 .tasks-screen :is(.task-section__fold, .knowledge-row-select, .task-more):focus-visible { outline-offset: -2px; }
 
-.task-progress {
+.task-tally {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -1099,9 +1099,9 @@ body {
   white-space: nowrap;
 }
 
-.task-section__head > .task-progress:last-child { padding-right: var(--space-2); }
-.task-progress__bar { width: 72px; height: 4px; border-radius: var(--radius-pill); background: var(--color-border); overflow: hidden; }
-.task-progress__bar i { display: block; height: 100%; background: var(--color-state-active); }
+.task-section__head > .task-tally:last-child { padding-right: var(--space-2); }
+.task-tally__bar { width: 72px; height: 4px; border-radius: var(--radius-pill); background: var(--color-border); overflow: hidden; }
+.task-tally__bar i { display: block; height: 100%; background: var(--color-state-active); }
 
 .task-section__head + .task-rows { border-top: 1px solid var(--color-border); }
 .task-rows > * + * { border-top: 1px solid var(--color-border); }
