@@ -442,8 +442,12 @@ pub(crate) fn search_project_index_attempt(
         // then joins that repair and waits up to the deadline; without it
         // (GUI, watcher owns builds) the typed retryable error returns
         // promptly while the repair proceeds in the background.
-        let mut rebuilding =
-            queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref(), repair_host);
+        let mut rebuilding = queue_scope_rebuilds(
+            project_root,
+            &broken,
+            worktree_hash_arg.as_deref(),
+            repair_host,
+        );
         if !auto_build {
             return Err(not_ready_error(&broken, 0, &rebuilding).into());
         }
@@ -509,8 +513,12 @@ pub(crate) fn search_project_index_attempt(
                 }
                 Err(error) => return Err(error),
             }
-            rebuilding =
-                queue_scope_rebuilds(project_root, &broken, worktree_hash_arg.as_deref(), repair_host);
+            rebuilding = queue_scope_rebuilds(
+                project_root,
+                &broken,
+                worktree_hash_arg.as_deref(),
+                repair_host,
+            );
         }
     }
     let payload = payload.ok_or_else(|| {
