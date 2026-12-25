@@ -21,13 +21,29 @@ const click = async node => {
 
 // Where each part of the frame draws its entries, in order.
 const FRAME = {
-  ".app-head__nav": ["decisions", "notifications"],
-  ".app-side__main": ["home", "side-decisions"],
-  ".app-tools": ["projects", "environments", "agents", "updates", "bug"],
-  ".app-side__pm": ["pm"],
-  ".app-tabs": ["tab-home", "tab-decisions", "tab-issues", "tab-works", "tab-more"],
+  ".app-head__nav": ["notifications"],
+  ".app-side__main": ["home", "projects", "open"],
+  "#app-side-machine": ["environments", "agents", "settings", "updates"],
+  "#app-side-pm": ["pm"],
+  "#app-side-bug": ["bug"],
+  ".app-tabs": ["tab-home", "tab-projects", "tab-tasks", "tab-notifications", "tab-more"],
+  ".project-screens__tab": ["chat", "needs", "issues"],
+  "#project-more": ["themes", "works", "history", "board", "specs", "index", "branches", "logs", "profile", "project-settings"],
 };
-const drawn = (document, part) => [...document.querySelectorAll(`${part} [data-destination]`)].map(node => node.dataset.destination);
+const drawn = (document, part) => [...document.querySelectorAll(`${part} [data-destination], ${part}[data-destination]`)].map(node => node.dataset.destination);
+
+const KEY = "aaaaaaaaaaaaaaaa", OTHER = "bbbbbbbbbbbbbbbb";
+const sideList = {
+  kind: "side_list", full: true, removed: [],
+  projects: [
+    { project_key: KEY, title: "gwt", running: 1, error: false, disconnected: false },
+    { project_key: OTHER, title: "bt", running: 0, error: true, disconnected: false },
+  ],
+  tasks: [
+    { id: "here", project_key: KEY, issue_number: 7, title: "Faster start", state: "running", started_at_ms: 1, window_id: "tab::a" },
+    { id: "there", project_key: OTHER, issue_number: 8, title: "Read the log", state: "waiting", started_at_ms: 1, window_id: null },
+  ],
+};
 
 // The project page ships the header skeleton in index.html and mounts the nav.
 function projectPage() {
@@ -35,11 +51,13 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["decisions", "pm", "notifications", "projects", "agents", "environments", "updates", "settings", "issues", "works"]
+  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "agents", "environments", "updates", "settings", "bug", "chat", "needs", "issues", "works", "board", "index"]
     .map(id => [id, () => calls.push(id)]));
-  const chrome = createAppChrome({ document, handlers });
+  handlers.openTask = task => calls.push(["openTask", task.id]);
+  const chrome = createAppChrome({ document, handlers, currentKey: KEY });
   chrome.mountContext(document.getElementById("app-head-context"));
   chrome.mountNav(document.getElementById("app-head-nav"));
+  chrome.mountProjectScreens(document.getElementById("project-screens"));
   chrome.mountFooterPm(document.getElementById("app-foot-pm"));
   const item = id => document.querySelector(`[data-destination="${id}"]`);
   return { document, chrome, calls, item };
@@ -49,42 +67,118 @@ test("AC-1: the header lists its destinations in one fixed order and opens each 
   const { document, calls, item } = projectPage();
   assert.equal(document.querySelector(".app-head .app-head__brand").textContent, "gwt");
   for (const [part, ids] of Object.entries(FRAME)) assert.deepEqual(drawn(document, part), ids, part);
-  for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments", "updates"]) item(id).click();
-  assert.deepEqual(calls, ["decisions", "pm", "notifications", "projects", "agents", "environments", "updates"]);
-  for (const id of ["home", "side-decisions", "tab-home", "tab-decisions", "tab-issues", "tab-works"]) item(id).click();
-  assert.deepEqual(calls.slice(7), ["pm", "decisions", "pm", "decisions", "issues", "works"], "a second entry opens the same screen");
+  const own = ["pm", "notifications", "projects", "open", "agents", "environments", "updates", "bug", "chat", "needs", "issues", "works"];
+  for (const id of own) item(id).click();
+  assert.deepEqual(calls, own);
+  for (const id of ["home", "tab-home", "tab-projects", "tab-notifications", "project-settings"]) item(id).click();
+  assert.deepEqual(calls.slice(own.length), ["pm", "pm", "projects", "notifications", "settings"], "a second entry opens the same screen");
 });
 
-test("a phone marks the tab of the screen, or More for a screen without a tab", async () => {
+test("a phone marks the tab of the screen: a project's screens belong to Projects", async () => {
   const { chrome, item } = projectPage();
+  chrome.setProject({ name: "gwt" });
   const marked = async surface => {
     chrome.setActiveSurface(surface);
     await new Promise(resolve => setImmediate(resolve));
-    return ["tab-home", "tab-decisions", "tab-issues", "tab-works", "tab-more"].filter(id => item(id).getAttribute("aria-current") === "page");
+    return FRAME[".app-tabs"].filter(id => item(id).getAttribute("aria-current") === "page");
   };
-  assert.deepEqual(await marked("issues"), ["tab-issues"]);
-  assert.deepEqual(await marked("index"), ["tab-more"], "Search has no tab of its own");
-  assert.deepEqual(await marked("project-agents"), ["tab-more"]);
+  assert.deepEqual(await marked("issues"), ["tab-projects"]);
+  assert.deepEqual(await marked("index"), ["tab-projects"]);
+  assert.deepEqual(await marked("notifications"), ["tab-notifications"]);
+  assert.deepEqual(await marked("environments"), ["tab-more"], "a part of this computer has no tab of its own");
   assert.deepEqual(await marked("pm"), []);
   assert.deepEqual(await marked(null), []);
 });
 
-test("a phone's More opens the whole list, and choosing a screen or Escape closes it", async () => {
+test("a phone opens the tasks alone or the whole navigation, and choosing a screen or Escape closes it", async () => {
   const { document, calls, item } = projectPage();
   const side = document.getElementById("workspace-tools");
-  const open = () => item("tab-more").getAttribute("aria-expanded");
+  const open = id => item(id).getAttribute("aria-expanded");
+  await click(item("tab-tasks"));
+  assert.deepEqual([side.dataset.sheet, open("tab-tasks"), open("tab-more")], ["tasks", "true", "false"]);
   await click(item("tab-more"));
-  assert.equal(open(), "true");
+  assert.deepEqual([side.dataset.sheet, open("tab-tasks"), open("tab-more")], ["more", "false", "true"]);
   await click(item("projects"));
-  assert.equal(open(), "false");
-  await click(item("tab-more"));
-  await click(side.querySelector('[data-surface="board"]'));
-  assert.equal(open(), "false", "the project's own screens close it too");
+  assert.equal(side.dataset.sheet, "");
   await click(item("tab-more"));
   document.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true }), { key: "Escape" }));
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(open(), "false");
+  assert.equal(side.dataset.sheet, "");
   assert.deepEqual(calls, ["projects"]);
+});
+
+test("the navigation lists the projects and tasks; what this page shows opens in place", async () => {
+  const { document, chrome, calls } = projectPage();
+  assert.match(document.querySelector("[data-side-tasks]").textContent, /Loading tasks/);
+  chrome.receive(sideList);
+  chrome.setWaiting({ [KEY]: 2, [OTHER]: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  const projects = [...document.querySelectorAll("[data-side-project]")];
+  assert.deepEqual(projects.map(row => row.querySelector(".side-row__name").textContent), ["gwt", "bt"]);
+  assert.deepEqual(projects.map(row => row.getAttribute("aria-current")), ["page", null]);
+  assert.equal(projects[0].querySelector(".side-row__needs").textContent, "2");
+  assert.equal(projects[1].querySelector(".side-row__needs"), null);
+  const tasks = [...document.querySelectorAll("[data-side-task]")];
+  assert.deepEqual(tasks.map(row => [row.dataset.sideTask, row.querySelector(".task-mark").dataset.state]), [["there", "waiting"], ["here", "running"]]);
+  const press = async (row, more = {}) => {
+    const event = Object.assign(new window.Event("click", { bubbles: true, cancelable: true }), { button: 0, ...more });
+    row.dispatchEvent(event);
+    await new Promise(resolve => setImmediate(resolve));
+    return event.defaultPrevented;
+  };
+  assert.equal(await press(projects[0]), true);
+  assert.equal(await press(tasks[1]), true);
+  assert.deepEqual(calls, ["chat", ["openTask", "here"]]);
+  assert.equal(await press(projects[1]), false, "another project is the browser's own navigation, in this tab");
+  assert.equal(await press(tasks[0]), false);
+  assert.equal(await press(tasks[1], { metaKey: true }), false, "a new tab stays the reader's choice");
+  assert.equal(projects[1].getAttribute("target"), null);
+  assert.equal(calls.length, 2);
+});
+
+// Akio, 2026-12-25: only what runs turns, slowly, and only while it is seen.
+test("only a running task's mark turns, and the motion moves nothing but transform", async () => {
+  const { document, chrome } = projectPage();
+  chrome.receive(sideList);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const marks = Object.fromEntries([...document.querySelectorAll("[data-side-task]")]
+    .map(row => [row.dataset.sideTask, row.querySelector(".task-mark svg")]));
+  assert.equal(marks.here.dataset.turning, "true");
+  assert.match(marks.here.style.animationDelay, /^-\d+ms$/, "the angle follows the clock");
+  assert.equal(marks.there.dataset.turning, undefined);
+  assert.match(componentsCss, /@keyframes task-mark-turn \{\s*to \{ transform: rotate\(1turn\); \}\s*\}/);
+  assert.match(componentsCss, /:root\[data-page-hidden\] \.task-mark svg \{\s*animation: none;/);
+  assert.match(componentsCss, /@media \(prefers-reduced-motion: reduce\) \{\s*\.task-mark svg\[data-turning="true"\] \{\s*animation: none;/);
+});
+
+test("a project's tabs mark its screen, and More names the screen it leads to", async () => {
+  const { document, chrome, calls, item } = projectPage();
+  // An effect of a commit runs on a later task still.
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+  const more = document.querySelector("[data-project-more]");
+  const menu = document.getElementById("project-more");
+  chrome.setWaiting({ [KEY]: 3 });
+  chrome.setActiveSurface("needs");
+  await settle();
+  assert.equal(item("needs").getAttribute("aria-current"), "page");
+  assert.equal(item("needs").querySelector(".app-head__count").textContent, "3");
+  assert.equal(item("needs").getAttribute("aria-label"), "Needs you: 3 decisions waiting");
+  assert.equal(more.textContent, "More");
+  chrome.setActiveSurface("board");
+  await settle();
+  assert.equal(more.textContent, "Board");
+  assert.equal(more.getAttribute("aria-current"), "page");
+  assert.equal(menu.hidden, true);
+  await click(more);
+  assert.equal(menu.hidden, false);
+  await click(item("index"));
+  assert.equal(menu.hidden, true);
+  await click(more);
+  await settle();
+  document.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true }), { key: "Escape" }));
+  await settle();
+  assert.equal(menu.hidden, true);
+  assert.deepEqual(calls, ["index"]);
 });
 
 test("AC-2: a destination the page cannot open stays visible, disabled, and explains why", async () => {
@@ -126,14 +220,15 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   const page = chrome.mountPage();
   document.body.append(page.header, page.side, page.footer, page.tabs);
   const item = id => document.querySelector(`[data-destination="${id}"]`);
-  assert.deepEqual(drawn(document, ".app-side__main"), ["home", "side-decisions", "themes", "issues", "works", "board", "specs", "side-notifications", "index"]);
-  assert.deepEqual(drawn(document, ".app-tools"), ["projects", "environments", "agents", "updates", "bug", "settings"]);
-  assert.match(item("bug").getAttribute("title"), /Open a project/);
-  for (const id of ["decisions", "pm", "notifications", "projects", "agents", "environments", "updates", "settings", "issues", "tab-works"]) {
+  assert.deepEqual(drawn(document, ".app-side__main"), FRAME[".app-side__main"], "the navigation is the same on every page");
+  assert.deepEqual(drawn(document, ".app-tools"), FRAME["#app-side-machine"]);
+  assert.deepEqual(drawn(document, ".app-side__pm"), ["pm", "bug"]);
+  assert.equal(document.querySelector(".project-screens"), null, "a page without a project has no project tabs");
+  for (const id of ["pm", "notifications", "projects", "open", "agents", "environments", "updates", "settings", "bug", "tab-projects"]) {
     assert.equal(item(id).getAttribute("aria-disabled"), "true", id);
     assert.match(item(id).getAttribute("title"), /Open a project/, id);
   }
-  assert.equal(item("tab-more").hasAttribute("aria-disabled"), false);
+  for (const id of ["tab-tasks", "tab-more"]) assert.equal(item(id).hasAttribute("aria-disabled"), false, id);
 
   // No socket or project metrics are available on the not-found page.
   const footer = document.querySelector("footer.app-foot");
@@ -145,11 +240,11 @@ test("AC-1/AC-2: pages without a project get the same header and footer and say 
   assert.deepEqual([...info.children].map(node => node.textContent), ["v9.9.9", "PM: —"]);
 });
 
-test("the PM entry and the footer name the PM; Needs you counts the waiting decisions", () => {
+test("the PM entry and the footer name the PM; the phone's Projects tab counts every waiting decision", () => {
   const { document, chrome, item } = projectPage();
-  const count = () => item("decisions").querySelector(".app-head__count");
+  const count = () => item("tab-projects").querySelector(".app-head__count");
   assert.equal(item("pm").querySelector(".app-head__count"), null, "one entry carries the count");
-  assert.equal(count().textContent, "—", "a count that has not arrived is not zero");
+  assert.equal(count().hidden, true, "a count that has not arrived is no number");
   assert.equal(document.querySelector("#app-foot-pm .app-foot__pm").textContent, "PM: —");
   chrome.setPm({ name: "Hikari", decisions: 3 });
   const pm = item("pm");
@@ -157,15 +252,13 @@ test("the PM entry and the footer name the PM; Needs you counts the waiting deci
   assert.equal(pm.querySelector(".app-head__label").textContent, "Hikari");
   assert.equal(count().textContent, "3");
   assert.equal(count().hidden, false);
-  assert.equal(item("decisions").getAttribute("aria-label"), "Needs you: 3 decisions waiting");
+  assert.equal(item("tab-projects").getAttribute("aria-label"), "Projects: 3 decisions waiting");
   assert.equal(pm.getAttribute("aria-label"), "Project Manager Hikari: 3 decisions waiting");
   assert.equal(document.querySelector("#app-foot-pm .app-foot__pm").textContent, "PM: Hikari");
   chrome.setPm({ name: "Hikari", decisions: null, decisionsAtLeast: 2 });
   assert.equal(count().textContent, "2+", "the readable part is a minimum");
-  assert.equal(count().dataset.unknown, "true");
-  assert.match(item("decisions").getAttribute("aria-label"), /At least 2 decisions waiting; some projects could not be checked/);
   chrome.setPm({ name: "Hikari", decisions: null });
-  assert.equal(count().textContent, "—");
+  assert.equal(count().hidden, true);
   chrome.setPm({ name: "Hikari", decisions: 0 });
   assert.equal(count().hidden, true);
 
@@ -222,6 +315,8 @@ test("the Notifications entry is the bell: decision count, error mark and drawer
   assert.equal(bell.dataset.hasError, "true", "state token emphasis hook");
   assert.equal(bell.getAttribute("aria-label"), "Notifications (130 unread, 120 decisions, includes error notifications)");
   assert.equal(bell.getAttribute("aria-expanded"), "true");
+  const tab = item("tab-notifications");
+  assert.deepEqual([tab.id, tab.querySelector(".app-head__count").textContent, tab.querySelector(".app-head__error").hidden], ["", "99+", false], "a phone's tab carries the same marks");
 });
 
 test("AC-4: the project page moves the old top-bar entries into the shared header", async () => {
@@ -233,7 +328,6 @@ test("AC-4: the project page moves the old top-bar entries into the shared heade
     ["app-head-nav", "project-actions"], "the nav and the page's own actions share the one row");
   assert.equal(document.getElementById("open-agents-button"), null, "the Ledger entry moved to the header nav");
   assert.equal(document.getElementById("open-environments-button"), null, "the Environments entry moved to the header nav");
-  assert.equal(document.querySelector('.op-rail [data-cmd="toggle-notifications"]'), null, "the rail no longer carries a second bell");
 
   const footer = document.querySelector("footer.app-foot");
   assert.equal(document.querySelectorAll(".project-shell > footer").length, 1);

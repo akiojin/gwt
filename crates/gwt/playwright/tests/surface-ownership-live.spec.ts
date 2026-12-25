@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openWorks } from "./_helpers/works-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const controlUrl = process.env.GWT_AC11_CONTROL_URL;
 
@@ -222,7 +223,7 @@ test.describe("AC-11 real backend surface ownership", () => {
     }
     expect((await catalog(page)).some(data => data.preset === "shell")).toBe(false);
     await openPmSettings();
-    await page.locator(".op-rail__surface[data-surface='settings']").click();
+    await chooseInNavigation(page, ".project-screens [data-surface='settings']");
     await expect(main).toHaveAttribute("data-surface", "settings");
     await expect(main.locator(".workspace-window[data-preset='settings']")).toHaveAttribute("data-id", "ownership-live::settings-normal");
     await openWorks(page);

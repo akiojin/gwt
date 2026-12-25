@@ -15,6 +15,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 type Sent = { kind?: string; preset?: string; number?: number; request_id?: number };
 
@@ -139,8 +140,8 @@ test.describe("Themes", () => {
     await installThemesBackend(page, themes, options);
     await page.goto(APP_URL);
     await expect(page.locator("html")).toHaveAttribute("data-theme", test.info().project.name.includes("light") ? "light" : "dark");
-    await page.locator('.op-rail__surface[data-surface="themes"]').click();
-    await expect(page.locator('.op-rail__surface[data-surface="themes"]')).toHaveAttribute("aria-pressed", "true");
+    await chooseInNavigation(page, '.project-screens [data-surface="themes"]');
+    await expect(page.locator('.project-screens [data-surface="themes"]')).toHaveAttribute("aria-current", "page");
     return page.locator(".project-themes");
   }
 

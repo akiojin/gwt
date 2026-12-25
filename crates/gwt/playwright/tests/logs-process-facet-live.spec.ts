@@ -19,6 +19,7 @@ import {
   gotoLiveGwt,
   openLiveGwtProject,
 } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 
@@ -70,7 +71,7 @@ test.describe.serial("Logs window Process facet (live backend)", () => {
 
   async function openLogsWindow(page) {
     const beforeIds = await logsWindowIds(page);
-    await page.locator('.op-rail__item[data-cmd="open-logs"]').click();
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     return await waitForNewLogsWindow(page, beforeIds);
   }
 

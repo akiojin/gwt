@@ -120,12 +120,12 @@ test("startup tray browser front door accepts input without page errors", async 
   await gotoLiveGwt(page, base, { suppressProjectSurfaces: true });
   await page.evaluate(theme => { document.documentElement.dataset.theme = theme; },
     info.project.name.includes("light") ? "light" : "dark");
-  await expect(page.locator(".op-rail")).toBeVisible();
-  // #7879: the retired command palette leaves no rail entry; hover a rail
-  // control instead to prove the startup chrome is interactive.
+  await expect(page.locator(".workspace-tools")).toBeVisible();
+  // #7879: the retired command palette leaves no entry; open a project's More
+  // menu instead to prove the startup chrome is interactive.
   await expect(page.locator("#op-palette-button")).toHaveCount(0);
-  await page.locator('.op-rail__item[data-cmd="open-logs"]').hover();
-  await expect(page.locator("#rail-control-explanation")).toContainText("Logs");
+  await page.locator("[data-project-more]").click();
+  await expect(page.locator('#project-more [data-surface="logs"]')).toBeVisible();
   expect(errors).toEqual([]);
   const screenshot = info.outputPath("startup-browser.png");
   await page.screenshot({ path: screenshot });

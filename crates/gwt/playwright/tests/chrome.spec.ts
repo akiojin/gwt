@@ -48,21 +48,23 @@ test.describe("mobile project chrome", () => {
           })).toBe(true);
         }
       };
-      await reachable(page.locator(".app-head .app-head__item, .project-actions > button:visible, .app-tabs .app-head__item, .app-foot #app-version, #update-check-button:visible"), 10);
+      await reachable(page.locator(".project-actions > button:visible, .project-screens__tab, .app-tabs .app-head__item, .app-foot #app-version, #update-check-button:visible"), 12);
       const bar = (await page.locator(".project-bar").boundingBox())!;
       const surface = (await page.locator(".surface-area").boundingBox())!;
       const tabs = (await page.locator(".app-tabs").boundingBox())!;
       expect(bar.height).toBe(52);
       expect(bar.x + bar.width).toBeLessThanOrEqual(width);
-      expect(surface.y, "the page starts right below the header").toBe(bar.y + bar.height);
+      const screens = (await page.locator(".project-screens").boundingBox())!;
+      expect(screens.y, "the project's tabs start right below the header").toBe(bar.y + bar.height);
+      expect(surface.y, "the page starts right below them").toBe(screens.y + screens.height);
       expect(surface.height).toBeGreaterThan(0);
       expect(tabs.y + tabs.height, "the tabs rest on the bottom edge").toBe(844);
-      await expect(page.locator(".op-rail")).toBeHidden();
+      await expect(page.locator(".workspace-tools")).toBeHidden();
       await page.screenshot({ path: testInfo.outputPath(`mobile-page-${width}-${theme}.png`) });
       const more = page.locator('[data-destination="tab-more"]');
       await more.tap();
-      await expect(page.locator(".op-rail")).toBeVisible();
-      await reachable(page.locator(".workspace-tools :is(.app-head__item, .op-rail__surface, .op-theme-toggle__option)"), 18);
+      await expect(page.locator(".workspace-tools")).toBeVisible();
+      await reachable(page.locator(".workspace-tools :is(.app-head__item, .op-theme-toggle__option)"), 12);
       const other = theme === "dark" ? "light" : "dark";
       await page.locator(`[data-theme-value="${other}"]`).tap();
       await expect(page.locator("html")).toHaveAttribute("data-theme", other);
@@ -70,7 +72,7 @@ test.describe("mobile project chrome", () => {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.screenshot({ path: testInfo.outputPath(`mobile-chrome-${width}-${theme}.png`) });
       await more.tap();
-      await expect(page.locator(".op-rail")).toBeHidden();
+      await expect(page.locator(".workspace-tools")).toBeHidden();
     }
     await page.setViewportSize({ width: 320, height: 568 });
     // SPEC #6476: a persistence diagnostic must not let the footer consume
@@ -86,7 +88,7 @@ test.describe("mobile project chrome", () => {
     const notice = page.locator(".workspace-state-notice");
     await expect(notice).toBeVisible();
     const noticeBounds = await notice.boundingBox();
-    for (const control of await page.locator(".app-head .app-head__item, .project-actions > button").all()) {
+    for (const control of await page.locator(".project-actions > button, .project-screens__tab").all()) {
       const bounds = await control.boundingBox();
       expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(noticeBounds!.y);
     }
@@ -128,39 +130,28 @@ test.describe("Operator chrome smoke", () => {
     await expect(page.locator(".op-status-strip")).toBeVisible();
     await expect(page.locator("#op-theme-toggle")).toBeVisible();
     await expect(page.locator("#op-strip-clock")).toHaveText(/\d{2}:\d{2}:\d{2}/);
-    // The Command Rail is always visible — no reveal state, no peek 帯.
-    await expect(page.locator(".op-rail")).toBeVisible();
+    // The navigation is always visible — no reveal state, no peek 帯.
+    await expect(page.locator(".workspace-tools")).toBeVisible();
     await expect(page.locator(".op-sidebar-peek")).toHaveCount(0);
     await expect(page.locator(".op-window-controls-peek")).toHaveCount(0);
     await expect(page.locator("html")).not.toHaveAttribute("data-op-sidebar", /.+/);
     await expect(page.locator("html")).not.toHaveAttribute("data-op-window-controls", /.+/);
   });
 
-  test("rail items are reachable without any reveal interaction", async ({ page }) => {
-    for (const id of [
-      '[data-surface="issues"]',
-      '[data-cmd="open-logs"]',
-      '[data-cmd="open-index"]',
-      '[data-cmd="open-profile"]',
-    ]) {
-      await expect(page.locator(id)).toBeVisible();
+  test("a project's screens are reachable from its tabs", async ({ page }) => {
+    for (const surface of ["chat", "needs", "issues"]) {
+      await expect(page.locator(`.project-screens [data-surface="${surface}"]`)).toBeVisible();
     }
-  });
-
-  test("hovering and focusing a rail item exposes its explanation outside the scroll area", async ({ page }) => {
-    const control = page.locator('.op-rail__item[data-cmd="open-logs"]');
-    const explanation = page.locator("#rail-control-explanation");
-    await control.hover();
-    await expect(explanation).toBeVisible();
-    await expect(explanation).toContainText("Logs");
-    await control.focus();
-    await expect(explanation).toBeVisible();
+    await page.locator("[data-project-more]").click();
+    for (const surface of ["works", "logs", "index", "profile"]) {
+      await expect(page.locator(`#project-more [data-surface="${surface}"]`)).toBeVisible();
+    }
   });
 
   test("the retired command palette has no rail entry, DOM, or ⌘K / ⌘P shortcut (#7879)", async ({ page }) => {
     await expect(page.locator("#op-palette-button")).toHaveCount(0);
     await expect(page.locator(".op-palette-backdrop, .op-palette")).toHaveCount(0);
-    await expect(page.locator(".op-rail")).not.toContainText("⌘K");
+    await expect(page.locator(".workspace-tools")).not.toContainText("⌘K");
     const dialogs = page.locator('[role="dialog"][aria-modal="true"]:visible');
     const before = await dialogs.count();
     // Headed Chromium reserves the physical Meta+K chord for browser chrome
@@ -183,9 +174,9 @@ test.describe("Operator chrome reduced-motion", () => {
   test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL, "no GWT_PLAYWRIGHT_BASE_URL set");
   test.use({ reducedMotion: "reduce" });
 
-  test("the rail renders identically under prefers-reduced-motion", async ({ page }) => {
-    await expect(page.locator(".op-rail")).toBeVisible();
+  test("the frame renders identically under prefers-reduced-motion", async ({ page }) => {
+    await expect(page.locator(".workspace-tools")).toBeVisible();
     await expect(page.locator('[data-surface="issues"]')).toBeVisible();
-    await expect(page.locator('[data-surface="works"]')).toBeVisible();
+    await expect(page.locator("[data-project-more]")).toBeVisible();
   });
 });

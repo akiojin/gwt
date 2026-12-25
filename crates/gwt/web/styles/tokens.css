@@ -8,9 +8,8 @@
 :root {
   color-scheme: light dark;
 
-  /* The navigation beside every page: icons with a small name, wide enough for
-     the longest one, and with room for it one row per screen. */
-  --app-side-width: 88px;
+  /* The navigation beside every page. */
+  --app-side-width: 208px;
 
   /* The terminal body stays dark with both application themes. */
   --color-canvas-dark: #14181f;

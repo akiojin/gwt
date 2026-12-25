@@ -9,6 +9,7 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 test("Issue #6211: repository label choices preserve selections and bound colored cards", async ({ page }, info) => {
   const errors: string[] = [];
@@ -60,7 +61,7 @@ test("Issue #3165: Open Issues is pointer and keyboard navigation only", async (
   await expect(monitor).toHaveAttribute("title", "Open Issues | Auto-run: Off | Auto-run starts agents on queued Issues automatically.");
   const messageCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
   for (const activation of ["click", "Enter", "Space"]) {
-    await page.locator('.op-rail__surface[data-surface="settings"]').click();
+    await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
     await settings.getByRole("tab", { name: "System", exact: true }).click();
     await expect(settings).toBeVisible();
     const auditCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
@@ -526,7 +527,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(page.locator(".knowledge-related-work-title")).toHaveText("After snapshot");
     expect(await loads()).toBe(beforeStatus);
     {
-      await page.locator('.op-rail__surface[data-surface="settings"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       await expect(page.locator(".surface-knowledge")).toBeHidden();
       const observe = async ({ work, nativeHidden }) => {
         const surface = document.querySelector(".surface-knowledge");
@@ -618,7 +619,7 @@ test.describe("Issue Bridge load recovery", () => {
             await nativePage.evaluate(() => document.querySelector(".knowledge-row[data-issue-number='3096']").click());
             await expect.poll(() => nativePage.evaluate(() =>
               document.querySelector(".knowledge-related-work-title")?.getClientRects().length > 0)).toBe(true);
-            await nativePage.evaluate(() => document.querySelector('.op-rail__surface[data-surface="settings"]').click());
+            await nativePage.evaluate(() => document.querySelector('.project-screens [data-surface="settings"]').click());
             await expect.poll(() => nativePage.evaluate(() =>
               document.querySelector(".surface-knowledge").getClientRects().length)).toBe(0);
           }, observe, { work, nativeHidden })
@@ -655,7 +656,7 @@ test.describe("Issue Bridge load recovery", () => {
       });
       await page.waitForTimeout(2200); // observe the complete real two-second debounce
       expect(await loads()).toBe(beforeHidden);
-      await page.locator('.op-rail__surface[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect.poll(loads).toBe(beforeHidden + 1);
     }
     await expect(page.locator(".surface-knowledge .knowledge-row")).toHaveCount(4);
@@ -888,7 +889,7 @@ test.describe("Issue Bridge load recovery", () => {
     // Repeated hidden ticks perform neither probes nor list loads. A changed
     // revision is consumed once on restoration through the real receive path.
     for (const mode of ["hidden", "rail", "document"]) {
-      if (mode === "rail") await page.locator('.op-rail__surface[data-surface="settings"]').click();
+      if (mode === "rail") await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       else await page.evaluate(mode => window.__setKnowledgeVisibility(mode, false), mode);
       await settle();
       const before = await counts();
@@ -897,7 +898,7 @@ test.describe("Issue Bridge load recovery", () => {
         for (let tick = 0; tick < 3; tick++) window.__triggerKnowledgeAutoRefresh();
       });
       expect(await counts()).toEqual(before);
-      if (mode === "rail") await page.locator('.op-rail__surface[data-surface="issues"]').click();
+      if (mode === "rail") await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       else await page.evaluate(mode => window.__setKnowledgeVisibility(mode, true), mode);
       await expect.poll(async () => (await counts()).loads).toBe(before.loads + 1);
       await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -1155,7 +1156,7 @@ test.describe("Issue Bridge load recovery", () => {
     const executionSettings = page.locator('.workspace-window[data-preset="settings"] [data-settings-panel="issues"]');
     await expect(executionSettings).toBeVisible();
     await expect(executionSettings.locator(".issue-bridge-root")).toHaveCount(0);
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
     // SPEC #3885 T-033: quick register lives in the "+ New" popover.
     await issueSurface.locator('[data-action="issue-new"]').click();
     const popover = page.locator(".modal-backdrop.issue-new-popover.open .modal-shell");

@@ -1245,7 +1245,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       expect(await sessionRecord(fixture.home, launch.gwt_session_id)).toBe(beforeRename);
       const assertHistory = async () => {
         await assertSaved();
-        await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+        await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
         const roster = await readRoster(page);
         const saved = roster.members.find(value => value.agent_member_id === memberId)!;
         expect(saved.name).toBe("Current renamed member");
@@ -1259,13 +1259,13 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       };
       await assertHistory();
       await assertSharedSaved();
-      await page.reload(); await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+      await page.reload(); await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await assertHistory();
       await page.goto("about:blank");
       await secondPage.goto("about:blank");
       const restarted = await fixture.restart();
       await gotoLiveGwt(page, liveGwtProjectUrl(restarted, firstProjectKey), { enableTestBridge: true });
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(restarted, secondProjectKey), { enableTestBridge: true });
       await chooseInNavigation(secondPage, '[data-destination=agents]');
       await assertHistory();
@@ -1317,7 +1317,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const beforePmRead = await cursor(page);
       await readRoster(page);
       await pmStatus(page, firstProjectKey, beforePmRead, { configured_member_id: pmMemberId });
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await surface.locator('[data-tab="past"]').click();
       await chooseInNavigation(page, "[data-destination=agents]");
       await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
@@ -1452,7 +1452,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
       const originalRecord = await sessionRecord(fixture.home, launch.gwt_session_id);
       for (const key of ["agent_member_id", "agent_name", "model", "reasoning_level", "agent_session_id"])
         expect(tomlString(originalRecord, key)).toBe(tomlString(record, key));
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await assertHistory();
       await assertSharedSaved();
       expect(await pmSettings(secondPmSettingsPath)).toEqual(secondPmBefore);
@@ -1671,7 +1671,7 @@ fs.appendFileSync(rollout, JSON.stringify({type:'assistant',sessionId:native,cwd
     try {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await openWorks(page);
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="settings"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings.getByLabel("Monitor output lines")).toHaveCount(0);
       await settings.locator('[data-settings-tab="general"]').click();
@@ -2159,7 +2159,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         } else if (surface === "works") {
           await openWorks(page);
         } else {
-          await chooseInNavigation(page, `.op-rail__surface[data-surface="${surface}"]`);
+          await chooseInNavigation(page, `.project-screens [data-surface="${surface}"]`);
         }
         await expect(main).toHaveAttribute("data-surface", surface);
         if (surface === "pm") {
@@ -2635,7 +2635,7 @@ fs.writeFileSync(path.join(process.env.HOME, 'attachment-raw-ready.json'), JSON.
       expect(await readFile(join(launch.cwd, match![1]), "utf8")).toBe(file.content);
       expect(afterRaw.subarray(beforeRaw.length)).toEqual(Buffer.from(`File: "${match![1]}"`, "utf8"));
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await chooseInNavigation(page, '.op-rail__surface[data-surface="agents"]');
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await openWorks(page);
       expect((await liveCodexWindow(page, session)).id).toBe(window.id);
       await page.reload();

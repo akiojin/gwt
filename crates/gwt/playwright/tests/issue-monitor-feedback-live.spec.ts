@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
@@ -44,7 +45,7 @@ test.describe("External feedback intake (isolated live backend)", () => {
       await gotoLiveGwt(page, BASE, { enableTestBridge: true });
       await expect(page.locator("#close-project-button")).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await page.locator('.op-rail [data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       const surface = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root:visible');
       await expect(surface).toBeVisible();
       await sendLiveGwtEvent(page, { kind: "list_issue_monitor" });

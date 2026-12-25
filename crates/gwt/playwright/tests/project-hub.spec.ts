@@ -124,7 +124,7 @@ test("live isolated Hub opens a manual path and acknowledges an already-open Pro
     await page.locator("[data-open-project-submit]").click();
     await expect.poll(() => openedEvents).toBe(previousOpened + 1);
     await expect(notice).toContainText("Opened ");
-    await expect(notice.getByRole("link", { name: "Open in a new tab" })).toHaveAttribute("href", /^\/p\/[a-f0-9]+$/);
+    await expect(notice.getByRole("link", { name: "Go to the project" })).toHaveAttribute("href", /^\/p\/[a-f0-9]+$/);
     const projectUrl = await notice.locator("a").getAttribute("href");
     const projects = page.locator('[data-hub-list="open"] a.gwt-hub__project');
     await expect(page.locator(`[data-hub-list="open"] a.gwt-hub__project[href="${projectUrl}"]`)).toHaveCount(1);
@@ -245,8 +245,7 @@ test.describe("Project Hub and routes", () => {
       await expect(link).toHaveCount(1);
       await expect(link).toHaveText(title);
       await expect(link).toHaveAttribute("href", `/p/${projectA.project_key}`);
-      await expect(link).toHaveAttribute("target", "_blank");
-      await expect(link).toHaveAttribute("rel", "noopener");
+      expect(await link.getAttribute("target")).toBeNull();
       await expect(page.locator('[data-hub-list="recent"] .is-pending')).toHaveText(title);
       await expect(control).toBeFocused();
       expect(await control.evaluate(element => element === (window as any).__hubRootControl)).toBe(true);
@@ -258,11 +257,10 @@ test.describe("Project Hub and routes", () => {
     const error = page.locator(".gwt-hub__error");
     for (const project of [projectA, { ...projectB, title: literal }]) {
       await page.evaluate(project => (window as any).__gwtHubReply({ ...project, kind: "project_opened" }), project);
-      await expect(notice).toHaveText(`Opened ${project.title}. Open in a new tab`);
+      await expect(notice).toHaveText(`Opened ${project.title}. Go to the project`);
       await expect(notice).toBeVisible();
       await expect(notice.locator("a")).toHaveAttribute("href", `/p/${project.project_key}`);
-      await expect(notice.locator("a")).toHaveAttribute("target", "_blank");
-      await expect(notice.locator("a")).toHaveAttribute("rel", "noopener");
+      expect(await notice.locator("a").getAttribute("target")).toBeNull();
       await expect(control).toBeFocused();
     }
     // A new local open clears the prior result; the same server failure must
@@ -392,7 +390,7 @@ test.describe("Project Hub and routes", () => {
     // The initial workspace also writes the version. Wait for it to render
     // before delivering the two catalog updates under test.
     await expect(page).toHaveTitle(/Alpha/);
-    const control = page.locator('.op-rail__item[data-cmd="open-logs"]');
+    const control = page.locator('.project-screens [data-surface="issues"]');
     await control.focus();
     await control.evaluate(element => { (window as any).__hubCatalogControl = element; });
     const emit = (hub: Record<string, unknown>) => page.evaluate(hub => {
@@ -544,14 +542,14 @@ test.describe("Project Hub and routes", () => {
     expect(errors).toEqual([]);
   });
 
-  test("root is a picker with path-free new-tab Project links", async ({ page }, testInfo) => {
+  test("root is a picker with path-free Project links that open in this tab", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);
     await installRouteBackend(page);
     await page.goto(HUB_PROJECTS_URL);
     await expect(page).toHaveTitle("gwt — Home");
     await expect(page.locator("[data-hub]")).toBeVisible();
-    for (const selector of ["#app", "#project-tabs", "#op-rail", ".workspace-window", "#project-switcher-button"]) {
+    for (const selector of ["#app", "#project-tabs", ".workspace-window", "#project-switcher-button"]) {
       await expect(page.locator(selector)).toHaveCount(0);
     }
     await expect(page.locator('[data-hub-action="open-folder"]')).toBeVisible();
@@ -564,8 +562,7 @@ test.describe("Project Hub and routes", () => {
     await expect(page.locator('[data-hub-list="recent"] a')).toHaveCount(0);
     const links = page.locator("[data-hub] a");
     for (const link of await links.all()) {
-      await expect(link).toHaveAttribute("target", "_blank");
-      await expect(link).toHaveAttribute("rel", "noopener");
+      expect(await link.getAttribute("target")).toBeNull();
     }
     expect(await page.content()).not.toContain("/Users/e2e/secret");
     await page.locator('[data-hub-action="open-folder"]').click();
@@ -610,8 +607,8 @@ test.describe("Project Hub and routes", () => {
  */
 test.describe("shared header and footer", () => {
   // The header's own entries, and those every page's navigation shares.
-  const destinations = ["decisions", "notifications"];
-  const shared = ["home", "projects", "environments", "agents", "pm"];
+  const destinations = ["notifications"];
+  const shared = ["home", "projects", "open", "environments", "agents", "settings", "updates", "pm", "bug"];
 
   async function openRoute(page: Page, testInfo: { project: { name: string } }, path: string) {
     const errors = collectBrowserErrors(page);
@@ -651,7 +648,7 @@ test.describe("shared header and footer", () => {
           await expect(cells.last()).toBeInViewport({ ratio: 1 });
         }
         // Beside the page: the PM rests at the bottom. On a phone: the tabs do.
-        await expect(entry(page, width === 390 ? "tab-decisions" : "decisions")).toBeInViewport({ ratio: 1 });
+        await expect(entry(page, width === 390 ? "tab-home" : "notifications")).toBeInViewport({ ratio: 1 });
         await expect(page.locator(".workspace-tools")).toBeVisible({ visible: width === 1280 });
         await expect(page.locator(".app-tabs")).toBeVisible({ visible: width === 390 });
         const footerBox = (await footer.boundingBox())!;
@@ -682,8 +679,8 @@ test.describe("shared header and footer", () => {
 
     // AC-4: one entry per destination; the old top-bar buttons and the rail bell are gone.
     await expect(page.locator("#open-agents-button, #open-environments-button")).toHaveCount(0);
-    await expect(page.locator('.op-rail [data-cmd="toggle-notifications"]')).toHaveCount(0);
-    await expect(page.locator('[aria-controls="notification-center"]')).toHaveCount(1);
+    await expect(page.locator('[data-cmd="toggle-notifications"]')).toHaveCount(0);
+    await expect(page.locator('.app-head [aria-controls="notification-center"]')).toHaveCount(1);
     await expect(page.locator(".project-bar #app-version")).toHaveCount(0);
 
     // Project metrics and update controls share a single footer.
@@ -701,7 +698,7 @@ test.describe("shared header and footer", () => {
     await expect(entry(page, "agents")).not.toHaveAttribute("aria-current", "page");
 
     // AC-1: Settings is an entry of the navigation.
-    await page.locator('.workspace-tools [data-surface="settings"]').click();
+    await entry(page, "settings").click();
     expect(await sentKinds(page)).toContain("create_window:settings");
 
     // AC-1: the bell opens the notification screen and goes back.
@@ -716,12 +713,13 @@ test.describe("shared header and footer", () => {
     // page at `/` below.
     for (const id of [...destinations, ...shared]) await expect(entry(page, id)).not.toHaveAttribute("aria-disabled", "true");
     await page.screenshot({ path: testInfo.outputPath("shared-header-project.png") });
-    // The PM's entry is Home; the count in the header leads to its decisions.
+    // Needs you shows this project's decisions without leaving its page.
+    await entry(page, "needs").click();
+    await expect(entry(page, "needs")).toHaveAttribute("aria-current", "page");
+    await expect(page).toHaveURL(new RegExp(`/p/${projectA.project_key}`));
+    // The PM's entry is Home.
     await entry(page, "pm").click();
     await expect(page).toHaveURL(new URL("/", page.url()).href);
-    await entry(page, "decisions").click();
-    await expect(page).toHaveURL(/\?view=decisions$/);
-    await expect(page.getByRole("heading", { name: "Decisions" })).toBeVisible();
     expect(errors).toEqual([]);
   });
 
@@ -733,8 +731,8 @@ test.describe("shared header and footer", () => {
       await expect(page.locator(".app-head")).toHaveCSS("height", "52px");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
         "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-      await expect(entry(page, "decisions")).toBeHidden();
-      for (const selector of ['[data-destination="notifications"]', '[data-destination="tab-decisions"]', "#close-project-button"]) {
+      await expect(entry(page, "notifications")).toBeHidden();
+      for (const selector of ['[data-destination="tab-notifications"]', '[data-project-more]', "#close-project-button"]) {
         await page.locator(selector).scrollIntoViewIfNeeded();
         await expect(page.locator(selector)).toBeInViewport({ ratio: 0.95 });
       }
@@ -844,12 +842,11 @@ test.describe("shared header and footer", () => {
       await page.setViewportSize({ width: 390, height: 844 });
       if (path !== "/") {
         // A disabled entry still explains itself on a phone, inside the viewport.
-        // Scrolling the row dismisses the popover, so bring the entry into view first.
-        await entry(page, "notifications").scrollIntoViewIfNeeded();
+        await entry(page, "tab-notifications").scrollIntoViewIfNeeded();
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        await entry(page, "notifications").click({ force: true });
+        await entry(page, "tab-notifications").click({ force: true });
         await expect(page.locator('.app-head-popover[role="status"]')).toBeInViewport({ ratio: 1 });
-        await entry(page, "notifications").click({ force: true });
+        await entry(page, "tab-notifications").click({ force: true });
       }
       await page.locator(".app-head__row").evaluate(row => { row.scrollLeft = 0; });
       await expect(page.locator(".app-head")).toHaveCSS("height", "52px");

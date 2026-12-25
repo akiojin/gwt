@@ -102,102 +102,22 @@
           </div>
           </div>
         </header>
-        <!-- One list of every screen on the left. On a phone it is a sheet that
-             More opens; the tabs at the bottom lead to the screens used most. -->
-        <aside class="workspace-tools" id="workspace-tools" aria-label="Workspace tools">
+        <!-- The same navigation on every page: home, the projects, their tasks
+             and this computer. On a phone it is a sheet that a tab opens. -->
+        <aside class="workspace-tools" id="workspace-tools" aria-label="gwt">
           <div class="app-side__head" id="app-side-head"></div>
-          <nav class="op-rail__group op-rail__group--surfaces app-side__main" id="app-side-main" aria-label="Home"></nav>
-          <nav class="op-rail op-rail__group op-rail__group--surfaces" id="op-rail" aria-label="Project screens">
-            <button class="op-rail__item op-rail__surface" type="button" data-surface="themes" aria-pressed="false" title="Themes: groups of issues and how far each has come">
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 12v6"/></svg>
-              <span class="op-rail__surface-label">Themes</span>
-            </button>
-            <button
-              class="op-rail__item op-rail__surface"
-              type="button"
-              data-surface="issues"
-              aria-pressed="false"
-              title="Issues (⌘G): pick Issues, queue them, and follow the agents working on them"
-              id="op-workspace-overview-entry"
-              aria-keyshortcuts="Meta+G"
-            >
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4h5v16H3z"/><path d="M9.5 4h5v11h-5z"/><path d="M16 4h5v8h-5z"/></svg>
-              <span class="op-rail__surface-label">Issues</span>
-            </button>
-            <!-- Mock v4: the running agents have their own entry again. -->
-            <button
-              class="op-rail__item op-rail__surface"
-              type="button"
-              data-surface="works"
-              aria-pressed="false"
-              title="Monitor: the agents at work now, their output, and why one is waiting"
-            >
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M22 12h-4l-3 8L9 4l-3 8H2"/></svg>
-              <span class="op-rail__surface-label">Monitor</span>
-            </button>
-            <button
-              class="op-rail__item op-rail__surface"
-              type="button"
-              data-surface="agents"
-              aria-pressed="false"
-              title="Agent history: assignments and plans for this project"
-            >
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4h18v16H3z"/><path d="M7 9l3 3-3 3"/><path d="M12 15h5"/></svg>
-              <span class="op-rail__surface-label">Agent history</span>
-            </button>
-            <button
-              class="op-rail__item op-rail__surface"
-              type="button"
-              data-surface="board"
-              aria-pressed="false"
-              title="Board: reports, requests, and blockers posted between agents"
-            >
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v11H9l-5 4z"/></svg>
-              <span class="op-rail__surface-label">Board</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-surface="specs" aria-pressed="false" title="Specs: what this project is meant to do, read from its spec files">
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5H5v16h14V5h-3"/><path d="M8 3h8v4H8z"/><path d="M9 12h6"/><path d="M9 16h6"/></svg>
-              <span class="op-rail__surface-label">Specs</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-surface="notifications" aria-pressed="false" title="Notifications: what the PM and the agents reported in this project">
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
-              <span class="op-rail__surface-label">Notifications</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-index" data-window-preset="index" aria-pressed="false" title="Search: find issues, specs, conversations and files in this project">
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z"/><path d="M20 20l-4-4"/></svg>
-              <span class="op-rail__surface-label">Search</span>
-            </button>
-          </nav>
-          <div class="app-tools op-rail__group" id="app-tools" role="group" aria-label="Application tools">
-            <span class="app-tools__label">This machine</span>
+          <nav class="app-side__main" id="app-side-main" aria-label="Projects and tasks"></nav>
+          <div class="app-tools" role="group" aria-label="This computer">
+            <span class="side-heading">This computer</span>
             <div class="app-side__machine" id="app-side-machine"></div>
-            <button
-              class="op-rail__item op-rail__surface"
-              type="button"
-              data-surface="settings"
-              aria-pressed="false"
-              title="Settings: agents, concurrency limit, and theme"
-            >
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 8h16"/><path d="M4 16h16"/><path d="M14 6v4"/><path d="M9 14v4"/></svg>
-              <span class="op-rail__surface-label">Settings</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-surface="branches" aria-pressed="false" title="Branches: this project's local branches, worktrees and files on this computer">
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7"/><path d="M18 10.5c0 4-6 3-11 6"/></svg>
-              <span class="op-rail__surface-label">Branches</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-logs" data-window-preset="logs" aria-pressed="false" title="Logs: application events and process activity">
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 3h14v18H5z"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/></svg>
-              <span class="op-rail__surface-label">Logs</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-profile" data-window-preset="profile" aria-pressed="false" aria-label="Environment variables" title="Manage environment variable sets">
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 4c-3 0-1 7-4 8 3 1 1 8 4 8"/><path d="M16 4c3 0 1 7 4 8-3 1-1 8-4 8"/></svg>
-              <span class="op-rail__surface-label">Env vars</span>
-            </button>
           </div>
-          <div class="app-side__pm" id="app-side-pm">
+          <div class="app-side__pm">
+            <div class="app-side__machine" id="app-side-pm"></div>
             <div class="react-island" id="theme-toggle-island"></div>
+            <div class="app-side__machine" id="app-side-bug"></div>
           </div>
         </aside>
+        <div class="project-screens-host" id="project-screens"></div>
         <nav class="app-tabs" id="app-side-tabs" aria-label="App"></nav>
         <div class="surface-area">
           <div class="split-surfaces" id="split-surfaces" hidden></div>
