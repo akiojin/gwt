@@ -442,10 +442,9 @@ gwt の開発元も持ちません。
   スマートフォンで GitHub にサインインする必要はありません。2 回目からは、QR も
   PC での操作も要りません。
 
-最初は無効で、Settings > Phone connection にあります。**まだ使えません**。gwt の
-GitHub App と、スマートフォンで開くページを公開しておらず、スマートフォンの実機と
-Windows での確認も済んでいません。`--bind` は待受アドレスを変更するだけで、
-これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
+最初は無効で、Settings > Phone connection にあります。**スマートフォンの実機では、
+まだ確認していません**。Windows では有効にできません。`--bind` は待受アドレスを
+変更するだけで、これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
 ネットワーク内で利用してください。
 
 稼働中の GUI でモバイル接続を無効にするには、同じ PC で次のコマンドを実行します。
@@ -2743,9 +2742,14 @@ Dark Operator palette に固定し、開発向けに大きめの font metrics �
 端末 window の chrome は overall theme に追従します。
 Workspace Overview と Release Notes のような Quiet Work UI サーフェスでは、
 status-board レイアウト、個別 fixed overlay、本文への display font 適用を避けます。
-Workspace Overview は List + Detail の作業サーフェス、Release Notes は共通の
-app-global window chrome を使い、このルールは SPEC-2356 と frontend UI contract
+Workspace Overview は List + Detail の作業サーフェス、Release Notes は画面の下の
+版の表示から開く `gwt updates` 画面（使っている版、更新の状態、版ごとの変更点）の
+一部です。このルールは SPEC-2356 と frontend UI contract
 test で検証されます。
+左の案内の **Report a bug** では、gwt の不具合を自分で報告できます。`akiojin/gwt` に
+載る題名と本文を、伏せ字にした後の形でそのまま見せ、**Send this report** を押すまで
+何も送りません（Autonomous がオンでも同じです）。**History** には、自分・担当・自動の
+報告が並びます。届いたか分からない報告は、送り直す前に GitHub で確かめられます。
 `prefers-reduced-motion: reduce` を有効にすると Living Telemetry
 の pulse rim・Status Strip の ticking・Mission Briefing intro が静止表現に
 縮退します。 `forced-colors: active` (Windows High Contrast / macOS Increase

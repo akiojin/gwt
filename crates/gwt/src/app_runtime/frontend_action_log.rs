@@ -589,6 +589,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::StartGithubSignIn { .. } => {
             FrontendUserActionLog::new("start_github_sign_in", "first_run_setup")
         }
+        FrontendEvent::GithubApps { .. } => {
+            FrontendUserActionLog::new("github_apps", "agent_settings")
+        }
         FrontendEvent::AddExecutionEnvironment { via_tool, .. } => {
             FrontendUserActionLog::new("add_execution_environment", "execution_environments")
                 .agent(via_tool)
@@ -651,8 +654,26 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GetSystemSettings => {
             FrontendUserActionLog::new("get_system_settings", "settings")
         }
+        FrontendEvent::GetNotificationSettings => {
+            FrontendUserActionLog::new("get_notification_settings", "settings")
+        }
+        FrontendEvent::UpdateNotificationSettings { .. } => {
+            FrontendUserActionLog::new("update_notification_settings", "settings")
+        }
         FrontendEvent::GetUpdateSettings => {
             FrontendUserActionLog::new("get_update_settings", "update")
+        }
+        // The text of a report never enters the action log.
+        FrontendEvent::BugReport { request, .. } => {
+            use gwt::cli::user_report::BugReportRequest;
+            FrontendUserActionLog::new("bug_report", "feedback").mode(match request {
+                BugReportRequest::Open => "open",
+                BugReportRequest::Preview { .. } => "preview",
+                BugReportRequest::Send { .. } => "send",
+                BugReportRequest::Show { .. } => "show",
+                BugReportRequest::Resend { .. } => "resend",
+                BugReportRequest::Check { .. } => "check",
+            })
         }
         FrontendEvent::GetHookDoctor { repair, .. } => {
             FrontendUserActionLog::new("get_hook_doctor", "settings").mode(if *repair {
@@ -903,6 +924,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::StartupAutoResumeReady { .. }
         | FrontendEvent::ProjectAggregateAck { .. }
         | FrontendEvent::ProjectClientAttention { .. }
+        | FrontendEvent::NativeNotificationPermission { .. }
         | FrontendEvent::StartupFirstFrame { .. }
         | FrontendEvent::StartupTerminalReady { .. }
         | FrontendEvent::AgentIssueMonitorScanNow { .. }
@@ -913,6 +935,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadThemes { .. }
+        | FrontendEvent::LoadSpecs { .. }
         | FrontendEvent::LoadLandedMetric { .. }
         | FrontendEvent::LoadPmReports { .. }
         | FrontendEvent::LoadPmRequestTask { .. }

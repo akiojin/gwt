@@ -17,7 +17,7 @@ import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { createAgentsSurface } from "../agents-surface.js";
 import { createInteractionGuard } from "../interaction-guard.js";
-import { bindControlExplanations, setControlExplanation } from "../control-explanations.js";
+import { AUTOMATIC_REPORTS_NOTE, bindControlExplanations, setControlExplanation } from "../control-explanations.js";
 import { renderCustomAgentEnvEditor } from "../custom-agent-env-editor.js";
 import { renderHookCenterPanel, hookRepairUnavailableReason } from "../hook-center-panel.js";
 import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "../first-run-setup.js";
@@ -67,12 +67,12 @@ function createSettingsHarness({ scheduleFrame, onSend, activeProjectTab = () =>
   const frames = new Set();
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
   const frameScheduler = scheduleFrame || (callback => { frames.add(callback); return () => frames.delete(callback); });
-  const factory = Function("document", "window", "createInteractionGuard", "createUiStateStore", "setControlExplanation", "bindControlExplanations",
+  const factory = Function("AUTOMATIC_REPORTS_NOTE", "document", "window", "createInteractionGuard", "createUiStateStore", "setControlExplanation", "bindControlExplanations",
     "renderIndexSettingsPanel", "renderCustomAgentEnvEditor", "renderHookCenterPanel", "hookRepairUnavailableReason",
     "SETUP_REVIEW_STEPS", "firstRunSetupUrlPath", `${settingsSource
       .replace(/^import .*;\r?\n/gm, "")
       .replace(/^export /gm, "")}\nreturn createSettingsSurface;`)(
-    document, window, createInteractionGuard, createUiStateStore, setControlExplanation, bindControlExplanations, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason,
+    AUTOMATIC_REPORTS_NOTE, document, window, createInteractionGuard, createUiStateStore, setControlExplanation, bindControlExplanations, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason,
     SETUP_REVIEW_STEPS, firstRunSetupUrlPath,
   );
   const surface = factory({

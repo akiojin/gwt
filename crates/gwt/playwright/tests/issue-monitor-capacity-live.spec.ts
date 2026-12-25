@@ -115,7 +115,8 @@ test.describe("Issues machine capacity (live backend)", () => {
         await warning.evaluate(element => element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }));
         await expect(warning).toBeInViewport({ ratio: 1 });
         await warning.click();
-        await budget.locator("summary").click();
+        await notice.getByRole("button", { name: "Show details" }).click();
+        await expect(budget).toBeVisible();
         // Measurements remain live during the journey; compare the rendered
         // projection with the latest backend event in one browser observation.
         await expect.poll(() => page.evaluate((id) => {
@@ -143,7 +144,7 @@ test.describe("Issues machine capacity (live backend)", () => {
         await testInfo.attach(`agent-capacity-diagnostics-${testInfo.project.name}`, {
           body: await page.screenshot(), contentType: "image/png",
         });
-        await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+        await page.locator("#op-notifications-button").click();
         await page.setViewportSize({ width: 1120, height: 1080 });
         await expect.poll(() => surface.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThan(850);
         await testInfo.attach(`agent-capacity-${testInfo.project.name}`, { body: await surface.screenshot(), contentType: "image/png" });
@@ -163,8 +164,7 @@ test.describe("Issues machine capacity (live backend)", () => {
         expect((await latestStatus(page)).enabled).toBe(false);
       } finally {
         if (!page.isClosed()) {
-          const closeNotifications = page.getByRole("button", { name: "Close notifications", exact: true });
-          if (await closeNotifications.isVisible()) await closeNotifications.click();
+          if (await page.locator("#notification-center").isVisible()) await page.locator("#op-notifications-button").click();
         }
         if (!page.isClosed() && (createdSettings || created)) await page.locator('button[data-surface="agents"]').click();
         if (createdSettings && !page.isClosed()) {
@@ -216,7 +216,7 @@ test.describe("Issues machine capacity (live backend)", () => {
           constraints: [{ resource: "disk", capacity: null, binding: true, reason: "disk measurement pending" }] } };
       await apply(status);
       const summary = surface.locator(".knowledge-monitor-capacity-badge");
-      const drawer = page.locator(".notification-center-drawer");
+      const drawer = page.locator("#notification-center");
       const notice = page.locator('.notification-center__item[data-error-key="issue-monitor:capacity"]');
       const details = notice.locator(".notification-center__details");
       const diagnostic = details.locator(".notification-center__details-content");
@@ -254,7 +254,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await expect(notice).toBeFocused();
       await expect(notice.locator(".notification-center__message")).toHaveText("Capacity pending. Manual limit 5; no action needed.");
       await expect(diagnostic).toBeHidden();
-      await details.locator("summary").click();
+      await notice.getByRole("button", { name: "Show details" }).click();
       await expect(diagnostic).toBeVisible();
       await expect(diagnostic).toContainText("/Users/example/target");
       expect((await diagnostic.textContent() ?? "").split("disk measurement pending")).toHaveLength(2);
@@ -268,7 +268,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       expect(await retained!.evaluate(element => element.isConnected)).toBe(true);
       await expect(notice.locator(".notification-center__message")).toContainText("Manual limit 6");
       await expect(notice.locator(".notification-center__count")).toHaveCount(0);
-      await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+      await page.locator("#op-notifications-button").click();
       await expect(summary).toBeFocused();
       const bell = page.getByRole("button", { name: "Notifications", exact: true });
       await expect(bell).toHaveAttribute("data-unread", "0");
@@ -283,7 +283,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       const currentError = page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "GitHub scan failed" });
       await expect(currentError).toBeFocused();
       await expect(currentError).toContainText("GitHub scan failed");
-      await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+      await page.locator("#op-notifications-button").click();
       await apply(status);
       await expect(pill).toHaveText("Waiting · Empty");
       await expect(currentError).toHaveAttribute("data-resolved", "true");
@@ -301,7 +301,7 @@ test.describe("Issues machine capacity (live backend)", () => {
       await testInfo.attach(`capacity-retained-${testInfo.project.name}`, {
         body: await page.screenshot({ animations: "disabled" }), contentType: "image/png",
       });
-      await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+      await page.locator("#op-notifications-button").click();
       await apply({ ...status, max_active_agents: 0, max_active_agents_override: null });
       await expect(summary).toHaveAttribute("data-tone", "warning");
       await expect(notice).toHaveAttribute("data-level", "warn");
@@ -313,12 +313,12 @@ test.describe("Issues machine capacity (live backend)", () => {
       // A current status badge remains useful after the operator clears history.
       await summary.click();
       await page.getByRole("button", { name: "Clear all", exact: true }).click();
-      await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+      await page.locator("#op-notifications-button").click();
       await summary.click();
       await expect(notice).toHaveCount(1);
       await expect(notice).toBeFocused();
       await expect(diagnostic).toBeHidden();
-      await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+      await page.locator("#op-notifications-button").click();
       expect(errors, "zero console/page errors").toEqual([]);
     });
   });

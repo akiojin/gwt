@@ -1082,6 +1082,13 @@ pub(crate) fn spawn_per_cell_rebuild_with(
 
     service.spawn_rebuild_with(canonical_project_root, scope, worktree_hash, move || {
         let started_at = gwt_core::timestamp::UtcTimestamp::now();
+        let cell = |state| {
+            Some(gwt::ProjectIndexRebuildCell {
+                scope,
+                worktree_hash: worktree_hash_for_closure.clone(),
+                state,
+            })
+        };
         // Optimistic transition: switch the badge to `repairing(0/1)`
         // immediately so observers see auto-rebuild start before the
         // rebuild actually completes.
@@ -1102,6 +1109,7 @@ pub(crate) fn spawn_per_cell_rebuild_with(
                 scopes: gwt::ProjectIndexScopes::default(),
                 worktrees: std::collections::BTreeMap::new(),
                 coverage: None,
+                rebuild: cell(gwt::ProjectIndexRebuildState::Running),
             }),
         });
 
@@ -1111,13 +1119,17 @@ pub(crate) fn spawn_per_cell_rebuild_with(
             worktree_hash_for_closure.as_deref(),
         );
 
-        let final_view = match &result {
+        let mut final_view = match &result {
             Ok(()) => final_status_for_closure(&project_root_for_closure),
             Err(error) => gwt::ProjectIndexStatusView::new(
                 gwt::ProjectIndexStatusState::Error,
                 format!("Rebuild {} failed: {error}", scope.label()),
             ),
         };
+        final_view.rebuild = cell(match result {
+            Ok(()) => gwt::ProjectIndexRebuildState::Done,
+            Err(_) => gwt::ProjectIndexRebuildState::Failed,
+        });
         proxy_for_closure.send(UserEvent::ProjectIndexStatus {
             project_root: project_root_label.clone(),
             status: Box::new(final_view),
@@ -2224,6 +2236,10 @@ mod tests {
             gwt::ProjectIndexStatusState::Ready,
         );
         assert_eq!(final_view.detail, "ready after IPC rebuild");
+        assert_eq!(
+            final_view.rebuild.expect("rebuilt cell").state,
+            gwt::ProjectIndexRebuildState::Done
+        );
         assert_eq!(runner_calls.load(Ordering::SeqCst), 1);
 
         // The transient Repairing event must have been emitted before the
@@ -2243,6 +2259,14 @@ mod tests {
                     saw_repairing_before_ready = true;
                     let progress = status.progress.expect("progress on repairing");
                     assert_eq!(progress.scopes_total, 1);
+                    assert_eq!(
+                        status.rebuild,
+                        Some(gwt::ProjectIndexRebuildCell {
+                            scope: IndexRebuildScope::Files,
+                            worktree_hash: Some("wtAhash".to_string()),
+                            state: gwt::ProjectIndexRebuildState::Running,
+                        })
+                    );
                 }
                 if status.state == gwt::ProjectIndexStatusState::Ready {
                     assert!(
@@ -2304,6 +2328,9 @@ mod tests {
             "detail should carry the failure reason: {}",
             final_view.detail
         );
+        let cell = final_view.rebuild.expect("failed cell");
+        assert_eq!(cell.scope, IndexRebuildScope::Specs);
+        assert_eq!(cell.state, gwt::ProjectIndexRebuildState::Failed);
     }
 
     #[test]

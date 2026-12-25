@@ -104,6 +104,10 @@ function createFixture(createBoardLogsSurface, options = {}) {
   };
 }
 
+function chooseScope(body, window, scope) {
+  body.querySelector(`[data-log-scope="${scope}"]`).dispatchEvent(new window.Event("click", { bubbles: true }));
+}
+
 test("Logs process selector reflects the model and changes the visible entries", async () => {
   const { createBoardLogsSurface } = await importBoardLogsSurface();
   const { surface, body, window } = createFixture(createBoardLogsSurface);
@@ -115,7 +119,7 @@ test("Logs process selector reflects the model and changes the visible entries",
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   const selector = body.querySelector(".logs-process-kind-select");
   assert.deepEqual(Array.from(selector.options, option => [option.value, option.textContent]), [
-    ["", "All"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
+    ["", "All processes"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
   ]);
   assert.equal(selector.value, "git");
   assert.equal(body.querySelector(".logs-entry-message").textContent, "git");
@@ -131,24 +135,13 @@ test("Logs scope selector exposes Project and Global and sends its state in load
 
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
 
-  const selector = body.querySelector(".logs-scope-select");
-  assert.ok(selector, "Logs filter chrome must expose a scope selector");
-  assert.ok(
-    selector.closest(".logs-filter-field"),
-    "scope must reuse the existing Logs filter-field chrome",
-  );
-  assert.equal(
-    selector.closest(".logs-filter-field").querySelector("span")?.textContent,
-    "Scope",
-  );
   assert.deepEqual(
-    Array.from(selector.querySelectorAll("option")).map((option) => [
-      option.value,
-      option.textContent,
+    Array.from(body.querySelectorAll("[data-log-scope]"), (button) => [
+      button.dataset.logScope, button.textContent, button.getAttribute("aria-pressed"),
     ]),
     [
-      ["project", "Project"],
-      ["global", "Global"],
+      ["project", "Project logs", "true"],
+      ["global", "gwt logs", "false"],
     ],
   );
 
@@ -163,8 +156,7 @@ test("Logs scope selector exposes Project and Global and sends its state in load
     id: "logs-1",
     entries: [],
   });
-  selector.value = "global";
-  selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+  chooseScope(body, window, "global");
 
   assert.equal(state.scope, "global");
   assert.equal(sent.at(-1)?.kind, "load_logs");
@@ -252,9 +244,7 @@ for (const responseKind of ["log_entries", "log_error"]) {
     const { createBoardLogsSurface } = await importBoardLogsSurface();
     const { body, sent, surface, window } = createFixture(createBoardLogsSurface);
     surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
-    const selector = body.querySelector(".logs-scope-select");
-    selector.value = "global";
-    selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+    chooseScope(body, window, "global");
     assert.equal(sent.length, 1, "keep one request in flight");
 
     surface.applyBoardLogsReceiveEvent({
@@ -302,10 +292,8 @@ test("pending Project reload uses its owning window scope after another tab beco
   const { body, sent, surface, window, setActiveProjectScope } = createFixture(createBoardLogsSurface);
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
-  const selector = body.querySelector(".logs-scope-select");
   for (const scope of ["global", "project"]) {
-    selector.value = scope;
-    selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+    chooseScope(body, window, scope);
   }
   setActiveProjectScope("project-beta");
   surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
@@ -350,20 +338,13 @@ test("scope composes with severity, query, and process filters", async () => {
   assert.match(visibleRows[0].textContent, /needle/);
 });
 
-test("scope selector reuses Logs chrome backed by Operator tokens", () => {
-  const selectRule = appCssSource.match(
-    /\.logs-filter-field select,\s*\.logs-filter-field input\s*\{([^}]*)\}/,
-  )?.[1];
-  assert.ok(selectRule, "existing Logs select/input chrome must remain defined");
-  assert.match(selectRule, /border-radius:\s*var\(--radius-md\)/);
-  assert.match(selectRule, /border:\s*1px solid var\(--color-border-strong\)/);
-  assert.match(selectRule, /background:\s*var\(--color-surface\)/);
-  assert.match(selectRule, /color:\s*var\(--color-text\)/);
-  assert.doesNotMatch(
-    appCssSource,
-    /\.logs-scope-select\s*\{/,
-    "scope selector must not fork a custom chrome instead of reusing Logs/Operator tokens",
-  );
+test("Logs chrome is backed by Operator tokens", () => {
+  const rule = appCssSource.match(/\n\.logs-search-input\s*\{([^}]*)\}/)?.[1];
+  assert.ok(rule, "the Logs input chrome must remain defined");
+  assert.match(rule, /border-radius:\s*var\(--radius-md\)/);
+  assert.match(rule, /border:\s*1px solid var\(--color-border-strong\)/);
+  assert.match(rule, /background:\s*var\(--color-surface\)/);
+  assert.match(rule, /color:\s*var\(--color-text\)/);
 });
 
 test("Logs snapshots and live appends retain the latest 1000 entries without extending the payload", async () => {
@@ -502,9 +483,7 @@ test("log_stream_gap during a scope change still discards the old scope reply", 
   const { createBoardLogsSurface } = await importBoardLogsSurface();
   const { body, sent, surface, window } = createFixture(createBoardLogsSurface);
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
-  const selector = body.querySelector(".logs-scope-select");
-  selector.value = "global";
-  selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+  chooseScope(body, window, "global");
   surface.applyBoardLogsReceiveEvent({ kind: "log_stream_gap" });
 
   surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1",
@@ -539,10 +518,8 @@ test("a scope round trip during a gap re-read keeps old alerts read", async () =
   const entries = [alert(1), alert(2), alert(3)];
   receive("log_entries", { entries });
   receive("log_stream_gap");
-  const selector = body.querySelector(".logs-scope-select");
   for (const scope of ["global", "project"]) {
-    selector.value = scope;
-    selector.dispatchEvent(new window.Event("change", { bubbles: true }));
+    chooseScope(body, window, scope);
   }
   receive("log_entries", { entries });
   assert.equal(state.entries.length, 3);
@@ -699,4 +676,98 @@ test("a gap while the window context is missing keeps the alerts unread", async 
   receive("log_stream_gap");
   receive("log_entries", { entries: [alert(1)] });
   assert.equal(state.unreadAlerts, 1);
+});
+
+// SPEC logs-window FR-014..FR-021.
+async function recordsFixture(options) {
+  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const fixture = createFixture(createBoardLogsSurface, { scheduleFrame: (callback) => callback(), ...options });
+  fixture.surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, fixture.body);
+  const receive = (kind, fields = {}) => fixture.surface.applyBoardLogsReceiveEvent({ kind, id: "logs-1", ...fields });
+  const record = (id, severity, fields = {}, extra = {}) => ({ id, severity, source: "gwt", message: `record ${id}`,
+    project_scope: "project-alpha", timestamp: `2026-12-23T00:00:0${id}Z`, fields, ...extra });
+  const click = (selector) => fixture.body.querySelector(selector)
+    .dispatchEvent(new fixture.window.Event("click", { bubbles: true }));
+  const rows = () => Array.from(fixture.body.querySelectorAll(".logs-entry"), (row) => row.dataset.logId);
+  return { ...fixture, receive, record, click, rows, state: fixture.surface.ensureLogState("logs-1") };
+}
+
+test("a record opens under its own row, stays open while others arrive, and closes again", async () => {
+  const { body, receive, record, click, rows } = await recordsFixture();
+  receive("log_entries", { entries: [record(1, "info", { branch: "main" }, { detail: "more" }), record(2, "info")] });
+  assert.deepEqual(rows(), ["2", "1"], "newest first");
+  assert.ok(!body.querySelector(".logs-entry-more"), "nothing is open at first");
+  click('[data-log-id="1"] .logs-entry-main');
+  receive("log_entry_appended", { entry: record(3, "info") });
+  const open = body.querySelectorAll(".logs-entry-more");
+  assert.equal(open.length, 1);
+  assert.match(open[0].closest('[data-log-id="1"]').textContent, /more[\s\S]*"branch": "main"/);
+  assert.equal(body.querySelector('[data-log-id="1"] .logs-entry-main').getAttribute("aria-expanded"), "true");
+  receive("log_stream_gap");
+  receive("log_entries", { entries: [{ ...record(1, "info"), id: 71 }, { ...record(2, "info"), id: 72 }] });
+  assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "71", "a new read gives the same record another id");
+  click('[data-log-id="71"] .logs-entry-main');
+  assert.ok(!body.querySelector(".logs-entry-more"));
+});
+
+test("each level button counts what it would show under the other filters", async () => {
+  const { body, receive, record, click, rows, surface, state } = await recordsFixture();
+  receive("log_entries", { entries: [record(1, "debug"), record(2, "info", { kind: "git" }),
+    record(3, "warn", { kind: "git" }), record(4, "error"), record(5, "error", { kind: "git" })] });
+  const counts = () => Array.from(body.querySelectorAll("[data-log-level]"), (button) => button.textContent);
+  assert.deepEqual(counts(), ["All 5", "Info and up 4", "Warnings and up 3", "Errors only 2"]);
+  state.processKind = "git";
+  surface.renderLogs("logs-1");
+  assert.deepEqual(counts(), ["All 3", "Info and up 3", "Warnings and up 2", "Errors only 1"]);
+  click('[data-log-level="warn"]');
+  assert.deepEqual(rows(), ["5", "3"]);
+});
+
+test("a failed command shows its exit code, and the copy holds the whole record", async () => {
+  const copied = [];
+  const { body, receive, record, click } = await recordsFixture({ copyText: async (text) => { copied.push(text); return true; } });
+  receive("log_entries", { entries: [
+    record(1, "info", { kind: "git", label: "git fetch", exit_code: 0, duration_ms: 1240 }),
+    record(2, "info", { kind: "docker", label: "docker compose up", exit_code: 125, duration_ms: 15400 }),
+    record(3, "error", { exit_code: 1 }, { detail: "no terminal" }),
+  ] });
+  const text = (id) => body.querySelector(`[data-log-id="${id}"]`).textContent;
+  assert.match(text(1), /git fetch · 1\.2 s/);
+  assert.doesNotMatch(text(1), /Exit code/);
+  assert.match(text(2), /docker compose up · 15 sExit code 125/);
+  assert.ok(!body.querySelector('[data-log-id="2"] .logs-copy-button'));
+  click('[data-log-id="3"] .logs-copy-button');
+  assert.deepEqual(copied, ['2026-12-23T00:00:03Z ERROR gwt\nrecord 3\nno terminal\n{\n  "exit_code": 1\n}']);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(body.querySelector('[data-log-id="3"] .logs-copy-button').textContent, "Copied");
+});
+
+test("the jump to an unread alert opens it even when the filters hide it", async () => {
+  const { receive, record, click, body, state } = await recordsFixture();
+  receive("log_entries", { entries: [record(1, "info")] });
+  state.severity = "error";
+  state.query = "nothing like this";
+  receive("log_entry_appended", { entry: record(2, "warn") });
+  assert.equal(body.querySelector(".logs-unread-button").textContent, "1 unread alert");
+  click(".logs-unread-button");
+  assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "2");
+  assert.deepEqual([state.severity, state.query, state.unreadAlerts], ["debug", "", 0]);
+});
+
+test("no records, no match and a failed read say different things", async () => {
+  const { receive, record, click, body, rows, state, surface } = await recordsFixture();
+  receive("log_entries", { entries: [] });
+  assert.match(body.querySelector(".logs-empty").textContent, /No records yet/);
+  assert.ok(!body.querySelector(".logs-empty button"));
+  receive("log_entry_appended", { entry: record(1, "info") });
+  state.query = "nothing like this";
+  surface.renderLogs("logs-1");
+  assert.match(body.querySelector(".logs-empty").textContent, /No matching records/);
+  click(".logs-empty button");
+  assert.deepEqual(rows(), ["1"]);
+  state.entries = [];
+  surface.requestLogs("logs-1");
+  receive("log_error", { message: "The file cannot be read" });
+  assert.ok(!body.querySelector(".logs-empty"));
+  assert.equal(body.querySelector('.logs-status[role="alert"]').textContent, "The file cannot be read");
 });

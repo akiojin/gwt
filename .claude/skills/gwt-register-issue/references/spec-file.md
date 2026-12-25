@@ -54,6 +54,11 @@ first; where it differs from this reference, the project spec wins.
    step in the current user's language. The next step after the merge is the
    breakdown of the changed criteria into implementation Issues, each pinned
    to the spec ID, version, and commit SHA.
+   - Each implementation Issue takes its criteria on with one body line:
+     `Spec: specs/<area>/<spec-id>.md FR-001, FR-004〜FR-006`. This line is the
+     record of the responsible Issue: gwt shows progress from it, and a SPEC
+     Issue closes as completed only when every new or changed criterion has
+     exactly one such Issue.
 
 ## Changing an existing spec file
 

@@ -2,8 +2,8 @@
 id: notification-toast-center
 title: 通知トースト統一 — 共有 toast-host primitive と通知センター
 area: gui
-version: 3
-revision: 1
+version: 4
+revision: 2
 status: current
 depends_on:
   - operator-design-system
@@ -39,17 +39,16 @@ Current Baseline（2026-08-07、normative。矛盾する場合は下位の旧本
 
 - `issue-monitor-card__toast`（窓内 inline トースト）の変更。
 - `update-cta.js` の `update-toast` の統合（別途検討）。
-- 通知の発火判定 / gating ロジックの変更（controller は不変）。
+- 通知の発火判定 / gating ロジックの変更（controller は不変。`issue_monitor_toast` を alerts にも出すこと（FR-027）は、受け取り側の表示先の追加であり、発火判定は変えない）。
 - 新規通知種別の追加。
-- desktop Notification 経路の変更。
-- 通知履歴の GUI 再起動を跨ぐ永続化（v2 で明示的に対象外）。
+- desktop Notification 経路の変更（配送の決まりは project-per-browser-tab が持つ。本仕様は、許可を求める帯と状態の表示、どの知らせをいつ出すかの設定を持つ。FR-029、FR-031）。
 
 ## 用語
 
 - **toast-host**: `document.body` に一度だけ mount する共有トースト基盤。名前付き region を提供する pure DOM sink。
 - **region**: トーストの配置・スタッキング・寿命方針を束ねる単位。v2 では floating region は `alerts` の 1 つのみ（v1 の `log` region は通知センターに置換され廃止）。
 - **alerts region**: 右下・transient・自動整列スタック。一過性の通知（完了 / 注意 / Board メンション）を集約する。
-- **notification center（通知センター）**: operator-shell のベルアイコンから開閉するドロワー。全通知種別の session-scoped 履歴を newest-on-top で保持する「後から見返す」唯一のサーフェス。
+- **notification center（通知センター、通知画面）**: 共通ヘッダーのベルから開く画面。プロジェクトのほかの画面（課題、モニターなど）と同じ場所に出し、ほかの画面を覆わない。全通知種別の session-scoped 履歴を newest-on-top で保持する「後から見返す」唯一のサーフェス。本文書に残る「ドロワー」は、v4 からこの画面を指す（FR-010）。
 - **bell / unread badge**: 共通ヘッダー常設の通知入口と、その未読表示。数字は未読の「判断」の件数、エラー印は未読の error の有無を表す（FR-009）。
 - **push handle**: `push()` が返す制御オブジェクト `{ dismiss, update, element }`。
 - **controller**: 通知の発火判定・dedup・gating を持つ既存ロジック（`createAgentCompletionNotifier` / `createAgentAttentionToaster` 等）。primitive へは移さない。
@@ -67,7 +66,7 @@ Primary User Story（v2）：オペレーターとして、離席中や作業中
 5. **cap 超過**: 最古から落とし、落とした件数は保持する（dropped）。無音の切り捨てにしない。
 6. **未知の level**: 既定 level へ正規化する（未知値で描画が壊れない）。
 7. **desktop 通知経路を通ったイベント**: desktop 通知は既存の第 4 の fan-out 先。**履歴にも記録される**。
-8. **ドロワーを開いている間に届いた通知**: 未読には積まない（既読状態のまま履歴の先頭に入る）。
+8. **通知画面を開いている間に届いた通知**: 未読のまま履歴の先頭に入る。行ごとに既読にする（FR-014、v4 で改訂）。
 9. **プロジェクト未読との独立**: 既存のプロジェクト単位未読と通知センターの未読は**別モデル**。ドロワーを開いてもプロジェクト未読は変化しない。
 
 Issue #6659 節（2026-11-04）：The existing removed-window edge case applies to every Agent observed in the authoritative project/window snapshot, including windows never mounted in windowMap. Reconcile removed-window attention against the full project catalog at incoming snapshot ingestion; preserve windows in inactive tabs, current errors as sticky, per-window/flavor dedup and notification-center history. Do not change runtime truth or suppress initial errors.
@@ -91,13 +90,13 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 
 ### v2: 通知センター（2026-07-13 合意）
 
-- **FR-009**: 共通ヘッダーに常設の通知入口（ベル）と未読表示を置く。バッジの数字は未読の「判断」の件数とし、0 件では出さない。未読に error を含むことは、数字とは別の印（state token の色と「!」の字形）で示す。判断も error も無く、ほかの未読だけがある場合は、件数を持たない小さな点で未読を示す。未読の総数・判断の件数・error の有無は、入口の読み上げ名とツールチップで読める。未読 0 件ではどの表示も出さない（Issue #8522 で改訂。#7007 項目211）。
-- **FR-010**: ベルアイコンで通知センタードロワーを開閉する。ドロワーは全通知履歴を newest-on-top で表示し、件数 cap（既定値は plan 策定時に確定）、dropped 数保持、per-item dismiss、clear-all、level→accent rim を備える。
+- **FR-009**: 共通ヘッダーに常設の通知入口（ベル）と未読表示を置く。バッジの数字は未読の「判断」の件数とし、0 件では出さない。未読に error を含むことは、数字とは別の印（state token の色と「!」の字形）で示す。判断も error も無く、ほかの未読だけがある場合は、件数を持たない小さな点で未読を示す。未読の総数・判断の件数・error の有無は、入口の読み上げ名とツールチップで読める。未読 0 件ではどの表示も出さない（Issue #8522 で改訂。#7007 項目211）。スマホの幅（600px 以下）ではベルを絵だけで描き、件数と印は絵の角に重ねる。印がいくつ付いても、隣のボタンを画面の外へ押し出さない。
+- **FR-010**: ベルで通知画面を開く。もう一度押すか Esc で、開く前に見ていた画面へ戻る。通知画面は全通知履歴を newest-on-top で表示し、件数 cap（100 行）、per-item dismiss、clear-all、重さの印を備える。cap で落とした件数は保持し、一覧の末尾に文で示す。画面を分けて表示しているとき、ほかの区画に焦点がある間の Esc はその区画のもので、通知画面を閉じない（v4 で、右から重なるドロワーからこの形へ改訂）。
 - **FR-011**: 全通知種別（agent completion / attention / board mention / autonomous Issue Monitor イベント）を通知センター履歴に記録する。右下 alerts への transient 表示は従来の発火条件・寿命ポリシー（error sticky 含む）を維持し、履歴記録はトースト表示の有無に依らず必ず行う。
-- **FR-012**: `.autonomous-notifications`（右上 floating log region）を廃止する。`issue_monitor_toast` の fan-out を「in-card inline（FR-008、不変） + 通知センター履歴」に変更する。toast-host の `log` region 提供（v1 FR-002/FR-005）は本 FR で撤廃する。
-- **FR-013**: 通知履歴は session-scoped in-memory とする。GUI 再起動を跨ぐ永続化は行わない。
-- **FR-014**: 未読管理：ドロワーが閉じている間に記録された通知を未読として数え、ドロワーを開いたら既読化する。
-- **FR-015**: ドロワー / ベルの CSS は Operator Design System token のみを使用し、既存 modal / alerts toast との z-index 階層を整理する（永続 UI が transient toast より不当に前面に出ない）。
+- **FR-012**: `.autonomous-notifications`（右上 floating log region）を廃止する。`issue_monitor_toast` の fan-out を「in-card inline（FR-008、不変） + 通知センター履歴」に変更する。v4 から、分類が「判断」と「完了報告」の知らせは、右下の alerts にも一過性で出す（FR-027）。toast-host の `log` region 提供（v1 FR-002/FR-005）は本 FR で撤廃する。
+- **FR-013**: 通知履歴は、ページの読み込み直しと GUI の再起動を跨いで残す（中身は FR-032。v4 で、session-scoped in-memory から改訂）。
+- **FR-014**: 未読管理は行ごとに行う。記録された通知は、画面を開いているかどうかに依らず未読とし、点と太字で示す。その行を押すか、詳しい内容を開くと既読になる。「Mark N as read」で全部をまとめて既読にできる。解消した失敗は自動で既読になる（FR-017）。画面を開いただけでは既読にしない。開いただけで既読にすると、まだ答えていない判断の件数がベルから消え、どれが新しいかも分からなくなるため（v4 で改訂）。
+- **FR-015**: 通知画面 / ベルの CSS は Operator Design System token のみを使用する。通知画面は通常の画面の層に置き、重なりの順序を持たない。
 - **FR-016**: controller（発火判定・dedup・gating）は据え置く。通知センターへの記録は toast-host と同様の pure sink（履歴 store + ドロワー描画）の追加で行い、既存 controller に分岐を持ち込まない。
 - **FR-017**: Issue ウィンドウ（Issue Monitor の `last_error` バナー、`gh … rate_limited` などの読み込みエラー）を含む各 surface のエラーは、**通知センターの error 種別として記録するだけ**とし、surface 側には一切表示しない（赤帯もインジケータも置かない）。同一エラーの連続発生は key 単位で dedup して回数を積み、解消したら自動で既読に落とす。**ユーザー裁定 2026-09-04「Issue ウィンドウ自体にエラーを表示する必要はない / エラー表示は一箇所に集めた方が良い」により、2026-09-03 の『1 行の compact インジケータ』案を撤回する**（surface ごとの表示は v2 が解消したはずの通知の分散を再導入するため）。
 - **FR-018**: 通知センターに記録するのは operator が対応しうる事象だけとし、窓を開いた・設定画面を出しただけで履歴が増えてはならない。agent completion / attention は agent pane（`presetSupportsWaitingStatus` が真の preset）に限定し、Settings / Board / Logs / Issue などの surface 窓は対象外とする（ユーザー指摘 2026-09-04「Settings 画面を出すだけで表示されたりしてます」）。controller 側に preset gate は無いため、gate は app.js の呼び出し位置に置く（FR-016 を維持）。
@@ -112,12 +111,24 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 
 差異注記（FR-017 の Issue ウィンドウ表示、#5284 節 2026-10-12、normative）：Latest user direction supersedes the older Issue-window no-indicator wording in FR-017 and the inline-capacity Details placement of #5284 AC-1/2. Issue windows retain only a single-line status badge for each current capacity or error source. Activating a badge opens and focuses its keyed item in the existing bell notification center. The full actionable summary and collapsed deduplicated Details live only in that item. Manual-effective capacity is informational; intentional stop is not an error. Genuine Monitor, blackout, load and renderer failures remain reported. No new toast host, drawer or notification store is introduced. The existing keyed surface-error rows are generalized minimally to support info/warn severity, in-place latest-content replacement, collapsed details and opening a specific key. Repeated broadcasts with identical content do not create a row or an occurrence. Changed content reuses the same source key; dismissal/cap eviction and recurrence still work. Existing ordinary history, error occurrence counting, unread/resolution and focus return remain unchanged. Capacity assembly continues to group repeated reasons; the current producer is already correct.
 
-状態注記：通知センターのドロワー内の行の作りはユーザー裁定（2026-09-05）でトリアージ案が採用された。#3852 節（AC-016）と #6659 節（AC-017）と #6729 節（AC-018）は原典で完了として記録されている。#6932 節（AC-019）と #7520 節（AC-020）の受け入れは原典時点で未完了のまま残る。2026-07-28 コメントで、本 SPEC は autonomous_mode における無人運用の最低要件になることが記録されている。
+状態注記：通知センターのドロワー内の行の作りはユーザー裁定（2026-09-05）でトリアージ案が採用された。v4 の行の作り（FR-025）は、2026-12-25 に決まった全体のモックがこれに代わる。重さを色と形の両方で示す決まりは引き継ぐ。#3852 節（AC-016）と #6659 節（AC-017）と #6729 節（AC-018）は原典で完了として記録されている。#6932 節（AC-019）と #7520 節（AC-020）の受け入れは原典時点で未完了のまま残る。2026-07-28 コメントで、本 SPEC は autonomous_mode における無人運用の最低要件になることが記録されている。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B19）
 
-- **FR-022**: 通知画面では、通知を「判断」「完了報告」「情報」の3分類で扱い、各通知に分類が読める形（分類のバッジ）を付け、分類ごとの件数を出す。同一の通知は1行にまとめ、その発生回数を併記する（履歴行への集約は FR-021 の単一ルールに従う）。分類は通知を出す側が決めて通知に必ず付け、表示側はその値をそのまま使い、レベルや種別から推測しない。分類の無い通知は「情報」とする。分類は `notice_category` で送り、OS 通知の既存項目 `category`（stopped／interrupted／error／needs_human）の名前・値・意味は変えない。更新前から開いているページがこの項目で受信可否を決めるためである。`notice_category` の無い OS 通知は `category` から分類を導く（Issue #8522）（#7007 項目211）。
+- **FR-022**: 通知画面では、通知を「判断」「完了報告」「情報」の3分類で扱い、各通知に分類が読める形（分類のバッジ）を付け、分類ごとの件数を出す。画面の文言は、判断を「Needs answer」、完了報告を「Completed」、情報を「Info」とする。件数は「All」と3分類のタブに出し、タブを選ぶとその分類だけに絞る。同一の通知は1行にまとめ、その発生回数を併記する（履歴行への集約は FR-021 の単一ルールに従う）。分類は通知を出す側が決めて通知に必ず付け、表示側はその値をそのまま使い、レベルや種別から推測しない。分類の無い通知は「情報」とする。分類は `notice_category` で送り、OS 通知の既存項目 `category`（stopped／interrupted／error／needs_human）の名前・値・意味は変えない。更新前から開いているページがこの項目で受信可否を決めるためである。`notice_category` の無い OS 通知は `category` から分類を導く（Issue #8522）（#7007 項目211）。
 - **FR-023**: 通知画面の案内文は、実在する設定項目（通知のタイミングと静かな時間）への案内に合わせ、実在しない設定項目への案内を置かない（#7007 項目140の是正単位 (k)）。
+
+### 全体のモックに合わせた画面（v4、2026-12-25）
+
+- **FR-024**: 履歴は、通知の最新の時刻が属する日（閲覧しているブラウザの現地時刻）ごとに「Today」「Yesterday」、それより前は日付の見出しで分け、見出しに件数を添える。日は新しい順、同じ日の中は履歴の順を保つ。
+- **FR-025**: 1行は、未読の点、重さの印、題、本文、分類の札、プロジェクト名と課題番号、発生回数、時刻、消すボタンで作る。プロジェクト名と課題番号は、題の中ではなく下段に出す。端末全体の知らせは「This machine」と出す。詳しい内容か2回以上の発生がある行だけに開くボタンを置き、開くと詳しい内容と、起きた時刻ごとの記録を示す。重さの印は、色だけでなく形でも区別する。
+- **FR-026**: 行を押すと、その通知が指す所を開く。担当の知らせは担当の画面、掲示板の返信はその投稿、課題番号のある知らせは課題の詳細、課題の画面の失敗は課題の画面、gwt の更新の失敗は設定を開く。開く所が無い行は、既読になるだけとする。開いた後も履歴の行は残る。
+- **FR-027**: 右下の alerts は、答えが要る時と作業が終わった時に知らせる。担当の知らせは担当のアイコンと名前、本文、プロジェクト名と課題番号を出す。`issue_monitor_toast` の分類が「判断」なら 14 秒、「完了報告」なら 8 秒出し、押すと履歴の行と同じ所を開く。分類が「情報」の `issue_monitor_toast` は、失敗も含めて、これまでどおり履歴だけに記録する。通知画面を開いている間は、履歴にある知らせの札を出さず、出ている札も閉じる。札は 5 件まで重ね、超えたら古い札から消す。スマホの幅では新しい 2 件だけを見せる。札は下の状態表示より上に置き、入力欄のある画面（Board、PM との会話、ホーム）では入力欄より上に置いて、送るボタンを覆わない。
+- **FR-028**: 絞り込み中の「全部消す」は、見えている分類だけを消す。ボタンの文言は、消す範囲を示す。
+- **FR-029**: このパソコンの通知の許可は、利用者がボタンを押した時だけ求める。最初の「判断」の知らせが届き、まだ許可も拒否もしていない時に、画面の上に「知らせる／今はしない」の帯を1度だけ出す。「今はしない」を選んだら、同じブラウザでは帯を再び出さない。通知画面の末尾には、いつでも今の状態（知らせる、まだ決めていない、止められている）と、止められている時に許可を戻す場所を示す。許可の求め方と配送は project-per-browser-tab の FR-039〜FR-042 に従う。
+- **FR-030**（失敗の札を残す）: 失敗（level が error）の札は時間では消さない。押すか閉じるか、履歴でその行が既読になるか、解消するまで残す。窓の操作の失敗と、答えが要る失敗も含む。
+- **FR-031**（通知の種類と静かな時間）: このパソコンの通知（ブラウザと gwt アプリの OS 通知）に、次の設定を置く。判断、完了報告、情報のそれぞれを出すかどうか、音を鳴らすかどうか、静かな時間（入り切りと、開始と終了の時刻）。既定は、3 分類と音が入、静かな時間が切（22:00〜07:00）とする。モックは情報の既定を切とするが、担当の失敗と中断が情報に入るため、今出ている知らせが黙って消えないように入とする。音は、答えが要る時だけ鳴らす。静かな時間は、gwt が動くパソコンの現地時刻で判定し、終了が開始より前なら翌日までとする。開始と終了が同じ、または読めない時刻は保存を断り、理由を出す。設定ファイルが読めない時は、通知を止めずに出す。設定が止めるのは OS 通知だけで、ベル、履歴、右下の札は変えない。設定は `~/.gwt/config.toml` の `[notifications]` に置き、次の通知から効く。各行の説明と時刻の見せ方は settings-and-profiles FR-012 に従う。設定の行は1つの部品とし、設定の画面と通知画面の末尾の両方から同じものを開く。
+- **FR-032**（履歴を残す）: 履歴は、プロジェクトごとにそのブラウザへ保存し、ページを開いた時に行、回数、既読、件数を戻す。詳しい内容（ほかのプログラムの出力を含みうる）と、それを含む識別子は保存せず、開いた時に「残っていない。Logs にある」と示す。起きた時刻は新しい 10 件まで残す。ページが開いた時に、まだ続いている状態（課題の画面の失敗、担当の注意、更新の失敗）をもう一度知らせても、中身が同じなら新しい発生に数えず、未読にも戻さない。それ以外の失敗がもう一度起きたら、新しい発生として数える。同じプロジェクトのほかのタブで既読にした行と消した行は、こちらのタブでもそうなる。保存できないブラウザでは、これまでどおりページの間だけ残す。
 
 ## 受け入れ基準
 
@@ -125,7 +136,7 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 - **AC-002**: 通知センター履歴（v2）— すべての通知（completion / attention / board mention / autonomous イベント）が通知センターに newest-on-top で累積し、件数 cap 超過は古いものから落として dropped 数を保持し、per-item dismiss と clear-all ができる（原典 受け入れシナリオ 2）。
 - **AC-003**: 挙動保存 — attention の error=sticky / done=8s / needs_input=14s、completion=12s + 離席 gating、board-mention=8s、各 jump-to アクション、per-toast の aria role/live、level→accent rim、ウィンドウ単位 dedup が移行後も不変である。error sticky は v2 でも右下に残る(即対応が必要な失敗を見逃さない)（原典 受け入れシナリオ 3）。
 - **AC-004**: controller 不変 — `createAgentCompletionNotifier` / `createAgentAttentionToaster` の dedup / gating ロジックは toast-host に移されず、`showToast` を注入したまま動作する（原典 受け入れシナリオ 4）。
-- **AC-005**: 未読バッジ（v2）— ドロワーが閉じている間に通知が届くとベルに未読が表示される。数字は未読の「判断」の件数だけを数え、未読に error が含まれる場合は数字とは別のエラー印が出る。どちらも無い未読は点で示される。ドロワーを開くと既読化される（原典 受け入れシナリオ 5。Issue #8522 で改訂）。
+- **AC-005**: 未読バッジ（v2）— 通知が届くとベルに未読が表示される。数字は未読の「判断」の件数だけを数え、未読に error が含まれる場合は数字とは別のエラー印が出る。どちらも無い未読は点で示される。行を押すか開くとその行が既読になり、「Mark N as read」で全部が既読になる。画面を開いただけでは変わらない（原典 受け入れシナリオ 5。Issue #8522 と v4 で改訂）。
 - **AC-006**: 右上 region 廃止（v2）— autonomous イベントは右上 floating スタックに表示されず、通知センター履歴（+ Issue Monitor カード内 inline toast）に集約される。画面を長時間覆う floating 永続 UI が存在しない（原典 受け入れシナリオ 6）。
 - **AC-007**: jump-to 保存（v2）— 通知センター内の履歴項目からも既存の jump-to（ウィンドウへ / プロジェクトタブへ / Board エントリへ）を起動できる（原典 受け入れシナリオ 7）。
 - **AC-008**: エラーの単一集約（v2）— Issue ウィンドウで Monitor スキャン失敗や GitHub rate limit が発生しても surface には何も表示されず、ベルにエラー印が出て、内容は通知センターの履歴（error 種別・dedup 回数付き）から読める。解消すると当該履歴行は自動で既読になる（原典 受け入れシナリオ 8。ただし #5284 節の単一行 status badge への改訂は差異注記を参照）。
@@ -151,6 +162,20 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 - **AC-026**: 通知を出す側が付けた分類（判断／完了報告／情報）が通知に必ず含まれ、表示側はレベルや種別にかかわらずその値を表示する。更新前から開いているページでも、OS 通知の 4 種類がすべて表示される（検証方法：Rust の送信形式テスト、同じ送信データを変更前と現行の受信処理に渡す単体テスト、通知センターの単体テスト）（Issue #8522）。
 - **AC-022**: 通知画面の案内文が、実在する設定項目（通知のタイミング、静かな時間）への案内だけになっている（検証方法：通知画面と設定画面の表示確認）（#7007 項目140の是正単位 (k)）。
 
+### 全体のモックに合わせた画面（v4、2026-12-25）
+
+- **AC-027**: ベルを押すと通知画面が画面の置き場に出て、もう一度押すと前に見ていた画面へ戻る。ほかの画面を覆う背景は出ない（FR-010。検証方法：単体テスト、Playwright）。
+- **AC-028**: 今日、昨日、それより前の通知が、それぞれの見出しの下に件数つきで並ぶ。日をまたいだ同じ通知は、最新の日にだけ出る（FR-024。検証方法：単体テスト）。
+- **AC-029**: 分類のタブを選ぶとその分類だけが出て、通知が無い分類では「この種類の通知は無い」と分かる文が出る。その状態の「消す」は、見えている分類だけを消す（FR-022、FR-028。検証方法：単体テスト）。
+- **AC-030**: 行を押すと対象が開き、その行だけが既読になる。「Mark N as read」は全部を既読にする（FR-014、FR-026。検証方法：単体テスト、Playwright）。
+- **AC-031**: 詳しい内容と起きた時刻の記録は、開くボタンで読める。1回だけで詳しい内容の無い行には、開くボタンが無い（FR-025。検証方法：単体テスト）。
+- **AC-032**: `issue_monitor_toast` の判断と完了報告が右下に出て、履歴にも1行ずつ残る。失敗は履歴だけに残る（FR-027。検証方法：単体テスト、Playwright）。
+- **AC-033**: 許可の帯は、最初の判断の知らせが届くまで出ず、ボタンを押すまで許可を求めない。「今はしない」の後は、次の判断が届いても出ない（FR-029。検証方法：単体テスト、Playwright）。
+- **AC-034**: 幅 1440、1024、390、360 で横にあふれず、390 以下で押す所の高さが 44px 以上ある（検証方法：Playwright の画像と寸法の確認）。
+- **AC-035**: ページを読み込み直しても、行、回数、既読が戻り、詳しい内容は保存先に無い。続いている状態の知らせ直しは数えず、もう一度起きた失敗は未読として数える。片方のタブで消した行は、もう片方からも消える（FR-032。検証方法：単体テスト、Playwright）。
+- **AC-036**: 分類を切るか静かな時間に入ると、OS 通知は出ず、ベルと履歴には残る。22:00〜07:00 は、23:00 と 06:59 を含み、07:00 を含まない。音は判断の通知だけで鳴る。同じ時刻や読めない時刻は保存されず、理由が出る（FR-031。検証方法：Rust と JS の単体テスト）。
+- **AC-037**: 窓の操作の失敗の札は 8 秒を過ぎても残り、履歴でその行を既読にすると消える（FR-030。検証方法：単体テスト）。
+
 ## 非機能要件
 
 なし（原典に非機能要件の節はない）。
@@ -171,3 +196,5 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B19 として、項目211 と項目140の是正単位 (k) を統合し、FR-022・FR-023・AC-021・AC-022 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-08、#8149）：原典（Issue #3206 のコメント 5520078025）と箇条単位で照合し、後続の文・括弧書きが落ちていた受け入れ基準 2 件（AC-003・AC-016）の文面を原典の全文へ差し替え、仕様に無かった Issue 節の受け入れ 3 件（Issue #7520 節の Acceptance → AC-023、原典 AC-3852 の行 → AC-024、Issue #5284 節の Verification → AC-025）を足した。
 - v3 r1（2026-12-22、#8522）：ベルのバッジを未読総数から「判断」の件数へ変え、エラーの有無を別の印に分けた（FR-009・AC-005・AC-008）。分類は出す側が決めることを FR-022 と AC-026 に加えた。
+- v4 r1（2026-12-25、全体のモックの反映）：通知センターを右のドロワーから1つの画面へ改め、未読を行ごとにした（FR-010・FR-014・FR-015・AC-005・エッジケース 8）。分類のタブ、日ごとの見出し、行の作り、行から開く所、右下の知らせ、許可の帯を加えた（FR-022、FR-024〜FR-029、AC-027〜AC-034）。続けて、失敗の札を残すこと、通知の種類と静かな時間の設定、履歴を再起動の後も残すことを加え、履歴の永続化を対象外から外した（FR-013・FR-030〜FR-032、AC-035〜AC-037）。
+- v4 r2（2026-12-25、#9079 の画面の確認で見つけた崩れ）：右下の札が入力欄と状態表示を覆わないこと（FR-027）と、スマホの幅のベルの描き方（FR-009）を加えた。

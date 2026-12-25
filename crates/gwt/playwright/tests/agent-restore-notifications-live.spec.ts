@@ -9,6 +9,7 @@ import {
   sendLiveGwtEvent,
   withLiveGwtBackendLock,
 } from "./_helpers/live-gwt";
+import { clearNotifications } from "./_helpers/notifications";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 
@@ -251,7 +252,7 @@ test("Codex config failures retain cause, file, and recovery in launch error sur
     await expect(row).toContainText("~/.codex/config.toml");
     await expect(row).toContainText("invalid type: map, expected a boolean in features");
     await expect(row).toContainText("codex doctor");
-    await drawer.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
     await page.evaluate(message => window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
       detail: { kind: "launch_wizard_open_error", title: "Codex configuration", message },
     })), diagnostic);
@@ -294,8 +295,8 @@ test("automatic restore errors stay in Notifications while manual errors open a 
     const rows = drawer.locator(".notification-center__item");
     const wizard = page.locator("#wizard-modal");
     await bell.click();
-    await drawer.getByRole("button", { name: "Clear all", exact: true }).click();
-    await drawer.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await clearNotifications(drawer);
+    await page.locator("#op-notifications-button").click();
 
     const restoreError = "Unable to restore saved Agent: configured executable is unavailable.";
     await page.evaluate(message => {
@@ -323,7 +324,7 @@ test("automatic restore errors stay in Notifications while manual errors open a 
     await testInfo.attach(`automatic-restore-notification-${theme}`, {
       path: notificationShot, contentType: "image/png",
     });
-    await drawer.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
 
     const manualError = "Agent restore failed: configured executable is unavailable.";
     await page.evaluate(message => {
@@ -367,8 +368,8 @@ test("Issues fresh-session notifications retain each native conversation fallbac
     const drawer = page.locator("#notification-center");
     const rows = drawer.locator(".notification-center__item");
     await bell.click();
-    await drawer.getByRole("button", { name: "Clear all", exact: true }).click();
-    await drawer.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await clearNotifications(drawer);
+    await page.locator("#op-notifications-button").click();
 
     const messages = [
       "Issues started a fresh session because native conversation is missing",
@@ -428,8 +429,8 @@ test("degraded resume warnings retain the reason and Start Work recovery without
     const drawer = page.locator("#notification-center");
     const rows = drawer.locator('.notification-center__item[data-kind="issue-monitor"]');
     await bell.click();
-    await drawer.getByRole("button", { name: "Clear all", exact: true }).click();
-    await drawer.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await clearNotifications(drawer);
+    await page.locator("#op-notifications-button").click();
 
     const reason = "injected resume capability installation failure";
     const warning = `Resume degraded to unbound (no execution authority). Reason: ${reason}. Input remains available. Use Start Work / Launch to obtain execution authority before delivering changes.`;
@@ -451,9 +452,9 @@ test("degraded resume warnings retain the reason and Start Work recovery without
     await expect(drawer).toBeVisible();
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toHaveAttribute("data-level", "warn");
-    await expect(rows.first().locator(".notification-center__title")).toHaveText("Issues #3626");
-    await expect(rows.first().locator(".notification-center__message")).toHaveText(warning);
-    await drawer.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await expect(rows.first().locator(".notification-center__title")).toHaveText(warning);
+    await expect(rows.first().locator(".notification-center__source")).toContainText("#3626");
+    await page.locator("#op-notifications-button").click();
     await expect(drawer).toBeHidden();
     await bell.click();
     await expect(rows).toHaveCount(1);
@@ -464,7 +465,7 @@ test("degraded resume warnings retain the reason and Start Work recovery without
     await testInfo.attach(`degraded-resume-notification-${theme}`, {
       path: screenshot, contentType: "image/png",
     });
-    await drawer.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
     await expect(page.locator(".modal-backdrop:visible")).toHaveCount(0);
     expect(errors, "console and page errors").toEqual([]);
   });

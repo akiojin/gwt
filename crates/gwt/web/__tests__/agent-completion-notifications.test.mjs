@@ -310,14 +310,22 @@ test("Stopped and Interrupted desktop copy stays factual without claiming work f
   }
 });
 
-test("Issue #3922: projectNoticeTitle prefixes a bounded project name and falls back to the plain title", () => {
-  const { projectNoticeTitle } = notifications;
-  assert.equal(projectNoticeTitle("Issues #3752", { title: "gwt" }), "[gwt] Issues #3752");
-  assert.equal(projectNoticeTitle("Issues", { title: "  ", project_root: "/repos/alpha/" }), "[alpha] Issues");
-  assert.equal(projectNoticeTitle("Issues", { title: "a-very-long-project-name-for-the-toast" }), "[a-very-long-project-nam…] Issues");
-  for (const missing of [null, undefined, {}, { title: "" }]) {
-    assert.equal(projectNoticeTitle("Issues #7", missing), "Issues #7");
-  }
+test("Issue #3922: projectNoticeName is a bounded project name, empty when there is none", () => {
+  const { projectNoticeName } = notifications;
+  assert.equal(projectNoticeName({ title: "gwt" }), "gwt");
+  assert.equal(projectNoticeName({ title: "  ", project_root: "/repos/alpha/" }), "alpha");
+  assert.equal(projectNoticeName({ title: "a-very-long-project-name-for-the-toast" }), "a-very-long-project-nam…");
+  for (const missing of [null, undefined, {}, { title: "" }]) assert.equal(projectNoticeName(missing), "");
+});
+
+test("a desktop notification is silent exactly when the server says so", () => {
+  const shown = [];
+  class Probe { static permission = "granted"; constructor(title, options) { shown.push(options); } close() {} }
+  const notifier = notifications.createAgentCompletionNotifier({ window: { Notification: Probe } });
+  const intent = { category: "needs_human", title: "t", body: "b" };
+  notifier.handleIntent({ ...intent, transition_id: "1", silent: true });
+  notifier.handleIntent({ ...intent, transition_id: "2", silent: false });
+  assert.deepEqual(shown.map(options => options.silent), [true, false]);
 });
 
 test("agent notifications never use routing IDs as display names", () => {

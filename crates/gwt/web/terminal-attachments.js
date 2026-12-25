@@ -885,6 +885,7 @@ export function createTerminalAttachments({
       }
 
       return {
+        writeClipboardText,
         updateTerminalOverlayCopyState,
         copyTerminalOverlayMessage,
         installTerminalCopyHandlers,

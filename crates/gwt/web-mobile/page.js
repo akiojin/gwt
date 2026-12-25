@@ -351,9 +351,14 @@ const applyTheme = () => {
 theme.addEventListener("change", applyTheme);
 applyTheme();
 
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && !session && !attempt) {
-    loadComputer().then(computer => computer && resume(), () => {});
-  }
-});
-resume();
+// Never inside another site's page, where a tap could be steered.
+if (window.top === window.self) {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !session && !attempt) {
+      loadComputer().then(computer => computer && resume(), () => {});
+    }
+  });
+  resume();
+} else {
+  screen({ tone: "warn", mark: "!", title: "Open gwt by itself", text: "It does not work inside another page." });
+}

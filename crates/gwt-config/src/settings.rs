@@ -434,6 +434,8 @@ pub struct Settings {
     pub build_artifact_gc: crate::BuildArtifactGcConfig,
     /// Removal of the worktrees of completed tasks (Issue #5767).
     pub worktree_cleanup: crate::WorktreeCleanupConfig,
+    /// Desktop notifications and quiet hours (Issue #3206).
+    pub notifications: crate::NotificationsConfig,
     /// How the Work history is taken in (Issue #8150).
     pub work_history: crate::WorkHistoryConfig,
     /// Request tasks shared between one person's machines (Issue #7063).
@@ -472,6 +474,7 @@ impl Default for Settings {
             pr_inventory: PrInventoryConfig::default(),
             build_artifact_gc: crate::BuildArtifactGcConfig::default(),
             worktree_cleanup: crate::WorktreeCleanupConfig::default(),
+            notifications: crate::NotificationsConfig::default(),
             work_history: crate::WorkHistoryConfig::default(),
             task_sharing: crate::TaskSharingConfig::default(),
             verification: VerificationConfig::default(),
