@@ -11,6 +11,7 @@ members = [
     "crates/gwt-git",
     "crates/gwt-github",
     "crates/gwt-lanes",
+    "crates/gwt-records",
     "crates/gwt-skills",
     "crates/gwt-terminal",
     "crates/gwt-voice",
@@ -37,6 +38,7 @@ gwt-docker = { path = "crates/gwt-docker" }
 gwt-git = { path = "crates/gwt-git" }
 gwt-github = { path = "crates/gwt-github" }
 gwt-lanes = { path = "crates/gwt-lanes" }
+gwt-records = { path = "crates/gwt-records" }
 gwt-skills = { path = "crates/gwt-skills" }
 gwt-terminal = { path = "crates/gwt-terminal" }
 
