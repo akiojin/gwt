@@ -13,6 +13,7 @@
 //! collection must never be able to break the path it measures.
 
 use std::{
+    borrow::Cow,
     io,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -26,7 +27,7 @@ use gwt_core::workspace_projection::io_profile::{ProjectionIoProfileScope, Proje
 
 use super::{
     budget::PerfBudgets,
-    developer::{self, CpuClock},
+    developer::{self, Cpu, CpuClock},
     record::{PerfRecord, PerfStream, PerfUnit},
     route::PerfRoute,
     self_budget::SelfBudgetGovernor,
@@ -301,7 +302,7 @@ pub fn install_from_settings() -> bool {
 /// writes nothing at all otherwise.
 pub fn install_appending_to_established_log_from_settings() -> bool {
     let settings = gwt_config::Settings::load().unwrap_or_default();
-    developer::install(&settings.developer_mode);
+    developer::install_short_lived(&settings.developer_mode);
     let Ok(runtime) = PerfRuntime::appending_to_established_log(&settings.perf) else {
         return false;
     };
@@ -339,14 +340,39 @@ pub fn record_route(route: PerfRoute, elapsed: Duration) {
     record_route_with_cpu(route, elapsed, None);
 }
 
-fn record_route_with_cpu(route: PerfRoute, elapsed: Duration, cpu: Option<CpuClock>) {
-    developer::record_route(route, None, elapsed, cpu);
+// Every `record_*` below keeps the perf sample first: the detail may be the one
+// that fills a capture, and a sample taken after it would lose its mark.
+fn record_route_with_cpu(route: PerfRoute, elapsed: Duration, clock: Option<CpuClock>) {
+    let cpu = CpuClock::since(clock);
     with_runtime(|runtime| runtime.record_route(route, elapsed));
+    developer::record_route(route, None, elapsed, cpu);
 }
 
 /// Record one route phase, or do nothing when uninstalled.
-pub fn record_route_phase(route: PerfRoute, phase: &str, elapsed: Duration) {
-    with_runtime(|runtime| runtime.record_route_phase(route, phase, elapsed));
+pub fn record_route_phase(route: PerfRoute, phase: &'static str, elapsed: Duration) {
+    record_phase(route, phase.into(), elapsed, None);
+}
+
+/// Record one part of a route phase as `<phase>.<part>`, or do nothing when
+/// uninstalled. Both words come from the source, never from data.
+pub fn record_route_phase_part(
+    route: PerfRoute,
+    phase: &'static str,
+    part: &'static str,
+    elapsed: Duration,
+) {
+    record_phase(route, format!("{phase}.{part}").into(), elapsed, None);
+}
+
+fn record_phase(
+    route: PerfRoute,
+    phase: Cow<'static, str>,
+    elapsed: Duration,
+    clock: Option<CpuClock>,
+) {
+    let cpu = CpuClock::since(clock);
+    with_runtime(|runtime| runtime.record_route_phase(route, &phase, elapsed));
+    developer::record_route(route, Some(phase), elapsed, cpu);
 }
 
 /// Record one route metric, or do nothing when uninstalled.
@@ -361,8 +387,8 @@ pub fn record_operation_phase(operation: &str, phase: &str, elapsed: Duration) {
 
 /// Record one gwtd operation measurement, or do nothing when uninstalled.
 pub fn record_operation(operation: &str, elapsed: Duration, read_only: bool) {
-    developer::record_operation(operation, elapsed);
     with_runtime(|runtime| runtime.record_operation(operation, elapsed, read_only));
+    developer::record_operation(operation, elapsed);
 }
 
 /// Startup milestones occur once, rather than at a sampling frequency. Keep
@@ -449,6 +475,12 @@ impl Drop for ProjectionIoPhases {
         };
         let totals = scope.finish();
         with_runtime(|runtime| runtime.record_projection_io(&self.target, &totals));
+        if let ProjectionIoTarget::Route(route) = self.target {
+            for (phase, total) in totals.recorded() {
+                let phase = Some(phase.name().into());
+                developer::record_route(route, phase, total.elapsed, Cpu::Unattributed);
+            }
+        }
     }
 }
 
@@ -484,7 +516,7 @@ impl RoutePhaseClock {
     /// span between the last mark and the route's own end belongs to whoever
     /// finishes it. Recording the clock's total lets a reader subtract it from
     /// `route:<route>` and see that remainder (Issue #4283 AC-5).
-    pub fn mark_total(&self, phase: &str) {
+    pub fn mark_total(&self, phase: &'static str) {
         record_route_phase(self.route, phase, self.started.elapsed());
     }
 
@@ -492,8 +524,7 @@ impl RoutePhaseClock {
     pub fn mark(&mut self, phase: &'static str) {
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(self.last_mark);
-        developer::record_route(self.route, Some(phase), elapsed, self.last_mark_cpu);
-        record_route_phase(self.route, phase, elapsed);
+        record_phase(self.route, phase.into(), elapsed, self.last_mark_cpu);
         self.last_mark = now;
         self.last_mark_cpu = CpuClock::start();
     }

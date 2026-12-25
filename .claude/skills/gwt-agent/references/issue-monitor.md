@@ -2,12 +2,14 @@
 
 Use these JSON operations for project-scoped queue inspection and control. The
 optional `project_root` parameter defaults to the caller's current worktree.
+A message may still use an earlier name, such as `issue.monitor.status` for
+`scheduler.status`; both run the same operation.
 
 Read the ordered runtime queue and active launches:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.status","params":{}}
+{"schema_version":1,"operation":"scheduler.status","params":{}}
 JSON
 ```
 
@@ -15,7 +17,7 @@ Move an Issue to the head (the default) or to a zero-based numeric index:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.priority.move","params":{"number":42,"position":"head"}}
+{"schema_version":1,"operation":"scheduler.priority.move","params":{"number":42,"position":"head"}}
 JSON
 ```
 
@@ -23,7 +25,7 @@ Replace the complete priority order (an empty array clears it):
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.priority.set","params":{"issue_numbers":[42,17]}}
+{"schema_version":1,"operation":"scheduler.priority.set","params":{"issue_numbers":[42,17]}}
 JSON
 ```
 
@@ -31,7 +33,7 @@ Safely stop processing or lower/raise the positive concurrency limit:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.config.set","params":{"enabled":false,"autonomous_mode":false,"max_active":2}}
+{"schema_version":1,"operation":"scheduler.config.set","params":{"enabled":false,"autonomous_mode":false,"max_active":2}}
 JSON
 ```
 
@@ -51,10 +53,10 @@ only required field per candidate; providers must be unique and known.
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.profiles","params":{}}
+{"schema_version":1,"operation":"scheduler.profiles","params":{}}
 JSON
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.profiles.set","params":{"profiles":[{"agent_id":"codex"},{"agent_id":"claude"}]}}
+{"schema_version":1,"operation":"scheduler.profiles.set","params":{"profiles":[{"agent_id":"codex"},{"agent_id":"claude"}]}}
 JSON
 ```
 
@@ -70,7 +72,7 @@ own claim/slot path, so this can never produce a duplicate agent:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.launch_now","params":{"number":42}}
+{"schema_version":1,"operation":"scheduler.launch_now","params":{"number":42}}
 JSON
 ```
 
@@ -88,7 +90,7 @@ To add another one, pass a new `reservation_id`:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.launch_now","params":{"number":42,"reservation_id":"<new-id>"}}
+{"schema_version":1,"operation":"scheduler.launch_now","params":{"number":42,"reservation_id":"<new-id>"}}
 JSON
 ```
 
@@ -100,10 +102,10 @@ current owner before giving it to another:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.assignment.read","params":{}}
+{"schema_version":1,"operation":"scheduler.assignment.read","params":{}}
 JSON
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.assignment.set_scope","params":{"reservation_id":"<reservation-id>","areas":["GUI"],"shared":[{"kind":"generated","path":"web/dist/app.js"},{"kind":"dependency_lock","path":"Cargo.lock"},{"kind":"file","path":"src/lib.rs"}]}}
+{"schema_version":1,"operation":"scheduler.assignment.set_scope","params":{"reservation_id":"<reservation-id>","areas":["GUI"],"shared":[{"kind":"generated","path":"web/dist/app.js"},{"kind":"dependency_lock","path":"Cargo.lock"},{"kind":"file","path":"src/lib.rs"}]}}
 JSON
 ```
 
@@ -120,7 +122,7 @@ member is refused; end it with `pane.close`:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.assignment.release","params":{"reservation_id":"<reservation-id>"}}
+{"schema_version":1,"operation":"scheduler.assignment.release","params":{"reservation_id":"<reservation-id>"}}
 JSON
 ```
 
@@ -134,10 +136,10 @@ so no process can re-stamp the old hold from memory:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.quota_hold.list","params":{}}
+{"schema_version":1,"operation":"scheduler.quota_hold.list","params":{}}
 JSON
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.quota_hold.clear","params":{"provider":"codex","reason":"usage poller reads 26%; the pane notice was stale"}}
+{"schema_version":1,"operation":"scheduler.quota_hold.clear","params":{"provider":"codex","reason":"usage poller reads 26%; the pane notice was stale"}}
 JSON
 ```
 
@@ -148,7 +150,7 @@ when no profile was ever saved:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.config.set","params":{"launch_agent":"claude"}}
+{"schema_version":1,"operation":"scheduler.config.set","params":{"launch_agent":"claude"}}
 JSON
 ```
 
@@ -169,13 +171,13 @@ whose repository identity cannot be resolved still gets a working project store
 different path will ever read. A write there succeeds and reads straight back
 while changing nothing the GUI or daemon sees.
 
-Every `issue.monitor.*` response therefore carries a `project_store` block on
+Every `scheduler.*` response therefore carries a `project_store` block on
 the envelope, next to `ok`:
 
 ```json
 {
   "ok": true,
-  "operation": "issue.monitor.status",
+  "operation": "scheduler.status",
   "project_store": {
     "project_root": "/Users/you/Workbench/gwt",
     "hash": "99a8660247f5bc49",
@@ -210,7 +212,7 @@ List the questions parked executions are waiting on:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.questions","params":{}}
+{"schema_version":1,"operation":"scheduler.questions","params":{}}
 JSON
 ```
 
@@ -221,7 +223,7 @@ Answer one parked question by its `handoff_id`:
 
 ```bash
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"issue.monitor.question.answer","params":{"handoff_id":"<id>","answer":"<decision>"}}
+{"schema_version":1,"operation":"scheduler.question.answer","params":{"handoff_id":"<id>","answer":"<decision>"}}
 JSON
 ```
 
