@@ -1,0 +1,243 @@
+/* One task's screen: its conversation, the folded work, and the terminal. */
+.task-talk {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  color: var(--color-text);
+  background: var(--color-canvas);
+  font-family: var(--font-body);
+  font-size: var(--type-sm);
+  container-type: inline-size;
+}
+.task-talk p,
+.task-talk h1,
+.task-talk h2 { margin: 0; }
+.task-talk :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.task-talk__head,
+.task-talk__agents {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+.task-talk__head h1 {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-strong);
+  font-size: var(--type-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-talk__number { margin-inline-end: var(--space-2); color: var(--color-text-muted); font-weight: 400; }
+.task-talk__status { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-state-active); font-size: var(--type-xs); white-space: nowrap; }
+.task-talk__status .task-mark { color: inherit; }
+.task-talk__status[data-state="waiting"] { color: var(--color-state-needs-input); }
+.task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="unknown"]) { color: var(--color-state-idle); }
+.task-talk__status:is([data-state="error"], [data-state="interrupted"]) { color: var(--color-state-blocked); }
+.task-talk__tabs { display: flex; padding: var(--space-0-5); border-radius: var(--radius-md); background: var(--color-surface-elevated); }
+.task-talk__tabs button {
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.task-talk__tabs button[aria-pressed="true"] { color: var(--color-text-strong); background: var(--color-surface); box-shadow: var(--shadow-1); }
+.task-talk__agents button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  color: var(--color-text);
+  background: var(--color-surface);
+  font: inherit;
+  cursor: pointer;
+}
+.task-talk__agents button[aria-pressed="true"] { border-color: var(--color-focus-ring); background: var(--color-accent-soft); }
+.task-talk__stop {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+.task-talk__stop > :is(p, label) { flex: 1 1 100%; }
+.task-talk__stop input { margin-inline-end: var(--space-2); }
+.task-talk > [data-reason] { padding: var(--space-2) var(--space-4) 0; }
+.task-talk__body { display: flex; flex: 1; min-height: 0; }
+.task-talk__list,
+.task-talk__terminal { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.task-talk__list { gap: var(--space-3); padding: var(--space-4); overflow-y: auto; overflow-wrap: anywhere; }
+.task-talk__list > * { flex: none; }
+.task-talk__list > .text-button { align-self: center; }
+.task-talk__facts { flex: none; width: 18rem; padding: var(--space-4); border-inline-start: 1px solid var(--color-border); overflow-y: auto; }
+
+.task-talk__message { display: flex; gap: var(--space-2); }
+.task-talk__mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  background: var(--color-surface-elevated);
+}
+.task-talk__said { min-width: 0; max-width: min(100%, 40rem); }
+.task-talk__who { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); margin-bottom: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
+.task-talk__who b { color: var(--color-text-strong); font-weight: 600; }
+.task-talk__words {
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg);
+  background: var(--color-surface);
+}
+.task-talk__words pre { max-width: 100%; overflow-x: auto; }
+.task-talk__words .knowledge-markdown-body > * { margin-block: 0; }
+.task-talk__words .knowledge-markdown-body > * + * { margin-top: var(--space-2); }
+.task-talk__plain { white-space: pre-wrap; }
+.task-talk__message--me { justify-content: flex-end; padding-inline-start: var(--space-12); }
+.task-talk__message--me .task-talk__who { justify-content: flex-end; }
+.task-talk__message--me .task-talk__words {
+  margin-inline-start: auto;
+  border-color: var(--color-focus-ring);
+  border-radius: var(--radius-lg) var(--radius-sm) var(--radius-lg) var(--radius-lg);
+  background: var(--color-accent-soft);
+}
+.task-talk__message[data-continued] .task-talk__mark { visibility: hidden; }
+.task-talk__message[data-continued] .task-talk__who { display: none; }
+
+.task-talk__fold { max-width: 40rem; min-width: 0; }
+.task-talk__list > [data-item] > .task-talk__fold { margin-inline-start: var(--space-8); }
+.task-talk__line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--color-text-muted);
+  background: none;
+  font: inherit;
+  font-size: var(--type-xs);
+  text-align: start;
+}
+button.task-talk__line { cursor: pointer; }
+button.task-talk__line:hover { background: var(--color-surface-elevated); }
+.task-talk__line > * { flex: none; }
+.task-talk__line b { color: var(--color-text); font-weight: 500; }
+.task-talk__line .task-talk__title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-talk__work[data-live] > .task-talk__line b { color: var(--color-state-active); }
+.task-talk__inside {
+  margin: var(--space-1) 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+.task-talk__inside pre {
+  max-height: 16rem;
+  margin: 0 0 var(--space-2);
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--type-xs);
+  white-space: pre-wrap;
+}
+.task-talk__steps { max-height: 24rem; margin: 0 0 var(--space-2); padding: 0; overflow-y: auto; list-style: none; }
+.task-talk__kind { width: 4.5rem; }
+.task-talk__state,
+.task-talk__error { color: var(--color-state-blocked); }
+[data-step-state="open"] .task-talk__state { color: var(--color-state-active); }
+.task-talk__quiet { color: var(--color-text-muted); }
+.task-talk__reply + .task-talk__reply { margin-top: var(--space-3); }
+
+.task-talk__launch { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.task-talk__failure,
+.task-talk__question {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 40rem;
+  box-sizing: border-box;
+  padding: var(--space-4);
+  border: 1px solid var(--color-state-blocked);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+.task-talk__question { border-color: var(--color-state-needs-input); }
+.task-talk__failure h2,
+.task-talk__question h2 { color: var(--color-text-strong); font-size: var(--type-md); font-weight: 600; }
+.task-talk__failure .wizard-button { justify-self: start; }
+.task-talk__options { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.task-talk__options .wizard-button { height: auto; min-height: 36px; max-width: 100%; white-space: normal; }
+
+.task-talk__tools { display: flex; flex: none; justify-content: flex-end; gap: var(--space-3); padding: var(--space-1) var(--space-4); }
+/* A touch keyboard lacks these keys. */
+.task-talk__keys { display: none; flex: none; gap: var(--space-1); padding: var(--space-1); border-top: 1px solid var(--color-border); }
+.task-talk__keys button { flex: 1 1 0; min-width: 44px; min-height: 44px; border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); background: var(--color-surface); font: inherit; }
+@media (pointer: coarse) {
+  .task-talk__keys { display: flex; }
+  .task-talk__tools .text-button { min-width: 44px; min-height: 44px; }
+}
+
+.task-talk__terminal > p { flex: none; padding: var(--space-2) var(--space-4); }
+/* In a window the terminal lies over the whole body; here it is one row. */
+.task-talk__terminal .terminal-root { position: relative; inset: auto; flex: 1; min-height: 0; }
+
+.task-talk__composer {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+.task-talk__composer textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  background: var(--color-canvas);
+  font: inherit;
+  resize: vertical;
+}
+.task-talk__composer p { grid-column: 1 / -1; min-height: 1.4em; font-size: var(--type-xs); }
+
+@container (max-width: 760px) {
+  .task-talk__head,
+  .task-talk__agents,
+  .task-talk__list,
+  .task-talk__composer { padding-inline: var(--space-3); }
+  .task-talk__tabs { flex: 1 1 100%; order: 9; }
+  .task-talk__tabs button { flex: 1; min-height: 36px; }
+  .task-talk__body { flex-direction: column; }
+  .task-talk__facts { order: -1; width: auto; max-height: 40%; border-inline-start: 0; border-bottom: 1px solid var(--color-border); }
+  .task-talk__list > [data-item] > .task-talk__fold { margin-inline-start: 0; }
+  .task-talk__line { min-height: 36px; }
+}

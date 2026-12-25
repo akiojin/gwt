@@ -115,8 +115,8 @@ function countOf(value) {
 // The model the React surfaces render: every label, title and reason is
 // decided here, from the definition, the page's handlers and the live state.
 function chromeView(shown, handlers) {
-  // One theme is a page of the Tasks tab.
-  const state = shown.surface === "themes" ? { ...shown, surface: "issues" } : shown;
+  // One theme and one task are pages of the Tasks tab.
+  const state = ["themes", "task"].includes(shown.surface) ? { ...shown, surface: "issues" } : shown;
   const entry = destination => {
     const copy = COPY.destinations[destination.copy || destination.id];
     const reason = destination.kind === "sheet" || typeof handlers[destination.opens || destination.id] === "function"

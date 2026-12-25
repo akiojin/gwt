@@ -93,14 +93,20 @@ def pe_pdb_id(image: bytes) -> tuple[uuid.UUID, int]:
     raise SymbolError("the executable names no PDB")
 
 
+def require_functions(symbols: Path, table: Path) -> None:
+    count = len(re.findall(r" [tT] ", run("nm", table)))
+    if count == 0:
+        raise SymbolError(f"{symbols.name} names no functions")
+    print(f"{symbols.name}: names {count:,} functions")
+
+
 def split_macos(binary: Path, out: Path) -> tuple[Path, str]:
     symbols = out / f"{binary.name}.dSYM"
     run("dsymutil", binary, "-o", symbols)
     dwarf = list((symbols / "Contents/Resources/DWARF").iterdir())
     if len(dwarf) != 1:
         raise SymbolError(f"{symbols.name} holds {len(dwarf)} files, expected one")
-    if " T _main" not in run("nm", dwarf[0]):
-        raise SymbolError(f"{symbols.name} names no functions")
+    require_functions(symbols, dwarf[0])
     # Without flags `strip` keeps only what an executable needs at run time,
     # which is what `strip = true` asks rustc to do.
     run("strip", binary)
@@ -113,8 +119,7 @@ def split_macos(binary: Path, out: Path) -> tuple[Path, str]:
 def split_linux(binary: Path, out: Path) -> tuple[Path, str]:
     symbols = out / f"{binary.name}.debug"
     run("objcopy", "--only-keep-debug", "--compress-debug-sections", binary, symbols)
-    if ".symtab" not in run("readelf", "-SW", symbols):
-        raise SymbolError(f"{binary.name} was built without symbols")
+    require_functions(symbols, symbols)
     run("strip", "--strip-all", binary)
     identity = elf_build_id(binary)
     if elf_build_id(symbols) != identity:

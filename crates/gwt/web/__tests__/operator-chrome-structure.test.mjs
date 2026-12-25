@@ -21,14 +21,6 @@ const workspaceRenderSyncSource = readFileSync(
   resolve(here, "../issue-render-sync.js"),
   "utf8",
 );
-// SPEC-3064 Phase 3 (E5): the Launch Wizard surface (state, interaction
-// guard, builders, renderLaunchWizard, chrome listeners) moved from app.js
-// to launch-wizard-surface.js; wizard render/source patterns are pinned
-// against the extracted module while app.js keeps thin delegates.
-const launchWizardSource = readFileSync(
-  resolve(here, "../launch-wizard-surface.js"),
-  "utf8",
-);
 const liveGwtHelperSource = readFileSync(
   resolve(here, "../../playwright/tests/_helpers/live-gwt.ts"),
   "utf8",
@@ -815,50 +807,6 @@ test("Active Work sidebar title + visibility helpers are retired (SPEC-2359 W-12
   );
 });
 
-test("Launch Wizard focus start method renders backend-provided running session detail", () => {
-  assert.match(
-    launchWizardSource,
-    /for\s*\(\s*const method of launchWizard\.start_methods \|\| \[\]\s*\)/,
-    "expected Launch Wizard to render backend-provided start methods",
-  );
-  assert.match(
-    launchWizardSource,
-    /const detail = method\.enabled === false[\s\S]*?method\.disabled_reason[\s\S]*?: method\.detail;[\s\S]*?createNode\("div", "start-method-detail", detail\)/,
-    "expected running-session Focus details to come from the backend start method payload",
-  );
-});
-
-test("Launch Wizard keeps session mode choices in Start methods, not settings", () => {
-  assert.match(
-    launchWizardSource,
-    /for\s*\(\s*const method of launchWizard\.start_methods \|\| \[\]\s*\)/,
-    "expected session-oriented actions to render through Start methods",
-  );
-  assert.doesNotMatch(
-    launchWizardSource,
-    /appendChoiceOrSelectField\(\s*grid,\s*"Execution mode"/,
-    "Execution mode must not be rendered as a Manual setup setting",
-  );
-});
-
-test("Launch Wizard groups Start methods by backend UX priority", () => {
-  assert.match(
-    launchWizardSource,
-    /const\s+startMethodGroups\s*=\s*\[[\s\S]*?recommended[\s\S]*?available[\s\S]*?unavailable/,
-    "expected Start methods to render in Recommended / Available / Unavailable groups",
-  );
-  assert.match(
-    launchWizardSource,
-    /method\.group\s*\|\|[\s\S]*?method\.enabled === false[\s\S]*?unavailable/,
-    "expected backend group metadata with enabled-state fallback",
-  );
-  assert.match(
-    launchWizardSource,
-    /method\.recommended[\s\S]*?start-method-button--recommended/,
-    "expected recommended Start method to get a stronger visual treatment",
-  );
-});
-
 test("the project's tabs open its screens through the split surfaces", () => {
   assert.match(
     appSource,
@@ -1529,7 +1477,7 @@ test("Drawer + preset modals have role/aria-modal/aria-hidden wiring", () => {
   // modal-shell with role="dialog" + aria-modal="true". Without this, screen
   // readers don't recognize the modal as a dialog and the inert state isn't
   // signaled when closed.
-  for (const id of ["branch-cleanup-modal", "migration-modal", "wizard-modal"]) {
+  for (const id of ["branch-cleanup-modal", "migration-modal"]) {
     const backdrop = document.getElementById(id);
     assert.ok(backdrop, `expected modal backdrop #${id}`);
     assert.equal(
@@ -1730,331 +1678,11 @@ test("Keyboard-navigable rows have :focus-visible outlines", () => {
   }
 });
 
-test("Launch wizard open errors render in wizard modal and close locally", () => {
-  assert.match(
-    launchWizardSource,
-    /let\s+launchWizardOpenError\s*=\s*null/,
-    "expected frontend to track launch wizard open errors separately from project_open_error",
-  );
-  // Issue #2698 PR 1 (B7) — the applier defers via
-  // `wizardInteractionGuard.defer(...)` before mutating the error
-  // state. The app.js case commits a shared snapshot; its synchronous
-  // subscriber delegates to the surface applier without changing the guard.
+test("Launch wizard open errors reach the wizard, not the project error", () => {
   assert.match(
     appSource,
     /case\s+"launch_wizard_open_error":[\s\S]{0,300}?launchWizardOpenErrorModel\.update\([\s\S]{0,120}?\);\s*break;/,
     "expected launch_wizard_open_error events to commit shared state",
-  );
-  assert.match(
-    launchWizardSource,
-    /function\s+applyLaunchWizardOpenErrorEvent\(event\)[\s\S]{0,700}?launchWizardOpenError\s*=/,
-    "expected launch_wizard_open_error events to populate wizard error state",
-  );
-  assert.match(
-    launchWizardSource,
-    /function\s+closeLaunchWizardLocal\(\)[\s\S]{0,300}?launchWizardOpenError\s*=\s*null/,
-    "expected a local close path for error-only wizard state",
-  );
-  assert.match(
-    launchWizardSource,
-    /wizardModal\.classList\.contains\("open"\)[\s\S]{0,700}?closeLaunchWizardLocal\(\)[\s\S]{0,500}?sendWizardAction\(\{\s*kind:\s*"cancel"/,
-    "expected Esc/close to locally dismiss error-only wizard state before sending backend cancel",
-  );
-  assert.doesNotMatch(
-    launchWizardSource,
-    /launchWizardOpenError\.title\s*===\s*"Intake"/,
-    "Launch Wizard open errors must not retain an Intake-specific copy branch",
-  );
-});
-
-test("Launch wizard tombstone does not dismiss open-error modal state", () => {
-  assert.match(
-    launchWizardSource,
-    /if\s*\(deferred\.kind\s*===\s*"launch_wizard_state"\)[\s\S]{0,500}?if\s*\(deferred\.wizard\)\s*\{[\s\S]{0,160}?launchWizardOpenError\s*=\s*null[\s\S]{0,160}?\}[\s\S]{0,240}?launchWizard\s*=\s*deferred\.wizard/,
-    "expected deferred launch_wizard_state tombstones to preserve launchWizardOpenError",
-  );
-  assert.match(
-    launchWizardSource,
-    /function\s+applyLaunchWizardStateEvent\(event\)[\s\S]{0,900}?if\s*\(event\.wizard\)\s*\{[\s\S]{0,160}?launchWizardOpenError\s*=\s*null[\s\S]{0,160}?\}[\s\S]{0,240}?launchWizard\s*=\s*event\.wizard/,
-    "expected launch_wizard_state tombstones to clear stale wizard state without clearing launchWizardOpenError",
-  );
-});
-
-test("Launch wizard removes duplicate header close button", () => {
-  assert.equal(
-    document.getElementById("wizard-close-button"),
-    null,
-    "Launch wizard header must not render a second Close button",
-  );
-  assert.ok(
-    document.getElementById("wizard-cancel-button"),
-    "Launch wizard footer dismiss button must remain available",
-  );
-  assert.equal(
-    appSource.includes("wizardCloseButton") ||
-      launchWizardSource.includes("wizardCloseButton"),
-    false,
-    "Launch wizard should not keep dead wiring for a removed header close button",
-  );
-  assert.match(
-    launchWizardSource,
-    /wizardCancelButton\.addEventListener\("click",\s*closeLaunchWizardFromChrome\)/,
-    "expected the footer dismiss button to own the close helper",
-  );
-});
-
-test("Launch wizard uses one visible dismiss control in the footer", () => {
-  assert.equal(
-    document.getElementById("wizard-close-button"),
-    null,
-    "Launch wizard header must not render a second Close button",
-  );
-  assert.ok(
-    document.getElementById("wizard-cancel-button"),
-    "Launch wizard footer dismiss button must remain available",
-  );
-  assert.equal(
-    appSource.includes("wizardCloseButton") ||
-      launchWizardSource.includes("wizardCloseButton"),
-    false,
-    "Launch wizard should not keep dead wiring for a removed header close button",
-  );
-  assert.match(
-    launchWizardSource,
-    /wizardCancelButton\.addEventListener\("click",\s*closeLaunchWizardFromChrome\)/,
-    "expected the footer dismiss button to own the close helper",
-  );
-});
-
-test("Launch wizard renders a backend-gated Back control in the footer", () => {
-  assert.ok(
-    document.getElementById("wizard-back-button"),
-    "Launch wizard footer must expose a Back button for returning to Start methods",
-  );
-  assert.match(
-    launchWizardSource,
-    /const wizardBackButton = document\.getElementById\("wizard-back-button"\)/,
-    "expected the wizard surface to bind the footer Back button",
-  );
-  assert.match(
-    launchWizardSource,
-    /wizardBackButton\.hidden\s*=\s*!launchWizard\.show_back_button/,
-    "expected Back visibility to be controlled by backend view state",
-  );
-  assert.match(
-    launchWizardSource,
-    /wizardBackButton\.addEventListener\("click",\s*\(\)\s*=>\s*\{[\s\S]*?kind:\s*"back"/,
-    "expected Back to dispatch the canonical backend action",
-  );
-});
-
-test("Launch wizard choice buttons expose toggle state via aria-pressed", () => {
-  // The wizard's agent / preset picker uses createChoiceButton for
-  // mutually-exclusive options. Without aria-pressed, screen readers
-  // can't announce which option is currently chosen — they just hear
-  // a button list with no selection state.
-  assert.match(
-    launchWizardSource,
-    /button\.setAttribute\("aria-pressed",\s*selected\s*\?\s*"true"\s*:\s*"false"\)/,
-    "expected createChoiceButton to set aria-pressed based on selected",
-  );
-});
-
-test("Launch wizard omits permission choices while preserving explicit provider speed settings", () => {
-  assert.equal(
-    launchWizardSource.includes("wizardAdvancedOpen"),
-    false,
-    "Launch wizard should not keep an Advanced disclosure state",
-  );
-  for (const retiredCopy of ["Advanced", "Show advanced", "Hide advanced"]) {
-    assert.equal(
-      launchWizardSource.includes(`"${retiredCopy}"`),
-      false,
-      `Launch wizard should not render ${retiredCopy}`,
-    );
-  }
-
-  // Permission controls remain fixed; Issue #7030 restores explicit speed
-  // choices through provider-specific controls.
-  for (const retired of [
-    '"Launch settings"',
-    '"Skip permission prompts"',
-    "show_skip_permissions",
-    "set_skip_permissions",
-    "set_codex_fast_mode",
-  ]) {
-    assert.equal(
-      launchWizardSource.includes(retired),
-      false,
-      `Launch wizard should not render or dispatch ${retired}`,
-    );
-  }
-  const linkedIssueStart = launchWizardSource.indexOf(
-    'createLaunchSection(\n            "Linked issue"',
-  );
-  const runtimeStart = launchWizardSource.indexOf(
-    'createLaunchSection(\n            "Runtime"',
-  );
-
-  assert.notEqual(linkedIssueStart, -1, "expected Linked issue section");
-  assert.notEqual(runtimeStart, -1, "expected Runtime section");
-  assert.ok(
-    linkedIssueStart < runtimeStart,
-    "expected Runtime after Linked issue",
-  );
-  assert.match(
-    launchWizardSource,
-    /if\s*\(\s*showSetupForms\s*&&\s*launchWizard\.show_hermes_options\s*\)[\s\S]*?createLaunchSection\(\s*"Hermes options"[\s\S]*?appendToggleField\(\s*grid,\s*"Safe mode"[\s\S]*?kind:\s*"set_hermes_safe_mode"/,
-    "expected Hermes options and its Safe mode toggle to remain available",
-  );
-  // SPEC-1921 AC-1921-L1: the wizard launches the resolved executable, so
-  // there is no version to choose and no action that could send one.
-  for (const retired of ["set_version", "version_options", "selected_version", "show_version"]) {
-    assert.equal(
-      launchWizardSource.includes(retired),
-      false,
-      `Launch wizard should not reference ${retired}`,
-    );
-  }
-
-  const runtimeBlock = launchWizardSource.slice(
-    runtimeStart,
-    launchWizardSource.indexOf("wizardBody.appendChild(panel);"),
-  );
-  for (const copy of ["Runtime target", "Docker service", "Docker lifecycle"]) {
-    assert.ok(
-      runtimeBlock.includes(`"${copy}"`),
-      `expected Runtime to include ${copy}`,
-    );
-  }
-  for (const copy of ["Version", "Skip permission prompts", "Fast mode"]) {
-    assert.equal(
-      runtimeBlock.includes(`"${copy}"`),
-      false,
-      `Runtime should not contain ${copy}`,
-    );
-  }
-});
-
-test("Launch wizard runtime confirmation shows summary without setup forms", () => {
-  assert.match(
-    launchWizardSource,
-    /const showConfirm = Boolean\(launchWizard\.show_confirm\);[\s\S]*?const isRuntimeConfirmation = Boolean\(\s*launchWizard\.runtime_context_resolved\s*&&\s*launchWizard\.show_runtime_confirmation\s*&&\s*!showConfirm\s*\);[\s\S]*?const showManualSetup =\s*launchWizard\.show_manual_setup !== false\s*&&\s*!isRuntimeConfirmation\s*&&\s*!showConfirm;[\s\S]*?const showStartMethods = Boolean\(\s*launchWizard\.show_start_methods\s*&&\s*!isRuntimeConfirmation\s*&&\s*!showConfirm[\s\S]*?const showSetupForms = showManualSetup && !isRuntimeConfirmation && !planStage;/,
-    "expected renderer to derive mutually exclusive Runtime/Confirm/setup gating",
-  );
-  assert.match(
-    launchWizardSource,
-    /const isRuntimeConfirmation = Boolean\(\s*launchWizard\.runtime_context_resolved\s*&&\s*launchWizard\.show_runtime_confirmation\s*&&\s*!showConfirm\s*\);/,
-    "expected renderer to derive a dedicated Runtime confirmation state outside Confirm",
-  );
-  assert.match(
-    launchWizardSource,
-    /const showSetupForms = showManualSetup && !isRuntimeConfirmation && !planStage;/,
-    "expected manual setup forms to be suppressed during Runtime confirmation and the stages of an Issue launch (Issue #7771)",
-  );
-  assert.match(
-    launchWizardSource,
-    /renderWizardSummary\(\);[\s\S]*?const isRuntimeConfirmation = Boolean/,
-    "expected read-only launch summary to remain visible before Runtime-only body rendering",
-  );
-  assert.match(
-    launchWizardSource,
-    /if\s*\(\s*showStartMethods\s*\)/,
-    "expected Start methods rows to be gated by backend start-method state",
-  );
-  assert.match(
-    launchWizardSource,
-    /if\s*\(\s*\(showSetupForms \|\| planStage === "plan"\)\s*&&\s*launchWizard\.show_branch_controls !== false\s*\)/,
-    "expected Branch controls to be part of setup forms, or of the plan stage of an Issue launch (Issue #7771)",
-  );
-  assert.match(
-    launchWizardSource,
-    /if\s*\(\s*showSetupForms\s*\)\s*\{[\s\S]*?createLaunchSection\(\s*"Launch"/,
-    "expected Launch controls to be part of setup forms only",
-  );
-  // SPEC-2014 Amendment 2026-05-20 (FR-057): Linked issue is gated by its
-  // dedicated `show_linked_issue` flag so it only appears when the wizard
-  // was opened through the Knowledge Issue Bridge.
-  assert.match(
-    launchWizardSource,
-    /if\s*\(\s*showSetupForms\s*&&\s*launchWizard\.show_linked_issue\s*\)/,
-    "expected Linked issue controls to be gated by show_linked_issue and setup forms",
-  );
-});
-
-test("Launch wizard submit button uses Continue before runtime context is resolved", () => {
-  assert.match(
-    launchWizardSource,
-    /launchWizard\.primary_action_label\s*\|\|[\s\S]{0,260}?launchWizard\.runtime_context_resolved === false\s*\?\s*"Continue"\s*:/,
-    "expected unresolved Launch Agent runtime context to use Continue instead of Launch",
-  );
-});
-
-test("Launch wizard keeps cancel available during runtime resolution", () => {
-  const closeHelper = launchWizardSource.match(
-    /function closeLaunchWizardFromChrome\(\) \{([\s\S]*?)\n      \}/,
-  );
-  assert.ok(closeHelper, "expected launch wizard close helper");
-  assert.equal(
-    closeHelper[1].includes("runtime_resolution_pending"),
-    false,
-    "runtime resolution pending must not block the footer Cancel button",
-  );
-  assert.match(
-    launchWizardSource,
-    /wizardCancelButton\.disabled\s*=\s*false/,
-    "Cancel button must stay enabled while runtime resolution is pending",
-  );
-  const escapeHandler = launchWizardSource.match(
-    /if \(wizardModal\.classList\.contains\("open"\)\) \{([\s\S]*?)event\.preventDefault\(\);\s*return true;/,
-  );
-  assert.ok(escapeHandler, "expected launch wizard Escape handler");
-  assert.equal(
-    escapeHandler[1].includes("runtime_resolution_pending"),
-    false,
-    "Escape must keep using the cancel path while runtime resolution is pending",
-  );
-});
-
-test("Launch wizard disables panel controls while runtime resolution is pending", () => {
-  assert.match(
-    launchWizardSource,
-    /const selector =\n\s+"input, textarea, select, button, \[role='button'\], \[contenteditable='true'\]";[\s\S]*?querySelectorAll\(selector\)/,
-    "expected a pending-state helper to disable wizard panel controls",
-  );
-  assert.match(
-    launchWizardSource,
-    /panel\.classList\.toggle\(\s*"wizard-disabled"[\s\S]{0,180}?isRuntimeResolutionPending\s*\|\|\s*isLaunchActionPending/,
-    "expected the launch panel to expose a disabled visual state while pending",
-  );
-  assert.match(
-    inlineStyle,
-    /\.launch-panel\.wizard-disabled[\s\S]*?pointer-events:\s*none;/,
-    "expected pending wizard controls to ignore pointer events",
-  );
-});
-
-test("Launch wizard renders centered split flow without backdrop dismissal", () => {
-  assert.equal(
-    launchWizardSource.includes("isStartWorkMode"),
-    false,
-    "Start Work should share the centered wizard modal instead of toggling drawer mode",
-  );
-  assert.equal(
-    launchWizardSource.includes('wizardModal.classList.toggle("is-drawer"'),
-    false,
-    "Launch Wizard should not toggle drawer placement",
-  );
-  assert.ok(
-    launchWizardSource.includes("wizard-progress-rail")
-      && launchWizardSource.includes("wizard-main")
-      && launchWizardSource.includes("wizard-content-pane"),
-    "expected the wizard body to be split into progress rail and content pane",
-  );
-  assert.equal(
-    /if\s*\(\s*event\.target === wizardModal\s*\)\s*\{\s*closeLaunchWizardFromChrome\(\);\s*\}/.test(launchWizardSource),
-    false,
-    "wizard backdrop clicks must not dismiss the wizard",
   );
 });
 
@@ -2074,7 +1702,7 @@ test("Launch wizard start methods keep disabled and hover states distinct", () =
 test("Launch wizard pending launch feedback has stable styling hooks", () => {
   assert.match(
     inlineStyle,
-    /\.modal-shell\.is-wizard\.is-launch-pending[\s\S]*?cursor:\s*progress;/,
+    /\.modal-shell\.is-wizard\[aria-busy="true"\][\s\S]*?cursor:\s*progress;/,
     "expected Launch Wizard modal to expose progress cursor while a launch action is pending",
   );
   assert.match(
@@ -2086,34 +1714,6 @@ test("Launch wizard pending launch feedback has stable styling hooks", () => {
     inlineStyle,
     /\.launch-pending-note[\s\S]*?color:\s*var\(--color-text-strong\)/,
     "expected pending launch copy to be styled as visible modal feedback",
-  );
-});
-
-test("Launch wizard renders start methods as direct actions", () => {
-  assert.ok(
-    launchWizardSource.includes('"Start methods"'),
-    "expected Launch Wizard to label the first section as Start methods",
-  );
-  assert.ok(
-    launchWizardSource.includes("start_methods")
-      && launchWizardSource.includes("show_start_methods")
-      && launchWizardSource.includes('kind: "use_start_method"'),
-    "expected start method rows to dispatch direct backend actions",
-  );
-  assert.equal(
-    launchWizardSource.includes('"Quick start"'),
-    false,
-    "Launch Wizard must not expose the old Quick start heading",
-  );
-  assert.equal(
-    launchWizardSource.includes('kind: "select_quick_start"'),
-    false,
-    "start methods should not use the old selection-before-footer-submit model",
-  );
-  assert.equal(
-    launchWizardSource.includes("quick-start-actions"),
-    false,
-    "start methods should not render multiple inline action buttons",
   );
 });
 
@@ -2129,57 +1729,27 @@ test("Selected list rows mark active item with aria-current", () => {
 
 test("Error regions declare role=\"alert\" so screen readers announce them", () => {
   // Without role="alert" (or aria-live="assertive"), errors that appear
-  // in wizard-error and project-picker-error are silent for screen reader
+  // in project-picker-error are silent for screen reader
   // users — they only see them after manually navigating to the error
   // element. role="alert" implies aria-live="assertive" + aria-atomic so
   // the full message is announced immediately when the element becomes
   // non-hidden.
-  for (const id of ["wizard-error", "project-picker-error"]) {
+  for (const id of ["project-picker-error"]) {
     const el = document.getElementById(id);
     assert.ok(el, `expected error region #${id}`);
     assert.equal(el.getAttribute("role"), "alert", `${id} must have role="alert"`);
   }
 });
 
-test("Wizard activates focus-trap on open and releases it on close", () => {
-  assert.match(
-    launchWizardSource,
-    /import\s*\{\s*createFocusTrap\s*\}\s*from\s*"\/focus-trap\.js"/,
-  );
-  // Wizard
-  assert.match(launchWizardSource, /let\s+wizardFocusTrapRelease\s*=\s*null/);
-  assert.match(
-    launchWizardSource,
-    /wizardFocusTrapRelease\s*=\s*createFocusTrap\(wizardDialog,\s*\{\s*document\s*\}\)/,
-    "wizard must activate focus trap on the dialog",
-  );
-  assert.match(
-    launchWizardSource,
-    /typeof\s+wizardFocusTrapRelease\s*===\s*"function"\s*\)\s*\{\s*wizardFocusTrapRelease\(\)/,
-    "wizard must release focus trap on close",
-  );
-
-});
-
 test("Dynamically-created form fields without surrounding <label> have aria-label", () => {
   // Form fields that aren't wrapped in a <label> element need aria-label
   // so screen readers announce their purpose instead of just "edit text"
   // (input/textarea) or the first option (select). This audit covers
-  // the launch wizard and profile editor surfaces.
-  // SPEC-2014 Amendment 2026-05-20 (FR-058): the wizard "Issue number"
-  // field is now rendered as static read-only text (no <input>), so its
-  // accessibility name is conveyed by the surrounding launch-field label
-  // instead of a per-input aria-label. The audit entry is removed
-  // accordingly.
-  // SPEC-3064 Phase 3 (E5/E6e): wizard fields render in the extracted
-  // launch wizard surface; profile editor fields render in the extracted
-  // profile window surface.
+  // the profile editor surface.
   const expected = [
-    { source: launchWizardSource, selector: 'input\\.setAttribute\\("aria-label", "Branch name"\\)', desc: "wizard branch name" },
     { source: profileWindowSource, selector: 'aria-label="Environment variable key"', desc: "env var key" },
     { source: profileWindowSource, selector: 'aria-label=\{`Set value for ', desc: "profile env value" },
     { source: profileWindowSource, selector: 'aria-label="Name of a variable not to pass"', desc: "variable not to pass" },
-    { source: launchWizardSource, selector: 'select\\.setAttribute\\("aria-label", label\\)', desc: "launch-field select reuses label" },
   ];
   for (const { source, selector, desc } of expected) {
     assert.match(
@@ -2205,7 +1775,8 @@ test("Every role=\"dialog\" element has a programmatic accessible name", () => {
       (label && label.length > 0) || (labelledby && labelledby.length > 0),
       `role="dialog" at #${id} must have aria-label or aria-labelledby`,
     );
-    if (labelledby) {
+    // React draws the launch wizard, its title included, into an empty dialog.
+    if (labelledby && labelledby !== "wizard-title") {
       const target = document.getElementById(labelledby);
       assert.ok(
         target,
@@ -2217,27 +1788,6 @@ test("Every role=\"dialog\" element has a programmatic accessible name", () => {
       );
     }
   }
-});
-
-test("Wizard modal manages focus on open and restores on close", () => {
-  // The wizard modal's renderer lives in launch-wizard-surface.js
-  // (SPEC-3064 E5), so focus management is wired there. Verify the same
-  // pattern as the drawer modals: wizardFocusReturn captures
-  // activeElement on open, wizardDialog.focus({ preventScroll: true })
-  // moves focus into the dialog, and wizardFocusReturn.focus() restores
-  // on close.
-  assert.match(launchWizardSource, /let\s+wizardFocusReturn\s*=\s*null/);
-  assert.match(launchWizardSource, /wizardFocusReturn\s*=\s*document\.activeElement/);
-  assert.match(
-    launchWizardSource,
-    /wizardDialog\.focus\(\{\s*preventScroll:\s*true\s*\}\)/,
-    "expected wizardDialog focus on open with preventScroll",
-  );
-  assert.match(
-    launchWizardSource,
-    /wizardFocusReturn\.focus\(\{\s*preventScroll:\s*true\s*\}\)/,
-    "expected wizardFocusReturn focus on close with preventScroll",
-  );
 });
 
 test("Drawer modals close on Escape — keyboard parity with backdrop click", () => {
@@ -2282,11 +1832,6 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
     appSource,
     /if\s*\(handleWizardEscapeKeydown\(event\)\)\s*\{\s*return;\s*\}/,
     "expected the global Esc handler to delegate the wizard branch into the surface",
-  );
-  assert.match(
-    launchWizardSource,
-    /wizardModal\.classList\.contains\("open"\)[\s\S]*sendWizardAction\(\{\s*kind:\s*"cancel"/,
-    "expected Esc to send cancel when wizard modal is open",
   );
   assert.doesNotMatch(appSource, /enterOverview\(/);
 });
@@ -2809,39 +2354,6 @@ test("deprecated Intake command has no pending wizard route", () => {
     /case\s+"intake-session":/,
     "app.js must not retain the deprecated Intake command case",
   );
-  assert.doesNotMatch(
-    launchWizardSource,
-    /function\s+openIntakePendingWizard\(\)/,
-    "Launch Wizard must not retain the deprecated Intake pending helper",
-  );
-  assert.doesNotMatch(
-    launchWizardSource,
-    /Preparing Intake session\.\.\./,
-    "Launch Wizard must not retain deprecated Intake pending copy",
-  );
-});
-
-test("hydrated Launch Wizard has no Intake-specific copy override", () => {
-  assert.doesNotMatch(
-    launchWizardSource,
-    /launchWizard\.mode\s*===\s*"intake"|isIntakeWizard/,
-    "Launch Wizard must not branch on the deprecated Intake mode",
-  );
-  assert.doesNotMatch(
-    launchWizardSource,
-    /"Curate session"|"Intake setup"|prepare this intake session|running intake session/,
-    "Launch Wizard must not retain Intake-specific user-facing copy",
-  );
-  assert.match(
-    launchWizardSource,
-    /createLaunchSection\(\s*"Start methods",\s*"Pick the safest next step for this agent on the selected branch\."/,
-    "normal branch Launch Wizard must keep the generic start-method copy",
-  );
-  assert.match(
-    launchWizardSource,
-    /"Optional — describe the work for the Plan Agent to turn into an Issue or SPEC\. You can skip this\."/,
-    "generic work-registration prompt must remain available",
-  );
 });
 
 test("live Launch Wizard helper opens the wizard without addressing or owning a window", () => {
@@ -2897,29 +2409,6 @@ test("Agent Kanban Launch Agent action opens pending Launch Agent wizard with la
     appSource,
     /case\s+"launch_wizard_state":[\s\S]{0,220}?agentKanbanPendingPlacement\.clear\(\);[\s\S]{0,120}?launchWizardStateModel\.update\(/,
     "backend wizard state must clear Kanban placement targets now owned by the launch session",
-  );
-});
-
-test("Launch pending wizard clears when backend state, error, or local close wins", () => {
-  assert.match(
-    launchWizardSource,
-    /function\s+clearLaunchWizardOpening\(\)\s*\{[\s\S]{0,120}?launchWizardOpening\s*=\s*null/,
-    "expected a helper that clears pending open state",
-  );
-  assert.match(
-    launchWizardSource,
-    /function\s+closeLaunchWizardLocal\(\)[\s\S]{0,260}?clearLaunchWizardOpening\(\)/,
-    "local wizard close must clear pending open state",
-  );
-  assert.match(
-    launchWizardSource,
-    /function\s+applyLaunchWizardOpenErrorEvent\(event\)[\s\S]{0,900}?clearLaunchWizardOpening\(\)[\s\S]{0,240}?launchWizardOpenError\s*=/,
-    "backend open errors must replace pending open state",
-  );
-  assert.match(
-    launchWizardSource,
-    /function\s+applyLaunchWizardStateEvent\(event\)[\s\S]{0,900}?clearLaunchWizardOpening\(\)[\s\S]{0,260}?launchWizard\s*=\s*event\.wizard/,
-    "backend wizard state must replace pending open state",
   );
 });
 

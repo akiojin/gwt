@@ -5078,7 +5078,7 @@ summary.profile-group-title:focus-visible {
   min-height: 0;
 }
 
-.modal-shell.is-wizard.is-launch-pending {
+.modal-shell.is-wizard[aria-busy="true"] {
   cursor: progress;
 }
 
@@ -5215,6 +5215,10 @@ summary.profile-group-title:focus-visible {
 .launch-panel {
   display: grid;
   gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 .launch-panel.wizard-disabled {
@@ -5752,6 +5756,11 @@ summary.profile-group-title:focus-visible {
 }
 
 /* Issue #3863 — Hermes Toolsets / Skills multi-choice group. */
+.launch-select + .launch-other,
+.launch-multi-choice + .launch-other {
+  margin-top: 6px;
+}
+
 .launch-multi-choice {
   display: flex;
   flex-wrap: wrap;

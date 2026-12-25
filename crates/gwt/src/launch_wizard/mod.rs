@@ -588,6 +588,9 @@ pub struct LaunchWizardView {
     pub runtime_resolution_pending: bool,
     pub runtime_resolution_message: Option<String>,
     pub launch_materialization_pending: bool,
+    /// Actions of the page answered so far. Until its own action is counted
+    /// here, the page keeps showing what was just chosen (launch-wizard FR-188).
+    pub answered_actions: u64,
     pub launch_materialization_message: Option<String>,
     pub primary_action_label: String,
     pub primary_action_enabled: bool,
@@ -1391,6 +1394,9 @@ pub struct LaunchWizardState {
     pub runtime_resolution_pending: bool,
     pub runtime_resolution_message: Option<String>,
     pub launch_materialization_pending: bool,
+    /// Actions of the page answered so far. Until its own action is counted
+    /// here, the page keeps showing what was just chosen (launch-wizard FR-188).
+    pub answered_actions: u64,
     pub launch_materialization_message: Option<String>,
     pub hydration_error: Option<String>,
     pub linked_issue_number: Option<u64>,

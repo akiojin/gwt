@@ -36,6 +36,7 @@ import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
+import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
 import { createElement } from "react";
@@ -71,6 +72,7 @@ import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 import { TasksScreen } from "../surfaces/TasksScreen.jsx";
 export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
 import { PhoneConnection } from "../surfaces/PhoneConnection.jsx";
+import { TaskConversation } from "../surfaces/TaskConversation.jsx";
 import { GithubAppDialogs, GithubAppSetup, GithubApps, GithubIdentity } from "../surfaces/GithubApps.jsx";
 import { DeveloperMode } from "../surfaces/DeveloperMode.jsx";
 import { OwnComputers } from "../surfaces/OwnComputers.jsx";
@@ -149,12 +151,14 @@ const islands = Object.freeze({
   "github-apps": GithubApps,
   "github-identity": GithubIdentity,
   "developer-mode": DeveloperMode,
+  "task-conversation": TaskConversation,
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
   "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
   "project-clone-modal": ProjectCloneModal,
   "migration-modal": MigrationModal,
+  "launch-wizard": LaunchWizard,
   "close-project-modal": CloseProjectModal,
 });
 
