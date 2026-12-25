@@ -4357,7 +4357,16 @@ fn run_monitor_stop<E: CliEnv>(
                     "operation": "pane.list",
                     "params": {},
                 });
-            } else if matches!(mismatch, crate::IssueMonitorStopMismatch::NotRunning) {
+            } else if matches!(mismatch, crate::IssueMonitorStopMismatch::NotRunning)
+                // A generation can outlive both its launch record and its
+                // worktree. No scan reaches it then, so this is its way out.
+                || (matches!(mismatch, crate::IssueMonitorStopMismatch::UnknownIssue)
+                    && !identity.active
+                    && crate::cli::execution_state::current_generation_worktree_is_gone(
+                        &project_root,
+                        number,
+                    ))
+            {
                 merge_generation_release(
                     &mut payload,
                     release_revoked_launch_generation(&project_root, number, reason),
@@ -4761,6 +4770,22 @@ fn release_revoked_launch_generation(
             )
             .map_err(|error| error.to_string())?
             {
+                // The scan reads listed worktrees only. An Active generation it
+                // did not report is bound to a worktree that was deleted.
+                Some(hold)
+                    if hold.status == crate::cli::execution_state::ExecutionControlStatus::Active =>
+                {
+                    crate::cli::execution_state::release_revoked_vanished_launch_generation(
+                        project_root,
+                        number,
+                        &format!("the operator revoked this launch: {reason}"),
+                    )
+                    .map_err(|error| error.to_string())?
+                    .unwrap_or(crate::cli::execution_state::LaunchGenerationRelease::Held {
+                        generation_id: hold.generation_id,
+                        detail: "the generation is still Active, but its worktree is not listed and its former path is not recorded",
+                    })
+                }
                 Some(hold) => {
                     crate::cli::execution_state::LaunchGenerationRelease::AlreadyTerminal {
                         generation_id: hold.generation_id,
@@ -20467,6 +20492,91 @@ command = "my-agent-cli"
             out.contains("\"generation_release\":\"already_terminal\""),
             "{out}"
         );
+    }
+
+    /// The scan names listed worktrees only, so a stop for a launch whose
+    /// worktree was deleted reported `already_terminal` and released nothing.
+    /// The launch record may be gone as well.
+    #[test]
+    fn monitor_stop_releases_a_generation_whose_worktree_was_deleted() {
+        use crate::cli::execution_state::{
+            ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind, LegacyActiveDisposition,
+        };
+
+        for launch_recorded in [true, false] {
+            let tmp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(tmp.path().join("home"));
+            let repo = tmp.path().join("repo");
+            std::fs::create_dir_all(&repo).expect("repo dir");
+            crate::cli::trusted_store::init_git_repo_with_origin(&repo);
+            let worktree = tmp.path().join("deleted");
+            let manager = gwt_git::WorktreeManager::new(&repo);
+            manager
+                .create_detached("HEAD", &worktree)
+                .expect("linked worktree");
+            let owner = ExecutionOwnerKey {
+                kind: ExecutionOwnerKind::Issue,
+                number: 42,
+            };
+            crate::cli::execution_state::materialize_at_launch(
+                &worktree,
+                owner.kind,
+                owner.number,
+                "deleted-worktree-session",
+                "gwt-execute",
+                false,
+            )
+            .expect("materialize the launch execution record");
+            crate::cli::execution_state::ensure_generation_ledger(
+                &worktree,
+                owner,
+                LegacyActiveDisposition::Live,
+            )
+            .expect("owner generation ledger");
+            manager
+                .remove_force(&worktree)
+                .expect("delete the worktree");
+
+            if launch_recorded {
+                crate::save_issue_monitor_prefs(
+                    &crate::issue_monitor_prefs_path_for_repo_path(&repo),
+                    &crate::IssueMonitorPrefs {
+                        enabled: true,
+                        launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                            issue_number: 42,
+                            window_id: "tab-1::agent-1".to_string(),
+                        }],
+                        ..crate::IssueMonitorPrefs::default()
+                    },
+                )
+                .expect("save prefs");
+            }
+
+            let mut env = crate::cli::TestEnv::new(repo.clone());
+            let mut out = String::new();
+            let code = run(
+                &mut env,
+                IssueCommand::MonitorStop {
+                    project_root: Some(repo.clone()),
+                    number: 42,
+                    reason: "its worktree was deleted".to_string(),
+                    remove_from_queue: true,
+                    claim_id: None,
+                    delivery_id: None,
+                    window_id: None,
+                },
+                &mut out,
+            )
+            .expect("stop runs");
+
+            assert_eq!(code, i32::from(!launch_recorded), "{out}");
+            assert!(out.contains("\"generation_release\":\"released\""), "{out}");
+            let after = crate::cli::execution_state::owner_generation_hold_for_project(&repo, 42)
+                .expect("read the owner hold")
+                .expect("the generation stays on record");
+            assert_eq!(after.status, ExecutionControlStatus::Blocked);
+            assert!(!worktree.exists(), "the release writes no worktree file");
+        }
     }
 
     /// SPEC-3431 FR-029〜031 / T-081: the failover the PM calls when a provider
