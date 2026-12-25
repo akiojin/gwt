@@ -1329,6 +1329,13 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::request_task_sharing::panel::Request,
     },
+    /// SPEC request-task-sharing: the address this person's machines share
+    /// through, and what each of them says there about this project.
+    OwnMachines {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::request_task_sharing::own_machines::Request,
+    },
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
         enabled: bool,
@@ -4277,6 +4284,12 @@ pub enum BackendEvent {
         #[serde(flatten)]
         reply: Box<crate::request_task_sharing::panel::Reply>,
     },
+    /// The one answer to a [`FrontendEvent::OwnMachines`].
+    OwnMachines {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::request_task_sharing::own_machines::Reply>,
+    },
     /// The one answer to a [`FrontendEvent::DeveloperMode`].
     DeveloperMode {
         request_id: u64,
@@ -5472,6 +5485,7 @@ impl BackendEvent {
             BackendEvent::BugReport { .. } => "bug_report",
             BackendEvent::DeveloperMode { .. } => "developer_mode",
             BackendEvent::Team { .. } => "team",
+            BackendEvent::OwnMachines { .. } => "own_machines",
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",

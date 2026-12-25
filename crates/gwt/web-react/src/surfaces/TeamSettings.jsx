@@ -3,14 +3,14 @@ import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 const selectState = state => state;
-const plural = (count, name) => `${count} ${name}${count === 1 ? "" : "s"}`;
-const when = value => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+export const plural = (count, name) => `${count} ${name}${count === 1 ? "" : "s"}`;
+export const when = value => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-const Press = ({ children, ...rest }) => <button type="button" className="wizard-button" {...rest}>{children}</button>;
+export const Press = ({ children, ...rest }) => <button type="button" className="wizard-button" {...rest}>{children}</button>;
 const Switch = ({ label, checked, disabled, onChange }) =>
   <input type="checkbox" role="switch" className="settings-checkbox settings-switch" aria-label={label}
     checked={checked} disabled={disabled} onChange={() => onChange(!checked)} />;
-const Attention = ({ children }) => <Help className="settings-help settings-row-attention" role="alert">{children}</Help>;
+export const Attention = ({ children }) => <Help className="settings-help settings-row-attention" role="alert">{children}</Help>;
 
 function Section({ title, count = null, children }) {
   return <section className="team-settings-section" aria-label={title}>
@@ -72,11 +72,11 @@ function View({ view, pending, actions }) {
     <Section title="Connection">
       <SettingsRow title={title} help={help}
         details={stale.length ? <Help role="status">{`GitHub did not answer about ${stale.map(issue => `#${issue}`).join(", ")}. Shown as last seen.`}</Help> : null}>
-        <Press disabled={pending || !view.repository} onClick={actions.refresh}>{pending ? "Reading…" : "Refresh"}</Press>
+        <Press disabled={!!pending || !view.repository} onClick={actions.refresh}>{pending === "status" ? "Reading…" : "Refresh"}</Press>
       </SettingsRow>
       <SettingsRow title="Show how far my work is"
         help="Adds the state, tool, branch and PR of running work to the comment that claims its Issue. Whoever can read the repository can read it. Applies to every project on this computer.">
-        <Switch label="Show how far my work is" checked={view.share_progress} disabled={pending} onChange={actions.shareProgress} />
+        <Switch label="Show how far my work is" checked={view.share_progress} disabled={!!pending} onChange={actions.shareProgress} />
       </SettingsRow>
     </Section>
     {team ? <Section title="Working now" count={team.work.length}><People team={team} /></Section> : null}
@@ -86,7 +86,7 @@ function View({ view, pending, actions }) {
     <Section title="Questions between PMs" count={questions.length || null}>
       <SettingsRow title="Stop the questions" help={questionsHelp(view)}
         details={view.questions_stopped ? <Help role="status">Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart.</Help> : null}>
-        <Switch label="Stop the questions" checked={view.questions_stopped} disabled={pending} onChange={actions.stopQuestions} />
+        <Switch label="Stop the questions" checked={view.questions_stopped} disabled={!!pending} onChange={actions.stopQuestions} />
       </SettingsRow>
       {questions.map(question => <SettingsRow key={question.id} title={question.text} help={questionText(question)} />)}
     </Section>

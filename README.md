@@ -1901,7 +1901,10 @@ is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
 Create an empty private repository (any git remote only you can read works) and
-write the same address on every machine in `~/.gwt/config.toml`:
+enter the same address on every machine in **Settings > System > My computers**.
+The address is saved once it has answered; the section also shows the other
+machines, what went wrong last and how to turn sharing off. What was sent stays
+in the repository. The same setting in `~/.gwt/config.toml`:
 
 ```toml
 [task_sharing]

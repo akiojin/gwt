@@ -14198,6 +14198,10 @@ impl AppRuntime {
                 request_id,
                 request,
             } => self.team_events(client_id, context, request_id, request),
+            FrontendEvent::OwnMachines {
+                request_id,
+                request,
+            } => self.own_machines_events(client_id, context, request_id, request),
             FrontendEvent::LoadSpecs { request_id, spec } => {
                 self.project_spec_events(client_id, context, request_id, spec)
             }

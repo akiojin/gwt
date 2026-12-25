@@ -774,6 +774,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::Team { request, .. } => {
             FrontendUserActionLog::new("team", "settings").mode(request.name())
         }
+        FrontendEvent::OwnMachines { request, .. } => {
+            FrontendUserActionLog::new("own_machines", "settings").mode(request.name())
+        }
         FrontendEvent::GetMachineSettings => {
             FrontendUserActionLog::new("get_machine_settings", "settings")
         }

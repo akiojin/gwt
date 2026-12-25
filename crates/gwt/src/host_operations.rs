@@ -414,6 +414,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),
+    (
+        "OwnMachines",
+        "Enter or turn off the address the user's own computers share through in gwt's Settings, under System.",
+    ),
     ("PoolAccountLoginInput", SIGN_IN),
     ("RenamePoolAccount", SIGN_IN_NAME),
     ("RepairPmRegistration", CHOOSE_PM),

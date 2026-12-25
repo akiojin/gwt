@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseHTML } from "linkedom";
 
-import { createTeamSettings } from "../team-settings.js";
+import { createOwnComputers, createTeamSettings } from "../team-settings.js";
 import { createUiStateStore } from "../ui-state-store.js";
 
 const TEAM = {
@@ -25,12 +25,14 @@ const QUESTION = {
 };
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
-function setUp({ delivery = "sent" } = {}) {
+const OFF = { address: null, this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null };
+
+function setUp({ delivery = "sent", create = createTeamSettings, kind = "team", base = VIEW } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
   Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
   const sent = [];
   const replies = createUiStateStore(null);
-  const settings = createTeamSettings({ replies, send: message => { sent.push(message); return delivery; } });
+  const settings = create({ replies, send: message => { sent.push(message); return delivery; } });
   const host = document.querySelector("main");
   let release = settings.mount(host);
   return {
@@ -40,7 +42,7 @@ function setUp({ delivery = "sent" } = {}) {
     reopen: () => { release(); release = settings.mount(host); },
     leave: () => release(),
     answer: async (change = {}, id = sent.at(-1).request_id) => {
-      replies.update(() => ({ kind: "team", request_id: id, ...VIEW, ...change }));
+      replies.update(() => ({ kind, request_id: id, ...base, ...change }));
       await settle();
     },
   };
@@ -102,4 +104,51 @@ test("an answer to an older request, or of the project left behind, is dropped",
   assert.doesNotMatch(text(), /octo\/old/);
   await answer();
   assert.match(text(), /octo\/app/);
+});
+
+const ownComputers = options => setUp({ create: createOwnComputers, kind: "own_machines", base: OFF, ...options });
+const ON = { address: "https://example.com/me/shared.git", last_success: "2026-12-25T01:20:00Z" };
+
+test("an address is sent once it is entered, and a refused one stays in the field", async () => {
+  const { host, sent, text, labelled, answer } = ownComputers();
+  assert.deepEqual(sent, [{ kind: "own_machines", request_id: 1, action: "status" }]);
+  await answer();
+  assert.match(text(), /only you can read/);
+  const connect = host.querySelector("button[type=submit]");
+  assert.ok(connect.disabled);
+  const field = labelled("Repository address");
+  field.value = ON.address;
+  field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await settle();
+  assert.ok(!connect.disabled);
+  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.deepEqual(sent.at(-1), { kind: "own_machines", request_id: 2, action: "connect", address: ON.address });
+  assert.match(text(), /Asking…/);
+  await answer({ error: "The address did not answer, so nothing was changed: refused" });
+  assert.match(text(), /nothing was changed/);
+  assert.equal(labelled("Repository address").value, ON.address);
+  await answer(ON);
+  assert.match(text(), /shared\.gitConnected\. Last exchange/);
+  assert.match(text(), /No other computer yet/);
+});
+
+test("the other computers, one that cannot be read and a failed exchange are all shown", async () => {
+  const { host, sent, text, answer } = ownComputers();
+  await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z", requests: 1, work: 2 }],
+    unreadable: [{ machine: "m-2", reason: "made by another version of gwt" }] });
+  assert.match(text(), /laptop1 request · 2 working on Issues · last change/);
+  assert.match(text(), /cannot be readmade by another version/);
+  assert.match(text(), /1 change asked of another computer/);
+  assert.doesNotMatch(text(), /No other computer yet/);
+  const press = name => [...host.querySelectorAll("button")].find(button => button.textContent === name).click();
+  press("Exchange now");
+  assert.equal(sent.at(-1).action, "sync");
+  await answer({ ...ON, last_error: "unreachable: no route" });
+  assert.match(text(), /Not reached\. Last exchange.*unreachable: no route/);
+  press("Turn off");
+  assert.equal(sent.at(-1).action, "turn_off");
+  await answer();
+  assert.match(text(), /Share between my computers/);
+  assert.match(ownComputers({ delivery: "unavailable" }).text(), /Not connected to gwt.*The state is not known/);
 });

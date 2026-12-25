@@ -66,7 +66,15 @@ test.describe("Machine settings", () => {
           renewed_at: "2026-12-25T01:21:00Z", claimed_until: "2026-12-25T01:51:00Z" },
       ], hand_overs: [{ issue: 9, title: "Write the guide", from: "mio", from_this_machine: false, to: "octo", branch: "work/issue-9",
         offered_at: "2026-12-25T01:00:00Z", reserved_until: "2026-12-26T01:00:00Z", declined: false }] };
+      const computers: any = { address: null, this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null };
       const answers: Record<string, (message: any) => object> = {
+        own_machines: ({ request_id, action, address }) => {
+          if (action === "connect") Object.assign(computers, { address, last_success: "2026-12-25T01:20:00Z", waiting: 1,
+            computers: [{ name: "laptop-with-a-long-name.local", changed_at: "2026-12-25T01:10:00Z", requests: 3, work: 1 }],
+            unreadable: [{ machine: "m-2", reason: "The document was made by another version of gwt. Update gwt on both machines." }] });
+          if (action === "turn_off") Object.assign(computers, { address: null, computers: [], unreadable: [], waiting: 0, last_success: null });
+          return { kind: "own_machines", request_id, ...structuredClone(computers) };
+        },
         team: ({ request_id, action, enabled, stopped }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
@@ -160,6 +168,7 @@ test.describe("Machine settings", () => {
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
         if (tab === "issues") await expect(panel.getByRole("switch", { name: "Codex 1", exact: true })).toBeVisible();
         if (tab === "team") await expect(panel.getByText("#7 Keep the relay open while the network changes")).toBeVisible();
+        if (tab === "system") await expect(panel.getByLabel("Repository address")).toBeVisible();
         if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
           `${tab} keeps the page still at ${width}px`).toBe(true);
@@ -212,6 +221,30 @@ test.describe("Machine settings", () => {
     await expect(panel.getByText(/^Stopped\./)).toBeVisible();
     await expect(panel.getByText("#8 Sign in again")).toBeVisible();
     expect((await sent(page, "team")).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
+  });
+
+  test("the person's own computers share through an address that is entered here", async ({ page }, info) => {
+    expect(await sent(page, "own_machines")).toEqual([]);
+    await page.locator('[data-settings-tab="system"]').click();
+    const card = page.locator("[data-settings-own-computers]");
+    const connect = card.getByRole("button", { name: "Connect", exact: true });
+    await expect(connect).toBeDisabled();
+    const address = "https://github.com/octo/a-private-repository-for-my-own-computers.git";
+    await card.getByLabel("Repository address").fill(address);
+    await connect.click();
+    await expect(card.getByText(address)).toBeVisible();
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await card.getByText("A computer that cannot be read").scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
+        `the address does not push the card wider at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-own-computers-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-own-computers-${width}`, { path: shot, contentType: "image/png" });
+    }
+    await card.getByRole("button", { name: "Turn off", exact: true }).click();
+    await expect(card.getByLabel("Repository address")).toBeVisible();
+    expect((await sent(page, "own_machines")).map((message: any) => message.action)).toEqual(["status", "connect", "turn_off"]);
   });
 
   test("detailed records are turned on, read in full and only then saved", async ({ page }, info) => {
