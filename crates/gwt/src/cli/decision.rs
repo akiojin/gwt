@@ -111,6 +111,13 @@ pub fn run<E: CliEnv>(
         }
         DecisionCommand::Answer { id, answer } => {
             let by = settle_authority(env, "decision.answer")?;
+            if by == AnsweredBy::Pm && queue::is_for_the_user(&repo, &id).map_err(failed)? {
+                return Err(SpecOpsError::from(ApiError::PermissionDenied {
+                    message: format!(
+                        "decision {id} asks what the product should be, so only a person answers it; it stays open. Tell the user it is waiting"
+                    ),
+                }));
+            }
             let decision = queue::answer(&repo, &id, &answer, by).map_err(failed)?;
             render(
                 out,
@@ -298,10 +305,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(merged["decision"]["id"], kept.as_str());
-        let answered = invoke(
+        // What the product should be is the user's to say.
+        let refused = invoke(
             &repo,
             "decision.answer",
             json!({"id": kept, "answer": "Keep JSON"}),
+        )
+        .unwrap_err();
+        assert!(refused.contains("only a person answers it"), "{refused}");
+        let open = invoke(&repo, "decision.list", json!({"issue": 7742})).unwrap();
+        assert_eq!(open["waiting_count"], 1, "{open}");
+        gwt_core::decision_queue::answer(
+            &repo,
+            &kept,
+            "Keep JSON",
+            gwt_core::decision_queue::AnsweredBy::User,
+        )
+        .unwrap();
+        drop(pm);
+
+        // How it is built stays the PM's.
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-b");
+        let mut technical = product("index format");
+        technical["kind"] = json!("technical");
+        let technical = invoke(&repo, "decision.register", technical).unwrap()["decision"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        drop(agent);
+        let pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let answered = invoke(
+            &repo,
+            "decision.answer",
+            json!({"id": technical, "answer": "B-tree"}),
         )
         .unwrap();
         assert_eq!(answered["decision"]["status"], "answered");
@@ -335,7 +371,7 @@ mod tests {
         let withdrawn = withdraw("issue_closed").unwrap();
         assert_eq!(withdrawn["waiting_count"], 0);
         assert_eq!(withdrawn["decision"]["status"], "withdrawn");
-        assert_eq!(all["decisions"].as_array().unwrap().len(), 2);
+        assert_eq!(all["decisions"].as_array().unwrap().len(), 3);
         assert!(invoke(&repo, "decision.attach", json!({})).is_err());
         assert!(invoke(
             &repo,

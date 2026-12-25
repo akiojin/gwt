@@ -6,13 +6,16 @@ layout plus SPEC-2805 Memory):
 | Scope | Content | Lifecycle |
 |-------|---------|-----------|
 | SPECs | `specs/**/*.md` with front matter; SPEC Issues from the GitHub Issue cache (`~/.gwt/cache/issues/`) where no file replaced them | Files are read at search time; the cache is populated by JSON operation `issue.spec.pull` or gwt GUI startup sync |
-| Issues | GitHub Issues (all states) | gwt GUI startup async refresh (TTL 15 min) + auto-build on first search |
+| Issues | Open GitHub Issues; closed ones are not indexed | gwt GUI startup async refresh (TTL 15 min) + auto-build on first search |
 | Files | Project implementation files (excludes skill assets, SPEC trees, snapshots) | Per-worktree watcher (gwt GUI) + auto-build on first search |
 | Project docs | Project documentation files | Per-worktree watcher (gwt GUI) + auto-build on first search |
 | Memory | Post-mortem entries in the machine-local work-notes memory log (`~/.gwt/projects/<repo-hash>/work-notes/memory.md`; repo-local `.gwt/work/memory.md` is a read fallback) | Manifest refresh + auto-build on first search |
 | Board | Coordination Board entries | Repo-local event log + auto-build on first search |
 | Discussions | Git-managed discussion notes | Repo-local discussion notes + auto-build on first search |
 | Reports | Durable PM digest and Q&A reports, including their question, answer, and Issue references | Report-ledger mtime+size refresh + auto-build on first search |
+
+Closed plain Issues never appear in a search. To learn whether something already
+landed, read the code, `git log`, and merged PRs, or view the Issue by number.
 
 SPECs and plain Issues share the repo-scoped `issues` generation store. SPECs
 appear once as heading chunks; they are excluded from plain Issue records.
