@@ -742,8 +742,7 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
     let html = frontend_bundle_source();
     // The initial-fit reservation must dispatch to completeInitialFitHandshake,
     // including when rAF stalls, keeping the handshake gated on real layout (see helper
-    // below). Works caches keep a layout box while hidden; ordinary hidden
-    // windows still wait for reveal. Inlining replay before fit would
+    // below). Hidden windows wait for reveal. Inlining replay before fit would
     // defeat the bounded output queue (CodeRabbit PR #2693 concern).
     let create_runtime_handshake = regex::Regex::new(
             r#"(?s)isReady: false,[\s\S]*?handshakeAttempts: 0,[\s\S]*?\};\s*terminalMap\.set\(windowId, runtime\);\s*if \(typeof reconcileAttachmentProgress === "function"\) reconcileAttachmentProgress\(\);\s*decoderMap\.set\(windowId, new TextDecoder\(\)\);[\s\S]*?scheduleInitialFitHandshake\(windowId\);\s*if \(replacedSession\) requestSocketSnapshots\(\);\s*return runtime;"#,
@@ -753,10 +752,9 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
             r#"(?s)function scheduleInitialFitHandshake\(windowId\) \{[\s\S]*?runtime\.initialFitCancel = scheduleTerminalInitialFit\(\(\) => \{\s*runtime\.initialFitCancel = null;\s*if \(terminalMap\.get\(windowId\) === runtime\) completeInitialFitHandshake\(windowId\);"#,
         )
         .expect("valid regex");
-    // The helper must (a) bail on hidden windows outside the measurable
-    // Works cache layout, and (b) mark ready only after activation succeeds.
+    // The helper must (a) bail on hidden windows, and (b) mark ready only after activation succeeds.
     let handshake_helper = regex::Regex::new(
-            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!runtime \|\| runtime\.isReady\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!\(worksHost && worksSurface\?\.contains\(windowId\)\) && !canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?const activation = runTerminalActivationSequence\(\{[\s\S]*?\}\);\s*if \(!activation\.ran\) \{[\s\S]*?retryInitialFitHandshake\(windowId, runtime,[\s\S]*?return;[\s\S]*?\}\s*runtime\.handshakeAttempts = 0;\s*runtime\.isReady = true;[\s\S]*?if \(pendingSnapshotMap\.has\(windowId\)\) \{\s*runtime\.snapshotWriteCoordinator\.start\(\);\s*\}[\s\S]*?terminalOutputBatcher\.schedulePending\(windowId\);"#,
+            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!runtime \|\| runtime\.isReady\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?const activation = runTerminalActivationSequence\(\{[\s\S]*?\}\);\s*if \(!activation\.ran\) \{[\s\S]*?retryInitialFitHandshake\(windowId, runtime,[\s\S]*?return;[\s\S]*?\}\s*runtime\.handshakeAttempts = 0;\s*runtime\.isReady = true;[\s\S]*?if \(pendingSnapshotMap\.has\(windowId\)\) \{\s*runtime\.snapshotWriteCoordinator\.start\(\);\s*\}[\s\S]*?terminalOutputBatcher\.schedulePending\(windowId\);"#,
         )
         .expect("valid regex");
     // Hidden → visible activation path also needs to drive the
@@ -785,7 +783,7 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
         );
     assert!(
             handshake_helper.is_match(html),
-            "expected completeInitialFitHandshake to defer ordinary hidden windows, permit measurable Works caches, and only set isReady=true after activation succeeds (FR-057)",
+            "expected completeInitialFitHandshake to defer hidden windows, and only set isReady=true after activation succeeds (FR-057)",
         );
     assert!(
             reveal_completes_handshake.is_match(html),
@@ -827,7 +825,7 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
     // resize-recovers-on-move signature documented in
     // .gwt/work/memory.md 2026-05-13.
     let layout_box_gate = regex::Regex::new(
-            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!\(worksHost && worksSurface\?\.contains\(windowId\)\) && !canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!terminalContainerHasLayoutBox\(windowId\)\) \{\s*retryInitialFitHandshake\(windowId, runtime,[\s\S]*?\);\s*return;\s*\}"#,
+            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!terminalContainerHasLayoutBox\(windowId\)\) \{\s*retryInitialFitHandshake\(windowId, runtime,[\s\S]*?\);\s*return;\s*\}"#,
         )
         .expect("valid regex");
     assert!(
