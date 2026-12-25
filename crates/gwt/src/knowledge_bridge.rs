@@ -1063,7 +1063,9 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
     })
 }
 
-fn load_cache_summaries(cache: &Cache) -> Result<std::sync::Arc<Vec<std::sync::Arc<IssueSummary>>>, String> {
+fn load_cache_summaries(
+    cache: &Cache,
+) -> Result<std::sync::Arc<Vec<std::sync::Arc<IssueSummary>>>, String> {
     match cache.list_summaries() {
         Ok(entries) => Ok(entries),
         Err(gwt_github::CacheError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
