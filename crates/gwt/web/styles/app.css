@@ -7323,28 +7323,6 @@ a.gwt-hub__project:hover,
   line-height: 1;
 }
 .issue-agent-avatar img { width: 100%; height: 100%; object-fit: cover; }
-/* FR-034: the recent output of a running issue shows while its row is pointed at. */
-.issue-card-output { min-width: 0; color: var(--color-text); padding: 0; }
-.issue-card-output-label { color: var(--color-text-muted); font-size: var(--type-xs); }
-.issue-card-output-screen { position: relative; display: none; grid-column: 1 / -1; }
-.knowledge-row:is(:hover, :focus-within) .issue-card-output-screen { display: block; }
-.issue-card-output-screen::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  height: 12px;
-  background: linear-gradient(to bottom, transparent, var(--color-surface));
-  pointer-events: none;
-}
-.issue-card-output-text {
-  margin: 0;
-  max-height: 56px;
-  overflow: hidden;
-  white-space: pre;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  line-height: 16px;
-}
 .issue-bridge-root .workspace-toolbar-main { grid-template-columns: minmax(100px, 320px) max-content minmax(0, 1fr); align-items: center; }
 .issue-bridge-root .knowledge-heading { display: none; }
 .issue-bridge-root .knowledge-search { width: 100%; }

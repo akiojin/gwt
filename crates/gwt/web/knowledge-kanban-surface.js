@@ -1029,7 +1029,6 @@ export function createKnowledgeKanbanSurface({
 }) {
       const knowledgeBridgeStateMap = new Map();
       let knowledgeTransportOnline = false;
-      const terminalPreviewText = new Map();
       const issueControlExplanations = new Map();
       const issueExplanationBindings = new WeakMap();
       const issueExplanationNodes = new Map();
@@ -2356,7 +2355,6 @@ export function createKnowledgeKanbanSurface({
         }
         issueControlExplanations.get(windowId)?.dispose();
         issueControlExplanations.delete(windowId);
-        terminalPreviewText.delete(windowId);
         const state = knowledgeBridgeStateMap.get(windowId);
         state?.monitorSubscriptions?.forEach(unsubscribe => unsubscribe());
         if (state?.reportedError) {
@@ -3909,27 +3907,16 @@ export function createKnowledgeKanbanSurface({
                 row.appendChild(createNode("div", "issue-card-updated",
                   updated ? `Updated ${updated}` : "Activity time not reported"));
                 const windows = issueCurrentAgentWindows(issueProjectWindows(windowId), entry);
+                // FR-034: the row names every agent; their output is on the Monitor.
+                if (windows.length > 0) row.querySelector(".issue-agent-status")?.remove();
                 for (const target of windows) {
-                  if (!row.classList.contains("has-live-output")) {
-                    row.querySelector(".issue-agent-status")?.remove();
-                    row.classList.add("has-live-output");
-                  }
-                  const output = renderIssueAgentStatusRow(windowId, state, entry,
+                  const status = renderIssueAgentStatusRow(windowId, state, entry,
                     target.placement?.kind === "issue_preview"
                       ? { inlineWindow: target } : { surfaceWindow: target });
-                  output.classList.add("issue-card-output");
-                  output.setAttribute("role", "group");
-                  const title = windowDisplayTitle?.(target) || target.title || target.id;
-                  output.setAttribute("aria-label", `Read-only live output: ${title}`);
-                  output.querySelector(".issue-agent-status-output")?.remove();
-                  const label = output.querySelector(".issue-agent-status-meta");
-                  label.classList.add("issue-card-output-label");
-                  label.textContent = `Read-only · ${label.textContent}`;
-                  const screen = createNode("div", "issue-card-output-screen");
-                  screen.appendChild(createNode("pre", "issue-card-output-text",
-                    terminalPreviewText.get(target.id) ?? "Waiting for output"));
-                  output.appendChild(screen);
-                  row.appendChild(output);
+                  status.setAttribute("role", "group");
+                  status.setAttribute("aria-label", `Agent on Issue #${entry.number}: ${windowDisplayTitle?.(target) || target.title || target.id}`);
+                  status.querySelector(".issue-agent-status-output")?.remove();
+                  row.appendChild(status);
                 }
               }
               if (issueQueueMovable(entry, windowId)) {
@@ -6420,11 +6407,6 @@ export function createKnowledgeKanbanSurface({
             applyKnowledgeCacheRevision(event);
             break;
           }
-          case "terminal_preview": {
-            terminalPreviewText.set(event.id, event.text);
-            knowledgeCompletionViewModel.update(() => ({ windowId: event.id, terminalPreview: true }));
-            break;
-          }
           case "knowledge_entries": {
             knowledgeCompletionViewModel.update(() => ({ windowId: event.id, entriesReceipt: event }));
             break;
@@ -6494,18 +6476,7 @@ export function createKnowledgeKanbanSurface({
       });
       // Receive commits completion state; the synchronous view owns list,
       // selection and detail rendering, including the open Drawer.
-      knowledgeCompletionViewModel.subscribe(model => model, ({ windowId, previousNumber, entriesReceipt, detailReceipt, errorReceipt, terminalPreview, searchReceipt }) => {
-        if (terminalPreview) {
-          const text = terminalPreviewText.get(windowId);
-          for (const element of windowMap.values()) {
-            for (const output of element.querySelectorAll(".issue-card-output")) {
-              if (output.dataset.windowId === windowId) {
-                output.querySelector("pre").textContent = text;
-              }
-            }
-          }
-          return;
-        }
+      knowledgeCompletionViewModel.subscribe(model => model, ({ windowId, previousNumber, entriesReceipt, detailReceipt, errorReceipt, searchReceipt }) => {
         const state = knowledgeBridgeStateMap.get(windowId);
         if (!state) return;
         if (entriesReceipt) {

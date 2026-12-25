@@ -13,6 +13,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { openWorks } from "./_helpers/works-entry";
 
 const configuredUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const liveUrl = configuredUrl
@@ -56,56 +57,26 @@ test.describe("Issue preview placement", () => {
     await info.attach("Issue assigned agent", { path: screenshot, contentType: "image/png" });
   });
 
-  test("Running rows show their live tail while pointed at, without selecting their terminals", async ({ page }, info) => {
+  // SPEC issue-window-sole-work-surface FR-034: the output is on the Monitor.
+  test("Running rows name their agents and carry no output", async ({ page }, info) => {
     // Match the Issue controls fixture's viewport and fixed window height.
     await page.setViewportSize({ width: 1600, height: 1100 });
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page, { issueHeight: 950 });
     await page.goto(liveUrl || APP_URL);
-    const outputs = page.locator('[data-queue-column="active"] .issue-card-output');
-    await expect(outputs).toHaveCount(3);
-    await expect(outputs.locator(".issue-agent-status-title")).toHaveText([
+    const agents = page.locator('[data-queue-column="active"] .issue-agent-status');
+    await expect(agents).toHaveCount(3);
+    await expect(agents.locator(".issue-agent-status-title")).toHaveText([
       "Aster — Issue #3671 agent", "Birch — Issue #3672 agent", "Cedar — Issue #3673 agent",
     ]);
-    await expect(outputs.locator("pre")).toHaveText(Array(3).fill("Waiting for output"));
-    await page.evaluate(() => {
-      for (const [index, id] of ["tab-issue::agent-preview", "tab-issue::agent-preview-2", "tab-issue::agent-preview-3"].entries()) {
-        window.__fixtureSocket.emit({ kind: "terminal_preview", id,
-          text: `agent ${index + 1} first\n  second\n<third>` });
-      }
-    });
-    for (let index = 0; index < 3; index += 1) {
-      const output = outputs.nth(index);
-      await expect(output.locator("pre"), "the output is not always on the list (FR-034)").toBeHidden();
-      await output.hover();
-      await expect(output.locator("pre")).toHaveText(`agent ${index + 1} first\n  second\n<third>`);
-      await expect(output).toHaveAttribute("aria-label", /Read-only/);
-      await expect(output.locator("pre")).toBeInViewport({ ratio: 1 });
-      await expect(output.locator("pre")).toHaveCSS("max-height", "56px");
-      await expect.poll(() => output.locator("pre").evaluate(element =>
-        element.isConnected && element.getBoundingClientRect().height > 0 &&
-        element.getBoundingClientRect().height <= 56)).toBe(true);
-      await expect.poll(() => output.locator(".issue-card-output-screen").evaluate(element =>
-        getComputedStyle(element, "::after").backgroundImage)).toContain("linear-gradient");
-      await expect(output.locator(".xterm, input, textarea, third")).toHaveCount(0);
-    }
-    expect(await page.evaluate(() => window.__gwtTerminalTestApi.metrics("tab-issue::agent-preview-2").hasRuntime)).toBe(false);
-    const search = page.locator(".surface-knowledge .knowledge-search");
-    await search.focus();
-    await outputs.nth(1).evaluate(element => element.setAttribute("data-preview-retained", "true"));
-    await page.evaluate(() => window.__fixtureSocket.emit({
-      kind: "terminal_preview", id: "tab-issue::agent-preview-2", text: "second\n<third>\nnewest",
-    }));
-    await expect(outputs.nth(1).locator("pre")).toHaveText("second\n<third>\nnewest");
-    await expect(outputs.nth(1)).toHaveAttribute("data-preview-retained", "true");
-    await expect(outputs.first().locator("pre")).toHaveText("agent 1 first\n  second\n<third>");
-    await expect(outputs.nth(2).locator("pre")).toHaveText("agent 3 first\n  second\n<third>");
-    await expect(search).toBeFocused();
-    await page.screenshot({ path: info.outputPath("active-live-tails.png") });
-    await outputs.first().hover();
-    await outputs.first().locator("pre").click();
-    await page.keyboard.type("no input");
-    expect(await page.evaluate(() => window.__knowledgeLoadMessages.filter(message => message.kind === "terminal_input"))).toEqual([]);
+    await page.evaluate(() => window.__emitAgentOutput("OUTPUT WHILE LISTED"));
+    await agents.first().hover();
+    await expect(page.locator('[data-queue-column="active"]').locator("pre, .xterm, textarea")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("active-agents.png") });
+    await openWorks(page);
+    await page.evaluate(() => window.__emitAgentOutput("OUTPUT FOR THE MONITOR"));
+    await expect(page.locator('.work-row[data-window-id="tab-issue::agent-preview"] .work-tail > pre'))
+      .toContainText("OUTPUT FOR THE MONITOR");
   });
 
   test("Works shows inline agents while the Issue preview stays read-only", async ({ page }, info) => {
@@ -605,15 +576,14 @@ test.describe("Issue preview placement", () => {
       ".surface-knowledge [data-issue-number='3671'] .issue-agent-status",
     );
     await expect(first.locator(".issue-agent-status-title")).toHaveText("Aster — Issue #3671 agent");
-    await expect(first.locator(".issue-card-output-text")).toHaveText("Waiting for output");
+    await expect(first.locator("pre")).toHaveCount(0);
     await expect(first.locator(".issue-agent-status-elapsed")).toHaveText("<1m");
     await expect(page.locator(".surface-knowledge .knowledge-list")).not.toContainText(
       /preview/i,
     );
 
     // Clicking the status row is not a selection gesture.
-    await first.hover();
-    await first.locator(".issue-card-output-text").click();
+    await first.locator(".issue-agent-status-title").click();
     await expect(page.locator(".surface-knowledge .knowledge-row.selected")).toHaveAttribute(
       "data-issue-number",
       "3671",

@@ -204,7 +204,7 @@ test("AC34 stale Issue windows cannot offer Focus or agent faces in row, detail 
   fixture.surface.renderKnowledgeBridge("win-1");
   for (const number of [4499, 5016]) {
     const row = fixture.body.querySelector(`.knowledge-row[data-issue-number="${number}"]`);
-    assert.ok(!row.querySelector(".issue-agent-status, .issue-card-output"),
+    assert.ok(!row.querySelector(".issue-agent-status"),
       "census membership also requires the same actual window and Session");
   }
   fixture.body.querySelector('[data-issue-view="split"]').click();
@@ -808,7 +808,7 @@ test("Issue #4804 focuses its existing window across repeated actions and permit
   fixture.setWindows([{ ...inline, placement: { kind: "canvas" } }]);
   fixture.surface.renderKnowledgeBridge("win-1");
   assert.ok(!fixture.body.querySelector('[data-action="windowize-issue-preview"]'));
-  assert.ok(!fixture.body.querySelector('.issue-card-output[data-window-id="foreign-canvas"]'),
+  assert.ok(!fixture.body.querySelector('.issue-agent-status[data-window-id="foreign-canvas"]'),
     "another project does not appear in this Issue's output");
 });
 
@@ -1139,10 +1139,6 @@ test("Issue row state CSS uses Operator tokens only", () => {
     ".knowledge-row-menu-item",
     ".issue-agent-status.is-in-agents",
     ".issue-agent-status-placeholder",
-    ".issue-card-output",
-    ".issue-card-output-text",
-    ".issue-card-output-screen",
-    ".issue-card-output-label",
   ];
   const defined = new Set();
   for (const source of [tokensCss, typographyCss]) {
@@ -1168,7 +1164,7 @@ test("Issue row state CSS uses Operator tokens only", () => {
   );
 });
 
-test("Active cards show every launch tail without mounting terminals or replacing the card", async (t) => {
+test("Active rows name every agent and leave their output to the Monitor", async (t) => {
   const fixture = await makeFixture({ workspaceWindows: [
     agentWindow("agent-1", 3671), agentWindow("agent-2", 3671),
     agentWindow("agent-3", 3672),
@@ -1178,27 +1174,19 @@ test("Active cards show every launch tail without mounting terminals or replacin
     }),
   ] });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  fixture.surface.applyKnowledgeReceiveEvent({ kind: "terminal_preview", id: "agent-1", text: "  first\n\n<third>" });
   applyEntries(fixture.surface, fixture.load, [
     knowledgeEntry(3671, { monitor_state: "launched" }),
     knowledgeEntry(3672, { monitor_state: "launched" }),
     knowledgeEntry(42),
   ]);
-  const previews = fixture.body.querySelectorAll(".issue-card-output");
-  assert.equal(previews.length, 4, "all launches are visible, including agents hosted by the other Issues pane");
-  const first = previews[0].querySelector("pre");
-  assert.equal(first.textContent, "  first\n\n<third>");
-  assert.equal(first.querySelector("third"), null, "terminal text is never HTML");
-  assert.match(previews[0].getAttribute("aria-label"), /read.only/i);
-  assert.equal(previews[1].querySelector("pre").textContent, "Waiting for output");
-  const mounts = fixture.calls.terminalMounts.length;
+  const agents = [...fixture.body.querySelectorAll(".issue-agent-status")];
+  assert.equal(agents.length, 4, "all launches are visible, including agents hosted by the other Issues pane");
+  assert.equal(new Set(agents.map(node => node.getAttribute("aria-label"))).size, 4, "each agent has its own name");
+  assert.equal(fixture.body.querySelector(".knowledge-row pre, .issue-agent-status-output"), null, "no row carries output");
+  const before = fixture.body.querySelector(".knowledge-list").innerHTML;
   fixture.surface.applyKnowledgeReceiveEvent({ kind: "terminal_preview", id: "agent-1", text: "new output" });
-  assert.equal(first.textContent, "new output");
-  fixture.surface.applyKnowledgeReceiveEvent({ kind: "terminal_preview", id: "other-host", text: "other pane output" });
-  assert.equal(fixture.body.querySelector('.issue-card-output[data-window-id="other-host"] pre').textContent, "other pane output");
-  assert.ok(first.isConnected, "stream updates must preserve card focus and menus");
-  assert.equal(fixture.calls.terminalMounts.length, mounts);
-  assert.equal(fixture.body.querySelector('[data-queue-column="backlog"] .issue-card-output'), null);
+  assert.equal(fixture.body.querySelector(".knowledge-list").innerHTML, before, "output never redraws the list");
+  assert.equal(fixture.body.querySelector('[data-queue-column="backlog"] .issue-agent-status'), null);
 });
 
 function blocksFor(css, selector) {

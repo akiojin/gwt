@@ -1150,7 +1150,7 @@ test("Knowledge list completions retain shared rendering and reject receiver byp
     assert.ok(local(mutated).some(finding => finding.kind.startsWith('dom-')));
     assert.ok(delegated(app, mutated).some(finding => finding.kind.startsWith('dom-')));
   }
-  for (const label of ['knowledge_entries', 'knowledge_search_results', 'knowledge_detail', 'terminal_preview']) {
+  for (const label of ['knowledge_entries', 'knowledge_search_results', 'knowledge_detail']) {
     const mutated = app.replace(`case "${label}":`, `case "${label}": document.body.textContent = event.kind;`);
     assert.notEqual(mutated, app);
     assert.ok(delegated(mutated).some(finding => finding.kind.startsWith('dom-')));
@@ -1176,9 +1176,9 @@ test("Knowledge search completions commit shared state and reject direct renderi
   assert.notEqual(bypass, source);
   assert.ok(local(bypass).some(finding => finding.path.includes('>renderKnowledgeBridge')));
   assert.ok(delegated(app, bypass).some(finding => finding.path.includes('>renderKnowledgeBridge')));
-  // app groups this event with three other receivers; test both its label
+  // app groups this event with two other receivers; test both its label
   // and the common group tail so a later direct write cannot evade the guard.
-  for (const label of ['knowledge_search_results', 'terminal_preview']) {
+  for (const label of ['knowledge_search_results', 'knowledge_detail']) {
     const appBypass = app.replace(`case "${label}":`,
       `case "${label}": document.body.textContent = event.kind;`);
     assert.notEqual(appBypass, app);
@@ -1374,36 +1374,12 @@ test("Knowledge detail completions commit shared state and reject direct renderi
   assert.notEqual(bypass, source);
   assert.ok(local(bypass).some(finding => finding.path.includes('>renderKnowledgeSelection')));
   assert.ok(delegated(app, bypass).some(finding => finding.path.includes('>renderKnowledgeSelection')));
-  for (const label of ['knowledge_detail', 'terminal_preview']) {
+  for (const label of ['knowledge_detail']) {
     const appBypass = app.replace(`case "${label}":`,
       `case "${label}": document.body.textContent = event.kind;`);
     assert.notEqual(appBypass, app);
     assert.ok(delegated(appBypass).some(finding => finding.kind.startsWith('dom-')));
   }
-});
-
-test("Active card preview receivers commit shared state and reject direct rendering", () => {
-  const file = 'crates/gwt/web/knowledge-kanban-surface.js';
-  const appFile = 'crates/gwt/web/app.js';
-  const source = readFileSync(new URL('../knowledge-kanban-surface.js', import.meta.url), 'utf8');
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const previews = findings => findings.filter(finding =>
-    finding.context.split('/').at(-1).split('|').includes('terminal_preview'));
-  const local = text => previews(scanModule(text, file, { rootName: 'applyKnowledgeReceiveEvent' }));
-  const delegated = (text, surface = source) => previews(scanModule(text, appFile,
-    { modules: new Map([[file, surface]]) }));
-  assert.deepEqual(local(source), []);
-  assert.deepEqual(delegated(app), []);
-  const bypass = source.replace('case "terminal_preview": {',
-    'case "terminal_preview": { document.body.textContent = event.text;');
-  assert.notEqual(bypass, source);
-  for (const findings of [local(bypass), delegated(app, bypass)]) {
-    assert.ok(findings.some(finding => finding.kind === 'dom-write'));
-  }
-  const appBypass = app.replace('case "terminal_preview":',
-    'case "terminal_preview": document.body.textContent = event.text;');
-  assert.notEqual(appBypass, app);
-  assert.ok(delegated(appBypass).some(finding => finding.kind === 'dom-write'));
 });
 
 test("Knowledge error completions commit shared state and reject direct rendering", () => {
