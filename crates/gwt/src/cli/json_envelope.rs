@@ -2472,6 +2472,23 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .map_err(|error| CliParseError::InvalidJson(error.into()))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRead { selector })
         }
+        "pm.request_tasks.sync" => {
+            reject_unknown_params(params, &[], "pm.request_tasks.sync")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksSync)
+        }
+        "pm.request_tasks.request_change" => {
+            reject_unknown_params(
+                params,
+                &["item", "seen", "action"],
+                "pm.request_tasks.request_change",
+            )?;
+            let request: crate::cli::pm::SharedChangeRequest =
+                serde_json::from_value(Value::Object(params.clone()))
+                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRequestChange {
+                request: Box::new(request),
+            })
+        }
         "pm.request_tasks.capture" => {
             reject_unknown_params(
                 params,
@@ -9897,6 +9914,24 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.request_tasks.read", json!({"selector":selector})),
+                CliParseError::InvalidJson(_)
+            ));
+        }
+        ok("pm.request_tasks.sync", json!({}));
+        let change = json!({"item":"request-task:desk:task-1","seen":{"term":1,"seq":3},
+            "action":{"kind":"reopen","task_id":"task-1"}});
+        ok("pm.request_tasks.request_change", change.clone());
+        for (operation, params) in [
+            ("pm.request_tasks.sync", json!({"remote":"forged"})),
+            ("pm.request_tasks.request_change", json!({"item":"x"})),
+            ("pm.request_tasks.request_change", {
+                let mut forged = change;
+                forged["actor"] = json!("forged");
+                forged
+            }),
+        ] {
+            assert!(matches!(
+                err(operation, params),
                 CliParseError::InvalidJson(_)
             ));
         }

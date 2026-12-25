@@ -861,6 +861,15 @@ the previous status or acting on open work.
   detail or partial collection is degraded evidence. Keep known unfinished
   tasks and reassessment requirements, record the diagnostic and recovery
   operation, and continue safe supervision without claiming the gap resolved.
+- Requests of the person's other machines are in `selector:{kind:"shared"}`;
+  `enabled:false` means sharing is off. Each belongs to the machine that holds
+  it. Name that machine and `changed_at` when reporting one, and never treat it
+  as work of this machine. Only when the person asks for a change, call
+  `pm.request_tasks.request_change` with the exact `item`, `seen` and an
+  `update`, `progress`, `complete`, `reopen` or `cancel` action. It takes
+  effect on the other machine: report it as waiting until `settled` shows its
+  result, and never send it again under a new request. After a refusal, read
+  the request again first.
 - Pending sources are unclassified: read their original before `decompose`
   or justified `classify_non_task`; questions, chat and automatic ticks are
   not execution tasks. Never use `Capture` or claim an Intake actor to

@@ -88,17 +88,13 @@ fn app_runtime_surface_owner_start_work_shell_is_agents_and_temporary() {
     runtime
         .spawn_wizard_shell_window("tab-1", config)
         .expect("Shell window");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // The fixture Shell preparation must finish.
     while !recorded_events.lock().expect("events").iter().any(|event| {
         matches!(
             recorded_project_payload(event),
             UserEvent::RemoteOwnerLaunchComplete(_)
         )
     }) {
-        assert!(
-            Instant::now() < deadline,
-            "fixture Shell preparation must finish"
-        );
         thread::sleep(Duration::from_millis(100));
     }
     let tab = runtime.tab("tab-1").expect("tab");
@@ -1405,9 +1401,7 @@ fn blocking_task_spawner_propagates_scoped_gwt_home() {
     });
 
     assert_eq!(
-        observed_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("worker reports gwt home"),
+        observed_rx.recv().expect("worker reports gwt home"),
         expected
     );
 }
@@ -1431,11 +1425,10 @@ fn blocking_task_spawner_returns_before_a_stalled_task_finishes() {
         spawn_returned_tx.send(()).expect("signal spawn returned");
     });
 
-    started_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("stalled task starts");
+    started_rx.recv().expect("stalled task starts");
     let returned_before_release = spawn_returned_rx
-        .recv_timeout(Duration::from_secs(2))
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a spawn that waits for the stalled task.
+        .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
         .is_ok();
     let finished_before_release = finished_rx.try_recv();
     release_tx.send(()).expect("release stalled task");
@@ -1450,7 +1443,7 @@ fn blocking_task_spawner_returns_before_a_stalled_task_finishes() {
         Err(mpsc::TryRecvError::Empty)
     ));
     finished_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv()
         .expect("stalled task eventually completes");
 }
 
