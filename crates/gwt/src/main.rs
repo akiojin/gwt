@@ -4204,9 +4204,6 @@ mod tests {
             agent_capacity: Default::default(),
             max_active_agents_override: Some(1),
             max_active_last_change: None,
-            allowed_labels: Vec::new(),
-            label_excluded_count: 0,
-            label_excluded_issues: Vec::new(),
             enabled: true,
             state: "idle".to_string(),
             queue_len: 1,
@@ -11762,8 +11759,26 @@ fn main() -> std::io::Result<()> {
         .spawn(move || {
             let mut previous = BTreeMap::new();
             let mut memory_guard = gwt::machine_memory_guard::MachineMemoryGuard::default();
+            let (mut places, mut settle_at) = (0, std::time::Instant::now());
             loop {
                 std::thread::sleep(gwt::agent_capacity::CAPACITY_TICK_INTERVAL);
+                // The number of this computer and its places (work-slots FR-007).
+                // While a project cannot be read it is tried again each minute.
+                if settle_at <= std::time::Instant::now() {
+                    settle_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    let settled =
+                        gwt::machine_agent_settings::settle_worker_count().and_then(|policy| {
+                            let count = policy.worker_count.filter(|count| *count != places);
+                            if let Some(count) = count {
+                                gwt::agent_names::ensure_places(count)?;
+                                places = count;
+                            }
+                            Ok(())
+                        });
+                    if let Err(error) = settled {
+                        tracing::warn!(%error, "the number of agents could not be settled");
+                    }
+                }
                 let projects = capacity_roots
                     .read()
                     .map(|projects| projects.clone())

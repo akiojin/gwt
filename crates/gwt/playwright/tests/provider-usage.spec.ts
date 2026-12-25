@@ -539,12 +539,6 @@ async function emitProviderUsage(page: any, accounts: unknown[], sessions: unkno
 
 async function installProviderUsageBackend(page: any, withSettings = false, withAgents = false, withPools = false): Promise<void> {
   await page.addInitScript(({ withSettings, withAgents, withPools }) => {
-    try {
-      window.sessionStorage.setItem("gwt:ui:briefing", "1");
-    } catch {
-      /* no-op */
-    }
-
     const workspaceState = {
       kind: "workspace_state",
       workspace: {

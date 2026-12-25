@@ -212,8 +212,6 @@ test("clock uses second boundaries and cancels all work while hidden", async () 
 test("Operator shell fails open when browser storage and media APIs are unavailable", async () => {
   const { initOperatorShell } = await importOperatorShell();
   const { document, window } = parseHTML(html);
-  const briefing = document.getElementById("op-briefing");
-  assert.ok(briefing, "fixture must include Mission Briefing");
 
   const brokenWindow = {
     ...window,
@@ -233,7 +231,6 @@ test("Operator shell fails open when browser storage and media APIs are unavaila
   } finally {
     console.warn = originalWarn;
   }
-  assert.equal(briefing.hidden, true, "Mission Briefing must not block app startup");
 });
 
 test("Operator shell keeps the Command Rail always visible with no reveal state (SPEC-3038)", async () => {
@@ -326,7 +323,6 @@ test("Issue #3340 AS-03: runtime counts never render MISSION completion", async 
   for (const [id, value] of Object.entries({ running: "2", idle: "1", waiting: "1", error: "1", branches: "4" })) {
     assert.equal(document.getElementById(`op-strip-${id}`).textContent, value);
   }
-  assert.ok(document.getElementById("op-briefing"), "Mission Briefing remains available");
 });
 
 test("Load names available readings and distinguishes zero CPU from no sample", async () => {
@@ -1078,7 +1074,7 @@ test("Issue #7519: all four running counters read the same server aggregate", as
   const catalog = { version: 1, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows } }] } };
   const store = value => createUiStateStore(value, { scheduleFrame });
   const works = createWorksSurface({ document, windowCatalogModel: store({ catalog }), activityModel: store(activity),
-    rosterModel: store({ members: [] }), systemSettingsModel: store({ worksPreviewLines: 3 }), summaryModel: metadata.summary,
+    rosterModel: store({ members: [] }), summaryModel: metadata.summary,
     windowDisplayTitle: () => "Agent", mountTerminal() {}, mountPreview: () => () => {} });
   document.body.append(works.element);
   const agents = createAgentsSurface({ document, summaryModel: metadata.summary,
@@ -1139,7 +1135,7 @@ test("AC-HS2: the strip, tab title and Works heading never disagree on one input
   const store = value => createUiStateStore(value, { scheduleFrame });
   const catalog = { version: 1, runtimeStates: {}, appState: { active_tab_id: "p", tabs: [{ id: "p", workspace: { windows: [] } }] } };
   const works = createWorksSurface({ document, windowCatalogModel: store({ catalog }), activityModel: store({ agents: [] }),
-    rosterModel: store({ members: [] }), systemSettingsModel: store({ worksPreviewLines: 3 }), summaryModel: metadata.summary,
+    rosterModel: store({ members: [] }), summaryModel: metadata.summary,
     windowDisplayTitle: () => "Agent", mountTerminal() {}, mountPreview: () => () => {} });
   document.body.append(works.element);
   // The production wiring: the strip subscribes to the derived summary, as in app.js.

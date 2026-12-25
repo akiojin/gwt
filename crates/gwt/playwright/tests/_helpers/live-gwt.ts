@@ -106,11 +106,6 @@ export async function installLiveGwtInitScript(
   options: LiveGwtOptions = {},
 ): Promise<void> {
   await page.addInitScript(({ enableTestBridge, suppressUpdateApplyStart }) => {
-    try {
-      window.sessionStorage.setItem("gwt:ui:briefing", "1");
-    } catch {
-      /* no-op */
-    }
     if (enableTestBridge) {
       (window as any).__gwtPlaywrightTestBridge = true;
       (window as any).__gwtPlaywrightMessages = [];
@@ -184,31 +179,23 @@ export async function gotoLiveGwt(
 const liveGwtPageOptions = new WeakMap<Page, LiveGwtOptions>();
 
 async function prepareLiveGwtPage(page: Page, options: LiveGwtOptions): Promise<void> {
-  const hiddenStartupSelectors = ["#op-briefing"];
   if (options.suppressProjectSurfaces) {
-    hiddenStartupSelectors.push("#project-picker", "#project-onboarding");
-  }
-  await page.addStyleTag({
-    content: `
-      ${hiddenStartupSelectors.join(",\n      ")} {
-        display: none !important;
-        pointer-events: none !important;
+    await page.addStyleTag({
+      content: `
+        #project-picker,
+        #project-onboarding {
+          display: none !important;
+          pointer-events: none !important;
+        }
+      `,
+    });
+    await page.evaluate(() => {
+      for (const id of ["project-picker", "project-onboarding"]) {
+        const element = document.getElementById(id);
+        if (element) element.hidden = true;
       }
-    `,
-  });
-
-  await page.evaluate(({ suppressProjectSurfaces }) => {
-    const hiddenStartupIds = ["op-briefing"];
-    if (suppressProjectSurfaces) {
-      hiddenStartupIds.push("project-picker", "project-onboarding");
-    }
-    for (const id of hiddenStartupIds) {
-      const element = document.getElementById(id);
-      if (element) element.hidden = true;
-    }
-  }, {
-    suppressProjectSurfaces: Boolean(options.suppressProjectSurfaces),
-  });
+    });
+  }
 
   if (options.enableTestBridge) {
     await page.waitForFunction(
@@ -359,7 +346,7 @@ export async function openLiveDedicatedPm(page: Page, name: string): Promise<str
   }
   expect(errors).toEqual([]);
   await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" } });
-  const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+  const surface = page.locator(".agents-surface");
   const pm = surface.locator(".roster-fixed-pm .roster-row");
   await expect(pm).toHaveCount(1);
   await pm.click();

@@ -17,15 +17,24 @@ pub fn is_auto_capacity_hold(detail: &str) -> bool {
     detail.starts_with(AUTO_CAPACITY_HOLD_PREFIX)
 }
 
+const LIMIT_HOLD_PREFIX: &str = "Limit of work at once reached:";
+/// What an earlier version said, kept with the Issues it held.
 const MANUAL_LIMIT_HOLD_PREFIX: &str = "Machine agent Manual limit reached:";
 const MANUAL_UNVERIFIED_HOLD_PREFIX: &str =
     "Machine agent Manual admission cannot verify live workers";
 
-/// A Manual refusal waits for a slot; it is not a failed launch attempt
-/// (Issue #8551 decision (c): admission is the Monitor's only machine limit).
+/// A refusal over the number of this computer waits for a slot; it is not a
+/// failed launch attempt (Issue #8551 decision (c): admission is the Monitor's
+/// only machine limit).
 pub fn is_manual_capacity_hold(detail: &str) -> bool {
-    detail.starts_with(MANUAL_LIMIT_HOLD_PREFIX)
+    detail.starts_with(LIMIT_HOLD_PREFIX)
+        || detail.starts_with(MANUAL_LIMIT_HOLD_PREFIX)
         || detail.starts_with(MANUAL_UNVERIFIED_HOLD_PREFIX)
+}
+
+/// Both refusals: nothing was started, and a later try can be.
+pub fn is_capacity_hold(detail: &str) -> bool {
+    is_auto_capacity_hold(detail) || is_manual_capacity_hold(detail)
 }
 
 const SHOWN_UNCERTAINTIES: usize = 3;
@@ -77,24 +86,28 @@ fn with_inventory<T>(
     let policy = crate::machine_agent_settings::ensure_migrated()
         .map_err(|error| format!("Machine agent admission cannot read its policy: {error}; repair machine agent settings before retrying"))?;
     let manual = policy.mode == IssueMonitorMaxActiveMode::Manual;
-    let limit = match (scope, manual) {
-        (AdmissionScope::AutomaticReviewRestore, true)
-        | (AdmissionScope::Monitor { unattended: false }, false) => None,
-        (AdmissionScope::Monitor { .. }, true) => Some(
-            policy
-                .manual_limit
-                .ok_or("Machine agent Manual limit is unavailable")?,
-        ),
-        (_, false) => crate::agent_capacity::fresh_machine_budget(),
-    };
-    let Some(limit) = limit else {
+    if manual && policy.manual_limit.is_none() {
+        return Err("Machine agent Manual limit is unavailable".into());
+    }
+    // The number of this computer counts every project's work and no PM. The
+    // measured budget counts every process, and only holds back what gwt
+    // starts by itself.
+    let workers = matches!(scope, AdmissionScope::Monitor { .. })
+        .then(|| policy.manual_limit.or(policy.worker_count))
+        .flatten();
+    let budget = (!manual && !matches!(scope, AdmissionScope::Monitor { unattended: false }))
+        .then(crate::agent_capacity::fresh_machine_budget)
+        .flatten();
+    if workers.is_none() && budget.is_none() {
         // The Monitor's accepted limit still applies when its Auto sample is
         // incomplete or has expired (Issue #5399).
         return spawn();
-    };
+    }
 
     let inventory = observe();
-    if !inventory.uncertainties.is_empty() {
+    // With the number alone, what is known to run is counted: a record that
+    // stays unreadable must not stop everything else.
+    if !inventory.uncertainties.is_empty() && (manual || budget.is_some()) {
         let reasons = inventory
             .uncertainties
             .iter()
@@ -116,18 +129,22 @@ fn with_inventory<T>(
         };
         return Err(message);
     }
-    let live = inventory
-        .sessions
-        .iter()
-        .filter(|session| !manual || session.role != MachineSessionRole::Pm)
-        .count();
-    if live >= limit {
-        let message = if manual {
-            format!("{MANUAL_LIMIT_HOLD_PREFIX} {live}/{limit} live non-PM workers across projects. Wait for a worker to finish, raise the Manual limit, or switch to Auto.")
-        } else {
-            format!("{AUTO_CAPACITY_HOLD_PREFIX} {live}/{limit} live processes across projects. Wait for a process to exit.")
-        };
-        return Err(message);
+    let live = |counted: fn(MachineSessionRole) -> bool| {
+        (inventory.sessions.iter())
+            .filter(|session| counted(session.role))
+            .count()
+    };
+    if let Some(limit) = workers {
+        let working = live(|role| role != MachineSessionRole::Pm);
+        if working >= limit {
+            return Err(format!("{LIMIT_HOLD_PREFIX} {working}/{limit} live workers across projects. The Issue starts when one finishes, or when the limit is raised in Settings."));
+        }
+    }
+    if let Some(limit) = budget {
+        let running = live(|_| true);
+        if running >= limit {
+            return Err(format!("{AUTO_CAPACITY_HOLD_PREFIX} {running}/{limit} live processes across projects. Wait for a process to exit."));
+        }
     }
 
     spawn()
@@ -319,6 +336,53 @@ mod tests {
         assert!(refusal.contains("1/1"), "{refusal}");
     }
 
+    /// work-slots AC-003: the number holds across projects, also while a busy
+    /// computer may lower it, and no Project Manager counts.
+    #[test]
+    fn the_number_of_this_computer_holds_across_projects() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        crate::machine_agent_settings::set_workers(Some(3), Some(true), "now").unwrap();
+        let start = |running: &[(&str, MachineSessionRole)], unattended| {
+            with_inventory(
+                AdmissionScope::Monitor { unattended },
+                || MachineSessionInventory {
+                    sessions: running
+                        .iter()
+                        .map(|(project, role)| worker(project, *role))
+                        .collect(),
+                    ..Default::default()
+                },
+                || Ok("started"),
+            )
+        };
+        use MachineSessionRole::{Implementation, Pm, Review};
+        let two = [
+            ("a", Implementation),
+            ("b", Implementation),
+            ("a", Pm),
+            ("b", Pm),
+        ];
+        let three = [("a", Implementation), ("b", Implementation), ("a", Review)];
+        for unattended in [true, false] {
+            assert_eq!(start(&two, unattended), Ok("started"));
+            let refusal = start(&three, unattended).unwrap_err();
+            assert!(is_manual_capacity_hold(&refusal), "{refusal}");
+            assert!(refusal.contains("3/3"), "{refusal}");
+        }
+        assert_eq!(
+            with_inventory(
+                AdmissionScope::AutomaticReviewRestore,
+                || panic!("a check of finished work waits for no number"),
+                || Ok("checked")
+            ),
+            Ok("checked")
+        );
+    }
+
     #[test]
     fn manual_counts_all_non_pm_workers_and_failed_spawn_releases_the_slot() {
         let _env = crate::env_test_lock()
@@ -449,7 +513,14 @@ mod tests {
         assert_eq!(
             with_inventory(
                 AdmissionScope::Monitor { unattended: true },
-                || panic!("Auto keeps measured admission upstream"),
+                || MachineSessionInventory {
+                    uncertainties: vec![SessionObservationUncertainty {
+                        runtime_path: PathBuf::from("unknown.json"),
+                        session_id: None,
+                        reason: "child_identity_missing".into(),
+                    }],
+                    ..Default::default()
+                },
                 || Ok("allowed")
             )
             .unwrap(),

@@ -884,10 +884,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                     max_active_agents.map_or_else(|| "auto".to_string(), |value| value.to_string()),
                 )
         }
-        FrontendEvent::SetIssueMonitorAllowedLabels { allowed_labels, .. } => {
-            FrontendUserActionLog::new("set_issue_monitor_allowed_labels", "issue_monitor")
-                .count(allowed_labels.len())
-        }
         FrontendEvent::GetRepositoryLabels { refresh } => {
             FrontendUserActionLog::new("get_repository_labels", "issue_monitor").mode(if *refresh {
                 "refresh"

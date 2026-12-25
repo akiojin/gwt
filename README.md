@@ -407,8 +407,8 @@ unknown).
   and the issues under each.
   **Issues** is the issue board with each issue's detail and agent output.
   **Agent history** shows assignments and plans for this project. **Board**
-  is the record of what agents, the PM, and you posted, including PM reports. **Split view** shows two of
-  these side by side, including **Works**, the list of live agent terminals.
+  is the record of what agents, the PM, and you posted, including PM reports.
+  **Monitor** lists the live agent terminals and can show them side by side.
 - **Execution environments** — the environments a project's sessions start on.
   **Accounts** lists each registered provider account with its usage, reset
   times, and limit state. **Tool management** installs and updates the tools
@@ -1114,7 +1114,7 @@ Common windows include:
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `This project` for Autonomous, Start / Stop, allowed labels, the
+  `This project` for Autonomous, Start / Stop, the
   execution environments the project uses, and its environment variables. The PM decides who takes a new Issue; the order of members in **Agent roster** sets who is recommended first.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
@@ -1196,14 +1196,15 @@ macOS); the terminal's hover hint also shows these modifiers.
 
 ## Issue surface and Issues
 
-Open **Issues** from the rail to browse cached GitHub Issues in four columns:
-Backlog, Queued, Active, and Done. Each row preserves its execution state and
-actions. Drag Backlog items into Queued to schedule them, drag them back to remove
-them, or reorder items within Queued. Selecting multiple items sends one queue
-change. Active and Done follow the execution lifecycle and cannot be changed by
-dragging. Queued items show who added them.
+Open **Issues** from the rail to browse cached GitHub Issues in one list, grouped
+by what each one waits for. Each row preserves its execution state and actions.
+Select issues and choose **Add to queue**, **Move to front**, or **Remove from
+queue**; the whole selection goes in one queue change. **Move up** and **Move
+down** in the menu of a queued issue change its place. Running and finished
+issues follow the execution lifecycle and are not moved by hand. Queued issues
+show who added them.
 
-Move an Issue to Backlog to exclude it from this host's automatic launch queue.
+Remove an Issue from the queue to exclude it from this host's automatic launch queue.
 The `hold` label has no effect on queue admission, readiness, dependencies, or
 launches. Raw feedback and Issues from untrusted authors still require source
 triage; their rows show **Needs triage** with the exclusion reason.
@@ -1224,22 +1225,19 @@ To recover a retired host's queued work, call `scheduler.queue.adopt` with
 their old schedule reservations for replanning; work already claiming, launching,
 or running stays with its existing owner. Other host queues are left alone.
 
-Active cards have an agent process observed on this terminal. The Active badge
-counts agents, including PM, and separately shows distinct Issue and PM counts;
-two agents on one Issue produce one card. `Active —` means runtime observation
-is pending. Historical activity is marked **Recorded work**, and a foreign
+Issues under **Running** have an agent process observed on this terminal;
+two agents on one Issue produce one row. The bottom strip counts the running agents. Historical activity is marked **Recorded work**, and a foreign
 claim is marked **Claimed elsewhere**; neither proves a local live agent.
 
-Search and the Kanban / Split switch share one row. A compact summary shows
-Running, Waiting (Full, Hold or Empty), Stopped, or Error, plus Active/Queue counts,
-a linked capacity notice, Autonomous, Start / Stop, and
-**Issues settings**. The switches show the server-confirmed On / Off state.
-Only current failures appear red; error details and history stay in the notification center.
+Search and the Kanban / Split switch share one row. The row above it
+holds Autonomous, **Issues settings**, whether gwt assigns queued issues, the time of the
+last scan, and a linked capacity notice. The bottom strip shows the state, the queue and
+the agent slots, and Monitor shows what holds new work. The switches show the server-confirmed On / Off state.
+A current failure adds **Issues details**, which opens it in the notification center.
 Use **Issues settings** to open **Settings → Project → This project**.
-**How work runs** holds Start / Stop, Autonomous,
-and the allowed labels. The PM decides who takes a new Issue; the order of members
-in **Agent roster** sets who is recommended first. Issues and Settings have independent views and can appear side by side
-in Split view, preserving Issue search/selection and unfinished settings edits.
+**How work runs** holds Start / Stop and Autonomous. The PM decides who takes a new Issue; the order of members
+in **Agent roster** sets who is recommended first. Issues and Settings have independent views; moving between them
+preserves Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**. Register members in **Agent roster**.
 Project settings does not edit member counts or machine capacity.
 Machine safety limits still govern new launches, and changing registration does
@@ -1297,18 +1295,11 @@ and the shared `agent_capacity` measurement. Roster projects also report
 `max_active_last_change` records the last explicit setting change with `changed_at`
 and `source` (`gui` or `json_operation`); automatic capacity updates preserve this record.
 
-**Allowed labels** in Settings → This project offers checkboxes for the
-repository's GitHub labels, with their colors. Select one or more; an Issue needs
-any label in the saved list. The label catalog is cached; **Refresh labels** fetches
-the current list. A failed refresh displays an error and keeps the saved selection.
-A selected label deleted or renamed on GitHub is marked **Unavailable on GitHub**
-and can be unchecked. Kanban cards show up to three colored label chips and a
+Labels describe an Issue and do not decide which Issues start. A label list saved
+by an earlier version stays in the settings file and is no longer applied. Issues
+that list was holding back leave the queue at the first scan after the update, so
+nothing starts by surprise. Kanban cards show up to three colored label chips and a
 `+N` count for additional labels; hover over a chip or count to read the full names.
-Matching ignores case and surrounding whitespace. An empty list allows all labels and
-preserves the existing admission rules. Changes apply on the next scan without
-cancelling running agents. Automation can set the same list with `scheduler.config.set`
-and `{"allowed_labels":["agent:mac"]}`; `scheduler.status` reports
-`allowed_labels`, `label_excluded_count`, and `label_excluded_issues`.
 
 Open GitHub Issues remain in Backlog until the PM or a person queues them. Queue membership authorizes the monitor to consider an Issue; normal
 readiness, claim, and capacity checks still apply. `Launch now` on a row opens the
@@ -1603,9 +1594,8 @@ takes two steps:
    turns `Autonomous` on, and starts nothing if you cancel. Once the mode was
    set in a project, Start leaves it as it is. Change it with the `Autonomous`
    toggle in Project Settings.
-2. Include each issue you want handled autonomously: open the issue's detail
-   and choose `Include` under Operations → Autonomous target. This adds the
-   `auto-merge` label, which you can also add yourself.
+2. Put each issue you want handled in the queue, yourself or through the Project
+   Manager. Labels do not decide which issues start.
 
 An issue additionally qualifies only when it has machine-checkable acceptance
 criteria (an `## Acceptance Criteria` checklist in the body), the base
@@ -2164,7 +2154,7 @@ data the count is null; without policies the list is empty. This comparison does
 establish canonical WIP, a current breach or permission to act, and does not select
 or combine policies. Verification and full WIP remain missing.
 `policy.capacity.terminal_queue` preserves the supplied host queue projection order,
-repeated Issues and raw `queued_at`, after urgent ordering and label filtering.
+repeated Issues and raw `queued_at`, after urgent ordering.
 `age_seconds_at_scan` measures queue membership until the supplied Monitor scan,
 respecting RFC3339 offsets and rounding down to whole seconds. Missing, invalid or
 future timestamps leave the duration null with named missing inputs; fractions beyond
@@ -2395,7 +2385,7 @@ setting. Restore policy or report a recognized operation to recover a withheld
 report; never add raw details to bypass the safe schema.
 An uncertain delivery is retained for inspection and is not automatically resent.
 
-**Report a bug** in the left navigation is where you write a report yourself. It
+**Report a gwt bug** in the left navigation is where you write a report yourself. It
 shows the masked title and body exactly as they will appear on `akiojin/gwt`, and
 sends nothing until you press **Send this report**, in Manual and Autonomous mode
 alike. **History** lists your own, agents' and automatic reports. A report whose
@@ -2770,7 +2760,7 @@ an entry removes its copied policy on the next refresh.
 - **Themes** lists the themes of the project: GitHub Issues that have sub-issues, and the themes the PM records from your conversation on Home. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. When the PM registers a unit of work as an Issue, it goes under its theme in the same step. To put an existing Issue under a theme, or to move one that sits under the wrong theme, tell the PM. Each row shows how many issues are under the theme and how many are completed, as GitHub reports them. Select a theme to see its issues, and select an issue to open it in Issues. **Issues completed today** counts the closes gwt took in today. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - Open **Logs**, **Index**, and **Env vars** directly from their sidebar entries. Scroll the sidebar vertically when its items do not fit. Individual agent stop/restart remain available through the existing controls.
 - The project footer shows the assigned Project Manager. In the header, open **PM** for decisions or **Agent roster** for PM settings and the PM terminal.
-- **Works**, the list of agent terminals, opens in **Split view**; it is not a rail entry. It lists each local live agent once, with its latest terminal output. Choose 3–10 lines (default 3) in **Settings → System → Works output lines**; the saved value applies immediately to Works and its read-only list and survives reloads and app restarts. Select or scroll the output without opening a terminal. When the session identifies a single Work, select **Board** to see its posts, earlier handoffs and General messages. Use **Load earlier entries** for older posts or **All** for the whole project. Click the row background, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
+- The list of agent terminals opens from **Monitor** in the rail; **Side by side** there shows terminals next to each other. It lists each local live agent once, with its latest terminal output. It shows the last three lines; open the terminal to read more. Select or scroll the output without opening a terminal. When the session identifies a single Work, select **Board** to see its posts, earlier handoffs and General messages. Use **Load earlier entries** for older posts or **All** for the whole project. Click the row background, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
 - Use **Agent roster** to register members and edit their display names and traits. Use **Agent history** in the project rail for its assignment plans and session history.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same member starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
 - **Register** adds one member to the shared roster. Machine safety limits can lower the effective allocation.
@@ -2779,7 +2769,7 @@ an entry removes its copied policy on the next refresh.
 - Each member's **Traits** in the ledger are fixed for that agent on every tool. **Proficiency** chooses the model: Level 1 / 2 / 3 start Sonnet / Opus / Fable on Claude Code, and the newest Terra / Sol / Astra that Codex lists. A model saved on an execution environment is used instead. An environment that lists no model of the level is passed over, unless the agent's own list allows a downgrade there, and other tools use the model set in the tool. A higher level uses up the plan's limits faster, so choose a lower level for the agents that do not need it. When another model stands in for the requested one, **Works** and **Agent history** name both, as in `opus (instead of fable)`. gwt never answers a prompt about usage credits: the agent waits until you answer it in the terminal. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation; its Proficiency chooses the model when that profile names none. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
 - **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. It names the project and its GitHub repository; when the repository cannot be read, only the project is named. The issue of a session recorded in a different repository, such as before the folder's remote changed, is marked **another repository** and does not open this project's issue of the same number. The **Past** tab does the same. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Execution environment** is the one the project uses for that tool now. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `scheduler.profiles.set`.
-- Use **Split view** to choose each pane independently; **Close split** keeps the active surface in one pane. Shells remain auxiliary terminals and do not count as members or live agents.
+- **Open a shell** in **Monitor** opens a shell, or returns to the one that is running. Shells remain auxiliary terminals and do not count as members or live agents.
 
 The project browser tab title, status bar, agent terminal list, and Agents show the same **Running**
 count from the project's agent-window status snapshot, including PM agent windows. Shells
@@ -2811,9 +2801,9 @@ into the implementation base branch during the host's local day when a fresh, co
 observation is available; otherwise it shows **—**. Cost is omitted until its data source
 is connected.
 
-Issues shows host-wide **Verification slots** as running, capacity, and available counts.
+Monitor shows how many host-wide verification slots are running, out of the capacity.
 `scheduler.status` exposes the same observation as `verification_capacity`.
-Unavailable observations display **Unavailable** rather than zero.
+An unavailable observation is left out rather than shown as zero.
 
 The Issues status strip displays **Needs human** from the Monitor's
 `needs_human_count`. The Monitor counts distinct Issues requiring a human
@@ -2826,7 +2816,7 @@ setting do not return after reload or restart; the roster's Team/Past tabs remai
 ## Agent Navigation
 
 Use `Cmd/Ctrl+Shift+Right` and `Cmd/Ctrl+Shift+Left` to select current implementation
-Agents by activity while keeping the split layout. PM and auxiliary Shells are skipped.
+Agents by activity. PM and auxiliary Shells are skipped.
 The selected native terminal receives input; returning to the list keeps every session running.
 Names stay on one line, and longer purposes can be scrolled horizontally or read on hover.
 Issue settings and the Project Manager controls in Agents explain their controls on hover and keyboard focus. Registered manual Monitor launches use the member’s current global implementation defaults; automatic launches use the selected tier. Ordinary manual Work uses the launch form and the tool’s previous preferences. A new Project Manager uses its project’s saved PM profile; an unspecified value uses that route’s existing default. Saving does not change a running or restored Session.
@@ -2860,8 +2850,8 @@ window: the version in use, the state of its update and what changed in every
 release. These guardrails are covered by SPEC-2356 and
 the frontend UI contract tests.
 `prefers-reduced-motion: reduce`
-disables the Living Telemetry pulse rim, status strip ticking, and Mission
-Briefing intro reveal so the UI stays usable in motion-sensitive environments.
+disables the Living Telemetry pulse rim and status strip ticking so the UI
+stays usable in motion-sensitive environments.
 `forced-colors: active` (Windows High Contrast / macOS Increase Contrast)
 falls back to system colors so accessibility is preserved.
 
@@ -2877,7 +2867,7 @@ falls back to system colors so accessibility is preserved.
 
 The project rail lists **Themes**, **Issues**, **Agent history**, **Board**, **Settings**,
 **Logs**, **Index**, and **Env vars**. The selected surface fills a fixed pane.
-**Split view** adds an optional second pane. The status strip remains below the
+The status strip remains below the
 content area. Reach other actions through the rail or their hotkeys.
 
 ### Accessibility
@@ -2972,7 +2962,7 @@ Open the Logs surface and select **Project** for that project’s events, or
 **Global** for startup and diagnostics without a project. Background events
 remain with their originating project when you switch projects.
 
-Diagnostic logs keep seven days of history by default, with a 2 GiB total
+Diagnostic logs keep 30 days of history by default, with a 2 GiB total
 limit for `gwt.log.YYYY-MM-DD` files in each log directory. Other files,
 including `ui-trace-*.jsonl`, are outside this limit. Oldest dated files are
 removed first. If the current day alone reaches the limit, it restarts with

@@ -142,7 +142,7 @@ test.describe.serial("Launch Wizard setting controls (live backend)", () => {
     const currentPmStatus = async (target: Page) => target.evaluate(() => ((window as any).__gwtPlaywrightMessages || [])
       .filter(({ payload }: any) => payload.kind === "pm_status").at(-1)?.payload);
     await page.locator('[data-destination=agents]').click();
-    const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
+    const surface = page.locator(".agents-surface");
     const detail = surface.locator(".roster-detail");
     const projectKey = new URL(page.url()).pathname.slice(3);
     expect(projectKey).toMatch(/^[a-f0-9]+$/);

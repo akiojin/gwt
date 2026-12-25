@@ -2,7 +2,7 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -44,7 +44,7 @@ gwt の GUI 全体の視覚・対話の基盤（Operator Design System）を定�
 
 原典の Edge Cases（13 項目、原文）：
 
-- prefers-reduced-motion: reduce → Living Telemetry の pulse / ticking / Mission Briefing intro / Sidebar・Window controls の hover-reveal slide が静的表現 (instant snap) に縮退する。
+- prefers-reduced-motion: reduce → Living Telemetry の pulse / ticking / Mission Briefing intro / Sidebar・Window controls の hover-reveal slide が静的表現 (instant snap) に縮退する。（Mission Briefing の部分は廃止済み：2026-12-25、FR-018）
 - prefers-color-scheme の OS 設定が動的に変わる → 手動 override が無い場合のみ追従する (override がある場合は維持)。
 - forced-colors: active (Windows High Contrast 等) → system colors にフォールバックし、Operator トークンを上書きする。terminal body Dark 固定 (FR-013) も system colors 優先に道を譲る。
 - ブラウザ / WebView 200% ズーム → レイアウトが overflow せず、Status Strip / Sidebar Layers が縮退表示される。peek 帯の幅は ズーム後も pointer hit に十分な実寸を保つ。
@@ -130,9 +130,9 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-013**: 通常テーマでは xterm.js の本文テーマ (foreground / background / ANSI palette) は Dark Operator palette に固定する。terminal window の chrome（タイトルバー・タブ strip・操作部・外枠 border）は overall theme に追従する。一方、terminal window の body 領域（`.surface-terminal .window-body` および `.terminal-root` の padding を含む xterm 周辺）は xterm の Dark Operator background と連続させるため、Light テーマでも Dark Operator background (`var(--color-canvas-dark)` 相当) に固定する。tabbed window で `.surface-terminal` 以外のサーフェスがアクティブな場合は、その body は通常のテーマ色 (`var(--color-surface)`) を保つ。forced-colors: active では system colors を優先する。
 - **FR-014**: SPEC-2133 で確定した Agent 色トークンの semantic mapping は保持される。Dark/Light で chroma/lightness のみ再調整する。
 - **FR-015**: 全コンポーネントは Dark / Light 両方で WCAG 2.1 AA contrast (normal 4.5:1, large 3:1) を満たす。
-- **FR-016**: prefers-reduced-motion: reduce で Living Telemetry の pulse / ticking / 状態遷移アニメ / Mission Briefing intro が静的表現に縮退する。
+- **FR-016**: prefers-reduced-motion: reduce で Living Telemetry の pulse / ticking / 状態遷移アニメ / Mission Briefing intro が静的表現に縮退する。（Mission Briefing の部分は廃止済み：2026-12-25、FR-018）
 - **FR-017**: forced-colors: active で system colors にフォールバックする。
-- **FR-018**: Mission Briefing intro は起動セッションごとに 1 回だけ表示され、OPERATOR ONLINE 表示後 canvas に fade-in する。
+- **FR-018**: Mission Briefing intro は起動セッションごとに 1 回だけ表示され、OPERATOR ONLINE 表示後 canvas に fade-in する。（廃止済み：2026-12-25、オーナー決定。始まりの画面は外した。起動したら、いつもの画面の枠を、読み込み中の表示のまま、すぐに出す：FR-073）
 - **FR-019**: bracket ornament (⌜⌟) / scan-grid 背景 / 補助 grain overlay を Operator chrome の補助意匠として整備する。
 - **FR-020**: Sidebar Layers (agents / git / hooks 等) の表示状態を切替・永続化できる。
 - **FR-021**: Sidebar (`op-sidebar`) は既定で auto-hide とし、画面左端の 4〜8px peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として 240px 展開する (canvas は reflow しない)。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない。Hotkey overlay の "Toggle sidebar / ⌘\" 行は削除する。（置き換え、2026-12-25 に明記：Sidebar を自動で隠し、端に触れて出す形は使わない。画面の移動は、全ページ共通の左の案内（オーナー決定 2026-12-25「この形で作る」）で行う。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
@@ -211,13 +211,14 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-070**: It must use a reusable global floating-window chrome pattern with titlebar, close affordance, keyboard dismissal, focus handling, viewport-safe bounds, and shared typography / color tokens.（原典 Release Notes First Wave 3。元は ID なし、転記時に付番）
 - **FR-071**: It must not become a project workspace preset or require `active_tab_id`.（原典 Release Notes First Wave 4。元は ID なし、転記時に付番）
 - **FR-072**: Existing `open_release_notes` / `release_notes_payload` / `release_notes_error` protocol remains unchanged.（原典 Release Notes First Wave 5。元は ID なし、転記時に付番）
+- **FR-073**: 起動の時に、画面をおおう始まりの画面を出さない。いつもの画面の枠を、読み込み中の表示（帯の「Warming up」、画面の「Opening Issues…」など）のまま、すぐに出す。（2026-12-25、オーナー決定。FR-018 を置き換える）
 
 ## 受け入れ基準
 
 原典 US-1〜US-7 の受け入れシナリオ群（US-1: 2 件、US-2: 4 件、US-3: 10 件、US-4: 14 件、US-5: 4 件、US-6: 3 件、US-7: 3 件）を、原典（Issue #2356 のコメント 4385995267）から書き出した（AC-001〜AC-040）。
 
-- **AC-001**: Given Dark テーマで起動, when gwt を立ち上げる, then Mission Briefing intro が表示され、OPERATOR ONLINE 表示後 canvas に fade-in 着地する（原典 US-1 シナリオ 1）。
-- **AC-002**: prefers-reduced-motion: reduce の環境で起動すると、intro は静止 splash に縮退する（原典 US-1 シナリオ 2）。
+- **AC-001**: Given Dark テーマで起動, when gwt を立ち上げる, then Mission Briefing intro が表示され、OPERATOR ONLINE 表示後 canvas に fade-in 着地する（原典 US-1 シナリオ 1）。（廃止済み：2026-12-25、オーナー決定。始まりの画面は外した。起動したら、いつもの画面の枠を、読み込み中の表示のまま、すぐに出す：FR-073）
+- **AC-002**: prefers-reduced-motion: reduce の環境で起動すると、intro は静止 splash に縮退する（原典 US-1 シナリオ 2）。（廃止済み：2026-12-25、オーナー決定。始まりの画面は外した。起動したら、いつもの画面の枠を、読み込み中の表示のまま、すぐに出す：FR-073）
 - **AC-003**: agent ウィンドウが open の状態で agent 状態が in-progress に遷移すると、window が agent 色 (SPEC-2133) の pulse rim を獲得する（原典 US-2 シナリオ 1）。
 - **AC-004**: gwt の起動中に Status Strip を観察すると、ライブセクションクロックが秒単位で更新され、active / idle / blocked カウンタが状態変化に同期する（原典 US-2 シナリオ 2）。
 - **AC-005**: prefers-reduced-motion: reduce の環境で Living Telemetry が描画されると、pulse / ticking は静的表現 (color tint + 数値表示) に縮退する（原典 US-2 シナリオ 3）。
@@ -321,6 +322,7 @@ Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示�
 ### #7007 設計項目からの統合（2026-12-05、バッチ B16）
 
 - **AC-092**: 画面移動がボタンではなく行クリック／テキストリンク／シェブロンで表され、ボタンは実行する動作だけに使われる。行には押せることが分かる見た目があり、行の中の操作とイベントが分かれ、モバイル幅で行の高さが確保される。（検証方法：各画面の表示確認）（#7007 項目133）
+- **AC-093**: Given gwt を初めて開くブラウザのタブ, when 画面が出る, then 画面をおおう始まりの画面は無く、枠と案内をすぐに使える。（FR-073）
 
 ## 非機能要件
 
@@ -330,7 +332,7 @@ Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示�
 - **NF-004**: 個別サーフェス SPEC (SPEC-2014/2015/2016/2017/2018/2019/2009/2006/2008/1936) を block しない（原典 NFR-004）。
 - **NF-005**: Playwright によるビジュアルリグレッションを CI で実行する。surface × theme マトリクスをカバーする（原典 NFR-005）。
 - **NF-006**: デザイントークン契約 (CSS Custom Properties の命名・グルーピング) は変更時に CHANGELOG に記載される（原典 NFR-006）。
-- **NF-007**: Mission Control 体験 (Living Telemetry / Mission Briefing) のフレームレートは 60fps を維持する (低スペック環境では prefers-reduced-motion 経由で縮退)（原典 NFR-007）。
+- **NF-007**: Mission Control 体験 (Living Telemetry / Mission Briefing) のフレームレートは 60fps を維持する (低スペック環境では prefers-reduced-motion 経由で縮退)（原典 NFR-007）。（Mission Briefing の部分は廃止済み：2026-12-25、FR-018）
 - **NF-008**: テーマ切替の反映は 200ms 以内に完了する (FOUC を避ける)（原典 NFR-008）。
 
 ## 依存仕様
@@ -362,4 +364,5 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v2 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 8 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-042、AC-075〜AC-080、FR-010、FR-011、FR-025、FR-032、FR-046、FR-047。文面は変えていない。
 - v3 r1（2026-12-10、#8149）：原典（Issue #2356 の spec コメント 4385995267）と箇条単位で照合した。受け入れ基準 13 件（AC-001、AC-006、AC-016、AC-024、AC-025、AC-032〜AC-034、AC-038、AC-040、AC-049、AC-051、AC-052）と設計節の Phase 2 実装サマリ 2 行（FR-045、FR-047）を原典の全文に差し替え、ID なしの Quiet Work UI Addendum の規則・First Wave 16 項目を FR-057〜FR-072 として原文で追加し、振る舞いに Edge Cases 13 項目と User-Facing Vocabulary 3 項目を原文で追記した。（差し替え 15 件、追加 16 件） あわせて、v2 r1 が AC-075〜AC-080 のまとめ書きの行に付けた「廃止済み」の明記は、書き出した後の AC-077（全停止）の行へ付け直した（文面は同じ）。
 - v4 r1（2026-12-24、#7007、モック v4 の反映）：FR-054 の配色・見出しの太さ・角丸をモック v4 に合わせ、操作の色（アクセント）と状態の色を分けた。余白と文字の段は変えていない。
+- v6 r1（2026-12-25、#7007、オーナー決定）：起動の時の始まりの画面（Mission Briefing、FR-018、AC-001、AC-002）を廃止し、FR-073 と受け入れ基準 AC-093 を追加した。
 - v5 r1（2026-12-25、#7007、#3340）：意味変更。キャンバスの窓、窓の操作、Fleet Minimap、Sidebar の自動の収納、MISSION セル、コマンドパレットを指す行に、廃止された部分と後継を明記した。元の文面は変えていない。

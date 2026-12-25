@@ -43,7 +43,7 @@ function selectValue(control, value) {
 function load(name, bindings = {}) {
   if (name === "renderIssuesSettingsPanel") bindings = { ...bindings,
     settingsRow: load("settingsRow"), settingsSwitch: load("settingsSwitch"), projectCapacityNote: load("projectCapacityNote") };
-  bindings = { AUTOMATIC_REPORTS_NOTE, setControlExplanation, shortIdentifier, ultrafastUnavailableReason, createRepositoryLabelChip: uiContent.createRepositoryLabelChip, ...bindings };
+  bindings = { AUTOMATIC_REPORTS_NOTE, setControlExplanation, shortIdentifier, ultrafastUnavailableReason, ...bindings };
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing ${name}`);
   const open = source.indexOf("{", source.indexOf(")", start));
@@ -112,20 +112,19 @@ test("PM auxiliary Settings scrolls its own content without scrolling app chrome
   assert.equal(focused, true);
 });
 
-test("Issues Settings keeps labels and values together and sends existing project controls", () => {
+test("Issues Settings sends existing project controls and offers no label choice", () => {
   const { document, Event } = parseHTML("<html><body><section></section></body></html>");
   const panel = document.querySelector("section"), sent = [];
   load("renderIssuesSettingsPanel")(panel, {
     project: { project_root: "/projects/A", name: "Project A" },
     status: { enabled: true, autonomous_mode: false, max_active_agents: 4,
-      max_active_agents_override: 4, allowed_labels: ["auto-merge"] },
-    catalog: { loaded: true, labels: [{ name: "auto-merge", color: "008800" }, { name: "bug", color: "ff0000" }] },
+      max_active_agents_override: 4 },
     send: message => sent.push(message),
     autonomyControl: { element: Object.assign(document.createElement("span"), { textContent: "Running" }) },
   });
   assert.match(panel.textContent, /Project settings.*Project A/);
   assert.deepEqual([...panel.querySelectorAll(".settings-row-title")].map(el => el.textContent),
-    ["Project", "Autonomous", "At the same time", "Labels"]);
+    ["Project", "Autonomous", "At the same time"]);
   assert.equal(panel.firstElementChild.tagName, "H3", "project identity precedes settings groups");
   assert.equal(panel.querySelectorAll('[aria-label="Max active"]').length, 0, "capacity is managed outside Project settings");
   assert.equal(panel.querySelector('[aria-label="Max active mode"]'), null);
@@ -141,11 +140,7 @@ test("Issues Settings keeps labels and values together and sends existing projec
     else control.value = value;
     control.dispatchEvent(new Event("change"));
   };
-  assert.ok(!panel.querySelector('[aria-label="auto-merge"]'));
-  change("bug", true);
-  assert.deepEqual(sent, [
-    { kind: "set_issue_monitor_allowed_labels", allowed_labels: ["bug"] },
-  ]);
+  assert.doesNotMatch(panel.textContent, /label/i, "labels no longer choose which Issues start");
   change("Autonomous", true);
   assert.equal(panel.querySelector('[aria-label="Autonomous"]').checked, false, "wait for the confirmed server status");
   assert.deepEqual(sent.slice(-1), [
@@ -188,7 +183,7 @@ test("Project settings never writes capacity when opened, remounted or updated",
   assert.deepEqual(sent, []);
 });
 
-test("AC-6: Issues Settings exposes explanations for launch and targeting", t => {
+test("AC-6: Issues Settings exposes explanations for launch", t => {
   const { document } = parseHTML("<html><body><section></section></body></html>");
   const panel = document.querySelector("section"), sent = [];
   const explanations = bindControlExplanations({ document, root: panel, id: "settings-explanation" });
@@ -197,7 +192,6 @@ test("AC-6: Issues Settings exposes explanations for launch and targeting", t =>
     status: { max_active_agents: 4, max_active_agents_override: null }, send: message => sent.push(message) });
   for (const [name, meaning] of [
     ["Autonomous", /human approval.*without asking you.*Anyone can read them on GitHub.*never your text.*GH_TOKEN.*GitHub CLI.*unsent.*capacity/i],
-    ["Allowed labels", /matching issues/i],
   ]) {
     const control = panel.querySelector(`[aria-label="${name}"]`);
     assert.match(control.getAttribute("aria-description") || "", meaning, name);
@@ -214,13 +208,13 @@ test("AC-6: Issues Settings exposes explanations for launch and targeting", t =>
     assert.equal(explanations.visible, true);
     control.dispatchEvent(new document.defaultView.Event("mouseout", { bubbles: true }));
   }
-  const labels = panel.querySelector('[aria-label="Allowed labels"]');
-  labels.dispatchEvent(new document.defaultView.Event("focusin", { bubbles: true }));
+  const autonomous = panel.querySelector('[aria-label="Autonomous"]');
+  autonomous.dispatchEvent(new document.defaultView.Event("focusin", { bubbles: true }));
   load("renderIssuesSettingsPanel")(panel, { project: { project_root: "/A" },
     status: { max_active_agents: 5, max_active_agents_override: null }, send: message => sent.push(message) });
   panel.dispatchEvent(new document.defaultView.Event("control-explanations:refresh"));
   assert.equal(explanations.visible, true, "a Settings redraw keeps a focused explanation readable");
-  const replacement = panel.querySelector('[aria-label="Allowed labels"]');
+  const replacement = panel.querySelector('[aria-label="Autonomous"]');
   assert.equal(replacement.getAttribute("aria-describedby"), "settings-explanation");
   assert.equal(document.getElementById("settings-explanation").textContent, replacement.getAttribute("aria-description"));
   assert.deepEqual(sent, [], "registering explanations does not change settings");
@@ -296,8 +290,8 @@ test("Issues settings follow the server status and offer no launch candidates", 
   const window = document.defaultView, sent = [];
   const frames = new Set(), flush = () => { for (const fn of [...frames]) { frames.delete(fn); fn(); } };
   const factory = Function("AUTOMATIC_REPORTS_NOTE", "document", "window", "createInteractionGuard", "createUiStateStore", "setControlExplanation", "bindControlExplanations",
-    "renderIndexSettingsPanel", "renderCustomAgentEnvEditor", "renderHookCenterPanel", "hookRepairUnavailableReason", "createRepositoryLabelChip", "SETUP_REVIEW_STEPS", "firstRunSetupUrlPath", `${source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "")}\nreturn createSettingsSurface;`)(
-    AUTOMATIC_REPORTS_NOTE, document, window, createInteractionGuard, createUiStateStore, setControlExplanation, () => {}, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason, uiContent.createRepositoryLabelChip,
+    "renderIndexSettingsPanel", "renderCustomAgentEnvEditor", "renderHookCenterPanel", "hookRepairUnavailableReason", "SETUP_REVIEW_STEPS", "firstRunSetupUrlPath", `${source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "")}\nreturn createSettingsSurface;`)(
+    AUTOMATIC_REPORTS_NOTE, document, window, createInteractionGuard, createUiStateStore, setControlExplanation, () => {}, () => {}, renderCustomAgentEnvEditor, renderHookCenterPanel, hookRepairUnavailableReason,
     SETUP_REVIEW_STEPS, firstRunSetupUrlPath);
   const surface = factory({ send: message => sent.push(message),
     scheduleFrame: fn => { frames.add(fn); return () => frames.delete(fn); },
@@ -326,13 +320,8 @@ test("Issues settings follow the server status and offer no launch candidates", 
   assert.equal(auto.disabled,true);
   assert.equal(limit.disabled,false);
   surface.applyIssueSettingsStatus({ enabled: true, autonomous_mode: true }, "/A");
-  surface.applySettingsRepositoryLabels({ project_root: "/A", loaded: true, labels: [{ name: "bug", color: "d73a4a" }] });
   flush();
-  const labels = document.querySelector('[aria-label="bug"]');
-  labels.checked = true;
-  Object.defineProperty(document, "activeElement", { value: labels, configurable: true });
   surface.applyIssueSettingsStatus({ enabled: false, autonomous_mode: false }, "/A");
-  assert.equal(document.querySelector('[aria-label="bug"]').checked, false, "server status replaces an unconfirmed selection");
   assert.equal(document.querySelector('[aria-label="Autonomous"]').checked, false);
   assert.equal(document.querySelector('[aria-label="Monitoring"]'), null);
 
@@ -583,48 +572,4 @@ test("legacy PM Settings target opens Agents and never creates a PM tab", () => 
   document.dispatchEvent(new CustomEvent("settings:open", { detail: { target: "project-manager" } }));
   assert.deepEqual(opened, ["agents"]);
   assert.doesNotMatch(source, /buildSettingsTab\(\s*"project-manager"/);
-});
-
-
-test("Repository label picker preserves missing selections, refresh errors and scroll position", () => {
-  const { document, Event } = parseHTML("<section></section>");
-  const panel = document.querySelector("section"), sent = [];
-  const render = load("renderIssuesSettingsPanel");
-  const options = { project: { name: "A" }, status: { allowed_labels: ["removed"] },
-    catalog: { loaded: true, labels: [{ name: "bug", color: "d73a4a" }], error: "GitHub unavailable" },
-    send: event => sent.push(event) };
-  render(panel, options);
-  assert.equal(panel.querySelector('[aria-label="Allowed labels"]').tagName, "DIV");
-  assert.equal(panel.querySelector('input[type="text"]'), null);
-  assert.match(panel.querySelector('[role="alert"]').textContent, /GitHub unavailable/);
-  const missing = panel.querySelector('[aria-label="removed"]');
-  assert.equal(missing.checked, true);
-  assert.match(missing.closest("label").textContent, /Unavailable/);
-  const bug = panel.querySelector('[aria-label="bug"]');
-  bug.checked = true; bug.dispatchEvent(new Event("change"));
-  assert.deepEqual(sent.pop(), { kind: "set_issue_monitor_allowed_labels", allowed_labels: ["removed", "bug"] });
-  assert.equal(bug.checked, false, "rejected or pending changes retain the authoritative selection");
-  panel.querySelector('[aria-label="Refresh repository labels"]').click();
-  assert.deepEqual(sent.pop(), { kind: "get_repository_labels", refresh: true });
-  panel.querySelector('.settings-label-options').scrollTop = 120;
-  render(panel, { ...options, catalog: { loaded: false, labels: [] } });
-  assert.equal(panel.querySelector('.settings-label-options').scrollTop, 120, "status redraw keeps the label list position");
-  assert.doesNotMatch(panel.textContent, /Unavailable/);
-  assert.equal(panel.querySelector('[aria-label="removed"]').checked, true);
-});
-
-
-test("Repository label picker matches saved ASCII casing and serializes saves", () => {
-  const { document, Event } = parseHTML("<section></section>");
-  const panel = document.querySelector("section"), sent = [];
-  load("renderIssuesSettingsPanel")(panel, { status: { allowed_labels: ["BUG"] },
-    catalog: { loaded: true, labels: [{ name: "bug", color: "d73a4a" }, { name: "help", color: "008800" }] },
-    send: event => sent.push(event) });
-  assert.doesNotMatch(panel.textContent, /Unavailable/);
-  const bug = panel.querySelector('[aria-label="bug"]');
-  assert.equal(bug.checked, true);
-  bug.checked = false; bug.dispatchEvent(new Event("change"));
-  assert.equal(bug.checked, true, "wait for server confirmation");
-  assert.deepEqual(sent, [{ kind: "set_issue_monitor_allowed_labels", allowed_labels: [] }]);
-  assert.ok([...panel.querySelectorAll('[data-repository-label]')].every(input => input.disabled));
 });
