@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { chooseInNavigation } from "./_helpers/navigation";
 
@@ -7,6 +7,13 @@ import { chooseInNavigation } from "./_helpers/navigation";
 
 type Sent = { kind: string; [name: string]: any };
 const sent = (page: Page): Promise<Sent[]> => page.evaluate(() => (window as any).__taskScreenSent);
+
+// A photo of the whole page for the visual check.
+async function photo(page: Page, info: TestInfo, name: string) {
+  const path = info.outputPath(`${name}-${page.viewportSize()!.width}.png`);
+  await page.screenshot({ path });
+  await info.attach(name, { path, contentType: "image/png" });
+}
 
 async function openProject(page: Page, path = "") {
   await page.addInitScript(({ key }) => {
@@ -34,6 +41,7 @@ async function openProject(page: Page, path = "") {
           this.readyState = 1;
           this.dispatchEvent(new Event("open"));
           workspace();
+          this.emit({ kind: "terminal_snapshot", id: agent.id, data_base64: btoa("$ pnpm test output-tabs\r\n6 passed\r\n") });
           this.emit({ kind: "side_list", full: true, projects: [{ project_key: key, title: "Output tabs", project_root: "/fixture", running: 1 }],
             tasks: [{ id: "t1", project_key: key, title: "Split the output panel into tabs", state: "running", issue_number: 8231, window_id: agent.id, started_at_ms: 1 }] });
         });
@@ -62,7 +70,7 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
   test.describe(`a task of the navigation on a ${name}`, () => {
     test.use({ viewport, deviceScaleFactor: 1 });
 
-    test("opens on its conversation, and its terminal is the agent's own", async ({ page }) => {
+    test("opens on its conversation, and its terminal is the agent's own", async ({ page }, info) => {
       const screen = await openProject(page);
       await chooseInNavigation(page, '[data-side-task="t1"]');
       await expect(screen.getByRole("heading", { level: 1 })).toHaveText("#8231Split the output panel into tabs");
@@ -72,14 +80,17 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       expect((await sent(page)).filter(message => message.kind === "load_session_work")).toEqual([]);
       await row.click();
       await expect(screen.locator("[data-work=k1] [data-step-state=done]")).toContainText("pnpm test");
+      await photo(page, info, "task-conversation");
 
       await screen.getByRole("button", { name: "Terminal", exact: true }).click();
       await expect(screen.locator(".terminal-root .xterm")).toBeVisible();
       expect(await page.locator(".xterm").count(), "the terminal is moved, not copied").toBe(1);
+      await expect(screen.locator(".xterm-rows")).toContainText("6 passed");
       // News of the agent redraws its window, which leaves the terminal here.
       await page.evaluate(() => (window as any).__taskScreenAgent({ dynamic_title: "Running the tests" }));
       await expect(page.locator('[data-id="mika-window"]')).toContainText("Running the tests");
       await expect(screen.locator(".terminal-root .xterm")).toHaveCount(1);
+      await photo(page, info, "task-terminal");
       await screen.getByRole("button", { name: "Conversation", exact: true }).click();
       await expect(screen.locator(".xterm")).toHaveCount(0);
       await expect(page.locator('[data-id="mika-window"] .xterm')).toHaveCount(1);
